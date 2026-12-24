@@ -759,8 +759,22 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 
 The first row inside an objective and the footer use the same words. Those that need you come first,
 then what runs, then the rest by state. While the view is open no row moves: a change shows in its
-place, a new objective comes last, and `r` sorts again. When the objective under the cursor is
-gone, no key acts until you move it.
+place, a new objective comes last, and `r` sorts again. The cursor starts on the objective you are
+in, else on the first. When the objective under it is gone, no key acts until you move it.
+
+The status of the objective under the cursor is beside the list from 120 columns on, and below it on
+a narrower screen. One too short for both has the list alone. From the top, it has:
+
+- what it does now: its whole question, or why its session ended; the phase that is built, its stage,
+  review round and time; the agents that run, each with what it did last; its spikes
+- its phases, and how many are done
+- its open decisions
+- the last reply of its session, from the end when it is long
+- its branch and how far that is behind, its tokens, and whether what it delivers is verified
+
+What does not fit is left out from the end: `d` shows the details. It is read when the cursor rests
+on a row and follows what changes, and the keys work on that row before it is there. An agent of
+another Pi, or of a session in the background, shows the last step it finished.
 
 | Key | In the list | In the details of one |
 |---|---|---|

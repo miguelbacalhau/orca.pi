@@ -64,7 +64,8 @@ import {
   type PanelView,
   renderOverview,
   renderTranscript,
-  visibleRows,
+  runningAgents,
+  type SelectedStatus,
 } from "./panel.ts";
 
 export { elapsed } from "../../session/agents/api.ts";
@@ -129,8 +130,15 @@ export interface ObjModeHost {
   statusReader(ctx: ExtensionContext): (key: string) => Promise<ObjectivePanel>;
   /** A recording replayed into a transcript; undefined when it cannot be read. */
   replay(file: string): Promise<ReplayedSession | undefined>;
-  /** Observes changes to what the objective surfaces read; returns the unsubscribe. */
-  subscribeObjectives(listener: () => void, shown: () => Shown): () => void;
+  /**
+   * Observes changes to what the objective surfaces read, and every look for
+   * one; returns the unsubscribe.
+   */
+  subscribeObjectives(
+    listener: () => void,
+    shown: () => Shown,
+    looked: () => void,
+  ): () => void;
   /** The agent's live transcript, while `core/subagents` still holds it. */
   liveAgent(id: string): LiveAgent | undefined;
   /** Observes a session's live agents; returns the unsubscribe. */
@@ -152,7 +160,7 @@ export function installObjModeHost(pi: ExtensionAPI): void {
     readPanel: (ctx, detail, moved) => readPanel(pi, ctx, detail, moved),
     statusReader: (ctx) => statusReader(pi, ctx),
     readPhase: async (ctx, key, id) =>
-      phaseDetails(pi, await repository(pi, ctx.cwd), key, id),
+      phaseDetails(pi, await repositoryOf(pi, ctx, true), key, id),
     replay: replayRecording,
     subscribeObjectives: followObjectives,
     liveAgent,
@@ -172,6 +180,18 @@ export function objModeHost(): ObjModeHost {
   return host;
 }
 
+/** The repository a visit is about, as its first read found it. */
+let found: { cwd: string; repo: Promise<Repository> } | undefined;
+/** That one again, or, unless `known`, as git says it is now. */
+function repositoryOf(
+  pi: ExtensionAPI,
+  { cwd }: ExtensionContext,
+  known: boolean,
+): Promise<Repository> {
+  if (!known || found?.cwd !== cwd) found = { cwd, repo: repository(pi, cwd) };
+  return found.repo;
+}
+
 /** Reads what the mode shows through the workflow's api; see `ObjModeHost`. */
 export async function readPanel(
   pi: ExtensionAPI,
@@ -181,7 +201,7 @@ export async function readPanel(
 ): Promise<OrcaPanel> {
   let repo: Repository;
   try {
-    repo = await repository(pi, ctx.cwd);
+    repo = await repositoryOf(pi, ctx, moved);
   } catch (error) {
     if (error instanceof NotBareLayout) return { convertible: true };
     throw error;
@@ -189,7 +209,8 @@ export async function readPanel(
   // In a room the user is elsewhere than at the objective of this Pi.
   const key =
     detail === undefined && !currentRoom() ? loadedObjective(repo) : detail;
-  if (key != null) return { objective: await readObjective(pi, repo, key) };
+  if (key != null)
+    return { objective: await readObjective(pi, repo, key, moved) };
   return { objectives: await objectiveListing(pi, repo, { moved }) };
 }
 
@@ -198,12 +219,11 @@ export function statusReader(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
 ): (key: string) => Promise<ObjectivePanel> {
-  let repo: Promise<Repository> | undefined;
   /** What was read: the first look of a visit takes no answer of an earlier one. */
   const seen = new Set<string>();
   return async (key) => {
-    repo ??= repository(pi, ctx.cwd);
-    const read = await readObjective(pi, await repo, key, seen.has(key));
+    const repo = await repositoryOf(pi, ctx, true);
+    const read = await readObjective(pi, repo, key, seen.has(key));
     seen.add(key);
     return read;
   };
@@ -233,10 +253,14 @@ async function readObjective(
   };
 }
 
+/** How long the cursor rests on an objective before its status is read. */
+const REST_MS = 120;
+
 /**
  * The `obj` mode: entered with `o` from normal mode, in the hub or in an
- * objective, it fills the screen with every objective, and `d` with one of
- * them in detail; a Pi started in an objective's worktree starts on that one.
+ * objective, it fills the screen with every objective and the status of the
+ * one under the cursor, and `d` with that one in detail; a Pi started in an
+ * objective's worktree starts on its own.
  * `i` moves a cursor over the phases, j and k over the agents, and Enter opens
  * the one it is on. A live agent of this process streams its transcript with
  * pi's chat components as its child writes; any other is drawn the same way
@@ -262,6 +286,28 @@ export function createObjMode(
   let order: string[] = [];
   /** The objectives whose standing is on screen, by key, as drawn last. */
   let visible: string[] = [];
+  /** What this visit was entered with, for what a frame begins. */
+  let entered: ModeContext | undefined;
+  /** The one whose status is on screen with the list, by key, as drawn last. */
+  let watched: string | undefined;
+  /**
+   * What was last read of each objective the cursor was on in this visit, by
+   * key, so that none is ever drawn as another's.
+   */
+  const statuses = new Map<
+    string,
+    { at: number; read?: ObjectivePanel; failed?: string }
+  >();
+  /** Reads a status, one at a time; `wanted` is that one more is to follow. */
+  let statusOf: ReturnType<ObjModeHost["statusReader"]> | undefined;
+  let reading = false;
+  let wanted = false;
+  /** Goes up when nobody waits any more for what is read. */
+  let left = 0;
+  let resting: ReturnType<typeof setTimeout> | undefined;
+  /** Counts the reads as they begin, and which one the list is of. */
+  let begun = 0;
+  let listedAt = 0;
   /** Where the cursor was when a question of ours took the screen. */
   let kept:
     | { order: string[]; selected?: string; detail: typeof detail }
@@ -295,7 +341,7 @@ export function createObjMode(
   let rereading = false;
   /** Whether something changed since that began: it is read once more then. */
   let again = false;
-  /** Whether the list had its cursor put on its first row, once a visit. */
+  /** Whether the list had its cursor put on a row, once a visit. */
   let pointed = false;
   /** Whether the transcript detail is up, which is what keeps the tail read. */
   let tailOpen = false;
@@ -328,12 +374,29 @@ export function createObjMode(
     live = undefined;
   };
 
+  /** Reads no status any more: a read that is still out lands nowhere. */
+  const leaveStatus = (): void => {
+    left++;
+    clearTimeout(resting);
+    resting = undefined;
+    watched = undefined;
+    reading = false;
+    wanted = false;
+  };
+  /** And forgets every one. */
+  const closeStatus = (): void => {
+    leaveStatus();
+    statuses.clear();
+    statusOf = undefined;
+  };
+
   // Also called by session_start: the registry outlives the editor, host, and store.
   const reset = (): void => {
     request++;
     closeLive();
     unsubscribe?.();
     unsubscribe = undefined;
+    entered = undefined;
     panel = undefined;
     detail = undefined;
     order = [];
@@ -342,6 +405,7 @@ export function createObjMode(
     selectedItem = undefined;
     selectedAgent = undefined;
     selectedObjective = undefined;
+    closeStatus();
     closeReplay();
     tailPending = false;
     rereading = false;
@@ -368,10 +432,11 @@ export function createObjMode(
   /** The listed objectives, in the order of this visit. */
   const rows = (): ObjectiveRow[] => panel?.objectives?.objectives ?? [];
   const selected = () => rows().find(({ key }) => key === selectedObjective);
-  /** Puts what was read on screen, the list in the order it has. */
-  const take = (next: OrcaPanel): void => {
+  /** Puts what the read that began as `number` gave on screen, the list in the order it has. */
+  const take = (next: OrcaPanel, number: number): void => {
     panel = next;
     if (next.objectives) {
+      listedAt = number;
       const { objectives } = next.objectives;
       const keys = objectives.map(({ key }) => key);
       order = [
@@ -389,11 +454,14 @@ export function createObjMode(
     detail = next.objective?.view.key ?? null;
   };
   /**
-   * The list has a cursor from the start, on its first row. Only the user
-   * moves it: when its row is gone, there is none until they do.
+   * The list has a cursor from the start, on the objective they are in, else
+   * on its first row. Only the user moves it: when its row is gone, there is
+   * none until they do.
    */
   const point = (): void => {
-    if (!pointed) selectedObjective ??= rows()[0]?.key;
+    if (!pointed)
+      selectedObjective ??= (rows().find(({ current }) => current) ?? rows()[0])
+        ?.key;
     pointed = true;
     focus = "objectives";
   };
@@ -407,11 +475,30 @@ export function createObjMode(
   /** What a replay was read at: a recording that grew or ended is read again. */
   const stampOf = (agent: RecordingSummary): string =>
     `${agent.status}:${agent.endedAt ?? ""}`;
+  /** What was read of the objective under the cursor of the list. */
+  const selectedStatus = (): SelectedStatus | undefined => {
+    const row = listing() ? selected() : undefined;
+    const status = row && statuses.get(row.key);
+    if (!row || !status) return undefined;
+    const { at, read, failed } = status;
+    if (!read) return { failed };
+    const now = read.view.standing;
+    return {
+      read,
+      running: runningAgents(read, getHost().liveAgent),
+      // On every change both are read, and either may come first.
+      behind:
+        at < listedAt &&
+        (now.word !== row.standing.word || now.detail !== row.standing.detail),
+    };
+  };
   /** The streaming usage of every running agent the registry still holds. */
-  const liveUsage = (): Record<string, TokenUsage> => {
+  const liveUsage = (
+    agents: readonly RecordingSummary[],
+  ): Record<string, TokenUsage> => {
     const host = getHost();
     const usage: Record<string, TokenUsage> = {};
-    for (const agent of panel?.objective?.spent ?? []) {
+    for (const agent of agents) {
       if (agent.status !== "running") continue;
       const live = host.liveAgent(agent.id);
       // One that has reported nothing yet is unreported, not zero.
@@ -420,14 +507,18 @@ export function createObjMode(
     }
     return usage;
   };
-  const view = (): PanelView => ({
-    focus,
-    selectedItem,
-    selectedAgent,
-    selectedObjective,
-    now: Date.now(),
-    liveUsage: liveUsage(),
-  });
+  const view = (): PanelView => {
+    const status = selectedStatus();
+    return {
+      focus,
+      selectedItem,
+      selectedAgent,
+      selectedObjective,
+      now: Date.now(),
+      liveUsage: liveUsage((panel?.objective ?? status?.read)?.spent ?? []),
+      status,
+    };
+  };
 
   const drawing = (mode: ModeContext): TranscriptViewOptions => ({
     requestRender: () => mode.requestRender(),
@@ -571,6 +662,7 @@ export function createObjMode(
     }
     const { host, isCurrent } = guard();
     const asked = detail;
+    const at = ++begun;
     rereading = true;
     again = false;
     host
@@ -582,7 +674,7 @@ export function createObjMode(
         if (asked !== detail) return reread(mode);
         if (next.convertible) return;
         const changed = next.objective?.view.key !== panel?.objective?.view.key;
-        take(next);
+        take(next, at);
         if (changed) {
           definition.screens.reset(mode);
           focus = undefined;
@@ -604,6 +696,8 @@ export function createObjMode(
         if (opening()) {
           detail = panel?.objective?.view.key ?? null;
           tell(mode.ctx, errorMessage(error), "error");
+          // Whose status is followed again.
+          mode.requestRender();
         }
         if (again) reread(mode);
       });
@@ -612,30 +706,97 @@ export function createObjMode(
   /** Shows objective `next`, or for null all of them. */
   const show = (next: string | null, mode: ModeContext): void => {
     detail = next;
+    leaveStatus();
     reread(mode);
+  };
+
+  /**
+   * Reads the status that is on screen. One read at a time: what changes, or
+   * where the cursor goes, while one is out is read after it. A failure is
+   * said in its place, and the next change tries again.
+   */
+  const readStatus = (mode: ModeContext): void => {
+    const key = watched;
+    if (key === undefined || !listing()) return;
+    if (reading) {
+      wanted = true;
+      return;
+    }
+    const { host, isCurrent } = guard();
+    const at = ++begun;
+    const from = left;
+    reading = true;
+    wanted = false;
+    const land = (came: { read: ObjectivePanel } | { failed: string }) => {
+      if (!isCurrent() || from !== left) return;
+      reading = false;
+      statuses.set(key, { at, ...came });
+      mode.requestRender();
+      if (wanted && resting === undefined) readStatus(mode);
+    };
+    statusOf ??= host.statusReader(mode.ctx);
+    statusOf(key).then(
+      (read) => land({ read }),
+      (error: unknown) => land({ failed: errorMessage(error) }),
+    );
+  };
+
+  /**
+   * Follows which status the last frame had: a new one is read once the cursor
+   * rests on it, and at once where there was none.
+   */
+  const watch = (key: string | undefined): void => {
+    const mode = entered;
+    if (key === watched || !mode) return;
+    const moved = watched !== undefined;
+    watched = key;
+    clearTimeout(resting);
+    resting = undefined;
+    if (key === undefined) return;
+    if (!moved) {
+      readStatus(mode);
+      return;
+    }
+    resting = setTimeout(() => {
+      resting = undefined;
+      readStatus(mode);
+    }, REST_MS);
+    resting.unref?.();
   };
 
   /**
    * What the user has on screen. A phase and a transcript cover the standing
    * of their objective.
    */
-  const shown = (): Shown => ({
-    standing: definition.screens.depth > 1 ? [] : visible,
-    ...(detail == null ? {} : { detail }),
-  });
+  const shown = (): Shown => {
+    const one = detail ?? watched;
+    return {
+      standing: definition.screens.depth > 1 ? [] : visible,
+      ...(one === undefined ? {} : { detail: one }),
+    };
+  };
 
   /** Follows, for this visit, whether anything that is shown changed. */
   const observe = (mode: ModeContext): void => {
     unsubscribe?.();
     const { host, isCurrent } = guard();
-    unsubscribe = host.subscribeObjectives(() => {
-      if (!isCurrent() || panel === undefined) return;
-      reread(mode);
-    }, shown);
+    unsubscribe = host.subscribeObjectives(
+      () => {
+        if (!isCurrent() || panel === undefined) return;
+        reread(mode);
+        if (resting === undefined) readStatus(mode);
+      },
+      shown,
+      // Its clocks go on while nothing changes.
+      () => {
+        if (isCurrent() && watched !== undefined) mode.requestRender();
+      },
+    );
   };
 
   /** Reads everything, and the list in its order anew. */
   const load = (mode: ModeContext): void => {
+    entered = mode;
     request++;
     unsubscribe?.();
     unsubscribe = undefined;
@@ -645,12 +806,14 @@ export function createObjMode(
     panel = undefined;
     order = kept?.order ?? [];
     kept = undefined;
+    closeStatus();
     // Read again whatever it was read at, but on screen until that is there.
     landed = undefined;
     if (replayed) replayed.stamp = "";
     tailPending = false;
     rereading = false;
     again = false;
+    const at = ++begun;
     mode.requestRender();
     host
       .readPanel(mode.ctx, detail)
@@ -663,7 +826,7 @@ export function createObjMode(
           void target.deliver("/worktree init");
           return;
         }
-        take(next);
+        take(next, at);
         settle(mode);
         if (listing()) point();
         else loadTail(mode);
@@ -953,14 +1116,16 @@ export function createObjMode(
         definition.screens.push(transcriptScreen(), mode);
     },
     render(width, height, theme) {
-      const lines = renderOverview(panel, view(), width, height, theme);
-      const one = panel?.objective?.view;
-      // A short screen has no header, and a long title pushes the word out.
-      if (one)
-        visible = lines.some((l) => l.includes(one.standing.word))
-          ? [one.key]
-          : [];
-      else visible = visibleRows(panel, view(), width, height);
+      const { lines, standing, status } = renderOverview(
+        panel,
+        view(),
+        width,
+        height,
+        theme,
+      );
+      visible = standing;
+      // Once another screen is asked for, no status is to come.
+      watch(opening() ? undefined : status);
       return lines;
     },
   });

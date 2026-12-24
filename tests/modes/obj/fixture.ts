@@ -4,7 +4,7 @@
  */
 
 import type { RecordingSummary } from "../../../src/core/subagents/api.ts";
-import type { OrcaPanel } from "../../../src/modes/obj/mode.ts";
+import type { ObjectivePanel, OrcaPanel } from "../../../src/modes/obj/mode.ts";
 import type {
   ObjectiveRow,
   ObjectiveView,
@@ -119,15 +119,17 @@ export const objectiveView = (
 /** The executor's implementer. */
 export const objectiveAgents = (): RecordingSummary[] => [agent()];
 
+/** What is read of the one a cursor is on. */
+export const objectiveStatus = (
+  over: Partial<ObjectiveView> = {},
+): ObjectivePanel => ({
+  view: objectiveView(over),
+  agents: objectiveAgents(),
+  spent: objectiveAgents(),
+});
 export const objectivePanel = (
   over: Partial<ObjectiveView> = {},
-): OrcaPanel => ({
-  objective: {
-    view: objectiveView(over),
-    agents: objectiveAgents(),
-    spent: objectiveAgents(),
-  },
-});
+): OrcaPanel => ({ objective: objectiveStatus(over) });
 
 export const RETRY_KEY = "20261106-130000-retry";
 const up = { state: { name: "ready" }, over: false, up: true } as const;

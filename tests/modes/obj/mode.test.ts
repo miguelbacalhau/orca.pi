@@ -43,7 +43,12 @@ import {
 } from "../../../src/modes/obj/mode.ts";
 import { runTotal } from "../../../src/modes/obj/panel.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
-import type { ObjectiveRow, Shown } from "../../../src/workflows/orca/api.ts";
+import {
+  type ObjectiveRow,
+  type ObjectiveView,
+  type Shown,
+  standingOf,
+} from "../../../src/workflows/orca/api.ts";
 import { recordChild } from "../../core/subagents/fixtures/children.ts";
 import {
   createBareRepo,
@@ -58,6 +63,7 @@ import {
   OBJECTIVE_KEY,
   objectiveList,
   objectivePanel,
+  objectiveStatus,
   panel,
   RETRY_KEY,
   row,
@@ -174,15 +180,24 @@ beforeAll(() => {
   initTheme("dark");
   registerSlashAlias({} as ExtensionAPI, { name: "obj", description: "" });
 });
-function deferred() {
-  let resolve!: (panel: OrcaPanel) => void;
+function deferred<T = OrcaPanel>() {
+  let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
-  const promise = new Promise<OrcaPanel>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
     reject = rej;
   });
   return { promise, resolve, reject };
 }
+/** What is read of objective `key`: its branch and its decision say whose it is. */
+const statusOf = (key: string, over: Partial<ObjectiveView> = {}) =>
+  objectiveStatus({
+    ...{ key, branch: `feature/${key}` },
+    standing:
+      rowsOf(objectiveList()).find((row) => row.key === key)?.standing ??
+      row().standing,
+    ...over,
+  });
 function setup(initial: OrcaPanel = panel()) {
   const dispatch = vi.fn(async (_line: string) => true);
   const readPanel = vi.fn(
@@ -195,9 +210,11 @@ function setup(initial: OrcaPanel = panel()) {
   );
   const objectiveListeners = new Set<() => void>();
   let shown: (() => Shown) | undefined;
+  let looked: (() => void) | undefined;
   const subscribeObjectives = vi.fn(
-    (listener: () => void, now: () => Shown) => {
+    (listener: () => void, now: () => Shown, look: () => void) => {
       shown = now;
+      looked = look;
       objectiveListeners.add(listener);
       return () => {
         objectiveListeners.delete(listener);
@@ -205,10 +222,11 @@ function setup(initial: OrcaPanel = panel()) {
     },
   );
   const live = new FakeLive();
+  /** Reads the status of the objective under the cursor. */
+  const status = vi.fn(async (key: string) => statusOf(key));
+  const statusReader = vi.fn((_ctx: ExtensionContext) => status);
   const liveHost = {
-    statusReader: () => async () => {
-      throw new Error("not read yet");
-    },
+    statusReader,
     subscribeObjectives,
     liveAgent: live.liveAgent,
     subscribeLive: live.subscribeLive,
@@ -257,6 +275,9 @@ function setup(initial: OrcaPanel = panel()) {
     subscribe: subscribeObjectives,
     notify,
     live,
+    status,
+    statusReader,
+    look: () => looked?.(),
     shown: () => shown?.(),
     replaceHost: (over: Partial<ObjModeHost> = {}) => {
       host = {
@@ -272,7 +293,7 @@ const rowsOf = ({ objectives }: OrcaPanel) =>
   objectives?.objectives as [ObjectiveRow, ObjectiveRow, ObjectiveRow];
 /** The first words of the list's rows, with the cursor. */
 const titles = (screen: string) =>
-  screen
+  (screen.split("└")[0] ?? "")
     .split("\n")
     .filter((line) => / {2}[!●·] /.test(line) && line.startsWith("│"))
     .map((line) => /^│ (. (?:Two files|\S+))/.exec(line)?.[1]);
@@ -1184,6 +1205,7 @@ describe("objectives", () => {
     t.render();
     expect(t.shown()).toEqual({
       standing: rowsOf(objectiveList()).map(({ key }) => key),
+      detail: RETRY_KEY,
     });
     t.send("j");
     t.send("d");
@@ -1228,6 +1250,303 @@ describe("objectives", () => {
     await flush();
     expect(t.notify).toHaveBeenCalledExactlyOnceWith("Corrupt plan", "error");
     expect(t.render()).toContain("┌ Objectives");
+  });
+});
+
+describe("the status of the objective under the cursor", () => {
+  const IDLE_KEY = "20261106-140000-idle";
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const wait = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+  /** The list, entered and drawn, with what was read of its first row. */
+  async function opened(list = objectiveList()) {
+    const t = setup(list);
+    const enter = async () => {
+      t.def.onEnter?.(t.mode);
+      await wait();
+      t.render();
+      await wait();
+    };
+    /** Presses `key` and draws the frame that comes of it. */
+    const press = (key: string) => {
+      t.send(key);
+      return t.render();
+    };
+    await enter();
+    const asked = () => t.status.mock.calls.map(([key]) => key);
+    return { ...t, enter, press, asked };
+  }
+
+  it("starts on the objective they are in, and else on the first", async () => {
+    const first = await opened();
+    expect(first.render()).toContain("› Retry");
+    expect(first.asked()).toEqual([RETRY_KEY]);
+    expect(first.render()).toContain(`feature/${RETRY_KEY}`);
+    const [one, two, three] = rowsOf(objectiveList());
+    const t = await opened(
+      objectiveList([one, two, { ...three, current: true }]),
+    );
+    expect(t.render()).toContain("› ◆ Idle");
+    expect(t.asked()).toEqual([IDLE_KEY]);
+    expect(t.shown()?.detail).toBe(IDLE_KEY);
+  });
+
+  it("reads only where the cursor rests, by one reader a visit", async () => {
+    const t = await opened();
+    t.press("j");
+    expect(t.render()).toContain("loading…");
+    await wait(100);
+    // Nor does a change hurry it.
+    t.signal();
+    t.press("j");
+    await wait(100);
+    expect(t.asked()).toEqual([RETRY_KEY]);
+    await wait(50);
+    expect(t.asked()).toEqual([RETRY_KEY, IDLE_KEY]);
+    expect(t.render()).toContain(`feature/${IDLE_KEY}`);
+    // What was read stays for the visit, and is read again.
+    expect(t.press("k")).toContain("loading…");
+    expect(t.press("k")).toContain(`feature/${RETRY_KEY}`);
+    await wait(150);
+    expect(t.asked()).toEqual([RETRY_KEY, IDLE_KEY, RETRY_KEY]);
+    expect(t.statusReader).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never draws what was read of one as another's, however late it comes", async () => {
+    const t = await opened();
+    const slow = deferred<ReturnType<typeof statusOf>>();
+    t.status.mockReturnValueOnce(slow.promise);
+    t.press("j");
+    await wait(150);
+    // On to the next, back over the first, while that is still out.
+    t.press("j");
+    await wait(150);
+    expect(t.asked()).toEqual([RETRY_KEY, OBJECTIVE_KEY]);
+    expect(t.render()).not.toContain("branch ");
+    slow.resolve(statusOf(OBJECTIVE_KEY));
+    await wait();
+    expect(t.asked()).toEqual([RETRY_KEY, OBJECTIVE_KEY, IDLE_KEY]);
+    expect(t.render()).toContain(`feature/${IDLE_KEY}`);
+    expect(t.render()).not.toContain(`feature/${OBJECTIVE_KEY}`);
+    expect(t.press("k")).toContain(`feature/${OBJECTIVE_KEY}`);
+  });
+
+  it("drops a read that ends after the visit, or after all is read anew", async () => {
+    const t = await opened();
+    for (const over of ["r", "a new visit"]) {
+      const slow = deferred<ReturnType<typeof statusOf>>();
+      t.status.mockReturnValueOnce(slow.promise);
+      t.signal();
+      await wait();
+      if (over === "r") {
+        t.send("r");
+        await wait();
+        t.render();
+        await wait();
+      } else {
+        t.def.onExit?.(t.mode);
+        await t.enter();
+      }
+      slow.resolve(statusOf(RETRY_KEY, { branch: "feature/late" }));
+      await wait();
+      expect(t.render()).toContain(`feature/${RETRY_KEY}`);
+      expect(t.render()).not.toContain("feature/late");
+    }
+    t.press("j");
+    t.def.onExit?.(t.mode);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("follows what changes, and goes by its row where that was read later", async () => {
+    const t = await opened();
+    const [first, second, third] = rowsOf(objectiveList());
+    const standing = standingOf({ planning: true });
+    t.status.mockResolvedValue(
+      statusOf(RETRY_KEY, { standing, says: "of the planning" }),
+    );
+    t.signal();
+    t.signal();
+    await wait();
+    expect(t.asked()).toHaveLength(3);
+    // The list was read before that says so.
+    expect(t.render()).toContain("│ ● planning");
+    expect(t.render()).toContain("of the planning");
+    const slow = deferred<ReturnType<typeof statusOf>>();
+    t.status.mockReturnValueOnce(slow.promise);
+    t.readPanel.mockResolvedValue(
+      objectiveList([{ ...first, standing: standingOf({}) }, second, third]),
+    );
+    t.signal();
+    await wait();
+    expect(t.render()).toContain("│ · not running");
+    expect(t.render()).not.toContain("planning");
+    expect(t.render()).toContain(`feature/${RETRY_KEY}`);
+  });
+
+  it("goes when the row it is of vanishes, and comes with the next one", async () => {
+    const t = await opened();
+    const [, second, third] = rowsOf(objectiveList());
+    t.readPanel.mockResolvedValue(objectiveList([second, third]));
+    t.signal();
+    await wait();
+    expect(t.render()).toContain("(no objective selected)");
+    expect(t.render()).not.toContain(RETRY_KEY);
+    expect(t.shown()).toEqual({ standing: [OBJECTIVE_KEY, IDLE_KEY] });
+    const reads = t.asked().length;
+    t.signal();
+    await wait(200);
+    expect(t.asked()).toHaveLength(reads);
+    t.press("j");
+    await wait();
+    expect(t.render()).toContain(`feature/${OBJECTIVE_KEY}`);
+  });
+
+  it("says that one does not read, leaves the list at work, and tries again", async () => {
+    const t = await opened();
+    t.status.mockRejectedValueOnce(new Error("Corrupt plan"));
+    t.press("j");
+    await wait(150);
+    expect(t.render()).toContain("Corrupt plan");
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(titles(t.render())[1]).toBe("› Two files");
+    t.signal();
+    await wait();
+    expect(t.render()).not.toContain("Corrupt plan");
+    expect(t.render()).toContain(`feature/${OBJECTIVE_KEY}`);
+  });
+
+  it("holds back no key while it is read", async () => {
+    for (const [key, line] of [
+      ["\r", `/obj open ${OBJECTIVE_KEY}`],
+      ["x", `/obj close ${OBJECTIVE_KEY}`],
+      ["a", `/obj archive ${OBJECTIVE_KEY}`],
+    ] as const) {
+      const t = await opened();
+      t.status.mockReturnValue(new Promise(() => {}));
+      t.press("j");
+      await wait(150);
+      t.send(key);
+      expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(line);
+    }
+    const t = await opened();
+    t.status.mockReturnValue(new Promise(() => {}));
+    t.press("j");
+    t.readPanel.mockResolvedValue(objectivePanel());
+    t.press("d");
+    expect(t.shown()?.detail).toBe(OBJECTIVE_KEY);
+    await wait(200);
+    expect(t.render()).toContain("┌ Phases");
+    // Its place is taken: only the details are read now.
+    const reads = t.asked().length;
+    t.signal();
+    await wait();
+    expect(t.asked()).toHaveLength(reads);
+    // And back at the list it is there again.
+    t.readPanel.mockResolvedValue(objectiveList());
+    t.status.mockImplementation(async (key) => statusOf(key));
+    t.def.onEscape?.(t.mode);
+    await wait();
+    expect(t.render()).toContain("› Two files");
+    expect(t.shown()?.detail).toBe(OBJECTIVE_KEY);
+  });
+
+  it("gives up a read that is out when the details open, and starts anew after them", async () => {
+    const t = await opened();
+    const slow = deferred<ReturnType<typeof statusOf>>();
+    t.status.mockReturnValueOnce(slow.promise);
+    t.press("j");
+    await wait(150);
+    expect(t.asked()).toEqual([RETRY_KEY, OBJECTIVE_KEY]);
+    t.readPanel.mockResolvedValue(objectivePanel());
+    t.press("d");
+    await wait();
+    expect(t.render()).toContain("┌ Phases");
+    // Nothing was begun for the list that was still there.
+    expect(t.asked()).toHaveLength(2);
+    t.readPanel.mockResolvedValue(objectiveList());
+    t.def.onEscape?.(t.mode);
+    await wait();
+    t.render();
+    t.press("j");
+    await wait(150);
+    expect(t.asked()).toEqual([
+      ...[RETRY_KEY, OBJECTIVE_KEY],
+      ...[OBJECTIVE_KEY, IDLE_KEY],
+    ]);
+    expect(t.render()).toContain(`feature/${IDLE_KEY}`);
+    slow.resolve(statusOf(OBJECTIVE_KEY, { branch: "feature/late" }));
+    await wait();
+    expect(t.press("k")).not.toContain("feature/late");
+  });
+
+  it("is followed again when the details do not read", async () => {
+    const t = await opened();
+    t.readPanel.mockRejectedValueOnce(new Error("Corrupt plan"));
+    t.press("d");
+    vi.mocked(t.mode.requestRender).mockClear();
+    await wait();
+    expect(t.mode.requestRender).toHaveBeenCalled();
+    t.render();
+    await wait();
+    expect(t.asked()).toEqual([RETRY_KEY, RETRY_KEY]);
+    expect(t.shown()?.detail).toBe(RETRY_KEY);
+  });
+
+  it("is of the same row after the question that stopping one asks", async () => {
+    const t = await opened();
+    t.press("j");
+    t.send("x");
+    t.def.onExit?.(t.mode);
+    await t.enter();
+    expect(t.render()).toContain("› Two files");
+    expect(t.render()).toContain(`feature/${OBJECTIVE_KEY}`);
+    expect(t.asked()).toEqual([RETRY_KEY, OBJECTIVE_KEY]);
+  });
+
+  it("goes on with its clock at every look, and reads nothing for it", async () => {
+    const t = await opened();
+    const build = { phase: "P2", total: 4, stage: "implement" };
+    t.status.mockImplementation(async (key) =>
+      statusOf(key, {
+        work: { build, since: "2026-09-01T10:01:00.000Z" },
+      }),
+    );
+    t.press("j");
+    await wait(150);
+    expect(t.render()).toContain("● building P2/4 implement  ·  2m12s");
+    const reads = [t.asked().length, t.readPanel.mock.calls.length];
+    vi.mocked(t.mode.requestRender).mockClear();
+    vi.mocked(Date.now).mockReturnValue(NOW + 1000);
+    t.look();
+    expect(t.mode.requestRender).toHaveBeenCalledOnce();
+    expect(t.render()).toContain("● building P2/4 implement  ·  2m13s");
+    expect([t.asked().length, t.readPanel.mock.calls.length]).toEqual(reads);
+  });
+
+  it("reads nothing where a short screen has the list alone, until there is room", async () => {
+    const t = setup(objectiveList());
+    t.def.onEnter?.(t.mode);
+    await wait();
+    const short = () => t.def.renderScreen?.(100, 10, theme).join("\n");
+    expect(short()).toContain("› Retry");
+    await wait(200);
+    expect(t.statusReader).not.toHaveBeenCalled();
+    expect(t.shown()).toEqual({
+      standing: rowsOf(objectiveList()).map(({ key }) => key),
+    });
+    vi.mocked(t.mode.requestRender).mockClear();
+    t.look();
+    expect(t.mode.requestRender).not.toHaveBeenCalled();
+    t.render();
+    await wait();
+    expect(t.status).toHaveBeenCalledExactlyOnceWith(RETRY_KEY);
+    short();
+    expect(t.shown()?.detail).toBeUndefined();
   });
 });
 
@@ -1368,6 +1687,33 @@ describe("readPanel with a loaded objective", () => {
       expect((await read(objective.key)).agents).toMatchObject([
         { activity: { text: "replied" } },
       ]);
+      expect(asked).toEqual([]);
+      // Nor does the list, which the mode reads again on the same change.
+      const t = setup();
+      t.replaceHost({
+        readPanel: (_ctx, detail, moved) =>
+          readPanel(counting, ctx, detail, moved),
+        statusReader: () => read,
+      });
+      await t.enter();
+      await vi.waitFor(() => expect(t.render()).toContain("┌ Phases"));
+      const drawn = vi.mocked(t.mode.requestRender);
+      drawn.mockClear();
+      asked.length = 0;
+      t.signal();
+      await vi.waitFor(() => expect(drawn).toHaveBeenCalled());
+      expect(asked).toEqual([]);
+      t.def.onEscape?.(t.mode);
+      await vi.waitFor(() => {
+        expect(t.render()).toContain("┌ Objectives");
+        expect(t.render()).toContain("branch ");
+      });
+      drawn.mockClear();
+      asked.length = 0;
+      child.write({ type: "notice", level: "stderr", lines: ["busy"] });
+      t.signal();
+      // The list and the status, each once it is read.
+      await vi.waitFor(() => expect(drawn).toHaveBeenCalledTimes(2));
       expect(asked).toEqual([]);
       child.end({ status: "completed", exitCode: 0 });
     } finally {

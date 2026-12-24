@@ -374,6 +374,7 @@ describe("what an objective does now", () => {
       ...{ repo, key, up: true, over: false, busy: true },
       state: { name: "ready" } as ObjectiveSession["state"],
       questions: [] as unknown[],
+      asked: [] as object[],
       queued: [],
       beside: [] as object[],
     };
@@ -417,6 +418,10 @@ describe("what an objective does now", () => {
     expect((await view()).says).toBe("C");
     session.questions = [asks("6", { title: "E", message: "x".repeat(9000) })];
     expect((await view()).says).toHaveLength(2001);
+    // One in its chat, with what can be chosen.
+    session.questions = [];
+    session.asked = [{ id: "7", title: "Build it?", options: ["yes", "no"] }];
+    expect((await view()).says).toBe("Build it?\n1 yes\n2 no");
   });
 
   it("has why its session ended", async () => {
@@ -637,15 +642,19 @@ describe("objective signal", () => {
     const seen: string[] = [];
     refreshObjectives(repo);
     let detail: string | undefined = key;
+    const looked = vi.fn();
     const stop = followObjectives(
       () => seen.push("moved"),
       () => ({ standing: [key], ...(detail ? { detail } : {}) }),
+      looked,
     );
     expect([standingShown(key), standingShown("other")]).toEqual([true, false]);
     try {
       refreshObjectives(repo);
       refreshObjectives(repo);
       expect(seen).toHaveLength(1);
+      // A clock goes on by every look, whether or not it found a change.
+      expect(looked).toHaveBeenCalledTimes(2);
       // A planning pass that is stopped leaves nothing in the records.
       const unplanned = objectiveSignature(repo);
       const planning = acquireOwnership(planningLock(repo, key));

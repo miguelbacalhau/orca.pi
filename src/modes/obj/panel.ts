@@ -1,6 +1,11 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import {
+  COLUMN_GAP,
   columnWidths,
   fill,
   fitColumns,
@@ -31,6 +36,7 @@ import {
 } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
+  lastLine,
   OBJECTIVE,
   type ObjectiveRow,
   type ObjectiveState,
@@ -38,6 +44,8 @@ import {
   type PhaseRow,
   phaseName,
   recordingRuns,
+  type Standing,
+  standingOf,
   standingText,
 } from "../../workflows/orca/api.ts";
 import type { ObjectivePanel, OrcaPanel } from "./mode.ts";
@@ -72,6 +80,18 @@ export interface PanelView {
   now: number;
   /** Live usage of running agents the subagents registry still holds, by id. */
   liveUsage?: Readonly<Record<string, TokenUsage>>;
+  /** What was read of the selected objective; none before that. */
+  status?: SelectedStatus;
+}
+
+/** The objective under the cursor of the list, as it was last read. */
+export interface SelectedStatus {
+  read?: ObjectivePanel;
+  /** Its row was read since, and says that it does something else by now. */
+  behind?: boolean;
+  /** Why it did not read. */
+  failed?: string;
+  running?: ReturnType<typeof runningAgents>;
 }
 
 export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
@@ -255,13 +275,14 @@ const STANDING_FLOOR = 24;
 /**
  * One line per objective: its title, what its session does, its state and how
  * many phases are done. What does not fit in `width` is cut from the longest.
+ * `ends` is the column each says its standing up to.
  */
 function objectiveRows(
   listed: readonly ObjectiveRow[],
   view: PanelView,
   width: number,
   theme: Theme,
-): string[] {
+): { rows: string[]; ends: number[] } {
   const texts = listed.map(({ title, current, standing, state, progress }) => [
     line(`${current ? "◆ " : ""}${title}`),
     line(`${standing.symbol} ${standingText(standing)}`),
@@ -274,24 +295,29 @@ function objectiveRows(
   );
   // The cursor's column, and two between the others.
   const widths = fitColumns(full, caps, width - 8) ?? caps;
-  return grid(
-    listed.map(({ key, standing, state }, index) => {
-      const [title, does, , progress] = (texts[index] ?? []).map((text, i) =>
-        visibleWidth(text) > (widths[i] ?? 0)
-          ? // Without the reset it ends with, which would end the row's colors.
-            plainText(truncateToWidth(text, widths[i] ?? 0, "…"))
-          : text,
-      );
-      const cursor =
-        key === view.selectedObjective ? paint(theme, accent(theme), "›") : " ";
-      return [
-        `${cursor} ${theme.fg("text", title ?? "")}`,
-        theme.fg(standing.color, does ?? ""),
-        paint(theme, stateColor(state, theme), state),
-        theme.fg("muted", progress ?? ""),
-      ];
-    }),
-  );
+  const cells = listed.map(({ key, standing, state }, index) => {
+    const [title, does, , progress] = (texts[index] ?? []).map((text, i) =>
+      visibleWidth(text) > (widths[i] ?? 0)
+        ? // Without the reset it ends with, which would end the row's colors.
+          plainText(truncateToWidth(text, widths[i] ?? 0, "…"))
+        : text,
+    );
+    const cursor =
+      key === view.selectedObjective ? paint(theme, accent(theme), "›") : " ";
+    return [
+      `${cursor} ${theme.fg("text", title ?? "")}`,
+      theme.fg(standing.color, does ?? ""),
+      paint(theme, stateColor(state, theme), state),
+      theme.fg("muted", progress ?? ""),
+    ];
+  });
+  const [title = 0] = columnWidths(cells);
+  return {
+    rows: grid(cells),
+    ends: cells.map(
+      ([, does = ""]) => title + COLUMN_GAP.length + visibleWidth(does),
+    ),
+  };
 }
 
 /** What the list says below the objectives: those it does not show. */
@@ -312,9 +338,9 @@ function unlisted(panel: OrcaPanel, theme: Theme): string[] {
   ].map((text) => theme.fg("dim", text));
 }
 
-/** The rows the list has for objectives, in a view `height` rows high. */
+/** The rows the list has for objectives, in a box `height` rows high. */
 const listDepth = (panel: OrcaPanel, height: number) =>
-  Math.max(1, height - 3 - unlistedCount(panel));
+  Math.max(1, height - 2 - unlistedCount(panel));
 const unlistedCount = ({ objectives: listed }: OrcaPanel): number =>
   [
     !listed?.objectives.length,
@@ -322,68 +348,139 @@ const unlistedCount = ({ objectives: listed }: OrcaPanel): number =>
     (listed?.archived ?? 0) > 0,
   ].filter(Boolean).length;
 
-/** The objectives, by key, that are on screen when the list is drawn so. */
-export function visibleRows(
-  panel: OrcaPanel | undefined,
-  view: PanelView,
+/** As wide as this, the screen has the status beside the list, not below. */
+const BESIDE = 120;
+/** The list's width beside it: its columns at their floors, and what is around them. */
+const LIST_WIDTH = 66;
+/** The least rows either box is of use in, with its borders. */
+const STATUS_FLOOR = 9;
+const LIST_FLOOR = 7;
+
+interface Box {
+  width: number;
+  height: number;
+}
+/**
+ * Where the list and the status of its selected row go, over the row of keys.
+ * The list comes first: where both do not fit, it is alone. What is read or
+ * selected changes nothing here, so that nothing jumps as the cursor moves.
+ */
+function boxes(
+  panel: OrcaPanel,
   width: number,
   height: number,
-): string[] {
-  if (!panel) return [];
-  [, height] = shape(width, height);
-  const keys = (panel.objectives?.objectives ?? []).map(({ key }) => key);
-  return windowed(
-    keys,
-    keys.indexOf(view.selectedObjective ?? ""),
-    listDepth(panel, height),
-    () => "",
-  ).rows.filter((key) => key !== "");
+): { list: Box; status?: Box } {
+  height = Math.max(0, height - 1);
+  const alone = { list: { width, height } };
+  const count = panel.objectives?.objectives.length ?? 0;
+  if (count === 0 || height < STATUS_FLOOR) return alone;
+  if (width >= BESIDE) {
+    const list = Math.max(LIST_WIDTH, Math.floor(width / 2));
+    return {
+      list: { width: list, height },
+      status: { width: width - list, height },
+    };
+  }
+  const wanted = count + unlistedCount(panel) + 2;
+  const room = height - Math.max(STATUS_FLOOR, Math.floor(height * 0.4));
+  if (room < Math.min(wanted, LIST_FLOOR)) return alone;
+  const rows = Math.min(wanted, room);
+  return {
+    list: { width, height: rows },
+    status: { width, height: height - rows },
+  };
 }
 
-/** The objective's identity, state, what its session does, branch, spend, deliverable and executor. */
+const selectedRow = (panel: OrcaPanel, view: PanelView) =>
+  panel.objectives?.objectives.find(
+    ({ key }) => key === view.selectedObjective,
+  );
+
+/**
+ * The objective's identity, state, what its session does, branch, spend, deliverable and executor.
+ * `ends` is the column up to which a row says its standing, by those that do.
+ */
 function objectiveHeader(
   objective: ObjectivePanel,
   view: PanelView,
   theme: Theme,
-): string[] {
+): { rows: string[]; ends: Map<number, number> } {
   const shown = objective.view;
   const { word, detail, color } = shown.standing;
-  const dot = theme.fg("dim", "  ·  ");
+  const dot = dotted(theme);
   const rows = [
     [
-      theme.fg("text", shown.title),
+      theme.fg("text", line(shown.title)),
       paint(theme, stateColor(shown.state, theme), shown.state),
       theme.fg(color, word),
     ].join(dot),
-    [
-      `${theme.fg("muted", "branch")} ${paint(theme, themeColor(theme, GIT_COLOR), shown.branch)}`,
-      `${theme.fg("muted", "base")} ${shown.base}${shown.behind ? theme.fg("warning", ` · ${shown.behind} behind`) : ""}`,
-    ].join(dot),
+    branchRow(objective, theme),
     `${theme.fg("muted", "worktree")} ${shown.worktree}`,
   ];
-  if (detail !== undefined)
+  const ends = new Map([[0, visibleWidth(rows[0] ?? "")]]);
+  if (detail !== undefined) {
+    ends.set(rows.length, visibleWidth(`session ${line(word)}`));
     rows.push(
       `${theme.fg("muted", "session")} ${theme.fg(color, line(`${word}: ${detail}`))}`,
     );
-  const spent = runTotal(objective.spent, view);
-  rows.push(
-    `${theme.fg("muted", "tokens")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
-  );
-  if (shown.planned)
-    rows.push(
-      `${theme.fg("muted", "deliverable")} ${theme.fg(shown.deliverable.startsWith("verified") ? "success" : "warning", shown.deliverable)}`,
-    );
+  }
+  rows.push(tokensRow(objective, view, theme));
+  if (shown.planned) rows.push(deliverableRow(objective, theme));
   if (shown.spikes.length)
     rows.push(`${theme.fg("muted", "spikes")} ${shown.spikes.join(", ")}`);
   for (const overlap of overlapLines(shown.overlaps))
     rows.push(`${theme.fg("muted", "plans the same files as")} ${overlap}`);
-  const executor = shown.executor;
-  if (executor !== undefined)
-    rows.push(
-      `${theme.fg("muted", "executor")} ${paint(theme, executor.running ? accent(theme) : "warning", `${executor.label} ${executor.running ? "running" : "interrupted"}`)}`,
-    );
-  return rows;
+  if (shown.executor !== undefined)
+    rows.push(executorRow(shown.executor, theme));
+  return { rows, ends };
 }
+
+/** The columns a section `width` wide has for its rows. */
+const rowWidth = (width: number) => width - 3;
+
+const dotted = (theme: Theme) => theme.fg("dim", "  ·  ");
+const branchCell = ({ view }: ObjectivePanel, theme: Theme): string =>
+  `${theme.fg("muted", "branch")} ${paint(theme, themeColor(theme, GIT_COLOR), view.branch)}`;
+/** The branch, how far it is behind and its base: over two rows where `width` is short. */
+function branchRows(
+  objective: ObjectivePanel,
+  width: number,
+  theme: Theme,
+): string[] {
+  const { base, behind } = objective.view;
+  const dot = dotted(theme);
+  const branch = branchCell(objective, theme);
+  const from = [
+    ...(behind ? [theme.fg("warning", `${behind} behind`)] : []),
+    `${theme.fg("muted", "base")} ${base}`,
+  ].join(dot);
+  const row = `${branch}${dot}${from}`;
+  return visibleWidth(row) > width ? [branch, from] : [row];
+}
+const branchRow = (objective: ObjectivePanel, theme: Theme): string => {
+  const { view } = objective;
+  return [
+    branchCell(objective, theme),
+    `${theme.fg("muted", "base")} ${view.base}${view.behind ? theme.fg("warning", ` · ${view.behind} behind`) : ""}`,
+  ].join(dotted(theme));
+};
+function tokensRow(
+  { spent }: ObjectivePanel,
+  view: PanelView,
+  theme: Theme,
+): string {
+  const { total, unreported } = runTotal(spent, view);
+  return `${theme.fg("muted", "tokens")} ${formatUsage(total)}${unreported ? theme.fg("muted", ` · ${unreported} unreported`) : ""}`;
+}
+const deliverableRow = ({ view }: ObjectivePanel, theme: Theme): string =>
+  `${theme.fg("muted", "deliverable")} ${theme.fg(view.deliverable.startsWith("verified") ? "success" : "warning", line(view.deliverable))}`;
+const executorRow = (
+  { label, running }: NonNullable<ObjectivePanel["view"]["executor"]>,
+  theme: Theme,
+): string =>
+  `${theme.fg("muted", "executor")} ${paint(theme, running ? accent(theme) : "warning", `${label} ${running ? "running" : "interrupted"}`)}`;
+const decisionRows = ({ view }: ObjectivePanel, theme: Theme): string[] =>
+  view.open.map((d) => `${theme.fg("warning", d.id)}  ${line(d.question)}`);
 
 function phaseColor(row: PhaseRow, theme: Theme): Ink {
   switch (row.state) {
@@ -419,7 +516,7 @@ function phaseRows(
     phases.map((phase) => [
       `${focused && phase.id === view.selectedItem ? paint(theme, accent(theme), "›") : " "} ${theme.fg("text", phase.id)}`,
       paint(theme, phaseColor(phase, theme), phase.mark),
-      theme.fg("text", phase.title),
+      theme.fg("text", line(phase.title)),
       phase.dependencies.length > 0
         ? theme.fg("muted", `← ${phase.dependencies.join(",")}`)
         : "",
@@ -430,7 +527,7 @@ function phaseRows(
 /**
  * One objective: its header, the phases, the open decisions when there
  * are any, and its agents taking the rows that are left.
- * Exactly `height` rows of `width` columns.
+ * Exactly `height` rows of `width` columns, and whether its standing is in them.
  */
 function renderObjective(
   objective: ObjectivePanel,
@@ -438,13 +535,11 @@ function renderObjective(
   width: number,
   height: number,
   theme: Theme,
-): string[] {
+): { lines: string[]; told: boolean } {
   const more = (count: number) => theme.fg("dim", `… ${count} more`);
-  const header = objectiveHeader(objective, view, theme);
+  const { rows: header, ends } = objectiveHeader(objective, view, theme);
   const phases = phaseRows(objective, view, theme);
-  const decisions = objective.view.open.map(
-    (d) => `${theme.fg("warning", d.id)}  ${d.question}`,
-  );
+  const decisions = decisionRows(objective, theme);
   // Heights are settled before anything is drawn: the agents keep one row
   // and the phases one, then the header takes what it needs of the rest,
   // the open decisions what they need of what is left (at most six rows),
@@ -491,7 +586,10 @@ function renderObjective(
     agentsHeight - 2,
     theme,
   );
-  return fill(
+  const told = [...ends].some(
+    ([row, end]) => row < headerHeight - 2 && end <= rowWidth(width),
+  );
+  const lines = fill(
     [
       ...(headerHeight === 0
         ? []
@@ -523,6 +621,251 @@ function renderObjective(
     width,
     height,
   );
+  return { lines, told };
+}
+
+/** One part of the status. */
+interface Part {
+  heading?: string;
+  rows: string[];
+  /** How many rows it is to have before any part has more. */
+  least: number;
+  /** What it shows in `depth` rows, fewer than it has. */
+  cut(depth: number): string[];
+}
+
+/** The rows around `at`; what is left out needs no word, as the heading counts all. */
+const around = (rows: string[], at: number) => (depth: number) => {
+  const start = Math.min(at - Math.floor(depth / 2), rows.length - depth);
+  return rows.slice(Math.max(0, start)).slice(0, depth);
+};
+/** The start of a text, or its end, without its blank rows, and how much is left out. */
+const excerpt =
+  (rows: string[], from: "start" | "end", theme: Theme) =>
+  (depth: number): string[] => {
+    const packed = rows.filter((row) => row.trim() !== "");
+    const more = (count: number) => theme.fg("dim", `  … ${count} more`);
+    const at = from === "start" ? -1 : packed.length - 1;
+    return windowed(packed, at, depth, more).rows;
+  };
+
+/**
+ * `parts` in `depth` rows: each its least, the first ones first, and then
+ * what is left in the same order. What does not fit goes from the end. A blank
+ * row parts them where none has to go for it. `bodies` has what each shows.
+ */
+function placed(
+  parts: Part[],
+  depth: number,
+  theme: Theme,
+): { rows: string[]; bodies: string[][] } {
+  const least = ({ rows, least }: Part) => Math.min(rows.length, least);
+  const over = ({ heading }: Part) => (heading === undefined ? 0 : 1);
+  const needed = parts.reduce((sum, part) => sum + over(part) + least(part), 0);
+  const gap = needed + parts.length - 1 <= depth ? 1 : 0;
+  let room = depth;
+  const given: { part: Part; rows: number }[] = [];
+  for (const part of parts) {
+    const extra = over(part) + (given.length ? gap : 0);
+    if (room <= extra) break;
+    const rows = Math.min(least(part), room - extra);
+    given.push({ part, rows });
+    room -= extra + rows;
+  }
+  const bodies = given.map(({ part, rows }) => {
+    const fits = part.rows.length <= rows + room;
+    const body = fits ? part.rows : part.cut(rows + room);
+    room -= body.length - rows;
+    return body;
+  });
+  const rows = given.flatMap(({ part: { heading } }, index) => [
+    ...(index && gap ? [""] : []),
+    ...(heading === undefined ? [] : [theme.bold(theme.fg("text", heading))]),
+    ...(bodies[index] ?? []),
+  ]);
+  return { rows, bodies };
+}
+
+/** `text` over rows of `width`, set in under what they belong to. */
+const wrapped = (text: string, width: number): string[] =>
+  wrapTextWithAnsi(
+    plainText(text)
+      .replace(/\t/g, "  ")
+      .replace(/\n\s*\n/g, "\n\n")
+      .trim(),
+    Math.max(1, width - 2),
+  ).map((row) => `  ${row}`);
+
+/** How long ago `at` was, roughly: unlike what runs, it is no clock. */
+function ago(at: string, now: number): string {
+  const minutes = Math.floor((now - Date.parse(at)) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+}
+
+/** `says` as a session's reply has it: its last line, which the row shows too. */
+const repliedWith = (reply: string, says: string): boolean =>
+  lastLine({ stopReason: "stop", content: [{ type: "text", text: reply }] }) ===
+  says;
+/** Whether `rows` have all of `text`, wherever it is wrapped. */
+const holds = (rows: readonly string[], text: string): boolean => {
+  const flat = (from: string) => from.replace(/\s+/g, "");
+  // A long last line ends with an ellipsis, which the reply has not.
+  return flat(rows.join("")).includes(flat(text.replace(/…$/, "")));
+};
+
+/** What the objective of `row` does now, and `says` in full. */
+function nowRows(
+  row: ObjectiveRow,
+  says: string | undefined,
+  view: PanelView,
+  width: number,
+  theme: Theme,
+): string[] {
+  const { read, behind, running = [] } = view.status ?? {};
+  // Of what it does no more, nothing is said.
+  const shown = behind ? undefined : read?.view;
+  const work = shown?.work;
+  const since =
+    work?.since === undefined
+      ? ""
+      : `${dotted(theme)}${theme.fg("accent", elapsed(view.now - Date.parse(work.since)))}`;
+  const does = ({ symbol, word, color }: Standing) =>
+    theme.fg(color, `${symbol} ${line(word)}`);
+  /** With the time only where that does not cut off what it does. */
+  const timed = (standing: Standing) => {
+    const text = `${does(standing)}${since}`;
+    return visibleWidth(text) <= width ? text : does(standing);
+  };
+  const standing = shown?.standing ?? row.standing;
+  const working = work && standingOf({ build: work.build, planning: true });
+  // A question comes before the build it is asked beside.
+  const apart = working && working.word !== standing.word;
+  const phase = shown?.phases.find(({ id }) => id === work?.build?.phase);
+  return [
+    apart ? does(standing) : timed(standing),
+    ...(says === undefined ? [] : wrapped(says, width)),
+    ...(apart ? [timed(working)] : []),
+    ...(phase ? [`  ${line(phase.title)}`] : []),
+    ...(shown
+      ? grid(
+          running.map(({ agent, step }) => [
+            `  ${theme.fg("muted", line(agent.name))}`,
+            theme.fg("accent", elapsed(view.now - Date.parse(agent.startedAt))),
+            theme.fg("muted", line(step ?? "")),
+          ]),
+        )
+      : []),
+    ...(shown?.beside ?? []).map(
+      (text) => `${theme.fg("accent", "●")} ${line(text)}`,
+    ),
+    ...(shown?.executor && !shown.executor.running
+      ? [executorRow(shown.executor, theme)]
+      : []),
+  ];
+}
+
+/**
+ * The status of the objective under the cursor, under its title: what it does
+ * now, and then where it stands. Its row says the first at once, whatever is
+ * still read. Exactly the rows and columns of its box, and whether its
+ * standing is in them.
+ */
+function renderStatus(
+  row: ObjectiveRow | undefined,
+  view: PanelView,
+  { width, height }: Box,
+  theme: Theme,
+): { lines: string[]; told: boolean } {
+  if (!row)
+    return {
+      lines: section(
+        "Status",
+        [theme.fg("dim", "(no objective selected)")],
+        width,
+        theme,
+        { height },
+      ),
+      told: false,
+    };
+  const inner = Math.max(1, width - 4);
+  const { read, behind, failed } = view.status ?? {};
+  const says = read && !behind ? read.view.says : row.standing.detail;
+  const now = (text: string | undefined): Part => {
+    const rows = nowRows(row, text, view, inner, theme);
+    if (failed !== undefined) rows.push(theme.fg("error", line(failed)));
+    else if (!read) rows.push(theme.fg("dim", "loading…"));
+    return { rows, least: rows.length, cut: excerpt(rows, "start", theme) };
+  };
+  const parts = [now(says)];
+  if (read) {
+    const { phases, open, planned, lastReply } = read.view;
+    const active = ["active", "blocked", "pending"]
+      .map((state) => phases.findIndex((phase) => phase.state === state))
+      .find((index) => index >= 0);
+    if (phases.length) {
+      const rows = phaseRows(read, view, theme);
+      parts.push({
+        heading: `Phases · ${phases.filter(({ state }) => state === "done").length}/${phases.length}`,
+        rows,
+        least: 3,
+        cut: around(rows, active ?? rows.length - 1),
+      });
+    }
+    if (open.length) {
+      const rows = decisionRows(read, theme).map((text) => `  ${text}`);
+      parts.push({
+        heading: `Open decisions · ${open.length}`,
+        rows,
+        least: 2,
+        cut: around(rows, 0),
+      });
+    }
+    if (lastReply) {
+      const rows = wrapped(lastReply.text, inner);
+      parts.push({
+        heading: `Last reply · ${ago(lastReply.at, view.now)}`,
+        rows,
+        least: 3,
+        // Its end is where it asks.
+        cut: excerpt(rows, "end", theme),
+      });
+    }
+    const rows = [
+      ...branchRows(read, inner, theme),
+      tokensRow(read, view, theme),
+      ...(planned ? [deliverableRow(read, theme)] : []),
+    ];
+    parts.push({ rows, least: rows.length, cut: around(rows, 0) });
+    // It is not said twice, where the reply has the room to say all of it.
+    if (lastReply && says !== undefined && repliedWith(lastReply.text, says)) {
+      parts[0] = now(undefined);
+      const { bodies } = placed(parts, height - 2, theme);
+      if (!holds(bodies[parts.length - 2] ?? [], says)) parts[0] = now(says);
+    }
+  }
+  const { symbol, word } = read && !behind ? read.view.standing : row.standing;
+  const lines = section(
+    line(row.title),
+    placed(parts, height - 2, theme).rows.map((text) =>
+      truncateToWidth(text, inner, "…"),
+    ),
+    width,
+    theme,
+    { height },
+  );
+  return { lines, told: visibleWidth(`${symbol} ${line(word)}`) <= inner };
+}
+
+/** A frame of the overview, and what the user knows by it. */
+export interface Overview {
+  lines: string[];
+  /** The objectives, by key, whose standing is in it, not clipped away. */
+  standing: string[];
+  /** The one, by key, whose status is in it with the list. */
+  status?: string;
 }
 
 export function renderOverview(
@@ -531,19 +874,21 @@ export function renderOverview(
   width: number,
   height: number,
   theme: Theme,
-): string[] {
+): Overview {
   [width, height] = shape(width, height);
-  if (panel === undefined) return fill(["loading…"], width, height);
-  if (panel.objective !== undefined)
-    return fill(
+  if (panel === undefined)
+    return { lines: fill(["loading…"], width, height), standing: [] };
+  if (panel.objective !== undefined) {
+    const { lines, told } = renderObjective(
+      panel.objective,
+      view,
+      width,
+      Math.max(0, height - 1),
+      theme,
+    );
+    const all = fill(
       [
-        ...renderObjective(
-          panel.objective,
-          view,
-          width,
-          Math.max(0, height - 1),
-          theme,
-        ),
+        ...lines,
         hints(
           "enter go in · i phases · j/k agents · x stop · a archive · esc list",
           width,
@@ -553,29 +898,47 @@ export function renderOverview(
       width,
       height,
     );
+    return { lines: all, standing: told ? [panel.objective.view.key] : [] };
+  }
   const listed = panel.objectives?.objectives ?? [];
   const needing = listed.filter(({ standing }) => standing.rank === 0).length;
-  const shown = windowed(
-    objectiveRows(listed, view, width - 4, theme),
-    listed.findIndex(({ key }) => key === view.selectedObjective),
-    listDepth(panel, height),
-    (count) => theme.fg("dim", `… ${count} more`),
+  const { list, status } = boxes(panel, width, height);
+  const { rows, ends } = objectiveRows(listed, view, list.width - 4, theme);
+  const at = listed.findIndex(({ key }) => key === view.selectedObjective);
+  const depth = listDepth(panel, list.height);
+  const shown = windowed(rows, at, depth, (count) =>
+    theme.fg("dim", `… ${count} more`),
   );
-  return fill(
+  // Those of the same rows that say all they are to say of a standing.
+  const told = windowed(
+    listed.map(({ key }, index) =>
+      (ends[index] ?? 0) <= rowWidth(list.width) ? key : "",
+    ),
+    at,
+    depth,
+    () => "",
+  ).rows.slice(0, Math.max(0, list.height - 2));
+  // The keys are always the list's, so it always wears the accent.
+  const objectives = section(
+    `Objectives${needing ? ` · ${needing} need${needing === 1 ? "s" : ""} you` : ""}`,
+    [...shown.rows, ...unlisted(panel, theme)],
+    list.width,
+    theme,
+    {
+      accent: accent(theme),
+      focused: true,
+      selected: shown.selected,
+      height: list.height,
+    },
+  );
+  const row = selectedRow(panel, view);
+  const selected = status && renderStatus(row, view, status, theme);
+  if (selected?.told && row) told.push(row.key);
+  const lines = fill(
     [
-      // The list is the screen's only box, so it always wears the accent.
-      ...section(
-        `Objectives${needing ? ` · ${needing} need${needing === 1 ? "s" : ""} you` : ""}`,
-        [...shown.rows, ...unlisted(panel, theme)],
-        width,
-        theme,
-        {
-          accent: accent(theme),
-          focused: true,
-          selected: shown.selected,
-          height: Math.max(0, height - 1),
-        },
-      ),
+      ...(selected && list.width < width
+        ? objectives.map((row, index) => `${row}${selected.lines[index] ?? ""}`)
+        : [...objectives, ...(selected?.lines ?? [])]),
       hints(
         "enter go in · d details · x stop · a archive · r sort again · esc close",
         width,
@@ -585,6 +948,11 @@ export function renderOverview(
     width,
     height,
   );
+  return {
+    lines,
+    standing: [...new Set(told)].filter((key) => key !== ""),
+    ...(status && row ? { status: row.key } : {}),
+  };
 }
 
 /**

@@ -2,6 +2,7 @@
 export { OBJECTIVE } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
 export { visitedAgents } from "./objective-agents.ts";
+export { lastLine } from "./objective-host.ts";
 export {
   type ExecutorView,
   followObjectives,
@@ -19,6 +20,11 @@ export {
 export { objectiveRenderers } from "./renderers.ts";
 export { loadedObjective } from "./selection.ts";
 export { recordedAgents } from "./sessions.ts";
-export { phaseName, type Standing, standingText } from "./status.ts";
+export {
+  phaseName,
+  type Standing,
+  standingOf,
+  standingText,
+} from "./status.ts";
 export type { Repository } from "./store.ts";
 export { NotBareLayout, repository } from "./store.ts";

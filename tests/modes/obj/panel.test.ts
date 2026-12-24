@@ -7,9 +7,8 @@ import {
   renderOverview,
   renderTranscript,
   runningAgents,
-  visibleRows,
 } from "../../../src/modes/obj/panel.ts";
-import { standingOf } from "../../../src/workflows/orca/status.ts";
+import { standingOf } from "../../../src/workflows/orca/api.ts";
 import { styleThrough } from "../../core/theme/stub.ts";
 import {
   agent,
@@ -17,7 +16,9 @@ import {
   OBJECTIVE_KEY,
   objectiveList,
   objectivePanel,
+  objectiveStatus,
   panel,
+  RETRY_KEY,
   row,
 } from "./fixture.ts";
 
@@ -58,7 +59,18 @@ const draw = (
     width,
     height,
     theme,
-  ).join("\n");
+  ).lines.join("\n");
+};
+/** Whose standing and whose status the user has on screen then. */
+const known = (
+  over: Parameters<typeof renderOverview>[0],
+  view: PanelView,
+  width: number,
+  height: number,
+) => {
+  const { theme } = themeWithSpies();
+  const { standing, status } = renderOverview(over, view, width, height, theme);
+  return { standing, status };
 };
 const drawTranscript = (
   view: Partial<PanelView>,
@@ -315,16 +327,15 @@ describe("objective screens", () => {
         objectiveList(),
         width,
       );
-      const lines = text
-        .split("\n")
-        .map((line) => line.replace(/^│ ?|\s*│$/g, ""));
+      const lines = text.split("\n");
       expect(lines[0]).toContain("Objectives · 1 needs you");
-      expect(lines.slice(1, 6).map((line) => line.trimEnd())).toEqual([
+      expect(
+        lines.slice(1, 5).map((line) => /^│ (.*?) *│/.exec(line)?.[1]),
+      ).toEqual([
         "  Retry      ! needs you: Which format?  discussing",
         "› Two files  ● building P2/4 implement   active      1/4",
         "  Idle       · not running               ready       0/2",
         "2 archived · /obj archive --undo restores one",
-        "",
       ]);
       expect(text).toContain("enter go in · d details · x stop");
     },
@@ -367,7 +378,7 @@ describe("objective screens", () => {
       /› Objective 20 .*… +◇ in another Pi.*… +active +1\/4/,
     );
     // Just what is on screen is known to the user.
-    const keys = visibleRows(objectiveList(rows), view, 80, 12);
+    const keys = known(objectiveList(rows), view, 80, 12).standing;
     expect(keys).toContain("k20");
     expect(
       keys.map((key) => text.includes(`Objective ${key.slice(1)} `)),
@@ -411,5 +422,300 @@ describe("the agents that run", () => {
       ["elsewhere", "Read a.ts"],
       ["silent", undefined],
     ]);
+  });
+});
+
+describe("the status of the selected objective", () => {
+  const up = { state: { name: "ready" }, over: false, up: true } as const;
+  const question =
+    "Which format?\n\nBoth are read today.\n\n1. CSV, which 日本語 breaks\n2. JSON";
+  /** The list with the cursor on Two files, whose row says what was read of it. */
+  const drawn = (
+    status: PanelView["status"],
+    [width, height]: [number, number] = [100, 40],
+    standing = status?.read?.view.standing ?? row().standing,
+    others: ReturnType<typeof row>[] = [],
+  ) => {
+    const list = objectiveList([row({ standing }), ...others]);
+    const view: PanelView = {
+      now: NOW,
+      focus: "objectives",
+      selectedObjective: OBJECTIVE_KEY,
+      ...(status ? { status } : {}),
+    };
+    const text = draw(view, list, width, height);
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(height);
+    for (const line of lines) expect(visibleWidth(line)).toBe(width);
+    return { text, lines, view, list };
+  };
+  /** Where each of `parts` is in `text`, which has them in that order. */
+  const inOrder = (text: string, parts: string[]) => {
+    const at = parts.map((part) => text.lastIndexOf(part));
+    expect(parts.filter((_, index) => (at[index] ?? -1) < 0)).toEqual([]);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  };
+
+  it("says what it does now, then its phases, decisions, last reply and branch", () => {
+    const build = { phase: "P2", total: 4, stage: "code-review", round: 2 };
+    const read = objectiveStatus({
+      standing: standingOf({
+        session: { ...up, busy: true },
+        question: "Which format?",
+        build,
+      }),
+      says: question,
+      work: { build, since: "2026-09-01T10:01:00.000Z" },
+      beside: ["spike S2: Is it fast?"],
+      lastReply: { at: "2026-09-01T08:00:00.000Z", text: "I began.\n\nMore." },
+      behind: 3,
+    });
+    const running = [{ agent: agent(), step: "Read a.ts" }];
+    const { text } = drawn({ read, running });
+    inOrder(text, [
+      "┌ Two files ─",
+      "│ ! needs you  ",
+      "Both are read today.",
+      "2. JSON",
+      "● building P2/4 code-review r2  ·  2m12s",
+      "│   Create b",
+      "implement  3m12s  Read a.ts",
+      "● spike S2: Is it fast?",
+      "Phases · 1/4",
+      "P4  ✕ blocked on D7",
+      "Open decisions · 1",
+      "D7  Which format?",
+      "Last reply · 2h ago",
+      "I began.",
+      "branch feature/two-files  ·  3 behind  ·  base main (aaaaaaa)",
+      "tokens ",
+      "deliverable verified",
+    ]);
+    // One with nothing but its branch has no other heading.
+    const bare = drawn({
+      read: objectiveStatus({
+        standing: standingOf({}),
+        planned: false,
+        phases: [],
+        open: [],
+        executor: undefined,
+      }),
+    }).text;
+    expect(bare).toContain("· not running");
+    expect(bare).not.toMatch(/Phases|decisions|Last reply|deliverable/);
+  });
+
+  it("tells a planning pass, why a session ended and an interrupted build", () => {
+    const planning = objectiveStatus({
+      standing: standingOf({ planning: true }),
+      work: { since: "2026-09-01T10:03:00.000Z" },
+    });
+    expect(drawn({ read: planning }).text).toContain("● planning  ·  12s");
+    const reason = `Pi ended with 1: ${"no such model ".repeat(12)}`.trim();
+    const executor = objectiveStatus().view.executor;
+    const ended = objectiveStatus({
+      standing: standingOf({
+        session: {
+          ...up,
+          up: false,
+          busy: false,
+          state: { name: "exited", reason },
+        },
+      }),
+      says: reason,
+      executor: executor && { ...executor, running: false },
+    });
+    const { text } = drawn({ read: ended });
+    expect(text).toContain("│ ✕ ended ");
+    // All of it, over as many rows as that takes.
+    expect(text.split("Two files ─")[1]?.match(/model/g)).toHaveLength(12);
+    expect(text).toContain("executor loop interrupted");
+  });
+
+  it("shows a finished reply once: whole, or its last line where it has no room", () => {
+    const text = `${"It is done.\n".repeat(12)}Shall I land it?`;
+    const read = objectiveStatus({
+      standing: standingOf({
+        session: { ...up, busy: false },
+        reply: { says: "Shall I land it?", read: false },
+      }),
+      says: "Shall I land it?",
+      lastReply: { at: "2026-09-01T10:03:00.000Z", text },
+    });
+    const said = (size: [number, number]) =>
+      drawn({ read }, size)
+        .text.split("Two files ─")[1]
+        ?.match(/Shall I land it\?/g);
+    const tall = drawn({ read }).text;
+    expect(said([100, 40])).toHaveLength(1);
+    expect(tall).toContain("Last reply · just now");
+    expect(tall.match(/It is done/g)).toHaveLength(12);
+    const short = drawn({ read }, [80, 14]).text;
+    expect(short).not.toContain("Last reply");
+    expect(said([80, 14])).toHaveLength(1);
+    // Between the two it is cut from its start, for its end is where it asks.
+    const cut = drawn({ read }, [80, 24]).text;
+    expect(cut).toMatch(
+      /Last reply · just now[\s\S]*… \d+ more[\s\S]*Shall I land it/,
+    );
+  });
+
+  it("is beside the list from 120 columns, below it when narrower, and gone when short", () => {
+    const read = objectiveStatus();
+    const wide = drawn({ read }, [120, 30]).lines;
+    expect(wide[0]).toMatch(/^┌ Objectives .*┐┌ Two files ─+┐$/);
+    const narrow = drawn({ read }, [119, 30]).lines;
+    expect(narrow[0]).toMatch(/^┌ Objectives [^┐]*┐$/);
+    expect(narrow.some((line) => /^┌ Two files ─+┐$/.test(line))).toBe(true);
+    for (const size of [
+      [100, 12],
+      [160, 9],
+    ] as [number, number][]) {
+      const { text, list, view } = drawn({ read }, size);
+      expect(text).not.toContain("┌ Two files");
+      expect(known(list, view, ...size).status).toBeUndefined();
+    }
+  });
+
+  it("leaves the list its rows first, and knows which of them are on screen", () => {
+    const others = Array.from({ length: 30 }, (_, i) =>
+      row({ key: `k${i}`, title: `Objective ${i}` }),
+    );
+    const read = objectiveStatus();
+    for (const size of [
+      [80, 24],
+      [100, 40],
+      [160, 20],
+      [80, 5],
+      [80, 3],
+      [80, 2],
+    ] as [number, number][]) {
+      const { lines, list, view } = drawn({ read }, size, undefined, others);
+      const { standing: keys, status: shown } = known(list, view, ...size);
+      expect(keys).toHaveLength(
+        lines.filter((line) => / active {2}1\/4/.test(line)).length,
+      );
+      expect(shown).toBe(size[1] >= 20 ? OBJECTIVE_KEY : undefined);
+      if (shown) expect(keys).toContain(shown);
+    }
+  });
+
+  it("counts no standing as known that was clipped away", () => {
+    const list = objectiveList();
+    const view = { ...overview, selectedObjective: OBJECTIVE_KEY };
+    // Too narrow for what they do; then wide enough for the shortest, and the
+    // one that the status below says too.
+    expect(draw(view, list, 22, 12)).not.toMatch(/needs|building/);
+    expect(known(list, view, 22, 12).standing).toEqual([]);
+    expect(known(list, view, 34, 40).standing).toEqual([
+      "20261106-140000-idle",
+      OBJECTIVE_KEY,
+    ]);
+    expect(known(list, view, 80, 40).standing).toHaveLength(3);
+    // In the details a phase may be called what the session does.
+    const working = objectivePanel({
+      standing: standingOf({ session: { ...up, busy: true } }),
+      phases: [
+        {
+          ...{ id: "P1", title: "Restore working tree", state: "active" },
+          ...{ dependencies: [], mark: "●", worktree: "/r" },
+        },
+      ],
+    });
+    expect(draw({}, working, 80, 7)).toContain("working");
+    expect(known(working, overview, 80, 7).standing).toEqual([]);
+    expect(known(working, overview, 80, 40).standing).toEqual([OBJECTIVE_KEY]);
+    // A long title has the first row alone, which is all a low screen shows.
+    const long = objectivePanel({ title: "long ".repeat(20) });
+    expect(known(long, overview, 80, 16).standing).toEqual([]);
+  });
+
+  it("leaves the question out only where the reply that is drawn has all of it", () => {
+    const asks = `Shall I land it ${"with every one of its phases ".repeat(3)}now?`;
+    const read = objectiveStatus({
+      standing: standingOf({
+        session: { ...up, busy: false },
+        reply: { says: asks, read: false },
+      }),
+      says: asks,
+      lastReply: { at: "2026-09-01T10:03:00.000Z", text: `Done.\n\n${asks}` },
+    });
+    for (const height of [12, 14, 16, 20, 40]) {
+      const { lines } = drawn({ read }, [120, height]);
+      const status = lines.map((line) => line.slice(67, -1).trim()).join(" ");
+      expect(status).toContain(asks);
+      if (height === 40) expect(status.split(asks)).toHaveLength(2);
+    }
+  });
+
+  it("leaves the time out where it would cut off what the objective does", () => {
+    const build = { phase: "P2", index: 2, total: 4, stage: "code-review" };
+    const read = objectiveStatus({
+      standing: standingOf({ build }),
+      work: { build, since: new Date(NOW - 60_000).toISOString() },
+    });
+    const { word } = read.view.standing;
+    const at = (width: number) => drawn({ read }, [width, 40]).lines.join("\n");
+    expect(at(80)).toContain(`● ${word}  ·  1m`);
+    const tight = at(visibleWidth(`● ${word}`) + 4);
+    expect(tight).toContain(`● ${word} │`);
+  });
+
+  it("has how far the branch is behind before its base, on a row of their own where it is narrow", () => {
+    const read = objectiveStatus({ behind: 3 });
+    const { lines } = drawn({ read }, [120, 40]);
+    expect(
+      lines.some((line) =>
+        /│ 3 behind {2}· {2}base main \(aaaaaaa\) +│$/.test(line),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps a title of several lines on one", () => {
+    const [phase] = objectiveStatus().view.phases;
+    if (!phase) throw new Error("no phase");
+    const phases = [{ ...phase, title: "Handle input\nvalidation" }];
+    const { lines } = drawn({ read: objectiveStatus({ phases }) }, [120, 22]);
+    for (const text of [lines.join("\n"), draw({}, objectivePanel({ phases }))])
+      expect(text).toContain("Handle input validation");
+  });
+
+  it("has what its row says before it is read, when that is newer, and when it does not read", () => {
+    const standing = standingOf({
+      session: { ...up, busy: true },
+      question: "Which format?",
+    });
+    const before = drawn(undefined, [100, 40], standing).text;
+    inOrder(before, [
+      "┌ Two files",
+      "│ ! needs you ",
+      "Which format?",
+      "loading…",
+    ]);
+    const read = objectiveStatus({
+      work: { build: { phase: "P2", total: 4 } },
+      beside: ["spike S2: Is it fast?"],
+    });
+    const running = [{ agent: agent(), step: "Read a.ts" }];
+    const behind = drawn({ read, running, behind: true }, [100, 40], standing);
+    expect(behind.text).toContain("│ ! needs you ");
+    expect(behind.text).not.toMatch(/● building|Read a\.ts|spike S2/);
+    expect(behind.text).toContain("Phases · 1/4");
+    const failed = drawn({ failed: "Corrupt plan" }).text;
+    inOrder(failed, ["┌ Two files", "● building", "Corrupt plan"]);
+    expect(failed).not.toContain("loading");
+  });
+
+  it("says that none is selected, and does without a status when there are no objectives", () => {
+    const list = objectiveList();
+    expect(draw({ focus: "objectives" }, list)).toContain(
+      "(no objective selected)",
+    );
+    expect(known(list, overview, 100, 40).status).toBeUndefined();
+    expect(draw({ focus: "objectives" }, objectiveList([]))).not.toContain(
+      "Status",
+    );
+    const other = { ...overview, selectedObjective: RETRY_KEY };
+    expect(known(list, other, 100, 40).status).toBe(RETRY_KEY);
   });
 });

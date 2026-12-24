@@ -898,22 +898,25 @@ export interface Shown {
   /** The one it shows in detail, whose agents' recordings count too. */
   detail?: string;
 }
-const followers = new Set<() => Shown>();
+/** Who follows, by what they show, with what each does at every look. */
+const followers = new Map<() => Shown, (() => void) | undefined>();
 /** What the surfaces read, hashed; the session's tick publishes it. */
 const signal = defineStore<string>("");
 
 /**
  * Calls `listener` whenever something changed that an objective surface
  * reads, for as long as it is open; returns how to stop that. Nothing is
- * looked at while nobody follows.
+ * looked at while nobody follows. `looked` is called after every look, changed
+ * or not, about once a second: a clock on screen goes on by it.
  */
 export function followObjectives(
   listener: () => void,
   shown: () => Shown,
+  looked?: () => void,
 ): () => void {
   // What changed since somebody last looked counts as a change.
   if (followers.size === 0) signal.set("");
-  followers.add(shown);
+  followers.set(shown, looked);
   const stop = signal.subscribe(listener);
   return () => {
     followers.delete(shown);
@@ -923,7 +926,7 @@ export function followObjectives(
 
 /** Whether the user has the standing of objective `key` on screen. */
 export const standingShown = (key: string): boolean =>
-  [...followers].some((shown) => shown().standing.includes(key));
+  [...followers.keys()].some((shown) => shown().standing.includes(key));
 
 /** When `file` was last written and how long it is, or null without one. */
 function written(file: string): string | null {
@@ -1035,8 +1038,11 @@ export function refreshObjectives(
   logs: string | undefined = logRoot(),
 ): void {
   if (followers.size === 0) return;
-  const details = [...followers].flatMap((shown) => shown().detail ?? []);
+  const details = [...followers.keys()].flatMap(
+    (shown) => shown().detail ?? [],
+  );
   signal.set(objectiveSignature(repo, details, logs));
+  for (const looked of [...followers.values()]) looked?.();
 }
 
 /** Forgets what was read: a new session starts from scratch. */

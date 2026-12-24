@@ -219,6 +219,13 @@ the loaded objective and are named `obj_*`. Where things live:
   An objective under the cursor is read on every such change, so what is slow in it is kept by what it
   rests on, each apart (`keep`, `answering` and `lastWords`): a recording that grows asks git nothing.
   What git is newly asked about an objective must rest on `refsOf`, or that ref is added there.
+- The status beside the list follows the frame: the key the last one drew it for (`watched`) is what is
+  read, once the cursor rests, and what `Shown.detail` names. It is kept by key, so none is drawn as
+  another's, and it neither holds back a key nor touches what `reread` and `opening` go by. `boxes` in
+  `panel.ts` alone says how the list and the status share the screen. `renderOverview` returns with its
+  lines whose standing they say, for that counts as told: never look for its words in a frame. A clock
+  on screen goes on by the `looked` of `followObjectives`, never by a timer or a read. Only the first
+  read of a visit and `r` look the repository up (`repositoryOf`).
 - `Visits.tellNews` leaves the one line about an objective the user is not in. What was told is kept
   in the host (`Notes`), so a reload repeats nothing, and what is on screen
   (`standingShown`: a row in view or the details, not a transcript over them) counts as told. A build
