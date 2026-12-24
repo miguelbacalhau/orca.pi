@@ -177,6 +177,11 @@ the loaded objective and are named `obj_*`. Where things live:
   sends nothing before the session owns its objective and its Pi has answered a request.
   Nothing restarts a session, and opening one starts nothing but the research of an objective
   this hub created (`ObjectiveHost.created`), while its conversation is empty (`beginsObjective`).
+  The host is the object, and so the code, of the load that made it, which a `/reload` after an
+  update does not replace: it says which Orca that was (`orca`), and a session that can host asks
+  first of all as it starts (`tellStaleHost`) and tells the user to restart Pi. Never replace a
+  host: its sessions run. What a newer load calls on it may be missing there, so use nothing of it
+  before that.
 - The input talks to one conversation: the hub's, or that of the room the user is in
   (`core/modal/room.ts`, which knows nothing of objectives). What is typed leaves the input only
   through a `Target`, taken when the key is pressed: what comes of it later goes there, wherever the

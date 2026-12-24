@@ -19,6 +19,7 @@ import {
   type RpcRecord,
 } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
+import { knownVersion, versionLabel } from "../../session/version/api.ts";
 import type { Objective } from "./objective.ts";
 import {
   type Announcement,
@@ -786,6 +787,12 @@ export class ObjectiveHost {
   private readonly noted = new Map<string, Notes>();
   private launches = 0;
   private listener: ((event: HostEvent) => void) | undefined;
+  /**
+   * Which Orca made this host, as the load of the extension that did reads it
+   * (`staleHost`). Its code is that one's until the process ends, whatever is
+   * loaded since.
+   */
+  orca: Promise<string> | undefined;
 
   /**
    * Hands every event to `listener`, in place of the one before: it belongs to
@@ -867,9 +874,58 @@ export class ObjectiveHost {
 
 const HOST_KEY = Symbol.for("orca.pi/objective-host");
 
+/** A host that outlived an update: whose code it still is, and what it hosts. */
+export interface StaleHost {
+  /** The Orca that made it; undefined for one from before hosts said so. */
+  orca: string | undefined;
+  /** How many sessions of it run; undefined when it does not say. */
+  sessions: number | undefined;
+}
+
+/**
+ * Whether the host of this process is of another Orca than `running`, the one
+ * this load of the extension is. A `/reload` loads every module anew, but the
+ * host stays the object, and so the class, of the load that made it: after an
+ * update its sessions are launched and followed by the old code until Pi is
+ * restarted. Nothing here replaces it, since its sessions run. A host of this
+ * load is marked as `running`'s, and one of the same Orca is none to tell of.
+ */
+export async function staleHost(
+  running: Promise<string>,
+): Promise<StaleHost | undefined> {
+  const host = objectiveHost();
+  if (host instanceof ObjectiveHost) {
+    // Made before this load had read which Orca it is.
+    host.orca ??= running;
+    return undefined;
+  }
+  // One of another load, whatever its shape: read it as that.
+  const old = host as { orca?: unknown; all?: () => unknown };
+  const orca = await Promise.resolve(old.orca).then(
+    (made) => (typeof made === "string" ? made : undefined),
+    () => undefined,
+  );
+  if (orca === (await running)) return undefined;
+  let sessions: number | undefined;
+  try {
+    const all = old.all?.();
+    if (Array.isArray(all))
+      sessions = all.filter(
+        (s) => (s as { over?: unknown } | null)?.over !== true,
+      ).length;
+  } catch {
+    // What it hosts is not said then: that it is old is.
+  }
+  return { orca, sessions };
+}
+
 /** The host of this process. */
 export function objectiveHost(): ObjectiveHost {
   const holder = globalThis as Record<symbol, ObjectiveHost | undefined>;
-  holder[HOST_KEY] ??= new ObjectiveHost();
-  return holder[HOST_KEY];
+  if (holder[HOST_KEY]) return holder[HOST_KEY];
+  const host = new ObjectiveHost();
+  // Whose code it is, said as it is made: every later load can tell.
+  host.orca = knownVersion()?.then(versionLabel);
+  holder[HOST_KEY] = host;
+  return host;
 }

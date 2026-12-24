@@ -17,3 +17,11 @@ export function runningVersion(exec: Exec): Promise<RunningVersion> {
   running ??= readVersion(exec, ROOT);
   return running;
 }
+
+/**
+ * The same, for who has no `Exec` at hand: undefined until somebody asked
+ * `runningVersion`, as the session's start does first of all.
+ */
+export function knownVersion(): Promise<RunningVersion> | undefined {
+  return running;
+}

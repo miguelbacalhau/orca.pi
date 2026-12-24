@@ -369,6 +369,10 @@ Inside, the input talks to the objective and to nothing else:
 - `/reload` comes back to the same objective, its session still running. Drafts and input history
   are kept, and the scroll position is not. Pi reloads only while the hub is idle and nothing
   you paste into an objective is still on its way.
+- After an update of Orca, `/reload` brings in the new code for everything but what launches and
+  follows the sessions, which goes on running them and stays as Pi started it. The hub then says so
+  in the chat, with both commits: quit Pi and start it again to host the objectives with the
+  installed code. It says so at each reload until then, and never ends a session by itself.
 - Quitting ends every session. While a build, planning, an investigation or a spike runs in any
   of them, Pi asks once, naming it. It cannot ask when it is ended by a signal or by another
   extension.

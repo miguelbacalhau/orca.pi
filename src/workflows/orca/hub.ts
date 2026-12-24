@@ -3,8 +3,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { runningVersion, versionLabel } from "../../session/version/api.ts";
 import { type HubDeps, hubTools, line } from "./hub-tools.ts";
-import { type ObjectiveHost, objectiveHost } from "./objective-host.ts";
+import { orcaNotice } from "./notice.ts";
+import {
+  type ObjectiveHost,
+  objectiveHost,
+  type StaleHost,
+  staleHost,
+} from "./objective-host.ts";
 import { objectiveWorktree } from "./objective-session.ts";
 import {
   loadObjective,
@@ -156,6 +163,43 @@ export function hubNews(host: ObjectiveHost): object[] {
         ...(says === undefined ? {} : { says: line(says, 300) }),
       }));
   });
+}
+
+/** What the user is told of a host that an update left behind. */
+export function staleHostNotice(stale: StaleHost, running: string): string {
+  const { orca, sessions } = stale;
+  const kept = "what a build has done is kept, and /obj start goes on with it.";
+  return [
+    `This Pi still hosts objective sessions with the code of ${orca === undefined ? "an Orca from before this update" : `Orca ${orca}`}, not of ${running}, which the rest of it runs since the last /reload.`,
+    "A reload does not replace what launches and follows the sessions. Quit Pi and start it again to host them with the code that is installed.",
+    sessions === undefined
+      ? `Sessions may run, and end with it: ${kept}`
+      : sessions > 0
+        ? `${sessions === 1 ? "1 session runs and ends" : `${sessions} sessions run and end`} with it: ${kept}`
+        : "No session runs now.",
+  ].join("\n");
+}
+
+/**
+ * Says so in the chat when the host is of another Orca, and returns what it
+ * said. A session that can host asks this first of all as it starts, and
+ * waits for it: what it does with the host next may fail on one of another
+ * shape, and the user has read why by then. It never throws.
+ */
+export async function tellStaleHost(
+  pi: ExtensionAPI,
+): Promise<string | undefined> {
+  try {
+    const running = runningVersion(pi).then(versionLabel);
+    const stale = await staleHost(running);
+    if (!stale) return undefined;
+    const text = staleHostNotice(stale, await running);
+    orcaNotice(pi, text, "warning");
+    return text;
+  } catch {
+    // Not known then: the session starts as it would.
+    return undefined;
+  }
 }
 
 /** Makes this session, which runs in `cwd`, the hub of `repo`. */

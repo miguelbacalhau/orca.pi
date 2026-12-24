@@ -10,6 +10,7 @@ import { takeAnswers } from "../../core/answers/api.ts";
 import { ExecutionScope, probeOwnership } from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
 import {
+  currentRoom,
   guardQuit,
   presentInHub,
   registerSlashAlias,
@@ -37,7 +38,7 @@ import { canonicalModel, commandSchema } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHealth } from "./health.ts";
-import { registerHub } from "./hub.ts";
+import { registerHub, tellStaleHost } from "./hub.ts";
 import {
   type ActiveLoop,
   type BuildRequest,
@@ -1893,6 +1894,12 @@ export default function orcaExtension(
             : undefined;
         }),
       );
+      // Before anything of the host is used: after an update it is another's.
+      // Saying so adds an entry, so where the conversation ended is read first.
+      const leaf = ctx.sessionManager.getLeafId();
+      const stale = await tellStaleHost(pi);
+      // After a reload that asked git, and the session may be over by now.
+      if (ended) return;
       // What another conversation asked for is no news to this one. A worktree
       // switch resumes a copy of the one it leaves, which ends where that did.
       const host = objectiveHost();
@@ -1900,7 +1907,7 @@ export default function orcaExtension(
         event?.reason === "reload" ||
         (event?.reason === "resume" &&
           host.left !== null &&
-          ctx.sessionManager.getLeafId() === host.left);
+          leaf === host.left);
       if (!goesOn) host.forget();
       visits?.close();
       visits = new Visits({
@@ -1915,6 +1922,8 @@ export default function orcaExtension(
         launch: deps.sessions,
       });
       visits.resume();
+      // The room a reload came back to covers the chat: it is said there too.
+      if (stale) currentRoom()?.say("warning", stale, true);
       guardQuit(() => {
         const builds = [
           ...building(objectiveHost()),
