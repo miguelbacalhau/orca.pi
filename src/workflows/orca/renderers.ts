@@ -12,6 +12,7 @@ import { registerRulesRenderer } from "../../core/rules/api.ts";
 import type { ToolRenderers } from "../../core/subagents/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
 import { GITHUB_NOTICE } from "../../session/github/api.ts";
+import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
 import { HUB, OBJ_NOTICE, OBJECTIVE, ORCA, ORCA_NOTICE } from "./notice.ts";
@@ -192,14 +193,17 @@ export function objectiveRenderers(): ConversationRenderers {
       registerRenderers(registry);
       markMessages(registry);
     },
-    Object.fromEntries(
-      Object.entries(TOOL_LABELS).map(([name, label]) => [
-        name,
-        {
-          ...toolPresentation(label),
-          ...(JOINED.has(name) ? { join: joinResults } : {}),
-        },
-      ]),
-    ),
+    {
+      ...Object.fromEntries(
+        Object.entries(TOOL_LABELS).map(([name, label]) => [
+          name,
+          {
+            ...toolPresentation(label),
+            ...(JOINED.has(name) ? { join: joinResults } : {}),
+          },
+        ]),
+      ),
+      [WEB_RESEARCH]: webPresentation(),
+    },
   );
 }
