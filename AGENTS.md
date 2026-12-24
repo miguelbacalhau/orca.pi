@@ -10,10 +10,31 @@ bun installs dependencies and runs scripts:
 - `bun run typecheck` — `tsc --noEmit`
 - `bun run lint` — Biome check
 - `bun run format` — Biome format, writing in place
-- `bun run test` — Vitest on the Node runtime
+- `bun run test` — Vitest on the Node runtime; a file's name runs that file, all its shards
 - `bun run ci` — typecheck + lint + test, the same aggregate CI runs
 
 Formatting is Biome with 2-space indentation, repository-wide.
+
+## Tests
+
+`bun run test` takes about a minute on a developer's machine, and CI fails when `bun run ci`
+outruns `CI_BUDGET_SECONDS` (`.github/workflows/ci.yml`). Keep it there:
+
+- A process is the dearest thing a test does: a git call costs milliseconds, a real `pi` half a
+  second, and a build asks git hundreds of times. Build a repository once per file and copy it
+  (`fixture()` in `tests/workflows/orca/fixture.ts`), script agents instead of starting them, and
+  start a real process only where it is what the test is about. A suite of builds that is not
+  about owned processes runs its git without the gate (`gitUngated` in
+  `tests/core/execution/ungated.ts`).
+- Never wait for time to pass where an event or a fake timer says the same, and poll with
+  `vi.waitFor` rather than sleep.
+- Vitest runs the tests of a file one after the other, so a file is as slow as their sum. One
+  that takes a worker more than about fifteen seconds gets shards in `vitest.config.ts`
+  (`SHARDS`) and imports its `it` from `tests/shard.ts`: its tests are then dealt out over as
+  many workers, and naming the file still runs them all. Tests of such a file never rely on
+  one another, nor on a `beforeAll` that the earlier ones changed.
+- Time a suite before and after changing it (`vitest run <file> --reporter=json`), with the
+  machine's load beside the figures.
 
 ## Commits
 
