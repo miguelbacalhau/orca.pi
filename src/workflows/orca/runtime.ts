@@ -40,7 +40,12 @@ import {
   validate,
 } from "./contracts.ts";
 import { withSnapshot } from "./objective-research.ts";
-import { agentContext } from "./prompts.ts";
+import {
+  agentContext,
+  type ComparedRun,
+  comparisonPrompt,
+  wholeOutput,
+} from "./prompts.ts";
 import {
   readTools,
   type StageRunner,
@@ -832,23 +837,41 @@ export class Runtime {
                 same: false,
                 reason: "The check does not fail the same way at the base",
               };
-            const review = await snapshot.ask(
-              "code-review",
-              "code-review",
-              JSON.stringify({
-                instruction:
-                  "Compare the failing command at the objective base with its candidate failure. Ignore timings, paths, ordering and other run-to-run noise. Return same only when every failure in the candidate output is also present at the base; any additional failure means not same. Explain why.",
-                base,
-                command,
-                original,
-                current,
-              }),
-              Type.Object({
-                same: Type.Boolean(),
-                reason: Type.String({ minLength: 1 }),
-              }),
+            // Output too long for the prompt goes where the agent works, once
+            // the base's check, which must not see it, is over. Git removes no
+            // snapshot that still holds it.
+            const files = fs.mkdtempSync(
+              path.join(snapshot.cwd, "orca-output-"),
             );
-            return { original, ...review };
+            const compared = (
+              name: string,
+              run: CheckEvidence,
+            ): ComparedRun => {
+              const text = wholeOutput(run.detail);
+              if (text === undefined) return run;
+              const whole = path.join(files, `${name}.txt`);
+              fs.writeFileSync(whole, text);
+              return { ...run, whole };
+            };
+            try {
+              const review = await snapshot.ask(
+                "code-review",
+                "code-review",
+                comparisonPrompt(
+                  base,
+                  command,
+                  compared("base", original),
+                  compared("candidate", current),
+                ),
+                Type.Object({
+                  same: Type.Boolean(),
+                  reason: Type.String({ minLength: 1 }),
+                }),
+              );
+              return { original, ...review };
+            } finally {
+              fs.rmSync(files, { recursive: true, force: true });
+            }
           },
         );
         writeJson(file, { base, command, current, ...proof });

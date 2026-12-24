@@ -1,4 +1,5 @@
 import { smallerScope } from "../../agents/instructions.ts";
+import type { CheckEvidence } from "../../core/execution/api.ts";
 import {
   type AcceptedCheck,
   type Command,
@@ -79,8 +80,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * The agent view of a JSON stage context: its `spec` and `item` without the
- * controller's gates, saying so, and launch `options` reduced to the project
- * checks a spec names in each item's integrationChecks.
+ * controller's gates, saying so, launch `options` reduced to the project
+ * checks a spec names in each item's integrationChecks, and the output of its
+ * `checks` cut to what a prompt can hold, saying so too.
  */
 export function agentContext(context: unknown): unknown {
   if (!isRecord(context)) return context;
@@ -101,7 +103,20 @@ export function agentContext(context: unknown): unknown {
   }
   if (isRecord(options) && Array.isArray(options.checks))
     view.projectChecks = (options.checks as Command[]).map(agentCheck);
-  return contract ? { contractView: contractViewNote, ...view } : view;
+  let cut: string[] = [];
+  if (Array.isArray(view.checks)) {
+    const checks = view.checks as CheckResult[];
+    const shown = cutContextChecks(checks);
+    cut = checks.flatMap((c, i) =>
+      shown[i].detail === c.detail ? [] : [c.id],
+    );
+    view.checks = shown;
+  }
+  return {
+    ...(contract ? { contractView: contractViewNote } : {}),
+    ...(cut.length ? { outputCut: outputCutNote(cut) } : {}),
+    ...view,
+  };
 }
 
 /** The context an item review is composed from; it is journaled as the step input. */
@@ -181,6 +196,172 @@ function tail(detail: string, limit: number): string {
   return trimmed.length > limit
     ? `…${trimmed.slice(trimmed.length - limit)}`
     : trimmed;
+}
+
+/** What a line that names a failure or counts them tends to hold, in any runner. */
+const FAILING = /fail|error|not ok|panic|assert|[✕✖✗×❌]/iu;
+/** A count or field of failures that says there are none, as each passing test has. */
+const NONE =
+  /\b0\s+(?:fail|error)\w*|\w*(?:fail|error)\w*(?:["']?\s*[:=]\s*|\s+)(?:\[\s*\]|\{\s*\}|""|''|0|null|false)(?=\s*(?:[,;|)}\]]|$))/gimu;
+const failingPiece = (piece: string): boolean =>
+  FAILING.test(piece) && FAILING.test(piece.replace(NONE, ""));
+/** How far around a failing piece an excerpt goes while it has room, nearest first. */
+const AROUND = [1, -1, 2, -2, ...Array.from({ length: 34 }, (_, i) => i + 3)];
+/** The longest line that is one piece of an output, in code points. */
+const PIECE = 400;
+const PIECES = new RegExp(
+  `[^\\n]{0,${PIECE}}\\n|[^\\n]{1,${PIECE - 1}}[,;}\\]]|[^\\n]{1,${PIECE - 1}}\\s|[^\\n]{1,${PIECE}}`,
+  "gu",
+);
+/**
+ * An output as its lines, each with its end, and a longer line, as a compact
+ * JSON report is one, as several pieces that end between two values where they
+ * can. Joined they are the output.
+ */
+const pieces = (detail: string): string[] => detail.match(PIECES) ?? [];
+const omitted = (count: number): string => `[… ${count} characters left out …]`;
+/**
+ * At most `limit` characters of a check's output, for whoever must know its
+ * failures: runners put those anywhere, and stderr follows stdout, so the
+ * verdict at the end of stdout may lie in the middle. A third goes to the
+ * pieces that look like failures, a third to those around them (the names
+ * under a heading, the fields beside a status), and what is left to both ends
+ * of the output. A marker stands wherever something is missing.
+ */
+export function excerpt(detail: string, limit: number): string {
+  if (detail.length <= limit) return detail;
+  const all = pieces(detail);
+  const marker = `\n${omitted(detail.length)}\n`.length;
+  const kept = new Set<number>();
+  /**
+   * Keeps pieces in `order` until one does not fit; returns what is left. One
+   * apart from what is kept may put a marker before it, and pays for that.
+   */
+  const keep = (order: Iterable<number>, budget: number): number => {
+    let left = budget;
+    for (const i of order) {
+      if (kept.has(i) || all[i] === undefined) continue;
+      const beside = kept.has(i - 1) || kept.has(i + 1);
+      const cost = all[i].length + (beside ? 0 : marker);
+      if (cost > left) break;
+      left -= cost;
+      kept.add(i);
+    }
+    return left;
+  };
+  const order = [...all.keys()];
+  const failing = order.filter((i) => failingPiece(all[i]));
+  // One at a time: a log can hold hundreds of thousands of failing pieces.
+  function* around() {
+    for (const step of AROUND) for (const i of failing) yield i + step;
+  }
+  const third = Math.floor(limit / 3);
+  const left = keep(around(), third + keep(failing, third));
+  // The last marker follows everything kept.
+  const end = Math.floor((third + left - marker) / 2);
+  keep(order, end);
+  keep(order.reverse(), end);
+  let shown = "";
+  let gap = 0;
+  const close = () => {
+    if (gap)
+      shown += `${shown === "" || shown.endsWith("\n") ? "" : "\n"}${omitted(gap)}\n`;
+    gap = 0;
+  };
+  for (const [i, piece] of all.entries()) {
+    if (!kept.has(i)) {
+      gap += piece.length;
+      continue;
+    }
+    close();
+    shown += piece;
+  }
+  close();
+  return shown;
+}
+/** How cut output reads, for a prompt whose judgment rests on it. */
+const cutOutput = `it shows the start, the end and lines between them that look like failures, and a marker such as \`${omitted(1200)}\` stands for what is missing, which may hold more failures.`;
+
+/**
+ * `checks` with each one's output cut to `limit`, and to less when there are so
+ * many that together they would show over 100,000 characters.
+ */
+export function cutChecks(
+  checks: readonly CheckResult[],
+  limit: number,
+): CheckResult[] {
+  const each = Math.min(limit, Math.floor(100_000 / checks.length));
+  return checks.map((c) => ({ ...c, detail: excerpt(c.detail, each) }));
+}
+/** The checks of a stage context: those that failed show far more. */
+function cutContextChecks(checks: readonly CheckResult[]): CheckResult[] {
+  const passed = cutChecks(
+    checks.filter((c) => c.ok),
+    2000,
+  );
+  const failed = cutChecks(
+    checks.filter((c) => !c.ok),
+    40_000,
+  );
+  return checks.map((c) => (c.ok ? passed : failed).shift() ?? c);
+}
+const outputCutNote = (ids: readonly string[]): string =>
+  `The output of ${ids.join(", ")} was too long and is cut in \`checks\`: ${cutOutput} \`ok\` is the controller's verdict on the whole run, and stands. Never read a missing part as a pass, nor the failures shown of a failed check as all it has: where a requirement or a design point depends on what is missing, establish it in the code, or judge it not met and say that the output was cut.`;
+
+/** The most of each run's output a comparison shows: some 30k tokens. */
+const COMPARED = 100_000;
+/** What a line starts with that goes on with the one before it. */
+const FOLDED = "↪ ";
+/**
+ * A run's whole output as a file a comparing agent can read, when it is too
+ * long for `comparisonPrompt` to show: its tools cut a long line, so those are
+ * folded, each line that goes on marked with `FOLDED`. A line of the output
+ * that starts so itself gets a backslash, or two outputs could fold alike.
+ */
+export function wholeOutput(detail: string): string | undefined {
+  if (detail.length <= COMPARED) return undefined;
+  return pieces(detail.replace(/^(?=\\*↪)/gmu, "\\"))
+    .map((piece, i, all) =>
+      i > 0 && !all[i - 1].endsWith("\n") ? `\n${FOLDED}${piece}` : piece,
+    )
+    .join("");
+}
+/** A failed run, and the file with its `wholeOutput` when it has one. */
+export type ComparedRun = CheckEvidence & { whole?: string };
+/**
+ * Asks whether a check that fails on the candidate (`current`) fails the same
+ * way at the objective's base (`original`). `same` waives a failure, so nothing
+ * may be hidden from the answer: of output too long to show, the prompt has an
+ * excerpt and names the file that holds all of it.
+ */
+export function comparisonPrompt(
+  base: string,
+  command: Command,
+  original: ComparedRun,
+  current: ComparedRun,
+): string {
+  const shown = (run: ComparedRun): ComparedRun => ({
+    ...run,
+    detail: excerpt(run.detail, COMPARED),
+  });
+  const cut = [
+    ...(original.whole === undefined ? [] : ["base's"]),
+    ...(current.whole === undefined ? [] : ["candidate's"]),
+  ];
+  return JSON.stringify({
+    instruction: [
+      "Compare the failing command at the objective base with its candidate failure. Ignore timings, paths, ordering and other run-to-run noise. Return same only when every failure in the candidate output is also present at the base; any additional failure means not same. Explain why.",
+      ...(cut.length
+        ? [
+            `The ${cut.join(" and the ")} output was too long and \`detail\` is cut: ${cutOutput} The file named in \`whole\` holds all of that output, a line over ${PIECE} characters folded into several: one that starts with \`${FOLDED}\` goes on with the line before it. The excerpt is a guide and the file is the evidence: before you answer same, search each file for its failures, totals and failure headings, read around what you find, and account for every candidate failure at the base. Never answer same from an excerpt alone: when a file cannot be read, or leaves open whether there is an additional failure, return not same and say so.`,
+          ]
+        : []),
+    ].join(" "),
+    base,
+    command,
+    original: shown(original),
+    current: shown(current),
+  });
 }
 
 function owned(item: Item): string {

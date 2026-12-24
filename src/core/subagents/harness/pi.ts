@@ -1,11 +1,13 @@
 /**
- * The pi adapter. A one-shot request is one `pi --mode json -p --no-session`
- * child with stdin closed. A session is one `pi --mode rpc --no-session`
- * child behind the duplex gate: each turn is a `prompt` command written to
- * its stdin, and it ends when that stdin does. Both build the same argv,
- * restrict tools and extensions alike, parse the same JSONL event stream
- * into normalized events (`pi-events.ts`), and read the answer off the final
- * reply.
+ * The pi adapter, whose children all run behind the duplex gate: a prompt
+ * goes over stdin, never in argv, which the system bounds (1 MB with the
+ * environment on macOS, 128 KB an argument on Linux). A one-shot request is
+ * one `pi --mode json -p --no-session` child whose whole stdin is the prompt.
+ * A session is one `pi --mode rpc --no-session` child: each turn is a
+ * `prompt` command written to its stdin, and it ends when that stdin does.
+ * Both build the same argv, restrict tools and extensions alike, parse the
+ * same JSONL event stream into normalized events (`pi-events.ts`), and read
+ * the answer off the final reply.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -67,18 +69,17 @@ function writePromptFile(
 
 /**
  * Child argv, in a fixed order so it is deterministic to assert against. A
- * request with a prompt is a one-shot run that ends with it; one without is
- * a session, which reads its prompts as RPC commands.
+ * request with a prompt is a one-shot run, which reads it from stdin; one
+ * without is a session, which reads its prompts there as RPC commands.
  */
 export function piArgs(
   request: HarnessRequest | HarnessLaunch,
   promptFile: string | undefined,
 ): string[] {
-  const prompt = "prompt" in request ? request.prompt : undefined;
   const args =
-    prompt === undefined
-      ? ["--mode", "rpc", "--no-session"]
-      : ["--mode", "json", "-p", "--no-session"];
+    "prompt" in request
+      ? ["--mode", "json", "-p", "--no-session"]
+      : ["--mode", "rpc", "--no-session"];
   if (request.model !== undefined) args.push("--model", request.model);
   if (request.thinking !== undefined) args.push("--thinking", request.thinking);
   if (promptFile !== undefined) args.push("--append-system-prompt", promptFile);
@@ -96,7 +97,6 @@ export function piArgs(
         ? ["--tools", request.tools.join(",")]
         : ["--no-tools"]),
     );
-  if (prompt !== undefined) args.push(prompt);
   return args;
 }
 
@@ -389,11 +389,17 @@ export const piAdapter: HarnessAdapter = {
       composePromptText(request.systemPrompt, request.schema),
     );
     try {
-      // One-shot pi reads nothing: the plain gate gives it /dev/null.
       const child = context.host.spawn({
         command: PI_BINARY,
         args: piArgs(request, promptFile?.file),
+        duplex: true,
       });
+      // With no message in argv, pi's first prompt is its stdin up to EOF,
+      // trimmed. Only argv reads a leading `-` or `@` as an option or a file;
+      // a leading `/` names a skill or a template either way. A child that
+      // never started has no stdin, and `closed` says why.
+      child.stdin?.write(request.prompt);
+      child.stdin?.end();
       const reader = createJsonlReader();
       const reply = createPiReply();
       const normalizer = createPiNormalizer();

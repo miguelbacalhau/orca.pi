@@ -54,6 +54,21 @@ const request: HarnessRequest = {
   approve: false,
 };
 
+/** What a one-shot child's stdin was given, as text, and its end. */
+class PromptPipe {
+  text = "";
+  ended = false;
+  write(data: string | Uint8Array): boolean {
+    this.text += String(data);
+    return true;
+  }
+  end(): void {
+    this.ended = true;
+  }
+  destroy(): void {}
+  on(): void {}
+}
+
 /** Runs the adapter against a scripted child: its stdout, then its exit. */
 async function runPi(
   stdout: string,
@@ -63,10 +78,11 @@ async function runPi(
   const spawns: HostSpawnOptions[] = [];
   const events: HarnessEvent[] = [];
   const out = new EventEmitter();
+  const stdin = new PromptPipe();
   let close: (exit: ProcessExit) => void = () => {};
   const child: HostedProcess = {
     pid: 1,
-    stdin: null,
+    stdin,
     stdout: out,
     terminate: () => {},
     closed: new Promise((resolve) => {
@@ -89,7 +105,7 @@ async function runPi(
   );
   out.emit("data", Buffer.from(stdout, "utf8"));
   close(exit);
-  return { pending, spawns, events };
+  return { pending, spawns, events, stdin };
 }
 
 const reply = (text: string, extra: object = {}) =>
@@ -116,8 +132,8 @@ describe("the registry", () => {
 });
 
 describe("the pi adapter", () => {
-  it("launches a one-shot json child without a protocol pipe", async () => {
-    const { pending, spawns, events } = await runPi(`${reply("hi")}\n`, {
+  it("launches a one-shot json child that reads its prompt from stdin", async () => {
+    const { pending, spawns, events, stdin } = await runPi(`${reply("hi")}\n`, {
       code: 0,
     });
     await expect(pending).resolves.toEqual({
@@ -128,16 +144,12 @@ describe("the pi adapter", () => {
     expect(spawns).toEqual([
       {
         command: "pi",
-        args: [
-          "--mode",
-          "json",
-          "-p",
-          "--no-session",
-          "--no-extensions",
-          "do it",
-        ],
+        args: ["--mode", "json", "-p", "--no-session", "--no-extensions"],
+        duplex: true,
       },
     ]);
+    // Pi reads its stdin to the end before it starts.
+    expect(stdin).toMatchObject({ text: "do it", ended: true });
     // Normalized events, never pi's own.
     expect(events).toEqual([
       { type: "session.init", executable: "pi" },
@@ -148,6 +160,26 @@ describe("the pi adapter", () => {
       },
     ]);
   });
+
+  it.each(["-p", "--help", "@notes.txt look", "/skill:x go", "a\nb é"])(
+    "hands over a prompt that argv would read its own way as it is: %j",
+    async (prompt) => {
+      const { pending, spawns, stdin } = await runPi(
+        "",
+        { code: 0 },
+        { prompt },
+      );
+      await pending;
+      expect(stdin.text).toBe(prompt);
+      expect(spawns[0].args).toEqual([
+        "--mode",
+        "json",
+        "-p",
+        "--no-session",
+        "--no-extensions",
+      ]);
+    },
+  );
 
   it("reports a final error reply even on exit zero, and parses no answer from it", async () => {
     const { pending } = await runPi(

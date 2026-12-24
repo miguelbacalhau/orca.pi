@@ -1454,6 +1454,48 @@ describe("LoopExecutor", () => {
     });
   });
 
+  it("sends the verifier long check output cut, and the same prompt again when resumed", async () => {
+    let loop: ActiveLoop | undefined;
+    let interrupt = true;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "verify" && interrupt) {
+          interrupt = false;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent, {
+      e2e: "yes 'passed a case' | head -n 80000; echo $RANDOM$RANDOM",
+    });
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    expect((await loop.done).reason).toMatch(
+      /^Stopped during final acceptance/,
+    );
+    const resumed = await s.executor.start(s.ctx, s.repo, s.key);
+    expect((await resumed.done).reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    const [first, second] = calls("verify").map((request) => request.prompt);
+    expect(second).toBe(first);
+    expect(first.length).toBeLessThan(50_000);
+    const { context } = JSON.parse(first);
+    expect(context.outputCut).toContain("The output of e2e was too long");
+    expect(
+      context.checks.find((c: { id: string }) => c.id === "e2e"),
+    ).toMatchObject({
+      ok: true,
+      detail: expect.stringMatching(/\[… \d+ characters left out …\]/),
+    });
+    // What the stage is journaled with holds all of it.
+    const whole = contextOf(calls("verify")[1]).checks.find(
+      (c: { id: string }) => c.id === "e2e",
+    );
+    expect(whole.detail.length).toBeGreaterThan(1024 * 1024);
+  });
+
   it("checks an ad-hoc phase's own rows, not an interrupted final acceptance's, before it is written", async () => {
     let loop: ActiveLoop | undefined;
     let interrupt = true;

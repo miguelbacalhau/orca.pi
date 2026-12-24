@@ -10,13 +10,16 @@ import {
   agentCheck,
   agentContext,
   agentSpec,
+  comparisonPrompt,
   contractViewNote,
+  excerpt,
   findingsTurnRules,
   phaseImplementPrompt,
   phaseRepairPrompt,
   phaseReviewPrompt,
   type ReviewContext,
   redAtBase,
+  wholeOutput,
 } from "../../../src/workflows/orca/prompts.ts";
 import { command, content, contract, options } from "./fixture.ts";
 
@@ -107,6 +110,64 @@ describe("agent view of the contract", () => {
     expect(text.split(contractViewNote)).toHaveLength(2);
     expect(agentContext({ instruction: "probe" })).toEqual({
       instruction: "probe",
+    });
+  });
+  it("cuts the output of a context's checks, says whose, and leaves the context as it is", () => {
+    const long = `${"passed a case\n".repeat(60_000)}✕ saves a draft\n${"passed a case\n".repeat(60_000)}`;
+    const checks = [
+      { id: "quiet", ok: true, detail: "1 passed\n" },
+      { id: "loud", ok: true, detail: long },
+      ...["red-1", "red-2", "red-3", "red-4"].map((id) => ({
+        ...{ id, ok: false, detail: long },
+      })),
+    ];
+    const context = { checks, commit: "sha" };
+    const before = structuredClone(context);
+    const view = agentContext(context) as {
+      outputCut: string;
+      checks: typeof checks;
+    };
+    expect(context).toEqual(before);
+    // A resumed stage composes the prompt again from the same context.
+    expect(agentContext(before)).toEqual(view);
+    expect(view.checks.map(({ id, ok }) => ({ id, ok }))).toEqual(
+      checks.map(({ id, ok }) => ({ id, ok })),
+    );
+    expect(view.checks[0]).toEqual(checks[0]);
+    expect(view.checks[1].detail.length).toBeLessThanOrEqual(2000);
+    const red = view.checks.slice(2);
+    for (const check of red) {
+      expect(check.detail).toContain("\n✕ saves a draft\n");
+      expect(check.detail).toMatch(/\[… \d+ characters left out …\]/);
+    }
+    expect(
+      red.reduce((sum, { detail }) => sum + detail.length, 0),
+    ).toBeLessThanOrEqual(100_000);
+    // However many failed, or passed, they share it.
+    for (const ok of [true, false]) {
+      const one = { id: "one", ok, detail: "a case\n".repeat(1000) };
+      const many = agentContext({ checks: Array(90).fill(one) }) as {
+        checks: typeof checks;
+      };
+      expect(many.checks).toHaveLength(90);
+      expect(
+        many.checks.reduce((sum, { detail }) => sum + detail.length, 0),
+      ).toBeLessThanOrEqual(100_000);
+    }
+    // One alone gets more, though not all of it.
+    const [alone] = (
+      agentContext({ checks: [checks[2]] }) as { checks: typeof checks }
+    ).checks;
+    expect(alone.detail.length).toBeGreaterThan(red[0].detail.length);
+    expect(alone.detail.length).toBeLessThanOrEqual(40_000);
+
+    expect(view.outputCut).toContain(
+      "The output of loud, red-1, red-2, red-3, red-4 was too long",
+    );
+    expect(view.outputCut).toContain("Never read a missing part as a pass");
+    // Nothing is said where nothing is missing.
+    expect(agentContext({ checks: [checks[0]] })).toEqual({
+      checks: [checks[0]],
     });
   });
   it("shows a stage working on one item that item's design points and no other item's", () => {
@@ -433,4 +494,214 @@ describe("repair prompt", () => {
     expect(prompt).toContain("- F1 (high, open) at a.txt:1");
     expect(prompt).toContain("### project (`git diff --check`): FAILED");
   });
+});
+
+describe("check output cut to a limit", () => {
+  const noise = (n: number, name = "passed") =>
+    Array.from({ length: n }, (_, i) => `${name} case ${i}`);
+  it("leaves output within the limit as it is", () => {
+    const output = `${noise(20).join("\n")}\n`;
+    expect(excerpt(output, output.length)).toBe(output);
+  });
+  /** What a cut output shows, and how much its markers say is missing. */
+  const read = (cut: string) => {
+    const gap = /\[… (\d+) characters left out …\]\n/g;
+    const missing = [...cut.matchAll(gap)].map((match) => Number(match[1]));
+    return { shown: cut.replace(gap, ""), missing };
+  };
+  it("keeps both ends and the failures between them, and says what is missing where", () => {
+    const output = [
+      "first line",
+      ...noise(4000),
+      "✕ saves a draft",
+      ...noise(4000),
+      "Tests  1 failed | 8000 passed",
+      ...noise(4000),
+      "last line",
+    ].join("\n");
+    const cut = excerpt(output, 4000);
+    expect(cut.length).toBeLessThanOrEqual(4000);
+    expect(cut.startsWith("first line\npassed case 0\n")).toBe(true);
+    expect(cut.endsWith("\npassed case 3999\nlast line")).toBe(true);
+    expect(cut).toContain("\n✕ saves a draft\n");
+    expect(cut).toContain("\nTests  1 failed | 8000 passed\n");
+    const { shown, missing } = read(cut);
+    expect(missing).toHaveLength(3);
+    expect(shown.length + missing.reduce((a, b) => a + b)).toBe(output.length);
+  });
+  it("keeps the names listed under a heading in the middle", () => {
+    const cut = excerpt(
+      [
+        ...noise(4000),
+        "Failures:",
+        "",
+        "  saves a draft",
+        "  restores a draft",
+        "",
+        ...noise(4000),
+      ].join("\n"),
+      4000,
+    );
+    expect(cut.length).toBeLessThanOrEqual(4000);
+    expect(cut).toContain(
+      "\nFailures:\n\n  saves a draft\n  restores a draft\n",
+    );
+  });
+  it("keeps a long list under a heading while there is room", () => {
+    const names = noise(30, "  draft");
+    const cut = excerpt(
+      [...noise(4000), "Failures:", ...names, "", ...noise(4000)].join("\n"),
+      4000,
+    );
+    expect(cut.length).toBeLessThanOrEqual(4000);
+    expect(cut).toContain(`\nFailures:\n${names.join("\n")}\n`);
+  });
+  it.each([100_000, 40_000, 8000])(
+    "finds the one failure of Vitest's JSON report among thousands of passing tests, in %d characters",
+    (limit) => {
+      // Every passing record has a `failureMessages` too, an empty one.
+      const record = (title: string, failureMessages: string[] = []) => ({
+        ...{ ancestorTitles: ["drafts"], fullName: `drafts ${title}` },
+        ...{ status: failureMessages.length ? "failed" : "passed", title },
+        ...{ duration: 1.5, failureMessages, meta: {}, tags: [] },
+      });
+      const report = JSON.stringify({
+        ...{ numTotalTestSuites: 2, numFailedTestSuites: 1 },
+        ...{ numTotalTests: 12_001, numFailedTests: 1, success: false },
+        testResults: [
+          {
+            assertionResults: [
+              ...noise(6000).map((title) => record(title)),
+              record("saves a draft", ["AssertionError: expected 1 to be 2"]),
+              ...noise(6000).map((title) => record(title)),
+            ],
+            ...{ status: "failed", message: "", name: "/drafts.test.ts" },
+          },
+        ],
+      });
+      const cut = excerpt(report, limit);
+      expect(cut.length).toBeLessThanOrEqual(limit);
+      expect(cut).toContain('"fullName":"drafts saves a draft"');
+      expect(cut).toContain("AssertionError: expected 1 to be 2");
+      expect(cut).toContain('"numFailedTests":1');
+    },
+  );
+  it("takes no count or field that says there are none for a failure", () => {
+    const none = [
+      '"failureMessages": [],',
+      '"error": null, "failed": false',
+      "# fail 0",
+      "errors: 0",
+      "12 passed, 0 failed",
+    ];
+    const lines = Array.from({ length: 6000 }, (_, i) => none[i % 5]);
+    const cut = (failure: string) =>
+      excerpt([...lines, failure, ...lines].join("\n"), 4000);
+    for (const failure of [
+      "10 failed",
+      "errors: 10",
+      '"error":"0 rows"',
+      "Error: 0 is no id",
+    ])
+      expect(cut(failure)).toContain(`\n${failure}\n`);
+  });
+  it("finds a failure in the middle of one endless line, with what stands around it", () => {
+    const report = (names: string[], status: string) =>
+      names.map((name) => ({
+        ...{ name, file: "tests/a.test.ts", status, duration: 1 },
+      }));
+    const line = JSON.stringify({
+      tests: [
+        ...report(noise(9000), "passed"),
+        ...report(["saves a draft"], "failed"),
+        ...report(noise(9000), "passed"),
+      ],
+    });
+    const cut = excerpt(line, 4000);
+    expect(cut.length).toBeLessThanOrEqual(4000);
+    expect(cut).toContain('"saves a draft"');
+    expect(cut).toContain('"status":"failed"');
+    expect(cut.startsWith('{"tests":[')).toBe(true);
+    expect(cut.endsWith("]}")).toBe(true);
+  });
+  it("stays within the limit, and keeps both ends, when every line looks like a failure", () => {
+    const lines = Array.from({ length: 9000 }, (_, i) =>
+      i % 2 ? `ok ${i}` : `error ${i}`,
+    );
+    const cut = excerpt(lines.join("\n"), 4000);
+    expect(cut.length).toBeLessThanOrEqual(4000);
+    expect(cut.startsWith("error 0\nok 1\nerror 2\n")).toBe(true);
+    expect(cut.endsWith("\nerror 8998\nok 8999")).toBe(true);
+  });
+  it("cuts a line with nowhere to break, saying so", () => {
+    const line = `start${"é".repeat(900_000)}end`;
+    const cut = excerpt(line, 4000);
+    expect(cut.length).toBeLessThanOrEqual(4000);
+    expect(cut).toMatch(/^starté+\n\[… \d+ characters left out …\]\né*end$/);
+  });
+
+  const run = (detail: string) => ({
+    ...{ id: "project", ok: false, code: 1, killed: false },
+    ...{ detail, output: "/out" },
+  });
+  const long = noise(200_000).join("\n");
+  it("holds output too long to show whole for a file, its long lines folded", () => {
+    expect(wholeOutput("red")).toBeUndefined();
+    expect(wholeOutput(`${long}\n`)).toBe(`${long}\n`);
+    const line = JSON.stringify(noise(20_000));
+    const folded = wholeOutput(`${line}\n`) ?? "";
+    expect(folded.replaceAll("\n↪ ", "")).toBe(`${line}\n`);
+    for (const piece of folded.split("\n"))
+      expect(piece.length).toBeLessThanOrEqual(402);
+    // A fold never reads as a line end of the output's own.
+    const [a, b] = ["a".repeat(300), "b".repeat(300)];
+    const ends = [`${a},${b},\n${a}`, `${a},\n${b},${a}`].map((lines) =>
+      wholeOutput(`${lines}\n${long}`),
+    );
+    expect(ends[0]).toContain(`${a},\n↪ ${b},\n${a}\n`);
+    expect(ends[1]).toContain(`${a},\n${b},\n↪ ${a}\n`);
+    // Nor does a line that starts with the mark itself.
+    const marked = [`${a},${b},\n↪ ${a}`, `${a},\n↪ ${b},${a}`].map((lines) =>
+      wholeOutput(`${lines}\n${long}`),
+    );
+    expect(marked[0]).toContain(`${a},\n↪ ${b},\n\\↪ ${a}\n`);
+    expect(marked[0]).not.toBe(marked[1]);
+    // No name is cut in two: whoever searches for one finds it.
+    for (const name of noise(20_000)) expect(folded).toContain(`"${name}"`);
+  });
+  it.each([
+    ["neither", "red", "red", undefined],
+    ["the base's", long, "red", "The base's output was too long"],
+    ["the candidate's", "red", long, "The candidate's output was too long"],
+    ["both", long, long, "The base's and the candidate's output was too long"],
+  ])(
+    "tells the comparing agent what was cut, and where all of it is: %s",
+    (_, base, candidate, says) => {
+      const at = (detail: string, whole: string) => ({
+        ...run(detail),
+        ...(detail === long ? { whole } : {}),
+      });
+      const prompt = comparisonPrompt(
+        "sha",
+        command,
+        at(base, "/snapshot/base.txt"),
+        at(candidate, "/snapshot/candidate.txt"),
+      );
+      expect(prompt.length).toBeLessThan(250_000);
+      const { instruction, original, current } = JSON.parse(prompt);
+      expect(instruction).toContain("Compare the failing command");
+      if (says === undefined) {
+        expect(instruction).not.toContain("left out");
+        expect([original, current]).toEqual([run(base), run(candidate)]);
+        return;
+      }
+      expect(instruction).toContain(says);
+      expect(instruction).toContain("Never answer same from an excerpt alone");
+      expect(instruction).toContain("one that starts with `↪ ` goes on");
+      expect([original.whole, current.whole]).toEqual([
+        base === long ? "/snapshot/base.txt" : undefined,
+        candidate === long ? "/snapshot/candidate.txt" : undefined,
+      ]);
+    },
+  );
 });

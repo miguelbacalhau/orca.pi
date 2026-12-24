@@ -1,6 +1,26 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
-import { validateModels } from "../../../src/workflows/orca/runtime.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { ExecutionScope } from "../../../src/core/execution/api.ts";
+import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
+import {
+  Runtime,
+  validateModels,
+} from "../../../src/workflows/orca/runtime.ts";
+import { digest, type Manifest } from "../../../src/workflows/orca/store.ts";
+import { exec } from "../../core/worktree/fixture.ts";
+import {
+  fixture,
+  type StageScript,
+  type StageScriptRequest,
+  scriptRunner,
+} from "./fixture.ts";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
 
 function ctx(available: Array<{ provider: string; id: string }>) {
   return {
@@ -47,5 +67,115 @@ describe("validateModels", () => {
         pinned("openai/gpt-5") as never,
       ),
     ).rejects.toThrow("Unavailable pinned implement model");
+  });
+});
+
+describe("a baseline comparison", () => {
+  /** Compares `current` with what `script` prints at the base, failing. */
+  async function compare(
+    agent: (request: StageScriptRequest) => unknown,
+    script: string,
+    detail: string,
+  ) {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const { key } = await createObjectiveWorktree(exec, f.repo, {
+      ...{ idea: "First thing", base: "main", cwd: f.bare.main },
+    });
+    const directory = path.join(f.repo.storage, "attempt");
+    fs.mkdirSync(directory);
+    const signal = new AbortController().signal;
+    const runtime = new Runtime(
+      {
+        ...{ scope: new ExecutionScope(signal), signal, exec },
+        host: { ctx: f.ctx },
+      } as unknown as ConstructorParameters<typeof Runtime>[0],
+      {
+        ...{ id: "attempt", directory, repository: f.repo.commonDir },
+        options: {
+          models: {
+            "code-review": { harness: "pi", model: "m", thinking: "high" },
+          },
+        },
+      } as unknown as Manifest,
+      scriptRunner((async (request: StageScriptRequest) =>
+        agent(request)) as unknown as StageScript),
+      key,
+    );
+    const command = {
+      ...{ id: "suite", command: process.execPath, timeout: 20_000 },
+      args: ["-e", `process.exitCode = 1; ${script}`],
+    };
+    const current = {
+      ...{ id: "suite", ok: false, code: 1, killed: false },
+      ...{ detail, output: "/out" },
+    };
+    const same = await runtime.matchesBase(
+      ...([f.repo, key, "main", command, current, "P1"] as const),
+    );
+    const file = `comparison-${digest({ base: "main", command, current })}.json`;
+    const proof = JSON.parse(
+      fs.readFileSync(path.join(directory, "verification", file), "utf8"),
+    );
+    return { f, same, proof, current };
+  }
+
+  it("hands over output too long for the prompt as whole files, which go with the snapshot", async () => {
+    const noise = "passed a case\n".repeat(60_000);
+    const before = `${noise}✕ saves a draft\n${noise}\n`;
+    const detail = `${noise}✕ saves a draft\n${noise}lost: restores a draft\n${noise}\n`;
+    expect(before.length).toBeGreaterThan(1024 * 1024);
+    let cwd = "";
+    let files: string[] = [];
+    const { f, same, proof, current } = await compare(
+      (request) => {
+        cwd = request.options.cwd as string;
+        expect(request.prompt.length).toBeLessThan(250_000);
+        const asked = JSON.parse(request.prompt);
+        // No excerpt shows a failure nothing marks as one: the file does.
+        expect(asked.current.detail).not.toContain("restores a draft");
+        expect(asked.instruction).toContain("the file is the evidence");
+        files = [asked.original.whole, asked.current.whole];
+        for (const file of files)
+          expect(path.relative(cwd, file)).toMatch(/^orca-output-/);
+        const [base, candidate] = files.map((file) =>
+          fs.readFileSync(file, "utf8"),
+        );
+        expect(base).toBe(before);
+        expect(candidate).toBe(detail);
+        return { same: base === candidate, reason: "Read both files" };
+      },
+      // The base's check says whether it could see the candidate's output.
+      'const n = "passed a case\\n".repeat(60000); const seen = require("node:fs").readdirSync(".").some((f) => f.startsWith("orca-output")); process.stdout.write(n + (seen ? "SEEN" : "✕ saves a draft") + "\\n" + n);',
+      detail,
+    );
+    expect(same).toBe(false);
+    expect(files).toHaveLength(2);
+    for (const file of files) expect(fs.existsSync(file)).toBe(false);
+    expect(fs.existsSync(cwd)).toBe(false);
+    const { stdout } = await exec.exec("git", ["worktree", "list"], {
+      cwd: f.bare.main,
+    });
+    expect(stdout).not.toContain("baseline-snapshot");
+    // The evidence, and the key it is found by, are of the whole output alone.
+    expect(proof).toMatchObject({ same: false, reason: "Read both files" });
+    expect(proof.current).toEqual(current);
+    expect(proof.original.detail).toBe(before);
+    expect(proof.original).not.toHaveProperty("whole");
+  });
+
+  it("shows short output in the prompt alone", async () => {
+    const { same } = await compare(
+      (request) => {
+        const { instruction, original, current } = JSON.parse(request.prompt);
+        expect(instruction).not.toContain("left out");
+        expect(original.detail).toBe(current.detail);
+        expect(original).not.toHaveProperty("whole");
+        return { same: true, reason: "One failure" };
+      },
+      'process.stdout.write("✕ saves a draft\\n");',
+      "✕ saves a draft\n\n",
+    );
+    expect(same).toBe(true);
   });
 });

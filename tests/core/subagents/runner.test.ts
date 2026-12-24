@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -87,9 +88,13 @@ class FakeStdin extends EventEmitter {
 class FakeChild implements SpawnedChild {
   pid: number | undefined = 4321;
   killed = false;
+  /** The gate's permit and lifeline. */
   stdin = new FakeStdin();
   stdout = new EventEmitter();
   stderr = new EventEmitter();
+  /** The command's own stdin. */
+  protocol = new FakeStdin();
+  stdio = [this.stdin, this.stdout, this.stderr, null, this.protocol];
   /** Every signal `kill()` was called with, in order. */
   signals: string[] = [];
   /** Signals `kill()` reports as undeliverable, like a real EPERM. */
@@ -382,7 +387,7 @@ describe("runSubagent argument resolution", () => {
       thinking: undefined,
     },
   ])("resolves model and thinking from $source", async (row) => {
-    const { call, handle } = await run({
+    const { call, child, handle } = await run({
       definition: definition(row.definition),
       opts: row.opts,
       ...(row.parent
@@ -397,7 +402,9 @@ describe("runSubagent argument resolution", () => {
       "-p",
       "--no-session",
     ]);
-    expect(call.args.at(-1)).toBe("do the thing");
+    expect(call.args).not.toContain("do the thing");
+    expect(child.protocol.writes).toEqual(["do the thing"]);
+    expect(child.protocol.ended).toBe(true);
     expect(argAfter(call.args, "--model")).toBe(row.model);
     expect(argAfter(call.args, "--thinking")).toBe(row.thinking);
     if (row.model === undefined) {
@@ -444,9 +451,15 @@ describe("runSubagent argument resolution", () => {
     expect(fs.readdirSync(parentCwd)).toEqual([]);
     expect(readSidecar(handle).cwd).toBe(childCwd);
     expect(call.options.shell).toBe(false);
-    // Fd 0 is the gate's permit and lifeline; one-shot pi itself reads /dev/null.
+    // Fd 0 is the gate's permit and lifeline; pi itself reads fd 4.
     expect(call.shell).toBe("/bin/sh");
-    expect(call.options.stdio).toEqual(["pipe", "pipe", "pipe"]);
+    expect(call.options.stdio).toEqual([
+      "pipe",
+      "pipe",
+      "pipe",
+      "ignore",
+      "pipe",
+    ]);
     expect(call.options.detached).toBe(true);
 
     const noOverride = await run();
@@ -1128,7 +1141,6 @@ describe("runSubagent structured output", () => {
       "--append-system-prompt",
       String(promptFile),
       "--no-extensions",
-      "do the thing",
     ]);
 
     const withPrompt = await runStructured(schema);
@@ -1140,6 +1152,83 @@ describe("runSubagent structured output", () => {
     expect(text.indexOf(JSON.stringify(schema))).toBeGreaterThan(
       text.indexOf("be helpful"),
     );
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a spawned pi", () => {
+  /** More than macOS takes for a whole argv, and Linux for one argument. */
+  const long = `-${"é 0123456789\n".repeat(120_000)}@end`;
+
+  /** Puts a `pi` running `body` first on PATH; `say(text)` is its final reply. */
+  function fakePi(body: string): void {
+    const bin = makeTempDir();
+    fs.writeFileSync(
+      path.join(bin, "pi"),
+      `#!${process.execPath}
+const say = (text) => process.stdout.write(JSON.stringify({
+  type: "message_end",
+  message: { role: "assistant", content: [{ type: "text", text }] },
+}) + "\\n");
+${body}
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+  }
+  const start = (prompt: string) =>
+    runSubagent({
+      definition: definition(),
+      opts: { prompt },
+      parentCwd: makeTempDir(),
+      logRoot: makeTempDir(),
+    });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("reads a prompt over 1 MB whole, and none of it in argv", async () => {
+    expect(Buffer.byteLength(long)).toBeGreaterThan(1024 * 1024);
+    fakePi(`
+const { createHash } = require("node:crypto");
+const hash = createHash("sha256");
+process.stdin.on("data", (chunk) => hash.update(chunk));
+process.stdin.on("end", () => say(JSON.stringify({
+  prompt: hash.digest("hex"),
+  args: process.argv.slice(2),
+})));`);
+    const result = await start(long).wait();
+    expect(result).toMatchObject({ status: "completed", exitCode: 0 });
+    const { prompt, args } = JSON.parse(result.output);
+    expect(prompt).toBe(createHash("sha256").update(long).digest("hex"));
+    expect(args).toEqual([
+      "--mode",
+      "json",
+      "-p",
+      "--no-session",
+      "--append-system-prompt",
+      expect.any(String),
+      "--no-extensions",
+    ]);
+    expect(fs.existsSync(path.dirname(args[5]))).toBe(false);
+  });
+
+  it("fails with its own status when it exits without reading the prompt", async () => {
+    fakePi('console.error("no such model"); process.exit(3);');
+    const handle = start(long);
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "failed",
+      exitCode: 3,
+    });
+    expect(readOutput(handle)).toContain("no such model");
+  });
+
+  it("is ended by a kill while its prompt is still being written", async () => {
+    // It never reads, so the pipe stays full.
+    fakePi('say("up"); setInterval(() => {}, 1000);');
+    const handle = start(long);
+    await vi.waitFor(() => expect(readOutput(handle)).toContain("up"), 5000);
+    handle.kill();
+    await expect(handle.wait()).resolves.toMatchObject({ status: "aborted" });
   });
 });
 

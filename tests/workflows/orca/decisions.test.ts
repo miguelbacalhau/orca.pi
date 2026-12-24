@@ -77,6 +77,26 @@ describe("failed check decisions", () => {
       "check-choice",
     ]);
   });
+  it("shows the model a check's long output cut, and journals it whole", async () => {
+    const { decisions, sendMessage, request, ctx, reply } = fixture();
+    const detail = `${"passed a case\n".repeat(60_000)}✕ saves a draft\n${"passed a case\n".repeat(60_000)}`;
+    request.question.failures = [{ id: "lint", ok: false, detail }];
+    const answer = decisions.choose(request);
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+    const { content } = sendMessage.mock.calls[0][0];
+    expect(content.length).toBeLessThan(4000);
+    expect(content).toContain("✕ saves a draft");
+    expect(content).toMatch(/\[… \d+ characters left out …\]/);
+    const [shown] = decisions.pending("objective")?.failures ?? [];
+    expect(shown.detail.length).toBeLessThanOrEqual(8000);
+    expect(shown.detail).toContain("\n✕ saves a draft\n");
+    expect(shown.detail).toMatch(/\[… \d+ characters left out …\]/);
+    expect(events(request.directory)[0].data).toMatchObject({
+      failures: [{ id: "lint", detail }],
+    });
+    await decisions.reply(ctx, "objective", reply());
+    await answer;
+  });
   it("refuses a stale candidate before journaling, and cancellation expires pending replies", async () => {
     const { decisions, sendMessage, request, ctx, reply, controller } =
       fixture();
