@@ -51,6 +51,19 @@ for (const name of ["waitFor", "waitUntil"] as const) {
 // Git's own switch for its test suite; it outranks `-c core.fsync=all`.
 process.env.GIT_TEST_FSYNC = "0";
 
+// After a commit git detaches its maintenance, which holds a lock in the
+// repository for a moment more: on a busy machine a test's cleanup then finds
+// the directory changing under it. No repository of a test needs it.
+const configured = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+for (const [at, [key, value]] of [
+  ["gc.auto", "0"],
+  ["maintenance.auto", "false"],
+].entries()) {
+  process.env[`GIT_CONFIG_KEY_${configured + at}`] = key;
+  process.env[`GIT_CONFIG_VALUE_${configured + at}`] = value;
+}
+process.env.GIT_CONFIG_COUNT = String(configured + 2);
+
 // macOS's /usr/bin/git is an xcrun shim that doubles every git spawn's cost;
 // put the real binary first. Elsewhere, and without Xcode tools, keep PATH.
 // `global-setup.ts` asked once for the whole run; a worker asks only without it.
