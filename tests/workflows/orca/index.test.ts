@@ -20,13 +20,7 @@ import {
   currentExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
-import {
-  createInsertMode,
-  registerMode,
-  unregisterMode,
-} from "../../../src/core/modal/api.ts";
 import { targetOf } from "../../../src/core/modal/room.ts";
-import { ONE_DARK } from "../../../src/core/theme/api.ts";
 import * as origin from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
@@ -302,13 +296,6 @@ async function harness(agent: StageScript | StageRunner = research) {
     stop,
   };
 }
-/** A mode that puts a note under what is sent from it. */
-const DISCUSS = {
-  name: "discuss",
-  label: "disc",
-  entryKey: "d",
-  color: { hue: ONE_DARK.cyan, fallback: "syntaxVariable" },
-} as const;
 /** Whether `text`, typed with what the chat shows now, was taken as an answer. */
 const typed = (text: string) => takenAsAnswer(text, askedNow());
 /** What the handler of `event` answers Pi. */
@@ -544,7 +531,6 @@ describe("Orca commands and conversation tools", () => {
       expect(adHoc({ design: ["D1"] })).toBe(false);
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
-        "obj_answer",
         "obj_context",
         "obj_decide",
         "obj_interview",
@@ -2422,11 +2408,6 @@ describe("Orca objectives", () => {
     message: "lint is red",
     options: ["Fix it", "Accept it as it is"],
   };
-  const stageAsks: ChatQuestion = {
-    id: "s1",
-    title: "P1 · the implementer asks: Which case?",
-    options: [],
-  };
   it("asks a build's ruling in the chat before the plan that waits, and takes it from the user's message alone", async () => {
     const h = await building();
     try {
@@ -2446,9 +2427,6 @@ describe("Orca objectives", () => {
       ).toMatchObject(ruling);
       // Conversation, in which the model answers nothing.
       expect(await h.send("why is it red? 2 is fine")).toBe(false);
-      await expect(
-        h.call("obj_answer", { objective: h.key, id: "r1", answer: "2" }),
-      ).rejects.toThrow("only the user answers this one");
       expect(await h.send("2 it was red before")).toBe(true);
       expect(await reply).toEqual({ option: 2, words: "2 it was red before" });
       expect(h.told().at(-1)).toContain('option 2: "2 it was red before"');
@@ -2467,101 +2445,6 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("passes on what the user wrote to the agent that builds, as they did, and the model's reading only beside it", async () => {
-    const h = await building();
-    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(true);
-    const answer = (params: object, id = "s1") =>
-      h.call("obj_answer", { objective: h.key, id, ...params });
-    const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
-    try {
-      await h.send("Is it done?");
-      await tick();
-      const reply = h.ask(stageAsks);
-      expect(h.posted().at(-1)?.summary).toContain("in your own words");
-      expect(h.told().at(-1)).toContain("with obj_answer");
-      // Their last message is from before it was asked.
-      await expect(answer({ answer: "Lower" })).rejects.toThrow(
-        "wrote nothing here since this was asked",
-      );
-      await tick();
-      // No number is an answer to it.
-      expect(await h.send("1")).toBe(false);
-      behind.mockReturnValue(false);
-      await expect(answer({ answer: "Lower" })).rejects.toThrow(
-        "only the user answers this",
-      );
-      behind.mockReturnValue(true);
-      for (const params of [{}, { answer: " " }, { answer: "a", later: true }])
-        await expect(answer(params)).rejects.toThrow("give either");
-      await expect(answer({ answer: "Lower" }, "s0")).rejects.toThrow(
-        "does not wait any more",
-      );
-      // Nor is what the hub's model or a command says a word of theirs.
-      h.reaches({ role: "custom", content: "Upper", details: {} });
-      await h.send("I mean the first");
-      expect(data(await answer({ answer: " Lower " })).status).toBe(
-        "passed on",
-      );
-      // Whatever the model makes of it, what they wrote goes with it.
-      expect(await reply).toEqual({
-        words: "1\n\nI mean the first",
-        reading: "Lower",
-      });
-      await expect(answer({ answer: "Upper" })).rejects.toThrow(
-        "does not wait any more",
-      );
-
-      const second = h.ask({ ...stageAsks, id: "s2" });
-      await tick();
-      await h.send("not now");
-      await answer({ later: true }, "s2");
-      expect(await second).toEqual({ words: "not now", later: true });
-    } finally {
-      await h.stop();
-    }
-  });
-  it.each(["here", "in a session of the hub's"])(
-    "passes on what the user typed %s, with no mode's note and nothing expanded",
-    async (where) => {
-      let h = await building();
-      vi.spyOn(origin, "userBehind").mockReturnValue(true);
-      const note = "Discuss only: change nothing.";
-      registerMode(createInsertMode({ ...DISCUSS, note }));
-      try {
-        if (where !== "here") {
-          await h.stop();
-          h.flag.objective = h.key;
-          h.rewire();
-          await h.start();
-          h = await building(h);
-        }
-        const reply = h.ask(stageAsks);
-        const typed = ["Which is usual?", "/skill:style now", "As in @a.txt"];
-        await h.queue(`${typed[0]}\n\n${note}`);
-        await h.queue(typed[1], where === "here" ? "interactive" : "rpc");
-        await h.queue(typed[2]);
-        // What Pi makes of it, and what no user typed.
-        h.reaches({ role: "user", content: `${typed[1]}: Always use Upper` });
-        await h.queue("Upper", "extension");
-        const asked = { answer: { words: "Upper", question: "none" } };
-        const hubs = Buffer.from(JSON.stringify({ id: "h1", asked }));
-        await h.queue(`\0orca.pi/hub ${hubs.toString("base64")}`);
-        await h.call("obj_answer", {
-          objective: h.key,
-          id: "s1",
-          answer: "Lower",
-        });
-        expect(await reply).toEqual({
-          words: typed.join("\n\n"),
-          reading: "Lower",
-        });
-      } finally {
-        unregisterMode(DISCUSS.name);
-        h.flag.objective = undefined;
-        await h.stop();
-      }
-    },
-  );
   it("asks nothing about a plan that waits while a build runs, and again once it is over", async () => {
     const h = await building();
     try {

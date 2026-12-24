@@ -158,7 +158,7 @@ const payloadSchemas: Record<string, TSchema> = {
   }),
   // What a build asked the user, each time it did, bound to the step and, where
   // it is about one, to the candidate; and the one answer that was taken, in
-  // their words, with the model's `reading` of them where it passed them on.
+  // their words.
   // No new generation: an attempt without them asks.
   "user-question": Type.Object({
     id: string,
@@ -170,10 +170,9 @@ const payloadSchemas: Record<string, TSchema> = {
   }),
   "user-answer": Type.Object({
     id: string,
+    // Absent in an answer in words, which an earlier generation took.
     option: Type.Optional(Type.Integer({ minimum: 1 })),
     words: string,
-    reading: Type.Optional(string),
-    later: Type.Optional(Type.Boolean()),
   }),
   "step-resume": Type.Object({
     id: string,
@@ -291,7 +290,7 @@ const payloadSchemas: Record<string, TSchema> = {
     // The red checks an `accept` ruling stops gating on.
     accepted: Type.Optional(Type.Array(acceptedCheckSchema)),
   }),
-  // The user's answers to the questions of a loop phase's stage.
+  // What was answered to the questions of a loop phase's stage.
   answered: Type.Object({
     key: string,
     site: string,
@@ -304,8 +303,6 @@ const payloadSchemas: Record<string, TSchema> = {
   "final-concluded": Type.Object({ outcome: string }),
   /** The decision that records the ruling a final attempt was settled with. */
   "final-ruling": Type.Object({ decision: string }),
-  // A loop phase resumed over an interrupted implementation's dirty tree.
-  revalidated: Type.Object({ key: string }),
   "review-accepted": Type.Object({
     key: string,
     tree: string,
@@ -328,12 +325,16 @@ const payloadSchemas: Record<string, TSchema> = {
   }),
   "cleanup-error": Type.Object({ error: string }),
 };
+/**
+ * An entry of a type that this build does not know is taken as it is: attempts
+ * that ended under an earlier generation are still read, and nothing here looks
+ * at it. One that may be resumed is of this generation.
+ */
 function validateEvent(value: unknown, label: string): OrcaEvent {
   assertVersion(value, label);
   const entry = validate(eventSchema, value, label);
   const schema = payloadSchemas[entry.type];
-  if (!schema) throw new Error(`Corrupt Orca event type: ${entry.type}`);
-  validate(schema, entry.data, `${label}: ${entry.type}`);
+  if (schema) validate(schema, entry.data, `${label}: ${entry.type}`);
   return entry;
 }
 /** What a journal held when last read, and where its complete lines end. */
@@ -421,6 +422,8 @@ export function events(directory: string): readonly OrcaEvent[] {
   return frozen;
 }
 export function event(directory: string, type: string, data: unknown): void {
+  if (!payloadSchemas[type])
+    throw new Error(`Unknown Orca event type: ${type}`);
   durableDirectory(directory);
   durableAppend(
     path.join(directory, "events.jsonl"),

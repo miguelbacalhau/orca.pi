@@ -14,7 +14,6 @@ import {
   registerSlashAlias,
   runCommand,
   tell,
-  withoutNotes,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
@@ -64,7 +63,6 @@ import {
   HOSTED_REFUSAL,
   type HubRequest,
   hostedObjective,
-  isHubPrompt,
   OBJECTIVE_FLAG,
   receiveHubMessages,
 } from "./objective-child.ts";
@@ -730,7 +728,7 @@ export default function orcaExtension(
    */
   const buildAsks = new Map<string, { id: string; post(): void }>();
   const askForBuild: AskUser = async (key, question, signal) => {
-    const { id, title, message = "", options } = question;
+    const { id, title, message = "" } = question;
     const post = () => {
       postQuestion(
         pi,
@@ -740,9 +738,7 @@ export default function orcaExtension(
       );
       const asked = `The build waits for the user, who was asked this in the chat: ${JSON.stringify(question)}.`;
       note(
-        options.length
-          ? `${asked} Orca takes their answer from them itself, by a message that starts with an option's number. Nothing you do answers it: explain and advise when they write anything else.`
-          : `${asked} Once they answer it here, pass that on with obj_answer.`,
+        `${asked} Orca takes their answer from them itself, by a message that starts with an option's number. Nothing you do answers it: explain and advise when they write anything else.`,
       );
     };
     buildAsks.set(key, { id, post });
@@ -750,10 +746,9 @@ export default function orcaExtension(
       const reply = questions.wait(key, question, signal);
       post();
       const { option, words } = await reply;
-      if (option !== undefined)
-        note(
-          `The user answered “${title}” in the chat with option ${option}: ${JSON.stringify(words)}. It waits no more.`,
-        );
+      note(
+        `The user answered “${title}” in the chat with option ${option}: ${JSON.stringify(words)}. It waits no more.`,
+      );
       return await reply;
     } finally {
       buildAsks.delete(key);
@@ -1737,42 +1732,6 @@ export default function orcaExtension(
       },
     }),
   );
-  pi.registerTool(
-    objTool({
-      name: "obj_answer",
-      executionMode: "sequential",
-      description:
-        "Say that the user answered, in this chat, the question of the agent that builds which waits (`asked` in obj_context, by its id). All that they wrote since it was asked goes to that agent as it is, and binds; `answer` goes beside it as what you take it to mean, spelled out where their words point at something said here (“the second one”). Or `later`, when they want to decide later, which stops the build on an open decision. A question back, or asking what you recommend, is no answer. Refused in a turn that did not come from them, before they wrote since it was asked, and for a question with numbered options, which only their own message answers.",
-      parameters: Type.Object(
-        {
-          objective: objectiveKeySchema,
-          id: Type.String(),
-          answer: Type.Optional(Type.String({ minLength: 1 })),
-          later: Type.Optional(Type.Literal(true)),
-        },
-        { additionalProperties: false },
-      ),
-      execute: async (_id, params, _signal, _update, _ctx, repo) => {
-        const key = requireObjective(repo, params.objective);
-        const { id, later } = params;
-        const reading = params.answer?.trim() || undefined;
-        if (!userBehind())
-          throw new Error(
-            "Not recorded: only the user answers this, and this turn did not come from them. Wait for their answer.",
-          );
-        if ((reading === undefined) !== (later === true))
-          throw new Error("Not recorded: give either answer or later");
-        questions.pass(key, id, { reading, later });
-        return toolResult(
-          {
-            status: "passed on",
-            next: "The chat says what was recorded. Whatever else the build asks is posted there, for the user to answer: end your turn",
-          },
-          later ? "Left for later" : "Answer passed on",
-        );
-      },
-    }),
-  );
   /** What ran as the model was last asked for a reply: all it can mean. */
   let known: Set<unknown> | undefined;
   pi.on("turn_start", () => {
@@ -1953,11 +1912,6 @@ export default function orcaExtension(
       // Plain prompts from a hub are no answers: it names what it hands on.
       asking: () => (hosted === undefined ? askedHere()?.id : undefined),
       take: answered,
-      hear: (text) => {
-        const key = loadedKey();
-        if (!ended && key && !isHubPrompt(text))
-          questions.hear(key, withoutNotes(text));
-      },
     });
     if (ctx.mode === "tui") {
       // What another conversation asked for is no news to this one. A worktree

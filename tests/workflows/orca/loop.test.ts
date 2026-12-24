@@ -362,7 +362,6 @@ async function setup(
   // Whoever a test does not have ask gives nobody an answer.
   const user: Asked = {
     choose: vi.fn(async () => undefined),
-    words: vi.fn(async () => undefined),
   };
   const ask = asks(user);
   const judge = judges();
@@ -1848,41 +1847,73 @@ describe("LoopExecutor", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("mine");
     expect(s.state("P1")?.state).toBe("active");
   });
-  it("revalidates a phase interrupted with a dirty tree: checks and review over the tree as it is", async () => {
-    let loop: ActiveLoop | undefined;
-    let stopped = false;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "implement" && !stopped) {
-          stopped = true;
-          fs.writeFileSync(
-            path.join(request.options.cwd as string, "a.txt"),
-            "half done\n",
-          );
-          loop?.stop("now");
+  it.each(["a stop", "a crash of Orca", "its own failures"])(
+    "has the implementer finish a turn that %s cut off, before anything is reviewed, and never again",
+    async (what) => {
+      let loop: ActiveLoop | undefined;
+      let turns = 0;
+      let left = "";
+      const cut = what === "its own failures" ? 2 : 1;
+      const { agent, calls } = scripted({
+        hook: (request) => {
+          const file = path.join(String(request.options.cwd), "a.txt");
+          if (
+            request.stage === "code-review" &&
+            calls("code-review").length < 2
+          ) {
+            loop?.stop("now");
+            throw new Error("killed");
+          }
+          if (request.stage !== "implement") return undefined;
+          left = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+          if (++turns > cut) return undefined;
+          fs.writeFileSync(file, "half done\n");
+          if (what === "a crash of Orca")
+            // What an orderly end tells is not told: see below.
+            fs.cpSync(attempt(), dead, {
+              recursive: true,
+              filter: (name) => path.basename(name) !== "owner",
+            });
+          if (what !== "its own failures") loop?.stop("now");
           throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
-    const s = await setup(agent);
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    await loop.done;
-    expect(s.state("P1")?.state).toBe("active");
-    expect(git(s.worktree, "status", "--porcelain")).toContain("a.txt");
-    const resumed = await run(s, { until: "P1" });
-    expect(resumed.outcome.done).toEqual(["P1"]);
-    // The implementer never ran again; the reviewer saw the tree as it was.
-    expect(calls("implement", "P1")).toHaveLength(1);
-    expect(contextOf(calls("code-review", "P1")[0]).diff).toContain(
-      "half done",
-    );
-    const attempt = latestAttempt(s.repo, s.key, "P1") ?? "";
-    expect(events(attempt).some((e) => e.type === "revalidated")).toBe(true);
-    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
-      "half done",
-    );
-  });
+        },
+      });
+      const s = await setup(agent);
+      const attempt = () => latestAttempt(s.repo, s.key, "P1") as string;
+      const dead = path.join(s.repo.storage, "dead");
+      const start = async () => {
+        loop = await s.executor.start(s.ctx, s.repo, s.key, {
+          until: "P1",
+          resume: true,
+        });
+        return loop.done;
+      };
+      await start();
+      expect(s.state("P1")?.state).toBe("active");
+      if (what === "a crash of Orca") {
+        const directory = attempt();
+        fs.rmSync(directory, { recursive: true });
+        fs.renameSync(dead, directory);
+        expect(events(directory).at(-1)?.type).toBe("stage");
+      }
+      // Stopped again in the review of what it finished.
+      await start();
+      expect(turns).toBe(cut + 1);
+      expect(left).toBe("half done\n");
+      const { prompt } = calls("implement", "P1")[cut];
+      expect(prompt).toContain("# Implement phase P1");
+      expect(prompt).toContain("Continue partial work.");
+      expect(contextOf(calls("code-review", "P1")[0]).diff).not.toContain(
+        "half done",
+      );
+      // That turn completed: the next build goes on from there.
+      expect((await start()).done).toEqual(["P1"]);
+      expect(turns).toBe(cut + 1);
+      expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+        "P1",
+      );
+    },
+  );
 
   it("stages a deleted file again in a later round", async () => {
     const { agent } = scripted({
@@ -3413,7 +3444,7 @@ describe("LoopExecutor", () => {
     ]);
   });
 
-  it("reviews an unchanged tree again when the user answered the repair, also after a stop", async () => {
+  it("reviews an unchanged tree again when the repair was answered, also after a stop", async () => {
     let loop: ActiveLoop | undefined;
     let repairs = 0;
     let reviews = 0;
@@ -3431,8 +3462,9 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent, { lint: "false" });
-    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "carry"));
-    s.user.words = vi.fn(async () => "Yes, keep it");
+    s.judge.choose = answer((_title, ids) =>
+      ids.length ? ids.find((id) => id === "carry") : "Yes, keep it",
+    );
     loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     await loop.done;
     expect(rounds(s)).toEqual([["", "reviewed"]]);
@@ -5099,7 +5131,7 @@ describe("LoopExecutor", () => {
   const writeA = (request: StageScriptRequest, line: string) =>
     fs.writeFileSync(path.join(request.options.cwd as string, "a.txt"), line);
 
-  it("puts the implementer's questions to the user and runs it again with the answers, each a decided decision later stages are told", async () => {
+  it("has the implementer's questions decided and runs it again with the answers, each a decision of its own that later stages and the user are told", async () => {
     let turns = 0;
     const { agent, calls } = scripted({
       review: (key, round) => (key === "P1" && round === 0 ? [high()] : []),
@@ -5119,24 +5151,33 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent);
-    const words = vi.fn(async (title: string) =>
+    const choose = vi.fn(async (title: string) =>
       title.includes("Upper") ? "Lower" : "Spaces",
     );
-    s.user.words = words;
+    s.judge.choose = choose;
+    s.judge.behavior = true;
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
-    expect(words.mock.calls.map(([title]) => title)).toEqual([
-      "P1 · the implementer asks (1 of 2): Upper or lower case?",
-      "P1 · the implementer asks (2 of 2): Tabs or spaces?",
+    // Asked in words, and the user is asked nothing.
+    expect(choose.mock.calls).toEqual([
+      [
+        "P1 · the implementer asks (1 of 2): Upper or lower case?\nUpper or lower case?",
+        [],
+      ],
+      [
+        "P1 · the implementer asks (2 of 2): Tabs or spaces?\nTabs or spaces?",
+        [],
+      ],
     ]);
-    // The first turn is told how to reach the user, and has a status to do it with.
+    expect(journal(s, "user-question")).toEqual([]);
+    // The first turn is told how to ask, and has a status to do it with.
     const [first, second] = calls("implement", "P1");
     expect(calls("implement", "P1")).toHaveLength(2);
     expect(propertiesOf(first)).not.toHaveProperty("blockers");
     expect(propertiesOf(first)).toHaveProperty("status");
     expect(contextOf(first).asking).toContain("needs_input");
     expect(contextOf(first).smallerScope).not.toContain("blocker");
-    expect(first.prompt).not.toContain("## Answered by the user");
+    expect(first.prompt).not.toContain("## Answered questions");
     // The second is a step of its own with the answers, over the tree as it was left.
     const answers = [
       { question: "Upper or lower case?", answer: "Lower" },
@@ -5146,19 +5187,38 @@ describe("LoopExecutor", () => {
       answers,
       progress: "Wrote half of a.txt",
     });
-    expect(second.prompt).toContain("## Answered by the user");
+    expect(second.prompt).toContain("## Answered questions");
     expect(second.prompt).toContain("- Upper or lower case? → Lower");
     expect(second.prompt).toContain(
       "What it said it had done: Wrote half of a.txt",
     );
-    // Each answer is a decided decision of the phase.
+    // Each answer is a decided decision of the phase, told in a line.
     const decided = loadDecisions(s.repo, s.key).filter(
       (d) => d.source === "P1 (implementer question)",
     );
+    const own = { by: "conversation", behavior: true, instead: [] };
     expect(decided).toMatchObject([
-      { state: "decided", question: answers[0].question, decision: "Lower" },
-      { state: "decided", question: answers[1].question, decision: "Spaces" },
+      {
+        state: "decided",
+        question: answers[0].question,
+        decision: "Lower",
+        why: s.judge.why,
+        own,
+      },
+      {
+        state: "decided",
+        question: answers[1].question,
+        decision: "Spaces",
+        why: s.judge.why,
+        own,
+      },
     ]);
+    expect(s.notices().filter((line) => line.includes(" · P1: "))).toEqual(
+      decided.map(
+        (d) =>
+          `${d.id} · P1: ${d.question} → ${d.decision} · ${s.judge.why} · changes behavior`,
+      ),
+    );
     expect(loadReport(s.repo, s.key).phases[0].decisions).toEqual(
       expect.arrayContaining(decided.map((d) => d.id)),
     );
@@ -5171,7 +5231,7 @@ describe("LoopExecutor", () => {
     );
     const [repair] = calls("repair", "P1");
     expect(repair.prompt).toContain("- Upper or lower case? → Lower");
-    expect(repair.prompt).toContain("## Reaching the user");
+    expect(repair.prompt).toContain("## Asking");
     expect(repair.prompt).not.toContain("An earlier turn of this stage");
     // A later phase is built under them as direction.
     expect(
@@ -5188,106 +5248,78 @@ describe("LoopExecutor", () => {
     );
   });
 
-  it.each(["a block", "a question left for later"])(
-    "finds the decision of %s that was cut off, though it is settled since",
-    async (what) => {
-      const later = what !== "a block";
-      let turns = 0;
-      const { agent } = scripted({
-        review: (key, round) =>
-          !later && key === "P1" && turns < 2 && round < 2 ? [high()] : [],
-        hook: (request, context) => {
-          if (request.stage !== "implement" || itemOf(context) !== "P1")
-            return undefined;
-          writeA(request, "P1\n");
-          return stageAnswer(
-            turns++ === 0 && later
-              ? { status: "needs_input", questions: ["Tabs or spaces?"] }
-              : {},
-          );
-        },
+  it("finds the decision of a block that was cut off, though it is settled since", async () => {
+    const { agent } = scripted({
+      review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    const save = objectiveStore.saveDecision;
+    const saving = vi.spyOn(objectiveStore, "saveDecision");
+    s.judge.choose = answer((_title, ids) => {
+      saving.mockImplementationOnce((...args) => {
+        save(...args);
+        throw new Error("gone");
       });
-      const s = await setup(agent);
-      const save = objectiveStore.saveDecision;
-      const saving = vi.spyOn(objectiveStore, "saveDecision");
-      const cutOff = () =>
-        saving.mockImplementationOnce((...args) => {
-          save(...args);
-          throw new Error("gone");
-        });
-      s.judge.choose = answer((_title, ids) => {
-        cutOff();
-        return ids.find((id) => id === "aside");
-      });
-      s.user.words = async () => {
-        cutOff();
-        return undefined;
-      };
-      const { outcome } = await run(s, { until: "P1" });
-      expect(outcome.reason).toContain("gone");
-      saving.mockRestore();
-      const raised = () =>
-        loadDecisions(s.repo, s.key).filter((d) => d.answer !== undefined);
-      const [open] = raised();
-      expect(open).toMatchObject({ state: "open" });
-      decide(s.repo, s.key, {
-        id: open.id,
-        state: "decided",
-        decision: "Spaces",
-      });
-      // It ends where the ruling said, and says that nothing is left to settle.
-      const again = await run(s, { until: "P1" });
-      expect(again.outcome.reason).toBe(
-        `P1 is blocked on ${open.id}; it is settled: /obj start goes on`,
-      );
-      expect(raised()).toMatchObject([{ id: open.id, state: "decided" }]);
-      expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
-      expect(raised()).toHaveLength(1);
-    },
-  );
+      return ids.find((id) => id === "aside");
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.reason).toContain("gone");
+    saving.mockRestore();
+    const raised = () =>
+      loadDecisions(s.repo, s.key).filter((d) => d.answer !== undefined);
+    const [open] = raised();
+    expect(open).toMatchObject({ state: "open" });
+    decide(s.repo, s.key, {
+      id: open.id,
+      state: "decided",
+      decision: "Spaces",
+    });
+    // It ends where the ruling said, and says that nothing is left to settle.
+    const again = await run(s, { until: "P1" });
+    expect(again.outcome.reason).toBe(
+      `P1 is blocked on ${open.id}; it is settled: /obj start goes on`,
+    );
+    expect(raised()).toMatchObject([{ id: open.id, state: "decided" }]);
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+    expect(raised()).toHaveLength(1);
+  });
 
-  it("gives the agent what the user wrote, as what binds, and the conversation's reading of it beside that", async () => {
+  it("has the implementer take the narrower reading when the conversation decides nothing", async () => {
     let turns = 0;
     const { agent, calls } = scripted({
       hook: (request, context) => {
         if (request.stage !== "implement" || itemOf(context) !== "P1")
           return undefined;
         writeA(request, "P1\n");
+        // One that asks without a question is asked what it said.
         return stageAnswer(
           turns++ === 0
-            ? { status: "needs_input", questions: ["Tabs or spaces?"] }
+            ? { status: "needs_input", summary: "Tabs or spaces?" }
             : {},
         );
       },
     });
     const s = await setup(agent);
-    // They talked it through before: what counts comes last.
-    const words = `${"But why? ".repeat(60)}\n\nthe second one`;
-    const executor = new LoopExecutor(s.pi, {
-      agent: scriptRunner(agent),
-      preflight: async () => {},
-      ask: async () => ({ words, reading: "Spaces" }),
-    });
-    const loop = await executor.start(s.ctx, s.repo, s.key, { until: "P1" });
-    expect((await loop.done).done).toEqual(["P1"]);
-    const said = `The user wrote: ${JSON.stringify(words)}. That binds. The conversation reads it as: "Spaces"`;
-    const [, second] = calls("implement", "P1");
-    expect(second.prompt).toContain(`- Tabs or spaces? → ${said}`);
-    expect(second.prompt).toContain("those words are what binds");
-    expect(calls("code-review", "P1")[0].prompt).toContain(said);
-    expect(journal(s, "user-answer").map((e) => e.data)).toEqual([
-      expect.objectContaining({ words, reading: "Spaces" }),
-    ]);
+    s.judge.choose = async () => {
+      throw new Error("its turn failed");
+    };
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    const taken =
+      "Take the narrower reading that still meets every requirement, and list it in `readings`.";
+    expect(calls("implement", "P1")[1].prompt).toContain(
+      `- Tabs or spaces? → ${taken}`,
+    );
     expect(loadDecisions(s.repo, s.key).at(-1)).toMatchObject({
       question: "Tabs or spaces?",
-      decision: said,
+      state: "decided",
+      decision: taken,
+      why: "By default, as Error: its turn failed: it is the smaller scope",
+      own: { by: "default", behavior: false },
     });
-    expect(s.notices()).toContain(
-      `Your answer to “P1 · the implementer asks: Tabs or spaces?”: ${words}\nPassed on with it, as what that means: Spaces`,
-    );
   });
 
-  it("asks again what had no answer when the build stopped, and replays the answers on a resume without asking twice", async () => {
+  it("asks again what had no answer when the build stopped, and takes, records and tells each answer once on a resume", async () => {
     let turns = 0;
     let loop: ActiveLoop | undefined;
     let stopped = false;
@@ -5311,37 +5343,56 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent);
-    // Stopped at the second question.
-    const words = vi.fn(async (title: string) => {
-      if (title.includes("Upper")) return "Lower";
+    const start = async () => {
+      loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+      return loop.done;
+    };
+    const answers = () =>
+      journal(s, "decision-made").map(
+        (e) => (e.data as { answer: string }).answer,
+      );
+    const decided = () =>
+      loadDecisions(s.repo, s.key)
+        .filter((d) => d.source === "P1 (implementer question)")
+        .map((d) => d.decision);
+    const told = () => s.notices().filter((line) => line.includes(" · P1: "));
+    // The first is on record when Orca goes, and nothing came of it yet.
+    s.judge.choose = async () => "Lower";
+    const failing = vi
+      .spyOn(objectiveStore, "saveDecision")
+      .mockImplementationOnce(() => {
+        throw new Error("no disk");
+      });
+    expect((await start()).reason).toContain("no disk");
+    failing.mockRestore();
+    expect([answers(), decided(), told()]).toEqual([["Lower"], [], []]);
+    // It is taken from there. Then stopped while the second waits.
+    const second = vi.fn(async () => {
       loop?.stop("now");
       return "too late";
     });
-    s.user.words = words;
-    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
-    await loop.done;
+    s.judge.choose = second;
+    await start();
     expect(s.state("P1")?.state).toBe("active");
-    expect(journal(s, "user-answer").map((e) => e.data)).toEqual([
-      expect.objectContaining({ words: "Lower" }),
+    expect(second.mock.calls).toEqual([
+      [expect.stringContaining("(2 of 2): Tabs or spaces?"), []],
     ]);
+    expect([answers(), decided()]).toEqual([["Lower"], ["Lower"]]);
     // Only that is asked again; then stopped in the review that follows.
     const again = vi.fn(async () => "Spaces");
-    s.user.words = again;
-    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
-    await loop.done;
-    expect(again.mock.calls).toEqual([
-      ["P1 · the implementer asks (2 of 2): Tabs or spaces?"],
-    ]);
-    const resumed = await run(s, { until: "P1" });
-    expect(resumed.outcome.done).toEqual(["P1"]);
-    expect(again).toHaveBeenCalledTimes(1);
+    s.judge.choose = again;
+    await start();
+    expect(again).toHaveBeenCalledOnce();
+    expect((await start()).done).toEqual(["P1"]);
+    expect(again).toHaveBeenCalledOnce();
     expect(calls("implement", "P1")).toHaveLength(2);
     expect(journal(s, "answered")).toHaveLength(1);
-    expect(
-      loadDecisions(s.repo, s.key).filter(
-        (d) => d.source === "P1 (implementer question)",
-      ),
-    ).toHaveLength(2);
+    expect(answers()).toEqual(["Lower", "Spaces"]);
+    expect(decided()).toEqual(["Lower", "Spaces"]);
+    expect(told()).toEqual([
+      expect.stringContaining("Upper or lower case? → Lower"),
+      expect.stringContaining("Tabs or spaces? → Spaces"),
+    ]);
   });
 
   it("blocks the phase unasked when the implementer judges it unbuildable, on an open decision that says why", async () => {
@@ -5377,7 +5428,7 @@ describe("LoopExecutor", () => {
     expect(calls("implement", "P2")).toHaveLength(0);
   });
 
-  it("puts a repair's question to the user and runs that repair again with the answer; one left for later blocks the phase", async () => {
+  it("has a repair's question decided and runs that repair again with the answer", async () => {
     let repairs = 0;
     const { agent, calls } = scripted({
       review: (_key, round) => (round === 0 ? [high()] : []),
@@ -5395,13 +5446,16 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent);
-    const words = vi.fn(async (_title: string) => "The id");
-    s.user.words = words;
+    const choose = vi.fn(async (_title: string) => "The id");
+    s.judge.choose = choose;
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(words.mock.calls).toEqual([
-      ["P1 · the repair asks: Keep the id or the title in a.txt?"],
-    ]);
+    expect(choose).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        "P1 · the repair asks: Keep the id or the title in a.txt?",
+      ),
+      [],
+    );
     const [first, second] = calls("repair", "P1");
     expect(calls("repair", "P1")).toHaveLength(2);
     expect(contextOf(first).answers).toBeUndefined();
@@ -5421,21 +5475,6 @@ describe("LoopExecutor", () => {
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
       "P1 fixed",
     );
-
-    // P2's repair asks too, and the user leaves it for later.
-    repairs = 0;
-    s.user.words = async () => undefined;
-    const later = await run(s);
-    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
-    expect(open).toMatchObject({
-      source: "P2 (repair question)",
-      question: "Keep the id or the title in a.txt?",
-    });
-    expect(s.state("P2")).toMatchObject({
-      state: "blocked",
-      blockedOn: open?.id,
-    });
-    expect(later.outcome.reason).toMatch(/^P2 is blocked on /);
   });
 
   /** What the user, or an agent they asked, does in the worktree. */
@@ -6750,6 +6789,16 @@ describe("the rows an attempt freezes", () => {
         options: { ...options, models: { implement, review } },
       }),
     );
+    // What it wrote that nothing writes any more.
+    const [entry] = events(blocked);
+    for (const [type, data] of [
+      ["revalidated", { key: "P1" }],
+      ["user-answer", { id: "q1", words: "Later", later: true }],
+    ])
+      fs.appendFileSync(
+        path.join(blocked, "events.jsonl"),
+        `${JSON.stringify({ ...entry, type, data })}\n`,
+      );
     saveDecision(s.repo, s.key, {
       ...open,
       state: "decided",
@@ -7413,7 +7462,7 @@ describe("a phase's implementer session", () => {
     });
   };
 
-  it("sends the findings, the user's answers and a hook's refusal to the one open session, whose recording holds every turn", async () => {
+  it("sends the findings, the answers to its questions and a hook's refusal to the one open session, whose recording holds every turn", async () => {
     const f = await sessions(
       (turn) => {
         if (turn.n === 1) {
@@ -7436,7 +7485,7 @@ describe("a phase's implementer session", () => {
       f.s,
       'if grep -q bad a.txt 2>/dev/null; then echo "lint: a.txt holds bad"; exit 1; fi',
     );
-    f.s.user.words = async () => "Lower";
+    f.s.judge.choose = async () => "Lower";
     const { outcome } = await start(f, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     expect(git(f.s.worktree, "show", `${f.s.state("P1")?.commit}:a.txt`)).toBe(
@@ -7468,7 +7517,7 @@ describe("a phase's implementer session", () => {
     expect(findings).toContain("- F1 (high, open) at a.txt:1");
     expect(findings).not.toContain("## Yardstick");
     expect(findings).not.toContain("## Resuming this phase");
-    // The user's answer binds the fix turns too.
+    // The answer binds the fix turns too.
     expect(findings).toContain("- Upper or lower case? → Lower");
     expect(refusal).toContain(findingsTurnRules);
     expect(refusal).toContain("### commit-hook: FAILED");
@@ -7777,9 +7826,6 @@ describe("a phase's implementer session", () => {
       expect(prompt).toContain("# Implement phase P1");
       expect(prompt).toContain("Continue partial work.");
     }
-    expect(
-      events(f.attempt("P1")).filter((e) => e.type === "revalidated"),
-    ).toEqual([]);
     expect(f.calls("code-review")).toHaveLength(1);
     expect(git(f.s.worktree, "show", "HEAD:a.txt")).toBe("part 2");
   });
@@ -7902,60 +7948,6 @@ describe("a phase's implementer session", () => {
     expect(f.s.state("P1")?.state).not.toBe("done");
   });
 
-  it("resumes a revalidated phase that was interrupted again in its fix turn", async () => {
-    let loop: ActiveLoop | undefined;
-    let crashes = 0;
-    let stopped = false;
-    const f = await sessions(
-      (turn) => {
-        write(turn, `P1 ${turn.session}.${turn.n}\n`);
-        // First interruption: the implementer dies after writing, twice.
-        if (turn.kind === "implement" && crashes < 2) {
-          crashes += 1;
-          return { exit: 1 };
-        }
-        // Second: the session instance goes away under the fix turn, whose
-        // edits are no longer what the implementer left.
-        if (turn.kind === "repair" && !stopped) {
-          stopped = true;
-          loop?.stop("now");
-          return { hang: true };
-        }
-        return {};
-      },
-      { review: (_key, round) => (round === 0 ? [high()] : []) },
-    );
-    expect((await start(f, { until: "P1" })).outcome.done).toEqual([]);
-
-    loop = await f.executor().start(f.s.ctx, f.s.repo, f.s.key, {
-      resume: true,
-      until: "P1",
-    });
-    expect((await loop.done).done).toEqual([]);
-    expect(f.s.state("P1")?.state).toBe("active");
-    expect(f.prompts(2).map((turn) => turn.kind)).toEqual(["repair"]);
-    expect(fs.readFileSync(path.join(f.s.worktree, "a.txt"), "utf8")).toBe(
-      "P1 2.1\n",
-    );
-
-    // The third run neither refuses the tree nor implements over it: the
-    // review replays, and the fix turn runs again in a new session.
-    const resumed = await start(f, { resume: true, until: "P1" });
-    expect(resumed.outcome.reason).not.toContain("Edits changed");
-    expect(resumed.outcome.done).toEqual(["P1"]);
-    expect(f.sent.filter((turn) => turn.kind === "implement")).toHaveLength(2);
-    expect(f.calls("code-review", "P1")).toHaveLength(2);
-    expect(f.prompts(3).map((turn) => turn.kind)).toEqual(["repair"]);
-    expect(f.prompts(3)[0].prompt).toContain("## Resuming this phase");
-    expect(f.prompts(3)[0].prompt).toContain("- F1 (high, open) at a.txt:1");
-    expect(
-      events(f.attempt("P1")).filter((e) => e.type === "revalidated"),
-    ).toHaveLength(1);
-    expect(git(f.s.worktree, "show", `${f.s.state("P1")?.commit}:a.txt`)).toBe(
-      "P1 3.1",
-    );
-  });
-
   it("hands the turn after a rejected dispute the round's failed checks and standing declines again, compaction or not", async () => {
     const medium = { ...high("F2"), severity: "medium" as const };
     const f = await sessions(
@@ -8067,39 +8059,6 @@ describe("a phase's implementer session", () => {
     // The interrupted turn left work behind, which the brief says to keep.
     expect(brief).toContain("Continue partial work.");
     expect(attemptSessions(f.attempt("P1"))).toHaveLength(2);
-  });
-
-  it("opens the session at the first findings turn, with the resume brief, when it revalidates an interrupted tree", async () => {
-    let crashes = 0;
-    const f = await sessions(
-      (turn) => {
-        write(turn, `P1 ${turn.session}.${turn.n}\n`);
-        // The implementer dies after writing, on the retry too.
-        if (turn.kind === "implement" && crashes < 2) {
-          crashes += 1;
-          return { exit: 1 };
-        }
-        return {};
-      },
-      { review: (_key, round) => (round === 0 ? [high()] : []) },
-    );
-    const interrupted = await start(f, { until: "P1" });
-    expect(interrupted.outcome.done).toEqual([]);
-    expect(f.s.state("P1")?.state).toBe("active");
-    expect(f.rpc.children).toHaveLength(2);
-
-    const resumed = await start(f, { resume: true, until: "P1" });
-    expect(resumed.outcome.done).toEqual(["P1"]);
-    expect(events(f.attempt("P1")).some((e) => e.type === "revalidated")).toBe(
-      true,
-    );
-    // No implement turn runs over the tree: the third session opens with
-    // the review's findings.
-    expect(f.rpc.children).toHaveLength(3);
-    expect(f.prompts(2).map((turn) => turn.kind)).toEqual(["repair"]);
-    expect(f.prompts(2)[0].prompt).toContain("## Resuming this phase");
-    expect(f.prompts(2)[0].prompt).toContain("## Yardstick");
-    expect(f.prompts(2)[0].prompt).toContain("- F1 (high, open) at a.txt:1");
   });
 
   it("refuses a phase on a stage runner that opens no session", async () => {

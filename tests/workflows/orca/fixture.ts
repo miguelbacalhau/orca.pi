@@ -67,22 +67,17 @@ export function answer(
     });
 }
 
-/** The user a build asks: they choose an option by its label, and say why. */
+/** The user a build asks: they choose an option by its label. */
 export interface Asked {
   choose: ExtensionContext["ui"]["select"];
-  words: (title: string) => Promise<string | undefined>;
 }
 /**
- * What `user` answers a build, by the number of what they choose. A question without options gets their words, or is
- * left for later. One they choose nothing for waits until the build stops.
+ * What `user` answers a build, by the number of what they choose. One they
+ * choose nothing for waits until the build stops.
  */
 export const asks =
   (user: Asked): AskUser =>
   async (_key, { title, message, options }, signal) => {
-    if (!options.length) {
-      const words = await user.words(title);
-      return words ? { words } : { words: "", later: true };
-    }
     const label = await user.choose(`${title}\n${message}`, options, {
       signal,
     });
@@ -96,7 +91,10 @@ export const asks =
     return { option, words: `${option}` };
   };
 
-/** The conversation that decides for a build: an option by its id, and why. */
+/**
+ * The conversation that decides for a build: an option by its id, or where
+ * there are none an answer in words, and why.
+ */
 export interface Judge {
   choose: (
     title: string,
@@ -104,6 +102,7 @@ export interface Judge {
   ) => string | undefined | Promise<string | undefined>;
   why: string;
   finding?: string;
+  behavior?: boolean;
 }
 export const judges = (): Judge => ({
   choose: vi.fn(async () => undefined),
@@ -124,10 +123,11 @@ export const judged = (judge: Judge): Decisions => {
         .then(async (option) => {
           if (option !== undefined)
             await decisions.settle(objective, id, {
-              option,
-              finding: judge.finding,
+              ...(asked?.options
+                ? { option, finding: judge.finding }
+                : { answer: option }),
               reason: judge.why,
-              behavior: false,
+              behavior: judge.behavior ?? false,
             });
         })
         .catch((error) => lost(String(error)));

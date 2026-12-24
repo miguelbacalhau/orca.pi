@@ -103,7 +103,7 @@ holds the question and the choices; `enter` picks and `esc` cancels. Afterwards,
 were in comes back. A plain question is Yes/No. When the doctor asks about its report, it first
 shows that in the chat, then asks Approve/Decline. What came of it is the one line that follows. A
 decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan, or
-its build about a red check, never takes over the input: it [waits in the chat](#objective-verbs),
+about a failed final acceptance, never takes over the input: it [waits in the chat](#objective-verbs),
 and you write the answer.
 
 In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
@@ -610,8 +610,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
-| `obj_settle` | decides for a running build how a phase goes on, with a reason; only among what the build offers |
-| `obj_answer` | says that you answered the agent that builds, which gets your words as you wrote them; never a ruling |
+| `obj_settle` | decides for a running build how a phase goes on, only among what the build offers, or answers the agent that builds; with a reason |
 | `obj_start` | starts or resumes the build of the installed plan |
 | `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`) |
 
@@ -660,20 +659,21 @@ the spike ends, if its objective is still loaded in that session. They are saved
 requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's
 and reviewer's prompts, and the reviewer does not count that reading as a defect. When
 the reading an implementer chose changes behavior, it is recorded as a decided decision
-(`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. In a build,
-a decision the narrower reading cannot make, because only you can choose between two readings
-that ship different behavior, is put to you as the stage's question instead.
+(`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. What an
+implementer cannot settle that way, because a wrong guess would make its work wrong, it asks the
+objective's conversation (see *What Orca decides* below).
 
 ### How a phase is built
 
 The implementer starts from the approved goal, interfaces, files, decisions and acceptance
 commands. Orca stages the candidate before checking it. Each phase gets the repository's
 phase checks, its own acceptance commands and independent review. One implementer session
-stays open for the whole phase: each round's findings, failed checks, what was decided on them, your
-answers, and a commit hook's refusal go to it as a further turn, while every review is a
-fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
+stays open for the whole phase: each round's findings, failed checks, what was decided on them, the
+answers to its questions, and a commit hook's refusal go to it as a further turn, while every review
+is a fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
 failed turn a new session takes over from a brief of the phase, its open findings and the
-work in the tree. A phase that is set aside waits on an
+work in the tree. An implementation that was cut off, by whatever, is finished that way before
+anything is checked or reviewed. A phase that is set aside waits on an
 open decision and stops the build. After deciding it, resume with `/obj start`. The implementer
 gets the answer and existing edits. When the contract changed, `/obj start` plans again.
 
@@ -690,26 +690,24 @@ from there:
 - commit anyway over open findings, unverified too;
 - set the phase aside.
 
+It also answers the questions of the agent that builds, from the spec, the decisions and what was
+said, and takes the smaller scope where those do not say. When something only you have is needed, a
+secret or an account, it has the agent build what can be built without it, and the reason says what is
+left for you.
+
 Hooks are never bypassed, and a phase that changed nothing is repaired or set aside. A busy
 conversation is waited for. After five minutes, or when its turn ends without a decision, a default
 decides: repair while a round is left; then accept what the base has too, or carry on when only the
 phase's own acceptance is red; commit with the findings left open; and set the phase aside when a
-check of the project went red with it. The chat says each decision in one line as it is made, with
+check of the project went red with it. A question's default answer is the narrower reading that still
+meets every requirement. The chat says each decision in one line as it is made, with
 why, and `decisions.md` keeps it with what was not chosen. It is no last word: say what you want
 otherwise, and it is changed. Write while a decision waits and the model takes it into account.
 
-When a build needs you, its question waits in the objective's chat for as long as you take, and
-the build holds what it has. There are two kinds:
-
-- **The ruling on a failed final acceptance.** The question lists numbered options. Start your message with the number and put
-  the reason after it: `2 because it was red before`. The chat says what was recorded. Anything else
-  you write is conversation: the model can explain and advise, and never answers for you.
-- **A question of the agent that builds**, such as which of two readings you want. Answer in your
-  own words, or say that you decide later, which stops the build on an open decision. The agent gets
-  what you typed since the question, word for word, as what binds: an `@file`, a skill or a template
-  as you wrote it, without what it stands for. Beside it goes the conversation's reading of it, for
-  an answer like "the second one"; the chat shows you both. Only what you write in the objective's own
-  conversation counts.
+**What a build asks you** is only the ruling on a failed final acceptance. The question waits in the
+objective's chat for as long as you take, and lists numbered options. Start your message with the
+number and put the reason after it: `2 because it was red before`. The chat says what was recorded.
+Anything else you write is conversation: the model can explain and advise, and never answers for you.
 
 Stopping the build, or quitting Pi, ends the question. `/obj start` asks again what you had not
 answered, and never what you had. A plan that waits is not asked about while a build runs, but again

@@ -74,9 +74,6 @@ session has ended, the next change made here takes it over: read the records aga
 - `obj_settle {objective, id, option | answer, finding?, reason, behavior}` decides what a
   running build waits for, once (see When a build waits). `toDecide` in `obj_context` has
   it with its `id`.
-- `obj_answer {objective, id, answer?, later?}` passes on the user's answer to a question
-  of the agent that builds (see When a build waits). It answers no question with numbered
-  options.
 - `obj_context`: refreshes the loaded objective (digest, state, records, research)
   and the configured models.
 - `obj_plan {objective, feedback?}`: the planning gate. The planner writes the phases (with
@@ -99,8 +96,8 @@ session has ended, the next change made here takes it over: read the records aga
   run. While a plan waits for the user, it starts nothing but an ad-hoc `phase` without
   `until`. It stops after `until`, on a block or when stopped. The approved plan supplies
   the implementer's instructions. Each phase gets checks and independent review. The
-  fifth review is the limit. Where a phase cannot simply go on, the build asks you through
-  `obj_settle` and never waits for the user. A baseline requires proof against the branch's present base each time it
+  fifth review is the limit. Where a phase cannot simply go on, or its agent has a question,
+  you decide through `obj_settle`, and nobody waits for the user. A baseline requires proof against the branch's present base each time it
   is used. A phase-only exception never waives final acceptance. Hooks stay enabled. A
   phase with no changes needs a finished phase before it and passing checks. When a
   phase blocks, settle the decision and, once the user asks, resume the unchanged phase
@@ -315,7 +312,7 @@ piece of work outside the plan (`/obj start <instructions>` sends it), write one
 `obj_start` with it as `phase`. Ambiguity in a phase is settled by the smaller-scope
 rule, never by a question from you: readings that change behavior are recorded as
 decided decisions (`source: P3 (smaller scope)`) the user can overturn, and what a
-build's stage cannot settle that way it asks the user here. Describe what landed.
+build's stage cannot settle that way it asks you (see When a build waits). Describe what landed.
 For each blocked phase, its open decision is the next thing to discuss. A user who stops
 leaves the objective where it stands; `/obj open` resumes it.
 
@@ -332,21 +329,23 @@ nothing, and start nothing. The chat tells the user what you decided, and it is 
 a decision they may change. After five minutes, or once your turn ends without it, a default
 decides instead.
 
-**What the user answers.** A build asks them in this chat, and waits for as long as they
-take. A message tells you of it, and `asked` in the context has the question with its `id`.
+**Questions of the agent that builds** are yours in the same way. They have no options:
+give an `answer` in words, which the agent builds to. Answer from the spec, the decisions
+and the discussion; where those do not say, take the smaller scope, also where that changes
+behavior (`behavior: true`). No answer lets the agent move the branch, get around a commit
+hook or build more than the spec asks for. Where it needs what only a person has (a secret, an
+account, a judgement of taste that the spec leaves open), answer with the smallest thing that
+can be built without it, and say in `reason` what is left for the user. Never wait for them.
+Several come one after the other, each with its own `id`. The default answer is to take the
+narrower reading.
 
-- With numbered `options` it is the ruling on a failed final acceptance. Only a message of the user's that starts with the number
-  answers it, with the reason after it, and Orca takes that itself. When they write
-  anything else, explain what the options mean and what you would choose, and say how to
-  answer. Never say that something is accepted, declined or decided because of what they
-  told you, and call no tool for it.
-- Without options it comes from the agent that builds. When the user answers it, call
-  `obj_answer` with its `id`. All that they wrote since it was asked goes to the agent as
-  it is, and binds. Your `answer` goes beside it, as what you take it to mean: spell out
-  what they point at ("the second one"), add nothing, and choose nothing for them. A
-  question back, or asking what you recommend, is no answer: talk it through, and call
-  nothing until they said what they want. With `later: true` it is left open and the
-  build stops. Several come one after the other, each with its own `id`.
+**What the user answers** is the ruling on a failed final acceptance. The build asks them in
+this chat, and waits for as long as they take. A message tells you of it, and `asked` in the
+context has the question with its numbered `options`. Only a message of the user's that starts
+with the number answers it, with the reason after it, and Orca takes that itself. When they
+write anything else, explain what the options mean and what you would choose, and say how to
+answer. Never say that something is accepted, declined or decided because of what they told
+you, and call no tool for it.
 
 A plan that waits is not asked about while a build runs (`asked` leaves it out), but again once
 it is over.

@@ -22,6 +22,14 @@ describe("shared feature storage", () => {
     );
     expect(() => events(f.bare.main)).toThrow("corrupt journal");
   });
+  it("writes no entry of a type it does not know", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    expect(() => event(f.bare.main, "nope", {})).toThrow(
+      "Unknown Orca event type: nope",
+    );
+    expect(events(f.bare.main)).toEqual([]);
+  });
   it("refuses a journal line of another version by name, on a first read and on a later one", async () => {
     const old =
       '{"version":1,"at":"2026-09-01T00:00:00.000Z","type":"final-concluded","data":{"outcome":"P9"}}\n';

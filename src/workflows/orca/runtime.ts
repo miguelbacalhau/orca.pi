@@ -424,33 +424,26 @@ export class Runtime {
       : { waits: 0, doubtful: 0 };
   }
 
-  /** Whether the step `key` ever lost its provider in this attempt of the phase. */
-  metOutage(key: string): boolean {
-    return events(this.manifest.directory).some(
-      (e) => e.type === "outage" && (e.data as Attempt).id === key,
-    );
-  }
-
   /**
-   * Whether the writer of `key` left partial work, which must be as it left it.
-   * One that went on from its partial work and was cut off, its process with it,
-   * told no more of its edits: the tree is its own then.
+   * Whether a writer of `key` began before, so that its partial work may be in
+   * the tree. That must be as it left it. One that was cut off, its process with
+   * it, told nothing of its edits: the tree is its own then.
    */
   async checkPartial(cwd: string, key: string) {
-    const told = events(this.manifest.directory).filter(
+    const last = events(this.manifest.directory).findLast(
       (e) =>
         (e.type === "partial-work" || e.type === "stage") &&
         (e.data as { key: string }).key === key,
     );
-    const previous = told.findLast((e) => e.type === "partial-work")?.data as
-      | { identity: string }
-      | undefined;
     const changed =
-      previous &&
-      told.at(-1)?.type === "partial-work" &&
-      (await partialChanged(this.git, cwd, previous.identity));
+      last?.type === "partial-work" &&
+      (await partialChanged(
+        this.git,
+        cwd,
+        (last.data as { identity: string }).identity,
+      ));
     if (changed) throw new ManualRecovery(changed);
-    return previous !== undefined;
+    return last !== undefined;
   }
 
   async candidate(

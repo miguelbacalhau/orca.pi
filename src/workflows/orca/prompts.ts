@@ -143,24 +143,24 @@ export interface RepairContext {
   review?: Review;
   commands?: AgentCheck[];
   checks?: CheckResult[];
-  /** A loop stage's turn after it asked the user: every answer so far. */
+  /** A loop stage's turn after it asked: every answer so far. */
   answers?: StageAnswer[];
   /** What the turn that asked said it had done. */
   progress?: string;
 }
-/** A question a loop's stage put to the user, and the user's answer. */
+/** A question of a loop's stage, and its answer. */
 export interface StageAnswer {
   question: string;
   answer: string;
 }
 /**
- * How a loop's implementer and repair reach the user, which they cannot do
- * directly: the `status` of their answer.
+ * How a loop's implementer and repair ask, which only the `status` of their
+ * answer can.
  */
 export const stageStatus =
-  "You cannot ask the user anything directly: the `status` of your answer is the only way to reach them. `needs_input`: a decision only the user can make stands in the way, such as two readings that ship different behavior and that neither the code nor the contract settles. Build neither: put each question in `questions`, answerable on its own, and say in the summary what is built so far. The answers come back to this stage, which runs again over the work tree as you leave it. Never ask what the code, the contract or the narrower reading settles. `infeasible`: the phase cannot be built at all as planned (the code fights it, or it needs work far outside the phase). Say exactly why in the summary: the phase is blocked on an open decision for the user, and the loop stops. `done`, with no questions, in every other case.";
+  "The `status` of your answer is the only way to ask. `needs_input`: something stands in the way that the spec, the decisions and the code leave open, and a wrong guess would make the work wrong. Put each question in `questions`, answerable on its own, and say in the summary what is built so far. The conversation that wrote the spec answers soon, not the user, and the answers come back to this stage, which runs again over the work tree as you leave it. Anything else you never ask: take the narrower reading and go on. `infeasible`: the phase cannot be built at all as planned (the code fights it, or it needs work far outside the phase). Say exactly why in the summary: the phase is blocked on an open decision for the user, and the loop stops. `done`, with no questions, in every other case.";
 /**
- * What the user answered a phase's stages so far, as a later stage reads
+ * What a phase's stages were answered so far, as a later stage reads
  * it; `turn` when this stage is the next turn of one that asked.
  */
 function answeredSection(
@@ -168,8 +168,8 @@ function answeredSection(
   turn?: { progress?: string },
 ): string {
   return [
-    "## Answered by the user",
-    "Stages of this phase stopped to ask the user these questions. The answers bind like the contract's direction: build to them, and never ask one again. Where one quotes the user, those words are what binds; the reading beside them only helps to understand what they refer to, and gives way to them.",
+    "## Answered questions",
+    "Stages of this phase stopped to ask these questions. The answers bind like the contract's direction: build to them, and never ask one again. None of them allows you to move the branch or to get around a commit hook.",
     list(answers.map((a) => `${a.question} → ${a.answer}`)),
     ...(turn
       ? [
@@ -531,8 +531,8 @@ export function phaseReviewPrompt(
     ...(answered.length
       ? [
           [
-            "## Answered by the user",
-            "The stages that built this change asked the user these questions. The answers are direction for it, binding like the contract's: judge the change with them, and never raise a finding against what an answer chose. Where one quotes the user, those words are what binds, and the reading beside them only helps to understand them.",
+            "## Answered questions",
+            "The stages that built this change asked these questions. The answers are direction for it, binding like the contract's: judge the change with them, and never raise a finding against what an answer chose.",
             list(answered.map((a) => `${a.question} → ${a.answer}`)),
           ].join("\n\n"),
         ]
@@ -598,9 +598,9 @@ export interface RepairRulings {
   settled?: readonly SettledFinding[];
   /** The findings a repair declined and a ruling sent back, each with why. */
   ordered?: readonly Decline[];
-  /** The repair's answer has a status: it may ask the user, or call the phase unbuildable. */
+  /** The repair's answer has a status: it may ask, or call the phase unbuildable. */
   asks?: boolean;
-  /** What the user answered the phase's stages so far. */
+  /** What the phase's stages were answered so far. */
   answered?: readonly StageAnswer[];
   /** No review follows this repair: the controller checks and commits it. */
   last?: boolean;
@@ -620,7 +620,7 @@ export const findingsTurnRules = [
   "## Rules for this turn",
   `Fix the phase's change in the objective worktree, on top of what the earlier turns built. Preserve unrelated work. Use the findings, failed checks and their recorded output to guide the fix. The spec's constraints and direction bind every fix: never resolve a finding by violating a constraint. When a finding or failure is ambiguous: ${smallerScope}`,
   "Fix each finding within that scope, adding the tests it says are missing rather than trusting the existing suite. Fix the cause of each failed check. The controller runs every check again on your result: rerunning a check without changing code resolves nothing, and never claim a finding resolved without changing what it names.",
-  "A finding you judge incorrect you may decline: list it in `declines` with its ID and a concrete reason. What becomes of a decline is said with the findings below. A fix that needs the plan or the spec changed, or files outside that scope, is never made: a contract amendment must block, as the status `infeasible`, or as `needs_input` with the question when a decision of the user's would settle it.",
+  "A finding you judge incorrect you may decline: list it in `declines` with its ID and a concrete reason. What becomes of a decline is said with the findings below. A fix that needs the plan or the spec changed, or files outside that scope, is never made: a contract amendment must block, as the status `infeasible`, or as `needs_input` with the question when an answer within the spec would settle it.",
   "This turn is complete in itself: it lists everything still open, never a change against an earlier turn. A finding or failed check an earlier turn named and this one does not is closed.",
   "Do not commit, move refs, change files outside that scope or drop requirements. Return the commit message for the whole change as it now stands, a summary of this turn, and its declines.",
 ].join("\n\n");
@@ -767,7 +767,7 @@ export function phaseRepairPrompt(
           ),
         ]
       : []),
-    ...(rulings.asks ? [`## Reaching the user\n\n${stageStatus}`] : []),
+    ...(rulings.asks ? [`## Asking\n\n${stageStatus}`] : []),
   ].join("\n\n");
 }
 

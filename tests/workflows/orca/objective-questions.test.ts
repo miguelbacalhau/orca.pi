@@ -109,12 +109,9 @@ describe("a question in the chat", () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
-  it("lists a build's options, or asks for the user's own words", () => {
+  it("lists a build's options", () => {
     expect(choiceList({ ...plan, options: ["go on", "stop"] })).toMatch(
       /^1\. go on\n2\. stop\n\nWrite the number, and after it the reason/,
-    );
-    expect(choiceList({ ...plan, options: [] })).toMatch(
-      /^Answer in your own words/,
     );
   });
   it("hands on the one answer to it, and ends with its signal", async () => {
@@ -133,43 +130,5 @@ describe("a question in the chat", () => {
     expect(questions.of("a")).toBeUndefined();
     await expect(wait()).rejects.toThrow("Stopped");
     expect(questions.of("a")).toBeUndefined();
-  });
-  it("takes words passed on only for a question without options, written after it was asked", async () => {
-    const questions = new ChatQuestions(() => {});
-    const { signal } = new AbortController();
-    const reading = { reading: "Spaces" };
-    void questions.wait("a", plan, signal);
-    expect(() => questions.pass("a", "q1", reading)).toThrow(
-      "only the user answers this one",
-    );
-    expect(questions.of("a")).toEqual(plan);
-    const open = { id: "q2", title: "Which case?", options: [] };
-    const answered = questions.wait("a", open, signal);
-    // A number says nothing here: it goes to the model like any message.
-    expect(questions.answer("a", "1", "q2")).toBe(false);
-    expect(() => questions.pass("a", "q1", reading)).toThrow(
-      "does not wait any more",
-    );
-    questions.hear("b", "Tabs");
-    questions.hear("a", " ");
-    expect(() => questions.pass("a", "q2", reading)).toThrow(
-      "wrote nothing here since this was asked",
-    );
-    questions.hear("a", "which is usual?");
-    questions.hear("a", " the second one\n");
-    questions.pass("a", "q2", reading);
-    expect(await answered).toEqual({
-      words: "which is usual?\n\nthe second one",
-      ...reading,
-    });
-    expect(() => questions.pass("a", "q2", reading)).toThrow(
-      "does not wait any more",
-    );
-    // What says no more than their words is no reading of them.
-    const plain = questions.wait("a", open, signal);
-    // And what was said to the last one went with it.
-    questions.hear("a", "Lower");
-    questions.pass("a", "q2", { reading: "Lower" });
-    expect(await plain).toEqual({ words: "Lower" });
   });
 });

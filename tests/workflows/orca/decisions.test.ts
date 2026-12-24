@@ -131,6 +131,12 @@ describe("a build's decision", () => {
     const f = fixture();
     const { made, one } = await f.ask({ options: undefined });
     expect(one.message()).toContain("`answer`, in words");
+    // What no answer may grant, and what is done where only a person could.
+    for (const said of [
+      "may not have the agent move the branch, get around a commit hook, or build more than the spec asks for",
+      "the smallest thing that can be built without it",
+    ])
+      expect(one.message()).toContain(said);
     await expect(f.decisions.settle("a", one.id, choice)).rejects.toThrow(
       "takes an `answer` in words",
     );

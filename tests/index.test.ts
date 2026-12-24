@@ -146,7 +146,6 @@ describe("orca.pi extension root entry", () => {
       ["registerTool", "obj_plan"],
       ["registerTool", "obj_start"],
       ["registerTool", "obj_settle"],
-      ["registerTool", "obj_answer"],
       ["on", "turn_start"],
       ["registerTool", "obj_stop"],
       ["on", "session_start"],

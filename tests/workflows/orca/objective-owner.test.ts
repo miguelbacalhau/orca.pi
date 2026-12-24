@@ -360,7 +360,6 @@ describe("a session that does not own it", () => {
       obj_plan: {},
       obj_start: {},
       obj_settle: { id: "x", option: "x", reason: "x", behavior: false },
-      obj_answer: { id: "x", answer: "x" },
       obj_stop: { mode: "now" },
     }))
       expect(await use(name, args), name).toContain(refusal);

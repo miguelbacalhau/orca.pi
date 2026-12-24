@@ -173,16 +173,11 @@ the loaded objective and are named `obj_*`. Where things live:
   build is `buildLabel` in the footer too. A new surface or state goes through it.
 - A question an objective puts to the user is an entry in its chat that ends with numbered options,
   and waits while the input stays theirs (`objective-questions.ts`): the plan's, and the ruling on a
-  failed final acceptance. Their message answers it when it starts with an option's number, and the model has no part
-  in that: no tool takes, relays or records such an answer. Only a question without options, from the
-  agent that builds, is answered through `obj_answer`, while the user is behind the run. What they
-  sent since it was asked is noted with the question as it reaches Pi, before a skill, a template or an
-  `@file` is expanded (`Answers.hear`), never read off the tool's arguments or the session, and is what
-  binds; the model's `answer` goes beside it as its reading (`saidLine`). Never give a ruling that way.
-  A message is an answer only when it was sent while that
-  very question was in the chat before the user; in doubt it is an ordinary one. So the question's id
-  is taken at the key press (`Origin.question` in the editor: `core/answers` for the hub's chat,
-  `Room.asking` for what a room shows) and goes with the submission to whoever takes it, which wants
+  failed final acceptance. Their message answers it when it starts with an option's number, and the
+  model has no part in that: no tool takes, relays or records such an answer.
+  A message is an answer only when it was sent while that very question was in the chat before the
+  user; in doubt it is an ordinary one. So the question's id is taken at the key press
+  (`Origin.question` in the editor: `core/answers` for the hub's chat, `Room.asking` for what a room shows) and goes with the submission to whoever takes it, which wants
   it to be the one that still waits. `core/answers` takes a client's prompt over RPC as it arrives,
   before any other extension rewrites it; a hosted session takes only what its hub hands on
   (`HubRequest`). Never look for an answer in what Pi delivers later, nor in what the hub says.
@@ -318,7 +313,9 @@ the loaded objective and are named `obj_*`. Where things live:
   takes the implement turn and every fix turn after it, each a journaled step under one
   schema, and that the run's scope owns, not a step's. A fix turn is complete in itself; a
   session that lacks the phase (a new one, or one whose context was compacted) gets the resume
-  brief. Reviews and every other stage stay one-shot.
+  brief. A turn that did not complete, whatever cut it off, is asked for again, with its whole prompt
+  unless its session still holds that, and to continue the partial work (`checkPartial`): no half
+  change goes to checks or review. Reviews and every other stage stay one-shot.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
   A loop started with an ad-hoc phase stops at it unless `until` names a later one; the phase is
@@ -377,9 +374,10 @@ the loaded objective and are named `obj_*`. Where things live:
   without it, fails or cannot begin. It throws only when the build may not go on (`stands`). Every
   request brings a fallback that is safe without a look, and only options that can be carried out
   from there: `rulingOptions` and `rulingFallback` in `loop.ts` say which, and the tool grants nothing
-  else. `decision-asked` and `decision-made` are events of the attempt, the latter before any effect,
-  and a resume takes the one and asks the other anew, under a new id for the conversation: what an
-  ended build asked decides nothing for the next. What was decided is a decision marked `own`, told in
+  else. A question of an implementer (`needs_input`) goes there too, without options: it takes an
+  `answer`, by default the narrower reading. `decision-asked` and `decision-made` are events of the
+  attempt, the latter before any effect, and a resume takes the one and asks the other anew, under a
+  new id for the conversation: what an ended build asked decides nothing for the next. What was decided is a decision marked `own`, told in
   the chat once, by its id in the notice (`objNoticed`). What checks and agents wrote goes to the
   conversation as JSON, called data.
 - A branch may be rebased or merged into between phases. So decide nothing by the id of a finished

@@ -82,9 +82,8 @@ import {
 import { assertHeld, executorRefusal, passRefusal } from "./objective-owner.ts";
 import {
   answerLine,
+  type ChatAnswer,
   type ChatQuestion,
-  type ChatReply,
-  saidLine,
 } from "./objective-questions.ts";
 import { type Base, currentBase, readAtTip } from "./objective-session.ts";
 import {
@@ -190,17 +189,17 @@ const statusSchema = Type.Union(
   ],
   {
     description:
-      "`done`: the work asked for is in the tree. `needs_input`: a decision only the user can make stands in the way; `questions` holds it. `infeasible`: the phase cannot be built as planned; the summary says exactly why.",
+      "`done`: the work asked for is in the tree. `needs_input`: a decision that you cannot make stands in the way; `questions` holds it. `infeasible`: the phase cannot be built as planned; the summary says exactly why.",
   },
 );
 const questionsSchema = Type.Array(text, {
   description:
-    "The questions only the user can answer, each answerable on its own; empty unless the status is `needs_input`.",
+    "What has to be decided before you can go on, each answerable on its own; empty unless the status is `needs_input`.",
 });
 const { blockers: _blockers, ...changeFields } = changeSchema.properties;
 /**
  * What a phase's implementer answers, every turn: a change, a status in
- * place of blockers (questions for the user, or a phase that cannot be
+ * place of blockers (questions to be decided, or a phase that cannot be
  * built), behavior-changing readings, and the findings the turn declined.
  * It is the one schema of the implementer's session, which a harness may
  * fix when the session starts: the implement turn and its answer turns are
@@ -463,7 +462,7 @@ export function rulingSource(phase: string, stop: StopPoint): string {
 export function readingSource(phase: string): string {
   return `${phase} (smaller scope)`;
 }
-/** The `source` of a question `stage` put to the user, and of its answer. */
+/** The `source` of the decision that answers a question of `stage`. */
 export function questionSource(
   phase: string,
   stage: StageQuestion["stage"],
@@ -709,7 +708,7 @@ export type AskUser = (
   key: string,
   question: ChatQuestion,
   signal: AbortSignal,
-) => Promise<ChatReply>;
+) => Promise<ChatAnswer>;
 
 /** How a build reaches the user. */
 interface User {
@@ -738,7 +737,7 @@ async function assertStands(
 /**
  * What the user answers to `asks`, at `step` of the attempt. What a build still
  * asks the user is asked here. It is bound to the attempt, the step, what it offers and
- * the candidate it is `about`, if it is about one. That this still stands, and
+ * the candidate it is `about`. That this still stands, and
  * the build still has its lock, is looked at right before the answer is recorded
  * or taken from the record. It is on record before it does anything, so an
  * attempt that is resumed asks only what has none.
@@ -748,19 +747,19 @@ async function askUser(
   user: User,
   step: string,
   asks: Omit<ChatQuestion, "id">,
-  about?: About,
-): Promise<ChatReply & { id: string }> {
+  about: About,
+): Promise<ChatAnswer & { id: string }> {
   const { directory } = runtime.manifest;
   const { signal, host } = runtime.wf;
   const stands = (said: string) => assertStands(runtime, user, said, about);
-  const tree = about?.candidate.tree;
+  const { tree } = about.candidate;
   const id = digest({ directory, step, tree, ...asks });
   const question = { id, ...asks };
   await stands("Ruling");
   const known = events(directory).find(
     (e) => e.type === "user-answer" && (e.data as { id: string }).id === id,
   );
-  if (known) return known.data as ChatReply & { id: string };
+  if (known) return known.data as ChatAnswer & { id: string };
   event(directory, "user-question", { ...question, step, tree });
   const reply = await user.ask(runtime.objective, question, signal);
   await stands("Your answer was not recorded");
@@ -772,25 +771,16 @@ async function askUser(
 const clip = (value: string, limit = 400) =>
   value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
 
-/** Who asks, as the user reads it. */
+/** Who asks. */
 const asker = (stage: StageQuestion["stage"]) =>
   stage === "implement" ? "implementer" : "repair";
-/** A question of a stage as it is put to the user, the `n`-th of `total`. */
-function stageAsks(
-  phase: string,
-  stage: StageQuestion["stage"],
-  question: string,
-  n: number,
-  total: number,
-): Omit<ChatQuestion, "id"> {
-  const line = question.trim().replace(/\s+/g, " ");
-  const title = `${phase} · the ${asker(stage)} asks${total > 1 ? ` (${n} of ${total})` : ""}: ${clip(line, 160)}`;
-  return {
-    title,
-    ...(title.endsWith(question) ? {} : { message: question }),
-    options: [],
-  };
-}
+/** What a stage's question is answered with when the conversation does not. */
+const NARROWER: Choice = {
+  answer:
+    "Take the narrower reading that still meets every requirement, and list it in `readings`.",
+  reason: "it is the smaller scope",
+  behavior: false,
+};
 const settledSchema = Type.Union([
   Type.Object({
     answers: Type.Array(
@@ -899,7 +889,7 @@ function saidAtBase(
   round: number,
 ): Map<string, string> {
   // The turn that ran last: the repair, the one after a rejected dispute, or
-  // either's after it stopped to ask the user.
+  // either's after it stopped to ask.
   const step = `${phase}/repair/round-${round}`;
   const last = events(directory)
     .filter((e) => e.type === "stage-completed")
@@ -1368,10 +1358,9 @@ async function worktreeStop(
     const kept = await dirty(exec, cwd);
     return `${branch} is no longer on ${left.slice(0, 7)}, where ${next.id} left it: it was rebased, merged, reset or committed to since, and ${next.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj start; what was committed since stays in git reflog. Rebase or merge once ${next.id} is done`;
   }
-  // The turn that comes next is that of the writer that was cut off, unless
-  // its tree was taken to review since.
+  // The turn that comes next is that of the writer that was cut off.
   const last = events(saved.directory).findLast(({ type }) =>
-    ["partial-work", "stage", "stage-completed", "revalidated"].includes(type),
+    ["partial-work", "stage", "stage-completed"].includes(type),
   );
   return last?.type === "partial-work"
     ? partialChanged(
@@ -1430,6 +1419,16 @@ function phaseWorkflow(run: PhaseRun) {
         );
       if (!runtime.stageFinished(`${id}/implement`))
         await runtime.provision(id, cwd, "reused");
+      /** Says in the chat what was `made`: a step that was cut off may have, or only saved it. */
+      const tell = (made: Made, decision: Decision) => {
+        if (!objNoticed(wf.host.ctx, made.id))
+          objNotice(
+            wf.host.pi,
+            objectiveLines.decided(id, decision),
+            "info",
+            made.id,
+          );
+      };
       const rule = async (
         stop: StopPoint,
         failing: readonly CheckResult[] = [],
@@ -1558,14 +1557,7 @@ function phaseWorkflow(run: PhaseRun) {
               offer,
               made,
             );
-            // A ruling that was cut off may have told it, or only saved it.
-            if (!objNoticed(wf.host.ctx, made.id))
-              objNotice(
-                wf.host.pi,
-                objectiveLines.decided(id, decision),
-                "info",
-                made.id,
-              );
+            tell(made, decision);
             return { ...choice, decision: decision.id };
           },
         );
@@ -1574,11 +1566,10 @@ function phaseWorkflow(run: PhaseRun) {
         return ruling;
       };
       /**
-       * Settles a stage's answer that is not `done`. Its questions go to
-       * the user, each answer a decided decision, and come back for the
-       * stage's next turn; one left for later is the open decision the
-       * phase blocks on. A phase judged unbuildable blocks unasked, on an
-       * open decision that says why.
+       * Settles a stage's answer that is not `done`. Its questions are
+       * decided, each answer a decision of Orca's own, and come back for the
+       * stage's next turn. A phase judged unbuildable blocks, on an open
+       * decision that says why.
        */
       const settle: ReviewPolicy["settle"] = async (at, output) => {
         const status = output.status ?? "done";
@@ -1629,30 +1620,38 @@ function phaseWorkflow(run: PhaseRun) {
             const source = questionSource(id, at.stage);
             const answers: (StageAnswer & { decision: string })[] = [];
             for (const [i, question] of questions.entries()) {
-              // About no tree: the user may do in it what they are asked for.
-              const reply = await askUser(
-                runtime,
-                run,
-                `${id}/questions/${at.site}/${i + 1}`,
-                stageAsks(id, at.stage, question, i + 1, questions.length),
+              const made = await run.decisions.decide(
+                {
+                  objective: key,
+                  phase: id,
+                  step: `${id}/questions/${at.site}/${i + 1}`,
+                  title: `${id} · the ${asker(at.stage)} asks${questions.length > 1 ? ` (${i + 1} of ${questions.length})` : ""}: ${clip(question.trim(), 160)}`,
+                  evidence: { reason: question },
+                  fallback: NARROWER,
+                },
+                {
+                  directory: manifest.directory,
+                  signal: wf.signal,
+                  // About no tree: the stage goes on from whatever it left.
+                  stands: () => assertStands(runtime, run, "Decision"),
+                },
               );
-              const later = reply.option === undefined && reply.later === true;
-              const answer = saidLine(reply);
-              const { id: decision } = raise(repo, key, {
+              const answer = made.answer as string;
+              const decision = raise(repo, key, {
                 question: clip(question),
                 source,
                 options: [],
-                answer: reply.id,
-                ...(later
-                  ? { state: "open" }
-                  : {
-                      state: "decided",
-                      decision: answer,
-                      why: `Answered by the user for the ${asker(at.stage)}`,
-                    }),
+                answer: made.id,
+                state: "decided",
+                decision: answer,
+                why: clip(made.reason),
+                own: { by: made.by, behavior: made.behavior, instead: [] },
               });
-              if (later) return { blocked: decision };
-              answers.push({ question, answer, decision });
+              tell(made, {
+                ...decision,
+                decision: `${clip(question, 160)} → ${clip(answer)}`,
+              });
+              answers.push({ question, answer, decision: decision.id });
             }
             return { answers };
           },
@@ -1702,84 +1701,49 @@ function phaseWorkflow(run: PhaseRun) {
           checks: phase.acceptance.map((c) => c.id),
           blockers: [],
         };
-        let change: LoopChange;
-        // An attempt that already took an interrupted implementation's tree
-        // to review stays on that path, clean tree or not: the checks,
-        // reviews and fix turns since are journaled against it.
-        const revalidated = events(manifest.directory).some(
-          (e) =>
-            e.type === "revalidated" && (e.data as { key: string }).key === id,
-        );
-        if (
-          !phase.retryDecision &&
-          !runtime.stageFinished(`${id}/implement`) &&
-          (revalidated ||
-            // One that lost its provider goes on instead: what it left is
-            // half a change, and nobody but its implementer finishes that.
-            (!runtime.metOutage(`${id}/implement`) &&
-              (await dirty(wf.exec, cwd))))
-        ) {
-          // The interrupted implementer's edits must be as it left them the
-          // first time only. Since then the tree is the staged candidate's
-          // and the fix turns', each bound by its own checkpoint, and a fix
-          // turn interrupted in its turn left its own partial work, which
-          // its step checks when it runs again.
-          if (!revalidated) {
-            await runtime.checkPartial(cwd, `${id}/implement`);
-            // An interrupted implementation left work behind: check and
-            // review the tree as it is rather than implement over it.
-            event(manifest.directory, "revalidated", { key: id });
-          }
-          change = {
-            message: `feat: ${phase.title}`,
-            summary: "Revalidated the tree an interrupted attempt left",
-            readings: [],
-          };
-        } else {
-          const context = {
-            ...(phase.retryDecision
-              ? {
-                  retry: {
-                    decision: phase.retryDecision,
-                    instruction:
-                      "Inspect git diff HEAD and git status. Continue from the existing edits and apply the settled decision.",
-                  },
-                }
-              : {}),
-            spec,
-            item,
-            plan: itemPlan,
-            tip: parent,
-            smallerScope: SMALLER_SCOPE,
-            asking: stageStatus,
-          };
-          const implement = async (
-            step: string,
-            asked: object = {},
-          ): Promise<LoopChange> => {
-            const output: LoopChange = await runtime.turn(
-              implementer,
-              "implement",
-              step,
-              cwd,
-              { ...context, ...asked },
-              loopRepairSchema,
-              phaseImplementPrompt,
-            );
-            recordReadings(repo, key, id, output.readings);
-            return output;
-          };
-          // Each turn that stops to ask runs again with the answers, over
-          // the tree as the turn before left it.
-          change = await settleStage(
-            policy,
-            manifest.directory,
-            id,
-            { site: "implement", round: 0, stage: "implement" },
-            await implement(`${id}/implement`),
-            (turn, asked) => implement(`${id}/implement/answer-${turn}`, asked),
+        const context = {
+          ...(phase.retryDecision
+            ? {
+                retry: {
+                  decision: phase.retryDecision,
+                  instruction:
+                    "Inspect git diff HEAD and git status. Continue from the existing edits and apply the settled decision.",
+                },
+              }
+            : {}),
+          spec,
+          item,
+          plan: itemPlan,
+          tip: parent,
+          smallerScope: SMALLER_SCOPE,
+          asking: stageStatus,
+        };
+        const implement = async (
+          step: string,
+          asked: object = {},
+        ): Promise<LoopChange> => {
+          const output: LoopChange = await runtime.turn(
+            implementer,
+            "implement",
+            step,
+            cwd,
+            { ...context, ...asked },
+            loopRepairSchema,
+            phaseImplementPrompt,
           );
-        }
+          recordReadings(repo, key, id, output.readings);
+          return output;
+        };
+        // Each turn that stops to ask runs again with the answers, over
+        // the tree as the turn before left it.
+        const change = await settleStage(
+          policy,
+          manifest.directory,
+          id,
+          { site: "implement", round: 0, stage: "implement" },
+          await implement(`${id}/implement`),
+          (turn, asked) => implement(`${id}/implement/answer-${turn}`, asked),
+        );
         const commit = await reviewAndCommit(
           runtime,
           id,
@@ -1920,7 +1884,7 @@ function finalIntent(directory: string): string | undefined {
  * is no direction for a phase. One is a phase's (`P3 round 2 (stall)`), or
  * the ruling on a failed final acceptance, whose question is the failure
  * itself, a conflict the verifier found included: a fix phase reading it as
- * direction would pick a side. The user's answers to a stage's questions
+ * direction would pick a side. The answers to a stage's questions
  * are not rulings, and neither is the decision a discussed acceptance ends
  * in: later phases are built under them.
  */
@@ -2385,7 +2349,7 @@ function finalWorkflow(run: FinalRun) {
           // ruling is written when the acceptance is settled.
           if (!current()) return { kind: "obsolete" as const };
           const choices = verifyChoices(failure);
-          const { option = 0, id: answer } = await askUser(
+          const { option, id: answer } = await askUser(
             runtime,
             run,
             "final/ruling",

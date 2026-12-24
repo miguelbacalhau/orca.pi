@@ -11,8 +11,6 @@ export interface Answers {
   asking(): string | undefined;
   /** Takes `text` when it answers `question` and that still waits. */
   take(text: string, question: string): boolean;
-  /** Hears every message of the user's as they sent it: no skill, template or `@file` in it is expanded yet. */
-  hear?(text: string): void;
 }
 
 let answers: Answers | undefined;
@@ -21,8 +19,6 @@ let answers: Answers | undefined;
 export function takeAnswers(next: Answers | undefined): void {
   answers = next;
 }
-
-export const heard = (text: string): void => answers?.hear?.(text);
 
 export const askedNow = (): string | undefined => answers?.asking();
 

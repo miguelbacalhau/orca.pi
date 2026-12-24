@@ -343,11 +343,10 @@ export interface ReviewPolicy {
   /** Sees each fix turn's output once it is journaled (replays included). */
   repaired?(output: RepairOutput, round: number): void;
   /**
-   * Settles a stage's answer whose status is not `done`: the user's answers
-   * to its questions, which the stage's next turn is given, or undefined
-   * when it is done. Throws to end the item another way: a phase judged
-   * unbuildable, or a question left for later. With it, repairs are told
-   * how to reach the user.
+   * Settles a stage's answer whose status is not `done`: the answers to its
+   * questions, which the stage's next turn is given, or undefined when it is
+   * done. Throws to end the item another way: a phase judged unbuildable. With
+   * it, repairs are told how to ask.
    */
   settle?(
     at: StageQuestion,
@@ -382,7 +381,7 @@ const answeredEventSchema = Type.Object({
     Type.Object({ question: Type.String(), answer: Type.String() }),
   ),
 });
-/** What the user answered `key`'s stages, in the order they asked. */
+/** What `key`'s stages were answered, in the order they asked. */
 function answered(
   directory: string,
   key: string,
@@ -394,7 +393,7 @@ function answered(
     .map((e) => validate(answeredEventSchema, e.data, "answers"));
 }
 /**
- * A stage's answer once nothing in it waits on the user: `first`, or the
+ * A stage's answer once it asks nothing more: `first`, or the
  * answer of the last turn `again` ran. Each turn that asks runs once more
  * (`again`, counted from 1) with every answer so far and what the asking
  * turn said it had done, over the work tree as that turn left it.
@@ -715,7 +714,7 @@ export async function reviewAndCommit<T extends TSchema>(
       decline,
       finding: raised.get(decline.finding),
     }));
-  /** Every answer the user gave this item's stages so far. */
+  /** Every answer this item's stages were given so far. */
   const answersNow = (): StageAnswer[] =>
     answered(directory, key).flatMap((a) => a.answers);
   /**
@@ -745,7 +744,7 @@ export async function reviewAndCommit<T extends TSchema>(
       );
   /**
    * Sends the implementer a repair turn as step `step`, and under a policy
-   * that settles answers sends another for as long as it asks the user:
+   * that settles answers sends another for as long as it asks:
    * each later turn is a step of its own (`<step>/answer-<turn>`) that is
    * given the answers.
    */

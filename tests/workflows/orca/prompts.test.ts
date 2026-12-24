@@ -254,17 +254,19 @@ describe("the agents and the design", () => {
       "a phase that cannot pass its gate",
     );
   });
-  it("keeps the implementer from moving the branch or offering to", () => {
+  it("keeps the implementer from moving the branch or asking to", () => {
     const prompt = flat(implementAgent.systemPrompt);
     expect(prompt).toContain(
       "no commit, amend, rebase, merge, reset, stash, or checkout of another branch or commit",
     );
-    expect(prompt).toContain("Never offer the user one as a choice either");
+    expect(prompt).toContain(
+      "Never ask for one either, and no answer allows it",
+    );
   });
   it("binds the implementer and the reviewer to the design points of the phase", () => {
     const implement = flat(implementAgent.systemPrompt);
     expect(implement).toContain(
-      "build what each says the way it says it. Where a design point and the code disagree in a way only the user can settle, that is a question for the user",
+      "build what each says the way it says it. Where a design point and the code disagree and nothing you were given settles it, that is a question",
     );
     expect(implement).toContain(
       "A design point that reads as removed since the plan binds nothing.",
