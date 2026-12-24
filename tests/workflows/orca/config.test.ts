@@ -131,7 +131,7 @@ describe("configDefinition", () => {
       "pi",
       "session",
       "session",
-      ...Array(24).fill("inherit"),
+      ...Array(27).fill("inherit"),
     ]);
     expect(
       def.properties.find((property) => property.key === "spec.model")?.label,
@@ -251,6 +251,17 @@ describe("resolveModels", () => {
     expect(resolved.harnesses["code-review"]).toBe("pi");
     expect(rowChoices(a, r, ["code-review"]).models).toContain("fake/other");
     expect(renderModels(resolved)).toContain("claude · claude-opus-5-6");
+  });
+
+  it("gives health's validator a row of its own, which inherits the default", () => {
+    const r = repo();
+    const a = ctx(r.worktree);
+    expect(resolveModels(a, r).tools.health).toEqual(
+      resolveModels(a, r).tools.doctor,
+    );
+    setSetting(a.cwd, configDefinition(a, r), "health.thinking", "high");
+    expect(resolveModels(a, r).tools.health.thinking).toBe("high");
+    expect(resolveModels(a, r).tools.doctor.thinking).not.toBe("high");
   });
 
   it("gives spikes a row of their own, on any harness, outside the run contract", () => {
@@ -400,6 +411,7 @@ describe("renderModels", () => {
       "verify       pi · fake/model · medium",
       "doctor       pi · fake/model · medium",
       "spike        pi · fake/model · medium",
+      "health       pi · fake/model · medium",
       "Ignored stored values no longer offered: code-review.model",
     ]);
   });

@@ -647,7 +647,7 @@ describe("Orca commands and conversation tools", () => {
       const everyStageInherits = {
         "default.model": "fake/other",
         ...Object.fromEntries(
-          [...stages, "doctor", "spike"].flatMap((stage) => [
+          [...stages, "doctor", "spike", "health"].flatMap((stage) => [
             [`${stage}.model`, "inherit"],
             [`${stage}.thinking`, "inherit"],
           ]),
@@ -681,7 +681,7 @@ describe("Orca commands and conversation tools", () => {
       expect(stored()).toEqual(everyStageInherits);
       // A bulk edit names every row that refuses it, and saves none of them.
       await h.orca("config", "all nope/model high");
-      for (const row of [...stages, "doctor", "spike"])
+      for (const row of [...stages, "doctor", "spike", "health"])
         expect(said()).toContain(`${row}: unknown model "nope/model" on pi`);
       expect(said()).toContain("Nothing was saved.");
       expect(stored()).toEqual(everyStageInherits);

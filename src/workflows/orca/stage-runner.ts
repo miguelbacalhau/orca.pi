@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { codeReviewAgent } from "../../agents/code-review.ts";
 import { doctorAgent } from "../../agents/doctor.ts";
+import { healthAgent } from "../../agents/health.ts";
 import { implementAgent } from "../../agents/implement.ts";
 import { planReviewAgent } from "../../agents/plan-review.ts";
 import { researchAgent } from "../../agents/research.ts";
@@ -21,10 +22,15 @@ import { canonicalModel, type Stage } from "./contracts.ts";
 
 /**
  * A stage the stage runner spawns an agent for: a run stage, the setup
- * agent, a spike's, or the objective planner, which runs on the `spec`
- * row's model (no stage spawns a `spec` agent of its own).
+ * agent, a spike's, health's validator, or the objective planner, which runs
+ * on the `spec` row's model (no stage spawns a `spec` agent of its own).
  */
-export type AgentKind = Exclude<Stage, "spec"> | "doctor" | "planner" | "spike";
+export type AgentKind =
+  | Exclude<Stage, "spec">
+  | "doctor"
+  | "planner"
+  | "spike"
+  | "health";
 
 const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
@@ -35,6 +41,7 @@ const agents: Record<AgentKind, AgentDefinition> = {
   doctor: doctorAgent,
   planner: plannerAgent,
   spike: spikeAgent,
+  health: healthAgent,
 };
 
 export interface AgentRequest<T extends TSchema = TSchema> {
