@@ -9,9 +9,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ChipLines, chip } from "../../../src/core/notice/api.ts";
 import {
-  type ShellGroup,
-  type ShellGroups,
-  ShellReplies,
+  type CallGroup,
+  type CallGroups,
+  ReplyCalls,
   shellRenderers,
 } from "../../../src/core/shell/api.ts";
 import { ONE_DARK } from "../../../src/core/theme/api.ts";
@@ -30,10 +30,10 @@ function rows(
     expanded = false,
     isError = false,
     width = 40,
-    group = undefined as Partial<ShellGroup> | undefined,
+    group = undefined as Partial<CallGroup> | undefined,
   } = {},
 ) {
-  const groups: ShellGroups | undefined = group && {
+  const groups: CallGroups | undefined = group && {
     of: () => ({
       count: 1,
       failed: 0,
@@ -209,9 +209,9 @@ describe("a call that was never made after all", () => {
 describe("a reply's shell rows in Pi's chat", () => {
   /** Rows of Pi's own, sharing who groups them. */
   function chat() {
-    const replies = new ShellReplies();
+    const replies = new ReplyCalls();
     let running = true;
-    const groups: ShellGroups = {
+    const groups: CallGroups = {
       of: (id) => replies.of(id, running),
       drawn: (id, row) => {
         replies.expand(id, row.expanded);

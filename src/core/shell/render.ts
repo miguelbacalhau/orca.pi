@@ -2,11 +2,7 @@ import type {
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { plainText } from "../layout/api.ts";
 import {
   BOX_PADDING,
@@ -14,12 +10,11 @@ import {
   boxRows,
   ChipLines,
   chip,
-  chipFit,
-  clipRows,
   type NoticeSource,
 } from "../notice/api.ts";
 import { ONE_DARK } from "../theme/api.ts";
-import type { ShellGroup, ShellGroups } from "./groups.ts";
+import type { CallGroup, CallGroups } from "./groups.ts";
+import { replyLine } from "./line.ts";
 
 /** The voice of the model's shell calls, in the shell mode's color. */
 const SHELL: NoticeSource = {
@@ -46,7 +41,7 @@ interface Renderers {
 interface Row extends BoxState {
   theme: Theme;
   callId: string;
-  groups: ShellGroups | undefined;
+  groups: CallGroups | undefined;
   expanded: boolean;
   /** Pi's state of the row, where the result's part says that it is there. */
   state: { shellResult?: boolean } | undefined;
@@ -88,12 +83,12 @@ class CallRow implements Component {
     return this.kept.lines;
   }
 
-  private draw(width: number, group: ShellGroup | undefined): string[] {
+  private draw(width: number, group: CallGroup | undefined): string[] {
     const row = this.row;
     const lines = this.lines;
     const { theme } = row;
-    const mark = row.failed ? `${theme.fg("error", "✕")} ` : "";
     if (row.expanded || group?.open) {
+      const mark = row.failed ? `${theme.fg("error", "✕")} ` : "";
       const [first = "", ...rest] = lines.map((line) =>
         theme.fg("toolTitle", line),
       );
@@ -112,44 +107,14 @@ class CallRow implements Component {
         width,
       );
     }
-    if (group && !group.last) return [];
-    const alone = !group || group.count === 1;
-    const { lead, margin, room } = chipFit(
-      `${chip(theme, SHELL)} ${alone ? mark : ""}`,
-      row.pad,
-      width,
-    );
-    if (group && !alone && !group.working) {
-      const failed = group.failed ? ` · ${group.failed} failed` : "";
-      const said = truncateToWidth(
-        `${group.count} commands${failed}`,
-        room,
-        "…",
-      );
-      return clipRows([margin + lead + theme.fg("dim", said)], width);
-    }
-    const count = alone ? "" : `${group.count} · `;
-    const left = room - visibleWidth(count);
     const [first = "", ...rest] = lines;
-    const more = rest.length
-      ? ` +${rest.length} line${rest.length === 1 ? "" : "s"}`
-      : "";
-    const shown = visibleWidth(more) * 2 < left ? more : "";
-    const command = truncateToWidth(
-      first,
-      Math.max(0, left - visibleWidth(shown)),
-      "…",
-    );
-    return clipRows(
-      [
-        margin +
-          lead +
-          (count && theme.fg("dim", count)) +
-          theme.fg("toolTitle", command) +
-          (shown && theme.fg("dim", shown)),
-      ],
-      width,
-    );
+    return replyLine(theme, SHELL, row, width, group, {
+      text: first,
+      more: rest.length
+        ? ` +${rest.length} line${rest.length === 1 ? "" : "s"}`
+        : "",
+      all: (count) => `${count} commands`,
+    });
   }
 }
 
@@ -201,7 +166,7 @@ class OutputRows implements Component {
  */
 export function shellRenderers<R extends Renderers>(
   base: R,
-  groups?: ShellGroups,
+  groups?: CallGroups,
 ): R {
   // biome-ignore lint/suspicious/noExplicitAny: Pi's context, whatever the tool's types.
   const rowOf = (theme: Theme, context: any): Row => ({

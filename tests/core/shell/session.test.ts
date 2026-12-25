@@ -4,12 +4,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
-  SessionShellGroups,
-  type ShellSession,
+  type CallSession,
+  SessionCalls,
 } from "../../../src/core/shell/session.ts";
 
 /** A session as Pi keeps one: a tree of entries and the leaf it is at. */
-class Session implements ShellSession {
+class Session implements CallSession {
   entries: SessionEntry[] = [];
   leaf: string | null = null;
   /** How often everything was read, and how many entries were looked up. */
@@ -87,16 +87,16 @@ class Session implements ShellSession {
 }
 
 /** The rows Pi makes for the calls of a message that streams. */
-const streamed = (groups: SessionShellGroups, ...ids: string[]) => {
+const streamed = (groups: SessionCalls, ...ids: string[]) => {
   for (const id of ids) groups.drawn(id, { expanded: false, waiting: true });
 };
 const attached = (session: Session) => {
-  const groups = new SessionShellGroups();
+  const groups = new SessionCalls({ counts: (name) => name === "bash" });
   groups.attach(session);
   return groups;
 };
 /** Every call's standing, as `count/failed` with `*` on the one that carries the row. */
-const standing = (groups: SessionShellGroups, ids: string[]) =>
+const standing = (groups: SessionCalls, ids: string[]) =>
   ids.map((id) => {
     const group = groups.of(id);
     return group
@@ -266,7 +266,7 @@ describe("the shell calls of Pi's chat, by reply", () => {
   });
 
   it("knows nothing before a session began, and nothing of the one before", () => {
-    const groups = new SessionShellGroups();
+    const groups = new SessionCalls({ counts: (name) => name === "bash" });
     expect(groups.of("a")).toBeUndefined();
     groups.setRunning(true);
     groups.drawn("a", { expanded: false, waiting: true });
@@ -407,7 +407,7 @@ describe("the shell calls of Pi's chat, by reply", () => {
     const groups = attached(session);
     expect(standing(groups, ["a"])).toEqual(["1/0*"]);
     // Heard before the session was first read: it comes after all that is saved.
-    const late = new SessionShellGroups();
+    const late = new SessionCalls({ counts: (name) => name === "bash" });
     late.setRunning(true);
     late.attach(session);
     late.setRunning(true);

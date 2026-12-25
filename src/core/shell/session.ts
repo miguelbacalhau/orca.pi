@@ -2,19 +2,24 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { type ShellGroup, type ShellGroups, ShellReplies } from "./groups.ts";
+import { type CallGroup, type CallGroups, ReplyCalls } from "./groups.ts";
 
 /** What is read of a session: where it is, an entry, and what its chat shows. */
-export type ShellSession = Pick<
+export type CallSession = Pick<
   ExtensionContext["sessionManager"],
   "getLeafId" | "getEntry" | "buildContextEntries"
 >;
 
-/** The tool whose calls are grouped. */
-const SHELL_TOOL = "bash";
+/** Which calls one `SessionCalls` groups, and what it keeps of each. */
+export interface CallKind {
+  /** Whether a call of tool `name` with these arguments is one of them. */
+  counts(name: string, args: unknown): boolean;
+  /** What a result's `details` say of the call, for the row they share. */
+  note?(details: unknown): string | undefined;
+}
 
 /**
- * The shell calls of Pi's own chat by reply, from the session's entries: the
+ * The calls of one kind in Pi's own chat by reply, from the session's entries: the
  * record that `/resume`, `/reload`, `/tree` and a compaction bring back. It
  * is read when a row asks and the session's leaf has moved since, and then
  * only what is new, so a frame that nothing changed for costs one comparison.
@@ -22,9 +27,12 @@ const SHELL_TOOL = "bash";
  * An event fills in only what no entry holds yet: a call whose message still
  * streams, which its row tells of, and whether the session runs.
  */
-export class SessionShellGroups implements ShellGroups {
-  private readonly replies = new ShellReplies();
-  private session: ShellSession | undefined;
+export class SessionCalls implements CallGroups {
+  private readonly replies = new ReplyCalls();
+
+  constructor(private readonly kind: CallKind) {}
+
+  private session: CallSession | undefined;
   /** The leaf the entries were read up to; undefined before the first read. */
   private read: string | null | undefined;
   private running = false;
@@ -39,7 +47,7 @@ export class SessionShellGroups implements ShellGroups {
    * A session began: it is read anew when a row next asks. Pi may have made
    * its rows before, so which are expanded stays known for those it shows.
    */
-  attach(session: ShellSession): void {
+  attach(session: CallSession): void {
     this.session = session;
     this.read = undefined;
     this.running = false;
@@ -68,9 +76,14 @@ export class SessionShellGroups implements ShellGroups {
     this.running = running;
   }
 
-  of(callId: string): ShellGroup | undefined {
+  of(callId: string): CallGroup | undefined {
     this.sync();
     return this.replies.of(callId, this.running);
+  }
+
+  /** A result's note as its row gets it, before the entry that holds it is read. */
+  noted(callId: string, details: unknown): void {
+    this.replies.note(callId, this.kind.note?.(details));
   }
 
   drawn(callId: string, row: { expanded: boolean; waiting: boolean }): void {
@@ -119,7 +132,7 @@ export class SessionShellGroups implements ShellGroups {
       const entries = chronological(session, leaf);
       const shown = new Set<string>();
       for (const entry of entries)
-        for (const callId of callsOf(entry)) shown.add(callId);
+        for (const callId of this.callsOf(entry)) shown.add(callId);
       this.replies.clear(
         (callId) => shown.has(callId) || this.heard.has(callId),
       );
@@ -136,7 +149,7 @@ export class SessionShellGroups implements ShellGroups {
     if (entry.type !== "message") return;
     const { message } = entry;
     if (message.role === "assistant") {
-      const saved = callsOf(entry);
+      const saved = this.callsOf(entry);
       // Pi draws the calls of a reply that was cut off as failed.
       const cut =
         message.stopReason === "aborted" || message.stopReason === "error";
@@ -159,12 +172,31 @@ export class SessionShellGroups implements ShellGroups {
           this.gone.add(callId);
         }
       this.heard.clear();
-    } else if (
-      message.role === "toolResult" &&
-      message.toolName === SHELL_TOOL &&
-      message.isError
-    )
-      this.replies.fail(message.toolCallId);
+    } else if (message.role === "toolResult") {
+      // Of a call that is none of these, both do nothing.
+      if (message.isError) this.replies.fail(message.toolCallId);
+      else
+        this.replies.note(
+          message.toolCallId,
+          this.kind.note?.(message.details),
+        );
+    }
+  }
+
+  /** The calls of this kind a saved reply makes; an old one may have no content. */
+  private callsOf(entry: SessionEntry): string[] {
+    if (entry.type !== "message" || entry.message.role !== "assistant")
+      return [];
+    const content: unknown = entry.message.content;
+    if (!Array.isArray(content)) return [];
+    return content.flatMap((block) =>
+      block?.type === "toolCall" &&
+      typeof block.id === "string" &&
+      typeof block.name === "string" &&
+      this.kind.counts(block.name, block.arguments)
+        ? [block.id]
+        : [],
+    );
   }
 }
 
@@ -182,7 +214,7 @@ const parts = (entry: SessionEntry): boolean =>
  * calls on either side are two replies' whether the chat is live or resumed.
  */
 function chronological(
-  session: ShellSession,
+  session: CallSession,
   leaf: string | null,
 ): SessionEntry[] {
   const [first, ...kept] = session.buildContextEntries();
@@ -196,18 +228,4 @@ function chronological(
   const from = kept.findIndex((entry) => after.has(entry.id));
   const cut = from < 0 ? kept.length : from;
   return [...kept.slice(0, cut), first, ...kept.slice(cut)];
-}
-
-/** The shell calls a saved reply makes; an old one may have no content. */
-function callsOf(entry: SessionEntry): string[] {
-  if (entry.type !== "message" || entry.message.role !== "assistant") return [];
-  const content: unknown = entry.message.content;
-  if (!Array.isArray(content)) return [];
-  return content.flatMap((block) =>
-    block?.type === "toolCall" &&
-    block.name === SHELL_TOOL &&
-    typeof block.id === "string"
-      ? [block.id]
-      : [],
-  );
 }

@@ -20,8 +20,13 @@ import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { plainText } from "../layout/api.ts";
 import { clipRows } from "../notice/api.ts";
-import { type ShellGroup, ShellReplies, shellRenderers } from "../shell/api.ts";
-import { skillReadRenderers } from "../skills/api.ts";
+import {
+  type CallGroup,
+  type CallGroups,
+  ReplyCalls,
+  shellRenderers,
+} from "../shell/api.ts";
+import { readsFile, skillReadRenderers } from "../skills/api.ts";
 import { CLAUDE_CALLS, type ClaudeCall } from "./claude-calls.ts";
 import type {
   AssistantReply,
@@ -97,7 +102,8 @@ export interface TranscriptViewOptions<Own extends OwnEntry = never> {
   /**
    * In a chat: whether an entry of the source's own is a message put to the
    * model. The shell calls between two of those, or two prompts, are one
-   * reply's and share a row (`core/shell`); a log keeps a row for each.
+   * reply's and share a row (`core/shell`), and so do its reads of files and
+   * the calls of a tool that says so (`grouped`); a log keeps a row for each.
    */
   turn?(entry: Own): boolean;
   /** In a chat: whether the session still works on its last reply. */
@@ -124,6 +130,24 @@ export type ToolRenderers = Pick<
    * a call neither joins the calls around it nor parts them.
    */
   hidden?(args: unknown): boolean;
+  /**
+   * In a chat: the tool's calls of one reply share a row, as its shell
+   * commands do. `kind` names what is counted together, several tools' calls
+   * if they name the same; `counts` says which calls, by their arguments;
+   * `note` what is kept of a result's `details` for the row they share; and
+   * `renderers` how they draw, given where each call stands.
+   */
+  grouped?: {
+    kind: string;
+    counts(args: unknown): boolean;
+    note?(details: unknown): string | undefined;
+    renderers(
+      groups: CallGroups,
+    ): Pick<
+      NonNullable<ToolDefinition>,
+      "renderShell" | "renderCall" | "renderResult"
+    >;
+  };
 };
 
 /**
@@ -133,11 +157,11 @@ export type ToolRenderers = Pick<
  */
 function builtinDefinitions(
   cwd: string,
-  shell: Parameters<typeof shellRenderers>[1],
+  groups: CallGroups | undefined,
 ): Record<string, ToolDefinition> {
   return {
-    read: skillReadRenderers(createReadToolDefinition(cwd)),
-    bash: shellRenderers(createBashToolDefinition(cwd), shell),
+    read: skillReadRenderers(createReadToolDefinition(cwd), groups),
+    bash: shellRenderers(createBashToolDefinition(cwd), groups),
     edit: createEditToolDefinition(cwd),
     write: createWriteToolDefinition(cwd),
     grep: createGrepToolDefinition(cwd),
@@ -146,8 +170,9 @@ function builtinDefinitions(
   };
 }
 
-/** The tool whose calls of one reply share a row in a chat. */
+/** The built-in tools whose calls of one reply share a row in a chat. */
 const SHELL_TOOL = "bash";
+const READ_TOOL = "read";
 
 /** Pi's short row, for a call in a log that no renderer is for or can take. */
 const SHORT_ROW = {} as ToolDefinition;
@@ -383,21 +408,39 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   options: TranscriptViewOptions<Own>,
 ): TranscriptView {
   const slots = new Map<number, Slot>();
-  /** A chat's shell calls by reply, as the last walk over its entries found them. */
-  let replies: ShellReplies | undefined;
+  /**
+   * A chat's calls that share a row with the others of their kind in a
+   * reply, each with those of its kind, as the last walk over its entries
+   * found them.
+   */
+  let replies: Map<string, ReplyCalls> | undefined;
   /** Whether the session worked on its last reply, as that walk found it. */
   let replying = false;
-  const standingOf = (callId: string): ShellGroup | undefined =>
-    replies?.of(callId, replying);
-  /** Whether the shell's own rows draw a call, by the entry it was asked of. */
-  const shellRows = new Map<
+  const standingOf = (callId: string): CallGroup | undefined =>
+    replies?.get(callId)?.of(callId, replying);
+  const groups: CallGroups | undefined = options.chat
+    ? { of: standingOf }
+    : undefined;
+  /** The kind a call is counted with, if any, by the entry it was asked of. */
+  const kindRows = new Map<
     number,
-    { entry: ToolEntry; rev: number; fit: boolean }
+    { entry: ToolEntry; rev: number; kind: string | undefined }
   >();
-  const definitions = builtinDefinitions(
-    agent.cwd,
-    options.chat ? { of: standingOf } : undefined,
-  );
+  const definitions = builtinDefinitions(agent.cwd, groups);
+  /** The renderers of the caller's tools, those that group told where a call stands. */
+  const custom = new Map<string, ToolRenderers | undefined>();
+  function customRenderers(name: string): ToolRenderers | undefined {
+    if (!custom.has(name)) {
+      const given = options.tool?.(name);
+      custom.set(
+        name,
+        given?.grouped && groups
+          ? { ...given, ...given.grouped.renderers(groups) }
+          : given,
+      );
+    }
+    return custom.get(name);
+  }
   const outputPad = options.outputPad ?? 1;
   let toolsExpanded = options.toolsExpanded ?? false;
   let hideThinking = options.hideThinking ?? true;
@@ -566,7 +609,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     let slot: Slot | undefined;
     const renderers = generic
       ? undefined
-      : (options.tool?.(entry.name) ??
+      : (customRenderers(entry.name) ??
         definitions[claudeCall(entry)?.as ?? entry.name]);
     const component = new ToolExecutionComponent(
       options.chat ? entry.name : plainText(entry.name),
@@ -802,9 +845,9 @@ export function createTranscriptView<Own extends OwnEntry = never>(
 
   /** The slot's rows, none wider than `width`, drawn only when something changed. */
   function linesOf(slot: Slot, width: number): readonly string[] {
-    // A shell call's rows say where it stands among its reply's.
+    // The rows of a call that shares one say where it stands among its reply's.
     const standing =
-      replies && slot.entry.kind === "tool" && slot.entry.name === SHELL_TOOL
+      replies && slot.entry.kind === "tool"
         ? JSON.stringify(standingOf(slot.entry.callId))
         : undefined;
     if (standing !== slot.standing) slot.rows = undefined;
@@ -857,36 +900,51 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         slots.delete(id);
       } else if (counts(slot)) slotFor(entry);
     }
-    for (const id of shellRows.keys()) if (!there.has(id)) shellRows.delete(id);
+    for (const id of kindRows.keys()) if (!there.has(id)) kindRows.delete(id);
   }
 
   /**
-   * Whether a shell call is drawn by the shell's rows, which alone say where
-   * it stands among its reply's: not one whose arguments the tool cannot
-   * take, or that streams and has none yet. Judged once per change of it.
+   * The kind a call is counted with: those of a reply share one row, which
+   * only rows that know where a call stands can draw. So not one whose
+   * arguments its tool cannot take. One that still streams is counted before
+   * its arguments are there, as in Pi's own chat: otherwise it is a row of
+   * its own for a moment. Judged once per change of it.
    */
-  function shellDraws(entry: ToolEntry): boolean {
-    if (slots.get(entry.id)?.generic === true) return false;
-    const known = shellRows.get(entry.id);
-    if (known?.entry === entry && known.rev === entry.rev) return known.fit;
-    // One that still streams is counted before its command is there, as in
-    // Pi's own chat: otherwise it is a row of its own for a moment.
-    const fit =
-      !misfit(entry) &&
-      (typeof fields(entry.args).command === "string" ||
-        (!entry.argsComplete && entry.result === undefined));
-    shellRows.set(entry.id, { entry, rev: entry.rev, fit });
-    return fit;
+  function kindOf(entry: ToolEntry): string | undefined {
+    if (slots.get(entry.id)?.generic === true) return undefined;
+    const known = kindRows.get(entry.id);
+    if (known?.entry === entry && known.rev === entry.rev) return known.kind;
+    const given = options.tool?.(entry.name);
+    const streams = !entry.argsComplete && entry.result === undefined;
+    const has = (name: string) =>
+      typeof fields(entry.args)[name] === "string" || streams;
+    const kind = given
+      ? given.grouped?.counts(entry.args)
+        ? given.grouped.kind
+        : undefined
+      : misfit(entry)
+        ? undefined
+        : entry.name === SHELL_TOOL
+          ? has("command")
+            ? "shell"
+            : undefined
+          : entry.name === READ_TOOL
+            ? readsFile(entry.name, entry.args) && has("path")
+              ? "read"
+              : undefined
+            : undefined;
+    kindRows.set(entry.id, { entry, rev: entry.rev, kind });
+    return kind;
   }
 
   /**
-   * Whether an entry draws nothing and has no rows made yet: a shell call
-   * that another of its reply followed. A reply of hundreds of commands then
-   * makes one row, not one per command to learn that each is empty.
+   * Whether an entry draws nothing and has no rows made yet: a call that
+   * another of its kind followed in its reply. A reply of hundreds of
+   * commands then makes one row, not one per command to learn that each is
+   * empty.
    */
   function unseen(entry: Entry): boolean {
-    if (toolsExpanded || entry.kind !== "tool" || entry.name !== SHELL_TOOL)
-      return false;
+    if (toolsExpanded || entry.kind !== "tool") return false;
     if (slots.has(entry.id)) return false;
     const standing = standingOf(entry.callId);
     return standing !== undefined && !standing.last && !standing.open;
@@ -906,25 +964,37 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     const nextRuns: typeof runs = new Map();
     const nextDrawnBy: typeof drawnBy = new Map();
     let run: { at: number; calls: ToolEntry[] } | undefined;
-    const shell = options.chat ? new ShellReplies() : undefined;
+    const kinds = new Map<string, ReplyCalls>();
+    const members: NonNullable<typeof replies> = new Map();
+    const part = () => {
+      for (const calls of kinds.values()) calls.part();
+    };
     for (const entry of agent.transcript.entries) {
       if (entry.kind !== "tool") {
-        if (entry.kind === "user") shell?.part();
-        else if (entry.kind === "own" && options.turn?.(entry as Own))
-          shell?.part();
+        if (entry.kind === "user") part();
+        else if (entry.kind === "own" && options.turn?.(entry as Own)) part();
         if (!silent(entry)) run = undefined;
         out.push(entry);
         continue;
       }
-      if (shell && entry.name === SHELL_TOOL && shellDraws(entry)) {
-        shell.call(entry.callId);
+      const renderers = options.tool?.(entry.name);
+      const kind = groups && kindOf(entry);
+      if (kind !== undefined) {
+        const calls = kinds.get(kind) ?? new ReplyCalls();
+        kinds.set(kind, calls);
+        members.set(entry.callId, calls);
+        calls.call(entry.callId);
         if (
           entry.interrupted !== undefined ||
           (entry.result?.isError && !entry.partial)
         )
-          shell.fail(entry.callId);
+          calls.fail(entry.callId);
+        else if (entry.result && !entry.partial)
+          calls.note(
+            entry.callId,
+            renderers?.grouped?.note?.(entry.result.details),
+          );
       }
-      const renderers = options.tool?.(entry.name);
       if (
         renderers?.hidden?.(entry.args) &&
         !entry.result?.isError &&
@@ -966,8 +1036,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     }
     runs = nextRuns;
     drawnBy = nextDrawnBy;
-    replies = shell;
-    replying = shell !== undefined && (options.replying?.() ?? false);
+    replies = groups && members;
+    replying = groups !== undefined && (options.replying?.() ?? false);
     return out;
   }
 
@@ -1160,7 +1230,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       disposed = true;
       for (const slot of slots.values()) release(slot);
       slots.clear();
-      shellRows.clear();
+      kindRows.clear();
       anchor = undefined;
     },
   };

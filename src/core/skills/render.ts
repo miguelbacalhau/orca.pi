@@ -10,6 +10,7 @@ import {
   type TuiMouseEventResult,
   truncateToWidth,
 } from "@earendil-works/pi-tui";
+import { plainText } from "../layout/api.ts";
 import {
   BOX_PADDING,
   type BoxState,
@@ -20,10 +21,17 @@ import {
   clipRows,
   type NoticeSource,
 } from "../notice/api.ts";
-import { GUIDANCE_COLOR } from "../theme/api.ts";
+import { type CallGroup, type CallGroups, replyLine } from "../shell/api.ts";
+import { GUIDANCE_COLOR, ONE_DARK } from "../theme/api.ts";
 
 /** A skill's voice: its rows wear this chip. */
 const SKILL: NoticeSource = { name: "skill", color: GUIDANCE_COLOR };
+
+/** The voice of the model's reads of files. */
+const READ: NoticeSource = {
+  name: "read",
+  color: { hue: ONE_DARK.blue, fallback: "accent" },
+};
 
 /** How a tool draws, whatever its arguments, details and state are. */
 interface Renderers {
@@ -49,6 +57,22 @@ function skillRead(args: unknown): string | undefined {
   return path.basename(path.dirname(file)) || undefined;
 }
 
+/** Whether a `read` call reads a file for itself, and loads no skill. */
+export const readsFile = (name: string, args: unknown): boolean =>
+  name === "read" && skillRead(args) === undefined;
+
+/** The file a call reads, in a line: its path, and the line it starts at. */
+function fileOf(args: unknown): string {
+  const {
+    path: a,
+    file_path: b,
+    offset,
+  } = (args ?? {}) as Record<string, unknown>;
+  const file = b ?? a;
+  if (typeof file !== "string") return "";
+  return plainText(file) + (typeof offset === "number" ? `:${offset}` : "");
+}
+
 /** What both parts of a read's row know of it, as Pi last told them. */
 interface Row extends BoxState {
   theme: Theme;
@@ -56,6 +80,11 @@ interface Row extends BoxState {
   skill: string | undefined;
   /** Whether `base` draws its rows itself, box and all. */
   self: boolean;
+  callId: string;
+  /** Who says which reads are one reply's; without, each is Pi's box. */
+  groups: CallGroups | undefined;
+  /** The file, as the call names it, with where it begins to read. */
+  file: string;
   expanded: boolean;
   /** Pi's state of the row, where the result's part says that it is there. */
   state: { readResult?: boolean } | undefined;
@@ -95,12 +124,18 @@ class ReadPart implements Component {
 
   /** A long file is laid out once per width, not once per frame. */
   render(width: number): string[] {
-    const key = `${width} ${this.row.state?.readResult === true}`;
-    if (this.kept?.key !== key) this.kept = { key, lines: this.draw(width) };
+    const row = this.row;
+    const group = row.groups?.of(row.callId);
+    // A read that turned out to load a skill is no file's, and is drawn.
+    if (!group && row.skill === undefined && row.groups?.dropped?.(row.callId))
+      return [];
+    const key = `${width} ${row.state?.readResult === true} ${JSON.stringify(group)}`;
+    if (this.kept?.key !== key)
+      this.kept = { key, lines: this.draw(width, group) };
     return this.kept.lines;
   }
 
-  private draw(width: number): string[] {
+  private draw(width: number, group: CallGroup | undefined): string[] {
     const row = this.row;
     const part = this.part;
     const inner = this.inner;
@@ -123,6 +158,14 @@ class ReadPart implements Component {
     // Another extension's rows that draw themselves need no box of ours.
     if (skill === undefined && row.self)
       return [...(inner?.render(width) ?? [])];
+    // A reply's reads are one row, until one of them is opened.
+    if (skill === undefined && row.groups && !row.expanded && !group?.open)
+      return part === "result"
+        ? []
+        : replyLine(theme, READ, row, width, group, {
+            text: row.file,
+            all: (count) => `${count} files read`,
+          });
     const shown =
       part === "call" && skill !== undefined
         ? new ChipLines(`${chip(theme, SKILL)} `, name)
@@ -151,12 +194,18 @@ class ReadPart implements Component {
  * and a test holds it equal to Pi's own. `base` gets no component back to
  * reuse, as the last one was not its own, and no `context` is kept.
  */
-export function skillReadRenderers<R extends Renderers>(base: R): R {
+export function skillReadRenderers<R extends Renderers>(
+  base: R,
+  groups?: CallGroups,
+): R {
   // biome-ignore lint/suspicious/noExplicitAny: Pi's context, whatever the tool's types.
   const rowOf = (theme: Theme, context: any): Row => ({
     theme,
     skill: skillRead(context.args),
     self: base.renderShell === "self",
+    callId: String(context.toolCallId ?? ""),
+    groups: base.renderShell === "self" ? undefined : groups,
+    file: fileOf(context.args),
     expanded: context.expanded === true,
     state: context.state,
     pad: typeof context.outputPad === "number" ? context.outputPad : 0,
@@ -166,6 +215,11 @@ export function skillReadRenderers<R extends Renderers>(base: R): R {
   const drawn: Renderers = {
     renderCall: (args, theme, context) => {
       const row = rowOf(theme, { ...context, args });
+      if (row.skill === undefined)
+        row.groups?.drawn?.(row.callId, {
+          expanded: row.expanded,
+          waiting: row.partial,
+        });
       return new ReadPart(
         row,
         "call",
@@ -179,13 +233,23 @@ export function skillReadRenderers<R extends Renderers>(base: R): R {
     },
     renderResult: (result, options, theme, context) => {
       if (context.state) context.state.readResult = true;
+      const row = rowOf(theme, context);
+      // A file of a reply's row is shown only once that is opened, and then
+      // whole, whichever of its rows was the one opened.
+      const whole = row.groups !== undefined && row.skill === undefined;
       return new ReadPart(
-        rowOf(theme, context),
+        row,
         "result",
-        base.renderResult?.(result, options, theme, {
-          ...context,
-          lastComponent: undefined,
-        }),
+        base.renderResult?.(
+          result,
+          whole ? { ...options, expanded: true } : options,
+          theme,
+          {
+            ...context,
+            ...(whole ? { expanded: true } : {}),
+            lastComponent: undefined,
+          },
+        ),
       );
     },
   };

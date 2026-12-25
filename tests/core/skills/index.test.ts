@@ -19,6 +19,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { type CallGroups, ReplyCalls } from "../../../src/core/shell/api.ts";
 import { skillReadRenderers } from "../../../src/core/skills/api.ts";
 import skillsExtension from "../../../src/core/skills/index.ts";
 import { plain, theme as plainTheme } from "../conversation/fixture.ts";
@@ -210,6 +211,77 @@ describe("the SKILL chip", () => {
         ),
       );
     expect(states(read())).toEqual(states(createReadToolDefinition("/r")));
+  });
+
+  it("draws the files a reply read as one row, until one is opened", () => {
+    const replies = new ReplyCalls();
+    let running = true;
+    const groups: CallGroups = {
+      of: (id) => replies.of(id, running),
+      drawn: (id, state) => {
+        replies.expand(id, state.expanded);
+        replies.call(id);
+      },
+    };
+    const made = (id: string, args: object, isError = false) => {
+      const component = new ToolExecutionComponent(
+        "read",
+        id,
+        args,
+        {},
+        skillReadRenderers(createReadToolDefinition("/r"), groups) as never,
+        { requestRender: () => {} } as never,
+        "/r",
+      );
+      component.updateResult({
+        content: [{ type: "text", text: "the body" }],
+        isError,
+      });
+      if (isError) replies.fail(id);
+      return component;
+    };
+    const drawn = (component: ToolExecutionComponent) =>
+      plain(component.render(60)).map((line) => line.trimEnd());
+    const a = made("a", { path: "src/a.ts", offset: 40 });
+    expect(drawn(a)).toEqual(["", "  READ  src/a.ts:40"]);
+    // A skill is none of them, and keeps its own line.
+    const skill = made("s", { path: ".claude/skills/trk/SKILL.md" });
+    const b = made("b", { path: "src/b.ts" }, true);
+    const c = made("c", { path: "notes.md" });
+    expect(drawn(a)).toEqual([]);
+    expect(drawn(b)).toEqual([]);
+    expect(drawn(skill)).toEqual(["", "  SKILL  trk"]);
+    expect(drawn(c)).toEqual(["", "  READ  3 · notes.md"]);
+    running = false;
+    expect(drawn(c)).toEqual(["", "  READ  3 files read · 1 failed"]);
+    for (const width of [1, 5, 12])
+      for (const line of c.render(width))
+        expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+    // Opened, each is the box Pi draws for an opened read, whichever was clicked.
+    c.setExpanded(true);
+    const pis = (args: object) => {
+      const component = new ToolExecutionComponent(
+        "read",
+        "x",
+        args,
+        {},
+        createReadToolDefinition("/r") as never,
+        { requestRender: () => {} } as never,
+        "/r",
+      );
+      component.updateResult({
+        content: [{ type: "text", text: "the body" }],
+        isError: false,
+      });
+      component.setExpanded(true);
+      return component.render(60);
+    };
+    expect(a.render(60)).toEqual(pis({ path: "src/a.ts", offset: 40 }));
+    expect(c.render(60)).toEqual(pis({ path: "notes.md" }));
+    // One that failed alone says so.
+    replies.part();
+    const d = made("d", { path: "gone.md" }, true);
+    expect(drawn(d)).toEqual(["", "  READ  ✕ gone.md"]);
   });
 
   it("takes the place of pi's label on a /skill:name block, however often it loads", () => {

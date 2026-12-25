@@ -1,13 +1,14 @@
 /**
- * Which of the model's shell calls belong to one reply, so that a reply leaves
- * one SHELL row however many commands it ran. A reply is what the model does
+ * Which of the model's calls of one kind (its shell commands, its reads of
+ * files) belong to one reply, so that a reply leaves one row for them however
+ * many there were. A reply is what the model does
  * between two messages that are put to it: whoever knows the conversation
  * (`session.ts` for Pi's own chat, `core/subagents`' view for another's) tells
- * a `ShellReplies` of those and of the calls, in the order they were made.
+ * a `ReplyCalls` of those and of the calls, in the order they were made.
  */
 
 /** Where a shell call stands among those of its reply. */
-export interface ShellGroup {
+export interface CallGroup {
   /** The commands of the reply so far, this one included. */
   count: number;
   /** Those of them that failed. */
@@ -18,12 +19,17 @@ export interface ShellGroup {
   working: boolean;
   /** Whether a row of the group was opened: then every call draws itself. */
   open: boolean;
+  /**
+   * What each call of the reply came to, in their order, where whoever
+   * groups them keeps that (`ReplyCalls.note`); undefined for one without.
+   */
+  notes?: readonly (string | undefined)[];
 }
 
 /** What a shell call's row asks of whoever groups them. */
-export interface ShellGroups {
+export interface CallGroups {
   /** Undefined for a call nobody told of: it is a row of its own. */
-  of(callId: string): ShellGroup | undefined;
+  of(callId: string): CallGroup | undefined;
   /**
    * Hears how a call's row is drawn: whether it is expanded, and whether it
    * still waits for a result, which only a call of the running reply does.
@@ -34,6 +40,11 @@ export interface ShellGroups {
    * tried again: a row the chat still holds for it draws nothing.
    */
   dropped?(callId: string): boolean;
+  /**
+   * Hears a result's `details` as its row gets them, which is before a
+   * session's entry holds them: what `notes` then say of the call.
+   */
+  noted?(callId: string, details: unknown): void;
 }
 
 interface Reply {
@@ -47,10 +58,11 @@ interface Member {
   reply: Reply;
   at: number;
   failed: boolean;
+  note?: string;
 }
 
 /** The shell calls of a conversation, by reply. */
-export class ShellReplies {
+export class ReplyCalls {
   private readonly members = new Map<string, Member>();
   /** The rows that are expanded, of calls told of or not yet. */
   private readonly expanded = new Set<string>();
@@ -78,6 +90,12 @@ export class ShellReplies {
     if (!member || member.failed) return;
     member.failed = true;
     member.reply.failed++;
+  }
+
+  /** What the call came to, in a line, for the row its reply's calls share. */
+  note(callId: string, note: string | undefined): void {
+    const member = this.members.get(callId);
+    if (member && note !== undefined) member.note = note;
   }
 
   /** The call was never made after all: the others of its reply close up. */
@@ -109,16 +127,20 @@ export class ShellReplies {
   }
 
   /** `running`: whether the conversation's last reply still goes on. */
-  of(callId: string, running: boolean): ShellGroup | undefined {
+  of(callId: string, running: boolean): CallGroup | undefined {
     const member = this.members.get(callId);
     if (!member) return undefined;
     const { reply, at } = member;
+    const last = at === reply.calls.length - 1;
+    const notes = reply.calls.map((id) => this.members.get(id)?.note);
     return {
       count: reply.calls.length,
       failed: reply.failed,
-      last: at === reply.calls.length - 1,
+      last,
       working: running && reply === this.current,
       open: reply.expanded > 0,
+      // Only the row that says them needs them.
+      ...(last && notes.some((note) => note !== undefined) ? { notes } : {}),
     };
   }
 

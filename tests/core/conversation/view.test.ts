@@ -759,6 +759,47 @@ describe("the view of a conversation", () => {
       made.mockRestore();
     });
 
+    it("are apart from the files it read, which share a row of their own", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      const view = viewOf(c, { renderers });
+      const rows = () =>
+        plain(view.render(80, 60, theme))
+          .map((row) => row.trim())
+          .filter((row) => /^(SHELL|READ|SKILL)/.test(row));
+      const read = (id: string, path: string) => {
+        s.reply("", [id, "read", { path }]);
+        s.result(id, "read", `text of ${path}`);
+      };
+      s.user("Go");
+      s.run(true);
+      read("r1", "src/a.ts");
+      ran(s, "c1", "ls");
+      read("r2", ".claude/skills/trk/SKILL.md");
+      read("r3", "src/b.ts");
+      ran(s, "c2", "pwd");
+      expect(rows()).toEqual([
+        "SKILL  trk",
+        "READ  2 · src/b.ts",
+        "SHELL  2 · pwd",
+      ]);
+      s.run(false);
+      await settle();
+      expect(rows()).toEqual([
+        "SKILL  trk",
+        "READ  2 files read",
+        "SHELL  2 commands",
+      ]);
+      s.user("And");
+      read("r4", "notes.md");
+      expect(rows().slice(-1)).toEqual(["READ  notes.md"]);
+      view.setToolsExpanded(true);
+      const open = text(view, 80, 300);
+      for (const file of ["src/a.ts", "src/b.ts", "notes.md"])
+        expect(open).toContain(`text of ${file}`);
+    });
+
     it("asks once a frame whether the session works, however many calls there are", async () => {
       const s = new FakeSession();
       const c = follow(s);

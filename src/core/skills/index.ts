@@ -1,8 +1,9 @@
 import { homedir } from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { followCalls } from "../shell/api.ts";
 import { worktreeDirectories } from "../subagents/api.ts";
 import { claudeSkills } from "./discover.ts";
-import { chipSkillBlocks, skillReadRenderers } from "./render.ts";
+import { chipSkillBlocks, readsFile, skillReadRenderers } from "./render.ts";
 
 /**
  * Claude Code's skills under pi, which looks only in `.pi/skills` and
@@ -13,12 +14,15 @@ import { chipSkillBlocks, skillReadRenderers } from "./render.ts";
  * its own kind.
  *
  * Skills also draw here: loaded by the model or by `/skill:name`, they wear
- * the SKILL chip.
+ * the SKILL chip. So does every other `read`, whose renderer this wraps
+ * anyway: the files a reply read are one READ row.
  */
 export default function skillsExtension(pi: ExtensionAPI): void {
+  // A reply's reads of files are one row, as its shell commands are.
+  const reads = followCalls(pi, { counts: readsFile });
   pi.registerToolRenderer((toolName, next) => {
     const base = next();
-    return toolName === "read" && base ? skillReadRenderers(base) : base;
+    return toolName === "read" && base ? skillReadRenderers(base, reads) : base;
   });
 
   pi.on("resources_discover", (event, ctx) => {

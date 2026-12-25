@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ShellReplies } from "../../../src/core/shell/api.ts";
+import { ReplyCalls } from "../../../src/core/shell/api.ts";
 
 describe("the shell calls of a conversation, by reply", () => {
   it("counts a reply's calls and its failures, and knows the last", () => {
-    const replies = new ShellReplies();
+    const replies = new ReplyCalls();
     expect(replies.of("a", true)).toBeUndefined();
     replies.call("a");
     replies.call("b");
@@ -26,7 +26,7 @@ describe("the shell calls of a conversation, by reply", () => {
   });
 
   it("begins another row after a message, and only the last reply works", () => {
-    const replies = new ShellReplies();
+    const replies = new ReplyCalls();
     replies.call("a");
     replies.part();
     expect(replies.of("a", true)).toMatchObject({ count: 1, working: false });
@@ -37,7 +37,7 @@ describe("the shell calls of a conversation, by reply", () => {
   });
 
   it("is open while any row of the reply is expanded, told before or after its call", () => {
-    const replies = new ShellReplies();
+    const replies = new ReplyCalls();
     replies.expand("b", true);
     replies.call("a");
     expect(replies.of("a", false)?.open).toBe(false);
@@ -52,7 +52,7 @@ describe("the shell calls of a conversation, by reply", () => {
   });
 
   it("keeps the expanded rows of the calls that stay when it is read anew", () => {
-    const replies = new ShellReplies();
+    const replies = new ReplyCalls();
     replies.call("a");
     replies.call("b");
     replies.expand("a", true);
