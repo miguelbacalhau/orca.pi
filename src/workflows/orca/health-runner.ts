@@ -508,13 +508,17 @@ export class HealthRunner {
         at,
       );
     const held = answer.guess === "no_guess" ? undefined : answer.guess;
-    const fix = answer.fix === "setup" ? ("setup" as const) : undefined;
     const same = answer.same_as.trim();
-    const merged = same
-      ? (mergeEntry(improvements, same, signal, held, at, fix) ??
-        mergeEntry(dir, same, signal, held, at, fix))
-      : undefined;
     const about: About = answer.owner === "none" ? "project" : answer.owner;
+    // The deep pass sets up this repository: it fixes nothing that is Orca's,
+    // which an entry that is merged into says for itself.
+    const fix = answer.fix === "setup" ? ("setup" as const) : undefined;
+    // When it was merged is read with the entry's lock held.
+    const merging = () => new Date(this.now());
+    const merged = same
+      ? (mergeEntry(improvements, same, signal, held, merging) ??
+        mergeEntry(dir, same, signal, held, merging, fix))
+      : undefined;
     const entry =
       merged ??
       writeEntry(
@@ -525,7 +529,7 @@ export class HealthRunner {
           cause: summary,
           improvement: answer.improvement.trim(),
           ...(answer.size === "none" ? {} : { size: answer.size }),
-          ...(fix ? { fix } : {}),
+          ...(fix && about !== "orca" ? { fix } : {}),
           evidence: answer.evidence,
           confidence: answer.confidence,
           orca: this.deps.orca,

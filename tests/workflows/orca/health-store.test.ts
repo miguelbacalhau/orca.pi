@@ -26,6 +26,7 @@ import {
   setVerdict,
   takeUp,
   timesSeen,
+  unclaimTold,
   waiting,
   writeEntry,
 } from "../../../src/workflows/orca/health-store.ts";
@@ -274,26 +275,33 @@ describe("health store", () => {
 
   it("lets one chat tell a live issue, once per state", () => {
     const dir = temp();
-    expect(claimTold(dir, "setup", "absent")).toBe(true);
-    expect(claimTold(dir, "setup", "absent")).toBe(false);
+    expect(claimTold(dir, "setup", "absent")).toBeTypeOf("string");
+    expect(claimTold(dir, "setup", "absent")).toBeUndefined();
     // Another state is news; a dismissal is kept beside what was told.
     decide(dir, "setup", { state: "dismissed", bound: "absent" });
-    expect(claimTold(dir, "setup", "drifted:abc")).toBe(true);
+    const claim = claimTold(dir, "setup", "drifted:abc");
+    expect(claim).toBeTruthy();
     expect(readMarks(dir).get("setup")).toMatchObject({
       decided: { state: "dismissed", bound: "absent" },
       told: { state: "drifted:abc" },
     });
     // Taking the dismissal back keeps what was told.
     expect(reopen(dir, "setup")).toBe(true);
-    expect(claimTold(dir, "setup", "drifted:abc")).toBe(false);
+    expect(claimTold(dir, "setup", "drifted:abc")).toBeUndefined();
     // A look older than what another Pi told since claims nothing.
-    expect(claimTold(dir, "setup", "absent", { seen: new Date(0) })).toBe(
-      false,
-    );
-    expect(readMarks(dir).get("setup")?.told?.state).toBe("drifted:abc");
     expect(
-      claimTold(dir, "setup", "absent", { seen: new Date(Date.now() + 1000) }),
-    ).toBe(true);
+      claimTold(dir, "setup", "absent", { seen: new Date(0) }),
+    ).toBeUndefined();
+    expect(readMarks(dir).get("setup")?.told?.state).toBe("drifted:abc");
+    const later = claimTold(dir, "setup", "absent", {
+      seen: new Date(Date.now() + 1000),
+    });
+    expect(later).toBeTruthy();
+    // A claim that came to nothing is given back, and only that very one.
+    unclaimTold(dir, "setup", claim ?? "");
+    expect(readMarks(dir).get("setup")?.told?.state).toBe("absent");
+    unclaimTold(dir, "setup", later ?? "");
+    expect(readMarks(dir).has("setup")).toBe(false);
   });
 
   it("forgets the mark of a live issue that is gone, and no entry's", () => {
@@ -308,7 +316,7 @@ describe("health store", () => {
     settleMarks(dir, new Set(["checks"]), live, at(2));
     expect([...readMarks(dir).keys()].sort()).toEqual(["H-1", "checks"]);
     // It is back: told again.
-    expect(claimTold(dir, "setup", "absent", { now: at(5) })).toBe(true);
+    expect(claimTold(dir, "setup", "absent", { now: at(5) })).toBeTruthy();
     // Whoever looked before that, or at that very time, and saw it gone, takes nothing away.
     settleMarks(dir, new Set(["checks"]), live, at(4));
     settleMarks(dir, new Set(["checks"]), live, at(5));
@@ -327,6 +335,16 @@ describe("health store", () => {
     expect(() => claimTold(dir, "H-1", "absent")).toThrow(/does not read/);
     expect(() => reopen(dir, "H-1")).toThrow(/does not read/);
     expect(fs.readFileSync(file, "utf8")).toBe(other);
+    // Nor does one that reads under another name stand for it.
+    fs.writeFileSync(
+      path.join(dir, "marks", "copy.json"),
+      JSON.stringify({ version: 2, id: "H-1" }),
+    );
+    expect(() => decide(dir, "H-1", { state: "dismissed" })).toThrow(
+      /does not read/,
+    );
+    expect(readMarks(dir).size).toBe(0);
+    expect(readRecords(dir).unread).toEqual({ version: 1, broken: 1 });
   });
 
   it("never moves the time a cause was last seen backwards", () => {
@@ -342,7 +360,13 @@ describe("health store", () => {
       count: 2,
       last: at(5).toISOString(),
     });
-    const entry = writeEntry(dir, first, confirmed, undefined, at(6));
+    const entry = writeEntry(
+      dir,
+      first,
+      { ...confirmed, about: "project" },
+      undefined,
+      at(6),
+    );
     const other = fileSignal(dir, { from, what: "again" }, at(4));
     const merged = mergeEntry(dir, entry.id, other, undefined, at(4), "setup");
     expect(merged).toMatchObject({
@@ -353,6 +377,20 @@ describe("health store", () => {
     expect(mergeEntry(dir, entry.id, other, undefined, at(7))?.fix).toBe(
       "setup",
     );
+    // An entry about Orca is in every repository's list: no setup fixes it.
+    const orca = writeEntry(dir, first, confirmed, undefined, at(6));
+    expect(
+      mergeEntry(dir, orca.id, other, undefined, at(8), "setup"),
+    ).not.toHaveProperty("fix");
+    // A decision made since the caller looked stands.
+    expect(decide(dir, orca.id, { state: "done" }, at(9), null)).toBe(true);
+    expect(decide(dir, orca.id, { state: "dismissed" }, at(10), null)).toBe(
+      false,
+    );
+    expect(readMarks(dir).get(orca.id)?.decided?.state).toBe("done");
+    expect(
+      decide(dir, orca.id, { state: "dismissed" }, at(10), at(9).toISOString()),
+    ).toBe(true);
   });
 
   it("writes no mark through a link", () => {

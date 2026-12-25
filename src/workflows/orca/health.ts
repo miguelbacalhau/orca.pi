@@ -305,22 +305,23 @@ export function registerHealth(
    */
   const tellLive = ({ dir }: Place, board: Board, seen: Date): void => {
     if (!current) return;
-    const mine: HealthItem[] = [];
+    const mine: { item: HealthItem; claim: string }[] = [];
     for (const item of board.listing.items) {
       if (!item.live || !item.open) continue;
       try {
-        if (claimTold(dir, item.id, item.live.state, { seen })) mine.push(item);
+        const claim = claimTold(dir, item.id, item.live.state, { seen });
+        if (claim) mine.push({ item, claim });
       } catch {
         // The records are busy: it is said at the next look.
       }
     }
     if (!mine.length) return;
     try {
-      append(livePill(mine));
+      append(livePill(mine.map(({ item }) => item)));
     } catch {
-      for (const item of mine)
+      for (const { item, claim } of mine)
         try {
-          unclaimTold(dir, item.id, item.live?.state ?? "");
+          unclaimTold(dir, item.id, claim);
         } catch {
           // Lost: this line is not worth more.
         }

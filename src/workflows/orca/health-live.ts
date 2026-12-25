@@ -57,6 +57,18 @@ export function isLiveId(id: string): boolean {
   return id === "setup" || id === "checks" || id.startsWith("lock:");
 }
 
+/** Whether `file` is there; what cannot be looked at throws, and is not taken for gone. */
+function present(file: string): boolean {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
 /** The locks of the repository's objectives that an older build left. Asks git nothing. */
 export function legacyLocks(repo: Repository): LegacyLock[] {
   const found: LegacyLock[] = [];
@@ -70,10 +82,7 @@ export function legacyLocks(repo: Repository): LegacyLock[] {
     ] as const) {
       // Only a lock without its record is asked about: a probe of one
       // that has it may ask the system for its owner.
-      if (
-        !fs.existsSync(directory) ||
-        fs.existsSync(path.join(directory, "owner.json"))
-      )
+      if (!present(directory) || present(path.join(directory, "owner.json")))
         continue;
       if (probeOwnership(directory).verdict === "legacy")
         found.push({ objective, name, directory });

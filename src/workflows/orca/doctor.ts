@@ -795,6 +795,14 @@ export async function runDoctor(
       listing.open > 0 ? "warning" : "info",
     );
     if (request.verb === "list" || !repo) return;
+    if (!board.facts) {
+      // Nothing is known of either file: that is no "current".
+      ctx.ui.notify(
+        `${said}: the setup and the checks could not be read, so nothing was set up. /orca doctor setup runs the deep pass anyway.`,
+        "error",
+      );
+      return;
+    }
     if (!first) {
       orcaNotice(
         deps.pi,
@@ -886,10 +894,17 @@ export async function runDoctor(
     });
     // Only what was installed can have fixed it; it shows again if it did not.
     if (installed.length) {
-      decide(item.dir, item.id, {
-        state: "done",
-        note: `the doctor installed ${installed.map((one) => (one === "setup" ? ".orca/setup" : ".orca/checks.json")).join(" and ")}`,
-      });
+      // What the user decided about it meanwhile, here or in another Pi, stands.
+      decide(
+        item.dir,
+        item.id,
+        {
+          state: "done",
+          note: `the doctor installed ${installed.map((one) => (one === "setup" ? ".orca/setup" : ".orca/checks.json")).join(" and ")}`,
+        },
+        undefined,
+        item.decided?.at ?? null,
+      );
       deps.changed?.();
     }
     return;
@@ -898,7 +913,13 @@ export async function runDoctor(
     const { idea, title } = objectiveOf(entry);
     const made = await deps.create(ctx, repo, idea, title);
     if (!made) return;
-    decide(item.dir, item.id, { state: "done", note: `objective ${made.key}` });
+    decide(
+      item.dir,
+      item.id,
+      { state: "done", note: `objective ${made.key}` },
+      undefined,
+      item.decided?.at ?? null,
+    );
     deps.changed?.();
     return;
   }

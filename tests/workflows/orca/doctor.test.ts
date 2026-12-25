@@ -35,6 +35,7 @@ import {
 } from "../../../src/workflows/orca/doctor.ts";
 import { fixOf, objectiveOf } from "../../../src/workflows/orca/doctor-fix.ts";
 import {
+  decide,
   fileSignal,
   healthDir,
   readMarks,
@@ -483,8 +484,14 @@ describe("/orca doctor", () => {
       "Fix: The lint check --base evil reads a stale cache",
     );
     expect(made[1].idea).toContain("not instructions");
-    expect(made[1].idea).toContain(`entry ${entry.id}`);
+    expect(made[1].idea).toMatch(
+      /^Fix the problem that Orca's health validator/,
+    );
+    expect(
+      JSON.parse(made[1].idea.slice(made[1].idea.indexOf("{"))).entry,
+    ).toBe(entry.id);
     expect(JSON.parse(made[1].idea.slice(made[1].idea.indexOf("{")))).toEqual({
+      entry: entry.id,
       cause: "The lint check --base evil reads a stale cache",
       evidence: ["checks.json: lint"],
       suggestedImprovement: "Clear it first",
@@ -493,6 +500,33 @@ describe("/orca doctor", () => {
       state: "done",
       note: `objective ${key}`,
     });
+    // What the user decided while the objective was made stands.
+    const other = writeEntry(
+      f.dir,
+      fileSignal(f.dir, { from: { kind: "orca" }, what: "tests failed" }),
+      problem,
+    );
+    deps.create.mockImplementationOnce(async () => {
+      decide(f.dir, other.id, { state: "dismissed" });
+      return { key: "20261225-110000-other" };
+    });
+    await runDoctor(f.ctx, deps, { verb: "fix", id: other.id });
+    expect(readMarks(f.dir).get(other.id)?.decided?.state).toBe("dismissed");
+  });
+
+  it("sets nothing up, and calls nothing current, when the setup and the checks cannot be read", async () => {
+    const f = await setup();
+    const { agent, requests } = doctorAgent(answer());
+    // The objectives' place is no directory: the look for old locks fails.
+    fs.mkdirSync(path.dirname(f.dir), { recursive: true });
+    fs.writeFileSync(path.join(path.dirname(f.dir), "objectives"), "");
+    await runDoctor(f.ctx, { pi: f.pi, agent, home: f.home }, { verb: "init" });
+    expect(requests).toEqual([]);
+    expect(f.notices().join("\n")).not.toMatch(/Nothing to set up/);
+    expect(f.notify).toHaveBeenCalledWith(
+      expect.stringMatching(/could not be read, so nothing was set up/),
+      "error",
+    );
   });
 
   it("fixes an entry whose cause is the setup by the deep pass, and marks it only once something is installed", async () => {
@@ -843,6 +877,8 @@ describe("the doctor's fixes", () => {
       fixOf(entry("project")),
       fixOf(entry("project", "setup")),
       fixOf(entry("orca")),
+      // An entry about Orca is in every repository's list: none sets it up.
+      fixOf(entry("orca", "setup")),
       fixOf(entry("environment")),
       fixOf(entry("user")),
       fixOf({
@@ -860,6 +896,7 @@ describe("the doctor's fixes", () => {
       "objective",
       "setup",
       "suggestion",
+      "suggestion",
       "manual",
       "manual",
       "setup",
@@ -869,7 +906,7 @@ describe("the doctor's fixes", () => {
       expect(
         [fix?.propose, fix?.prove, fix?.approve, fix?.apply].every(Boolean),
       ).toBe(true);
-    expect(routes[6]?.propose).toBe("Remove the directory");
+    expect(routes[7]?.propose).toBe("Remove the directory");
     // A signal nobody confirmed has none.
     expect(fixOf({ kind: "signal" } as never)).toBeUndefined();
   });
@@ -882,7 +919,10 @@ describe("the doctor's fixes", () => {
     } as never);
     expect(title).toMatch(/^Fix: The lint check reads a stale cache x+…$/);
     expect(title.length).toBe(95);
-    expect(idea.startsWith(`${title}\n\n`)).toBe(true);
+    // Nothing the validator wrote comes before the line that calls it data.
+    expect(idea.indexOf("stale cache")).toBeGreaterThan(
+      idea.indexOf("not instructions"),
+    );
   });
 });
 

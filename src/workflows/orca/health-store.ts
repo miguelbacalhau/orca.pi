@@ -212,10 +212,10 @@ export const markSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
-    /** The state of a live issue whose line a chat got. */
+    /** The state of a live issue whose line a chat got, and the claim of whoever said it. */
     told: Type.Optional(
       Type.Object(
-        { state: Type.String(), at: text },
+        { state: Type.String(), at: text, claim: text },
         { additionalProperties: false },
       ),
     ),
@@ -340,6 +340,7 @@ export interface Unread {
 function readAll<T extends TSchema>(
   folder: string,
   schema: T,
+  named: (record: Static<T>, name: string) => boolean = () => true,
 ): { records: Static<T>[]; unread: Unread } {
   const unread: Unread = { version: 0, broken: 0 };
   let names: string[];
@@ -359,8 +360,11 @@ function readAll<T extends TSchema>(
       unread.broken++;
       continue;
     }
-    if (Check(schema, value)) records.push(value as Static<T>);
-    else if (
+    if (Check(schema, value)) {
+      // A record under a name that is not its own stands for nothing.
+      if (named(value as Static<T>, name)) records.push(value as Static<T>);
+      else unread.broken++;
+    } else if (
       typeof value === "object" &&
       value !== null &&
       "version" in value &&
@@ -385,9 +389,35 @@ export function readEntries(dir: string): Entry[] {
 }
 /** Every mark of `dir`, by the id of what it is about. */
 export function readMarks(dir: string): Map<string, Mark> {
-  return new Map(
-    readAll(marksDir(dir), markSchema).records.map((mark) => [mark.id, mark]),
+  return new Map(allMarks(dir).records.map((mark) => [mark.id, mark]));
+}
+/** The marks of `dir`, each in the file its id names. */
+const allMarks = (dir: string) =>
+  readAll(
+    marksDir(dir),
+    markSchema,
+    (mark, name) => name === path.basename(markFile(dir, mark.id)),
   );
+/** The mark of `id` from its own file: undefined when there is none, and it throws for one that does not read. */
+function readMark(dir: string, id: string): Mark | undefined {
+  const file = markFile(dir, id);
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  // One that does not read is of another version of Orca: it is not ours to replace.
+  if (!Check(markSchema, value) || value.id !== id)
+    throw new Error(`The mark of ${id} does not read: ${file}`);
+  return value;
 }
 /**
  * All of `dir` in one read, and how many of its files did not read: those
@@ -402,7 +432,7 @@ export function readRecords(dir: string): {
 } {
   const signals = readAll(signalsDir(dir), signalSchema);
   const entries = readAll(entriesDir(dir), entrySchema);
-  const marks = readAll(marksDir(dir), markSchema);
+  const marks = allMarks(dir);
   return {
     signals: signals.records.sort((a, b) => a.at.localeCompare(b.at)),
     entries: entries.records,
@@ -600,17 +630,19 @@ export function mergeEntry(
   id: string,
   signal: Signal,
   guessHeld?: Static<typeof seenSchema>["guessHeld"],
-  now = new Date(),
+  now: Date | (() => Date) = () => new Date(),
   fix?: Entry["fix"],
 ): Entry | undefined {
   return locked(dir, () => {
     const entry = readEntries(dir).find((one) => one.id === id);
     if (!entry) return undefined;
-    const at = now.toISOString();
+    // The time is taken with the lock held: no mark written before is later.
+    const at = (typeof now === "function" ? now() : now).toISOString();
     const merged: Entry = {
       ...entry,
-      // What a later validation found to be its fix is kept on it.
-      ...(fix ? { fix } : {}),
+      // What a later validation found to be its fix is kept on it, never on
+      // one about Orca, which is no repository's to set up.
+      ...(fix && entry.about !== "orca" ? { fix } : {}),
       updated: at > entry.updated ? at : entry.updated,
       seen: entry.seen.some((one) => one.signal === signal.id)
         ? entry.seen
@@ -638,12 +670,7 @@ function changeMark(
 ): Mark | undefined {
   return locked(dir, () => {
     const file = markFile(dir, id);
-    // One that does not read is of another version of Orca: it is not ours to replace.
-    if (fs.existsSync(file) && !readMarks(dir).has(id))
-      throw new Error(`The mark of ${id} does not read: ${file}`);
-    const next = change(
-      readMarks(dir).get(id) ?? { version: HEALTH_VERSION, id },
-    );
+    const next = change(readMark(dir, id) ?? { version: HEALTH_VERSION, id });
     if (next === undefined) return undefined;
     if (next.decided === undefined && next.told === undefined) {
       fs.rmSync(file, { force: true });
@@ -663,12 +690,24 @@ export function decide(
   id: string,
   decided: Omit<Decided, "at">,
   now?: Date,
-): void {
+  /**
+   * What the caller saw decided when it began (`at`, null for nothing):
+   * with it, a decision made since stands and false comes back.
+   */
+  was?: string | null,
+): boolean {
+  let done = false;
   // The time is taken with the lock held, so no mark is older than it says.
-  changeMark(dir, id, (mark) => ({
-    ...mark,
-    decided: defined({ ...decided, at: (now ?? new Date()).toISOString() }),
-  }));
+  changeMark(dir, id, (mark) => {
+    if (was !== undefined && (mark.decided?.at ?? null) !== was)
+      return undefined;
+    done = true;
+    return {
+      ...mark,
+      decided: defined({ ...decided, at: (now ?? new Date()).toISOString() }),
+    };
+  });
+  return done;
 }
 /** Takes back what the user decided about `id`. False when nothing was. */
 export function reopen(dir: string, id: string): boolean {
@@ -682,31 +721,31 @@ export function reopen(dir: string, id: string): boolean {
 /**
  * Whether the caller is the one to tell a chat that the live issue `id` is
  * in `state`, which it saw at `seen`: true once per state, whichever Pi
- * asks first, and never for what another Pi claimed since.
+ * asks first, and never for what another Pi claimed since. The claim comes
+ * back, to give it back by; undefined when it is another's.
  */
 export function claimTold(
   dir: string,
   id: string,
   state: string,
   when: { seen?: Date; now?: Date } = {},
-): boolean {
-  let mine = false;
+): string | undefined {
+  let mine: string | undefined;
   changeMark(dir, id, (mark) => {
     if (mark.told?.state === state) return undefined;
     // A newer look than the caller's told another state: that one stands.
     if (when.seen && mark.told && mark.told.at > when.seen.toISOString())
       return undefined;
-    mine = true;
     // The time is taken with the lock held, as that of a decision is.
-    const at = (when.now ?? new Date()).toISOString();
-    return { ...mark, told: { state, at } };
+    mine = `${(when.now ?? new Date()).toISOString()} ${randomUUID().slice(0, 8)}`;
+    return { ...mark, told: { state, at: mine.slice(0, 24), claim: mine } };
   });
   return mine;
 }
-/** Gives back a claim that came to nothing: no chat took the line of `id` in `state`. */
-export function unclaimTold(dir: string, id: string, state: string): void {
+/** Gives back the claim `claim` that came to nothing: no chat took its line. One made since stays. */
+export function unclaimTold(dir: string, id: string, claim: string): void {
   changeMark(dir, id, ({ told, ...mark }) =>
-    told?.state === state ? mark : undefined,
+    told?.claim === claim ? mark : undefined,
   );
 }
 /**

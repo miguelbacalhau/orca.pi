@@ -1272,8 +1272,11 @@ export default function orcaExtension(
           scopes: researchScopes,
           ...(deps.home ? { home: deps.home } : {}),
           // `/obj new`'s own path: the same checks, and into its session.
-          create: (ctx, repo, idea, title) =>
-            obj.create(asObjContext(ctx), repo, idea, undefined, title),
+          create: (ctx, repo, idea, title) => {
+            // The doctor read for a while: a session that ended begins nothing.
+            assertLive();
+            return obj.create(asObjContext(ctx), repo, idea, undefined, title);
+          },
           // The footer and the view follow at once, not at the next look.
           changed: health.look,
         },

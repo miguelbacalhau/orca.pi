@@ -81,10 +81,11 @@ const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
 
 /** Whether the cause of `entry` was seen after `at`: merged into, or a signal of it counted again. */
 function seenSince(entry: Entry, signals: readonly Signal[], at: string) {
-  if (entry.updated > at) return true;
+  // At the very time of the mark counts as since: better shown once too often.
+  if (entry.updated >= at) return true;
   return entry.seen.some((seen) => {
     const signal = signals.find((one) => one.id === seen.signal);
-    return signal !== undefined && signal.last > at;
+    return signal !== undefined && signal.last >= at;
   });
 }
 
