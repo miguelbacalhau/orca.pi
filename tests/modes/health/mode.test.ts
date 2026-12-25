@@ -223,6 +223,15 @@ describe("the health list", () => {
       undefined,
       undefined,
     ]);
+    // Nor where a row has no column for what names the item.
+    const narrow = (width: number) =>
+      renderList(
+        { board: board(all), version: "v", selected: "H-1" },
+        width,
+        20,
+        theme,
+      ).shown;
+    expect([narrow(3), narrow(4)]).toEqual([undefined, "H-1"]);
   });
 
   it("fits every width and height it is given, and keeps the cursor in view", () => {

@@ -170,7 +170,8 @@ export function renderList(
       columns,
       rows,
     ),
-    ...(under && columns > 2 ? { shown: under.id } : {}),
+    // Only a row with room for what names the item shows it.
+    ...(under && inner > 0 ? { shown: under.id } : {}),
     room: depth,
   };
 }
