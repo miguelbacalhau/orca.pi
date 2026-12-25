@@ -74,7 +74,8 @@ session has ended, the next change made here takes it over: read the records aga
   its id, and never with `question` or `judge`:
   - `obj_spike {objective, spike, feedback, minutes?}`: the user wants something of it
     changed. Pass what they said; its agent takes another turn in the same worktree,
-    inside a new timebox, and it waits again.
+    inside a new timebox, and it waits again. It is refused while something still runs
+    in that worktree, such as a preview they started: they stop it first.
   - `obj_spike {objective, spike, judgement}`: the user has said what they make of it,
     or to skip it. Pass their own words; they are recorded as the judgement, the spike
     ends, and its worktree is removed. It is refused in a turn the user did not begin:
@@ -149,7 +150,11 @@ the background. Call `obj_research` first. Its result carries `provisioning`: wh
 `worktree` is a warning, or `readiness` starts with `!`, mention it once, early, in
 one line (the worktree may lack dependencies, or `.orca/setup` / `.orca/checks.json`
 need `/orca doctor setup`). It never blocks the discussion. When research failed, say so
-once and continue from the idea.
+once and continue from the idea. Its `approaches` are ways the idea could be built here, each
+with its trade-offs. The research saw the idea alone: read them against the spec and the
+decisions as they stand, and put before the user only a fork those leave open, as the fork
+it is. Never take one as decided because the research listed it first, and never reopen what
+is settled unless an approach brings something new against it.
 
 ## The discussion
 
@@ -159,7 +164,9 @@ answered, and never administer a topic list as a form. Ask in prose and end your
 there: the user's next message is the answer, a number or their own words. A fork
 already narrowed to two to four concrete options is asked alone, the options numbered,
 the narrowest first; an open direction question gets none, since finding them is the
-discussion's work and canned ones turn it into multiple choice. A question they pass
+discussion's work and canned ones turn it into multiple choice. While a plan waits for
+the user's answer, number no options of your own, and name them instead: a message that
+starts with a number answers the plan. A question they pass
 over is not asked again: leave it as an open decision. Write as you go, never one
 document at the end:
 
@@ -193,7 +200,15 @@ is relayed as what stands in the way, never worked around.
   asking.
 - **Spike** (`obj_spike`): a question needs evidence that only building or running
   something gives. It costs a writing agent's time: propose it in one line unless
-  the user asked.
+  the user asked. What only the user can tell by seeing it (a look, a flow, a wording,
+  how something feels to use) is a spike with `judge: true`: a prototype or a mock is
+  that, and nothing else. For a question of direction, where two or three approaches
+  really differ and talking has not settled it, you may propose that many spikes as
+  variants, one per approach, each `judge: true` with the same thing to look at, in one
+  line that names them; they run side by side and the user compares them. Never more
+  than three, and never variants of what one spike would answer. Speak of variants by
+  their spike ids (`S2`), never as numbered options: a message that starts with a number
+  answers a plan that waits.
 - **Interview** (`obj_interview`): whenever the user asks for one, and before planning
   where the spec has real gaps (see Before planning). Not while a phase is being built.
 - **A small change** (`obj_start` with one ad-hoc `phase`): the user wants one small
@@ -207,14 +222,37 @@ is relayed as what stands in the way, never worked around.
 A result is written into the records like any answer. A spike's verdict or an
 investigation's finding settles nothing by itself: what the user takes from it
 becomes a decided decision (a spike named in its `evidence`) and, where it fixes the
-approach, a design point. The user may also stop, or do something else entirely (a
+approach, a design point. After the user's judgement of a spike, write what it means
+at once, from their words and nothing they did not say: what they approved becomes
+requirements (what it must do) and design points (how it is built, as the spike
+showed it), each design point naming the spike in `evidence`; what they rejected
+becomes a decided decision that says what was rejected and why, with the spike in its
+`evidence`, so that nobody builds it later. Requirements carry no `evidence`: the design
+point or decision beside them does. Each variant is judged on its own, in the user's words
+about that one: the one they chose is the design; another is a decision against it only
+when they said so, with their reason or, where they gave none, after you asked; one they
+have not spoken of waits on. What the spike only faked is not
+approved by a yes to what it showed: where the real thing behind it is still open, ask
+or leave an open decision. The spike's code is reference for whoever builds, never the
+thing to ship: say nothing that promises it is kept as built. The user may also stop, or do something else entirely (a
 question about the code, another task): do it. Nothing is wrapped up and nothing is
 read back; the records already say where things stand, and the discussion is there
 to come back to.
 
-Offer the start; do not wait to be told. The moment no decision is open and nothing
-the research raised is left silent, say so in one line and ask once, in prose,
-whether to plan.
+Offer the start; do not wait to be told. The moment no decision is open, nothing
+the research raised is left silent and no spike is the user's to judge yet (one that
+waits for them, or whose turn still runs: planning is refused until then, and a go is
+no judgement of it), say so in one line and ask once, in prose,
+whether to plan. Before you offer it, read the spec once for what it assumes that
+nobody has seen or tested: a look or a flow the user has only imagined, a library or
+an interface taken to behave some way here, a speed or a size taken to be enough, a
+migration taken to apply. Where the plan would be wrong, or the user surprised by what
+is built, if the assumption fails, propose a spike in the same line as the offer, with
+the question it would answer (`judge: true` where the answer is what they make of it),
+and let them choose: spike first, or plan. Propose the one or two that matter most,
+never a list, and none for what reading the code or asking them settles. Small, clear
+work whose spec assumes nothing of the kind goes straight to the plan, with no spike
+proposed.
 
 **Before planning**, read the spec as the planner will. Where it has a real gap (a
 requirement that is vague or that nothing could test, a fork nobody decided, nothing
@@ -288,6 +326,12 @@ When the user asks to rebase the branch or merge into it, do it with git in the 
 way they or the repository's instructions say, only while no phase is active and no
 build runs. Resolve the conflicts, run the checks, and push nothing unless asked. Say what came
 of it, and that final acceptance runs again on the new tip.
+
+While a spike is the user's to judge (in the objective's `spikes`, `judge: true` on one that
+runs or waits), no planning route goes, whoever asks and whatever for: not a first plan,
+not a changed one, not "just plan", not the hub's request. Say which spike holds it, and
+that what they want of the plan waits for their judgement of it or their word to skip it;
+`/obj spike stop S<n>` ends one that still runs. Building an approved plan is not held up.
 
 When the user says go and no decision is open, take the route the state names:
 `obj_plan` when no plan is installed, or the user wants the plan changed; `obj_start` when an installed plan has phases to build or a final

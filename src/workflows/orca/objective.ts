@@ -315,6 +315,10 @@ export function spikeSummary(
   return JSON.parse(
     JSON.stringify({
       ...{ id, state, question, verdict, answer, error, judgement },
+      // Whose it is to judge, while that is still to come.
+      ...(spike.judge && !judgement && state !== "abandoned"
+        ? { judge: true }
+        : {}),
       // Where the user looks at one that waits for them.
       ...(state === "waiting"
         ? // Half of a worktree that was being made again is nothing to look at.

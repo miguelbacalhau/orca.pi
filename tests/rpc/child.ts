@@ -65,6 +65,7 @@ export default function child(pi: ExtensionAPI): void {
             decisions: [],
             tensions: [],
             unknowns: [],
+            approaches: [],
           };
   }) as NonNullable<NonNullable<Parameters<typeof wireOrca>[1]>["agent"]>;
   agent.open = () => ({

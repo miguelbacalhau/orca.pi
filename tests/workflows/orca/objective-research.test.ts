@@ -12,6 +12,7 @@ import { VERSION } from "../../../src/workflows/orca/contracts.ts";
 import {
   investigateObjective,
   researchObjective,
+  researchOutputSchema,
   type SnapshotAgent,
   withSnapshot,
 } from "../../../src/workflows/orca/objective-research.ts";
@@ -44,7 +45,11 @@ const answer = {
   decisions: [],
   tensions: ["A tension"],
   unknowns: [],
+  approaches: ["One way: cheap, leaves the cap open"],
 };
+it("asks the one research pass for the approaches too", () => {
+  expect(researchOutputSchema.required).toContain("approaches");
+});
 const findings = {
   explanation: "Because",
   evidence: ["file.ts:1"],

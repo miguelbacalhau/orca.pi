@@ -66,6 +66,11 @@ export const researchOutputSchema = Type.Object({
   decisions: Type.Array(Type.String()),
   tensions: Type.Array(Type.String()),
   unknowns: Type.Array(Type.String()),
+  /**
+   * The ways the idea could be built here, each with what it costs and what
+   * it leaves open: options for the discussion, never a choice made.
+   */
+  approaches: Type.Array(Type.String()),
 });
 
 export interface SnapshotAgent {

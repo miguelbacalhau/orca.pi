@@ -912,7 +912,7 @@ export default function orcaExtension(
           say(
             "Nothing was installed or built: the objective, its decisions, its branch or the checks changed since that plan was made. /obj start plans again.",
             "warning",
-            "The user answered the plan that waited, but the objective, its decisions, its branch, the installed plan or the repository's checks changed since it was made, so nothing was installed. When they write next, say in a line what changed, and offer to plan again.",
+            "The user answered the plan that waited, but the objective, its decisions, a spike they rest on, its branch, the installed plan or the repository's checks changed since it was made, so nothing was installed. When they write next, say in a line what changed, and offer to plan again, once no spike is theirs to judge any more.",
           );
           return;
         }
@@ -1026,7 +1026,7 @@ export default function orcaExtension(
       case "presented":
         return `Plan ${outcome.proposal} is in the chat and waits for the user's answer, which Orca takes from them itself: a message of theirs that starts with 1 builds it, with 2 just saves it. Nothing you do answers it. When they write anything else, discuss it; when they want the plan changed, call obj_plan with what as feedback.`;
       case "outdated":
-        return `The objective, its decisions, its branch or the repository's checks changed while plan ${outcome.proposal} was made, so it was not put to the user. It is kept as a proposal. Say in a line what changed, and ask whether to plan again.`;
+        return `The objective, its decisions, a spike they rest on, its branch or the repository's checks changed while plan ${outcome.proposal} was made, or a spike began that is the user's to judge, so it was not put to the user. It is kept as a proposal. Say in a line what changed, and ask whether to plan again, once no spike is theirs to judge any more.`;
       case "answered":
         return `The user answered plan ${outcome.proposal} meanwhile: the chat says what came of it.`;
       case "stopped":
@@ -1487,7 +1487,7 @@ export default function orcaExtension(
     objTool({
       name: "obj_spike",
       description:
-        "A spike of the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). Three calls. Start one with `question`: it returns at launch and the findings arrive when it ends, saved with the objective as S<n>, its code on a ref of its own for reference only. With `judge: true` it is the user's to judge (a prototype, a mock, anything to look at): when its agent has answered it waits, its worktree kept for them to look at. Continue one that waits with `spike` (its id) and `feedback`, what the user wants changed: another turn in the same worktree, in a new timebox. End one that waits with `spike` and `judgement`, the user's own words on it, also when they say to skip it: only in a turn the user began. No other combination is taken.",
+        "A spike of the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). Three calls. Start one with `question`: it returns at launch and the findings arrive when its agent has answered, saved with the objective as S<n>, its code on a ref of its own for reference only. With `judge: true` it is the user's to judge (a prototype, a mock, anything to look at): when its agent has answered it waits, its worktree kept for them to look at. Continue one that waits with `spike` (its id) and `feedback`, what the user wants changed: another turn in the same worktree, in a new timebox. End one that waits with `spike` and `judgement`, the user's own words on it, also when they say to skip it: only in a turn the user began. No other combination is taken.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1557,7 +1557,7 @@ export default function orcaExtension(
                     worktree: `Kept (${outcome.problem}): ${spike.worktree}. Tell the user`,
                   }
                 : {}),
-              next: "Write what they approved into the requirements and the design, and what they rejected and why into decisions, each naming this spike in `evidence`",
+              next: "Write what they approved into the requirements and the design, and what they rejected and why into decisions; the design points and decisions name this spike in `evidence`",
             },
             `Spike ${spike.id} judged`,
           );
@@ -1735,7 +1735,7 @@ export default function orcaExtension(
       name: "obj_plan",
       executionMode: "sequential",
       description:
-        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the plan is posted in the chat, where the user answers it themselves: you never can, whatever they say to you. Returns at launch. The conversation goes on meanwhile, but a change to the objective or its decisions puts the plan out of date. Call it when the user says go and no decision is open, or wants the plan that waits, or the installed one, changed: then `feedback` is what they want changed, in their words. Without `feedback` a plan that waits and still holds is shown again as it is. Pass `objective`, the loaded objective's key.",
+        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the plan is posted in the chat, where the user answers it themselves: you never can, whatever they say to you. Returns at launch. The conversation goes on meanwhile, but a change to the objective or its decisions puts the plan out of date. Call it when the user says go, no decision is open and no spike is theirs to judge yet (it is refused while one waits for them or its turn runs), or wants the plan that waits, or the installed one, changed: then `feedback` is what they want changed, in their words. Without `feedback` a plan that waits and still holds is shown again as it is. Pass `objective`, the loaded objective's key.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,

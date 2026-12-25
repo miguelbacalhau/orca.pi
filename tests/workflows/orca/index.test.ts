@@ -80,6 +80,7 @@ const research: StageRunner = async () =>
     decisions: [],
     tensions: ["Design choice"],
     unknowns: [],
+    approaches: [],
   }) as never;
 async function harness(agent: StageScript | StageRunner = research) {
   const f = await fixture();
@@ -586,6 +587,27 @@ describe("Orca commands and conversation tools", () => {
       ])
         expect(conversation.split("## Actions")[1]).toContain(action);
       expect(conversation).toContain("They are proposals, not\nlocks");
+      // What a spike is for the user: theirs to judge, and never judged for them.
+      const flat = conversation.replace(/\s+/g, " ");
+      for (const said of [
+        "you never give one for them",
+        "propose a spike in the same line as the offer",
+        "Small, clear work whose spec assumes nothing of the kind goes straight to the plan",
+        "Requirements carry no `evidence`",
+        "never as numbered options",
+        "no spike is the user's to judge yet",
+        "no planning route goes, whoever asks and whatever for",
+        "Each variant is judged on its own",
+        "one they have not spoken of waits on",
+        "what they approved becomes requirements",
+        "what they rejected becomes a decided decision",
+        "read them against the spec and the decisions as they stand",
+        "While a plan waits for the user's answer, number no options of your own",
+      ])
+        expect(flat).toContain(said);
+      expect(interview.replace(/\s+/g, " ")).toContain(
+        "which a requirement cannot carry",
+      );
       expect(conversation).not.toMatch(/council/i);
     } finally {
       await h.stop();

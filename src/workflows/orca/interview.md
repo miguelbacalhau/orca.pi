@@ -19,7 +19,8 @@ each, hunt:
 - an interface with no owner: which side writes it, which reads it, who fails when it
   is wrong
 - a point that contradicts another, or a decided decision
-- a point resting on an assumption a spike could test
+- a point resting on an assumption a spike could test, or on a look or a flow nobody
+  has seen yet
 - something the outcome needs that no point covers
 
 Read the code where a question depends on it, in the objective's own checkout: the
@@ -42,7 +43,9 @@ One section at a time, and the next only once this one's answers are written. As
 prose and end your turn there: the user's next message is the answer.
 
 - A fork the spec has narrowed to two to four concrete options: one at a time, the
-  options numbered, the narrowest first, each a real shape the point could take.
+  options numbered, the narrowest first, each a real shape the point could take. While
+  a plan waits for the user's answer, name the options instead: a message that starts
+  with a number answers the plan.
 - A question whose options are not known yet: grounded in what the spec says and what
   the code does, two or three a round at most.
 
@@ -68,7 +71,12 @@ pass.
   question no decision records yet becomes a new `open` one. Planning cannot start
   while a decision is open; say so once.
 - An assumption worth testing: offer `obj_spike` with the question it would answer;
-  on a yes start it and go on with the next section while it runs.
+  on a yes start it and go on with the next section while it runs. What only the user
+  can tell by seeing it is offered with `judge: true`: that one waits for them when its
+  agent has answered, and what they then say of it is written at once, what they
+  approved into the requirements and the design, what they rejected and why as a
+  decided decision; the design points and the decision name the spike in `evidence`,
+  which a requirement cannot carry.
 
 The data's `phases` are the pending and blocked phases and the design points each
 cites. Changing a point one of them cites means that phase is planned again before
@@ -86,5 +94,6 @@ Something beside the idea is a non-goal, not a question.
 ## Stop
 
 When a full pass raises nothing new, say so in one line and return to the
-discussion, or go on to the planning the user already asked for. They may stop at any
+discussion, or go on to the planning the user already asked for, which waits while a
+spike is theirs to judge. They may stop at any
 section, or say to just plan: every answer so far is already written.

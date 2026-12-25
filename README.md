@@ -482,7 +482,9 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   which starts with the research. It refuses a branch or worktree that already exists.
   - Without an idea, in the hub, its model creates the objective from what you discussed there, and
     you stay in the hub. When nothing was settled it asks you.
-  - Research runs once, in an isolated snapshot of the base.
+  - Research runs once, in an isolated snapshot of the base. It reports how things are, and
+    the approaches the idea could take here with their trade-offs, which the discussion puts
+    to you as options.
   - Your idea is kept as you typed it, in `objective.md`. The discussion never rewrites it.
   - The discussion follows in the objective's conversation, a few questions per round. It writes the
     spec as it goes, rendered in `spec.md`: the outcome, requirements `R*`, non-goals,
@@ -752,10 +754,16 @@ you can always choose another:
 | Route | When |
 |---|---|
 | Investigate (`obj_investigate`) | the answer is in code the research did not cover, or a plan wants an independent audit |
-| Spike (`obj_spike`) | only building or running something gives the evidence |
+| Spike (`obj_spike`) | only building or running something gives the evidence, or only seeing it tells you what you make of it (a prototype, a mock) |
 | Interview (`obj_interview`) | the spec has real gaps, or you ask for one |
 | A small change (`obj_start` with an ad hoc phase) | you want one small piece of work built now, outside the plan |
 | Go (`obj_plan` or `obj_start`) | no decision is open: plan, or build the pending phases you ask for |
+
+Before it offers to plan, the discussion looks for what the spec assumes that nobody has seen
+or tested, and proposes a spike for it in one line; small, clear work goes straight to the
+plan. For a question of direction it may propose two or three spikes as variants to compare.
+After you judge a spike it writes what you approved into the requirements and the design, and
+what you rejected and why into the decisions; the design points and decisions cite the spike.
 
 What the discussion asks, it asks in the chat, with the options numbered when there are some, and
 your next message is the answer: a number or your own words. Your answers, like what a route finds,
@@ -764,7 +772,7 @@ are written as decisions and design points, never left in chat.
 **Spikes.** A spike answers one question by experiment. A writing agent works in a scratch
 worktree at the objective branch's tip, inside a timebox (20 minutes unless asked otherwise,
 120 at most). `obj_spike` returns at launch, and the findings arrive in the conversation when
-the spike ends, if its objective is still loaded in that session. They are saved either way:
+its agent has answered, if its objective is still loaded in that session. They are saved either way:
 `/obj status` lists the spike.
 
 - Its code is kept, for reference only. Before the scratch worktree is removed, what the
@@ -786,7 +794,8 @@ the spike ends, if its objective is still loaded in that session. They are saved
   anything to look at), it does not end when its agent has answered: it waits, and its
   worktree stays for you to look at, with nothing of the spike running in it. The chat says
   where it is and what to run or open. What you want changed continues it: the agent takes
-  another turn in the same worktree, inside a new timebox, and it waits again. What you say
+  another turn in the same worktree, inside a new timebox, and it waits again (stop a preview
+  you started there first: no turn runs beside it). What you say
   of it ends it: your words are recorded as its judgement, its code is saved and the
   worktree removed. Only a message of yours ends it; the model cannot judge for you.
   - It waits over a restart and a reload, and no later spike's cleanup touches it. If its
@@ -795,13 +804,13 @@ the spike ends, if its objective is still loaded in that session. They are saved
     leaves what the turn before found, and it waits on: the notes of a turn out of time only
     add to the lists, and its answer is quoted in the limits. Its code is saved after every
     turn, and before one too, so what you changed in the worktree yourself is kept; the ref
-    in its findings names the latest. A turn that leaves the worktree as the branch has it
+    in its findings names the latest (`S1-2` after `S1`, each earlier one left as it was). A turn that leaves the worktree as the branch has it
     leaves no ref. While its code cannot be saved, no further turn changes it.
   - Ending it signals nothing in its worktree: a preview you started there keeps it until
     you stop that, and the next spike or an archive removes it then.
   - Until you have judged it, no plan is made: while it waits, and while a turn of it runs,
-    `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say to skip it, or type `/obj spike stop S1`, which
-    ends it without a judgement. Building a plan you approved is not held up. An archive ends
+    `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say to skip it once it waits, or type `/obj spike stop S1`, which
+    ends it without a judgement, also while its turn runs. Building a plan you approved is not held up. An archive ends
     it too.
   - It is not counted as work that runs: quitting and switching ask nothing about it.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
