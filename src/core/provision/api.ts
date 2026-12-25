@@ -38,6 +38,7 @@ export type {
   SetupStatus,
 } from "./setup.ts";
 export {
+  checkInputs,
   installSetup,
   isStamped,
   parseHeader,
@@ -55,7 +56,7 @@ export type {
   Verification,
   VerifyOptions,
 } from "./verify.ts";
-export { proven, verified, verifySetup } from "./verify.ts";
+export { pathsProven, proven, verified, verifySetup } from "./verify.ts";
 
 /** One arrival's provisioning, secrets first and the script second. */
 export interface Provisioning {

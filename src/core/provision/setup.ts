@@ -453,6 +453,74 @@ export async function probeManifest(
 }
 
 /**
+ * What a check that reads only `paths` depends on at `rev`, as one digest:
+ * the mode, type and object id that commit's tree holds at each of `paths`
+ * and at each of `SETUP_PROBES`. A directory counts as its tree object, so a
+ * change of content, mode or type anywhere under it moves the digest, and so
+ * does a probe that appears or goes away.
+ *
+ * Two commits with the same digest hold the same inputs, and the caller may
+ * then leave the check out. So it throws wherever it cannot be sure: git
+ * failed or was cut off, no path was given, or the tree lacks one of `paths`.
+ * A thrown error can never compare as equal.
+ */
+export async function checkInputs(
+  exec: Exec,
+  root: string,
+  rev: string,
+  paths: readonly string[],
+): Promise<string> {
+  if (paths.length === 0) throw new Error("a check's inputs need a path");
+  const held = new Map<string, string>();
+  // Given a path and one inside it (`art` and `art/tests`), ls-tree prints
+  // what the outer one holds in place of its own entry. So each round asks
+  // only for paths none of which lies inside another of the round.
+  let rest = [...new Set([...SETUP_PROBES, ...paths])];
+  while (rest.length > 0) {
+    const round = rest.filter(
+      (file) => !rest.some((other) => file.startsWith(`${other}/`)),
+    );
+    // A path may be no pathspec at all: `:x` is magic unless taken literally.
+    const result = await exec.exec(
+      "git",
+      [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--full-tree",
+        rev,
+        "--",
+        ...round,
+      ],
+      { cwd: root },
+    );
+    if (result.code !== 0 || result.killed || result.truncated)
+      throw new Error(
+        `git ls-tree ${rev} failed (exit ${result.code}): ${result.stderr.trim()}`,
+      );
+    // A listing that does not end where an entry ends was cut off, and an
+    // entry that is not of a path asked for is not understood: a path with a
+    // trailing slash lists what it holds, which is no entry of its own.
+    if (result.stdout !== "" && !result.stdout.endsWith("\0"))
+      throw new Error(`git ls-tree ${rev} was cut off`);
+    for (const entry of result.stdout.split("\0").slice(0, -1)) {
+      const match =
+        /^(\d{6} (?:blob|tree|commit) [0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
+      if (match === null || !round.includes(match[2]))
+        throw new Error(`git ls-tree ${rev} gave an entry not asked for`);
+      held.set(match[2], match[1]);
+    }
+    rest = rest.filter((file) => !round.includes(file));
+  }
+  const absent = paths.filter((file) => !held.has(file));
+  if (absent.length > 0)
+    throw new Error(`${rev} does not hold ${absent.join(", ")}`);
+  return createHash("sha256")
+    .update(JSON.stringify([...held].sort(([a], [b]) => (a < b ? -1 : 1))))
+    .digest("hex");
+}
+
+/**
  * `git hash-object --stdin` over the manifest, computed here because exec
  * has no stdin: the blob id in the repository's object format, over the
  * same bytes the plugin's `awk | sort | git hash-object` pipeline hashes.

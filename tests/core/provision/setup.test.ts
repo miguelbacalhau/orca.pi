@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
+  checkInputs,
   installSetup,
   isStamped,
   parseHeader,
@@ -17,6 +18,7 @@ import {
   commitFile,
   createBareRepo,
   exec,
+  git,
 } from "../worktree/fixture.ts";
 
 const cleanups: Array<() => void> = [];
@@ -346,5 +348,148 @@ describe("header, install and status", () => {
     ).rejects.toThrow("not valid bash");
     expect(fs.existsSync(setupFile(bare.root))).toBe(false);
     expect(fs.readdirSync(path.join(bare.root, ".orca"))).toEqual([]);
+  });
+});
+
+describe("checkInputs", () => {
+  /**
+   * A copy of a plain repository that is built once, its one commit `base`,
+   * and a commit of `files` in it (path to content, null removes).
+   */
+  let template: { root: string; base: string } | undefined;
+  afterAll(() => {
+    if (template) fs.rmSync(template.root, { recursive: true, force: true });
+  });
+  function repository() {
+    const fresh = () =>
+      fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "orca-inputs-")));
+    const commitIn =
+      (root: string) =>
+      (files: Record<string, string | null>): string => {
+        for (const [file, content] of Object.entries(files)) {
+          const target = path.join(root, file);
+          if (content === null) fs.rmSync(target);
+          else {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, content);
+          }
+        }
+        git(root, "add", "-A");
+        git(root, "commit", "-q", "-m", "change");
+        return git(root, "rev-parse", "HEAD");
+      };
+    if (template === undefined) {
+      const root = fresh();
+      git(root, "init", "-q", "-b", "main");
+      const base = commitIn(root)({
+        "art/a.png": "a",
+        "art/tests/t.py": "t",
+        "src/main.ts": "m",
+        ".github/workflows/ci.yml": "ci",
+        ".github/owners": "o",
+        "odd/a*b": "star",
+        "odd/aXb": "x",
+        "odd/:x": "colon",
+        'odd/q"\n': "quote",
+      });
+      template = { root, base };
+    }
+    const root = fresh();
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    fs.cpSync(template.root, root, { recursive: true });
+    return { root, base: template.base, commit: commitIn(root) };
+  }
+
+  it("is the same only while the paths and the probes hold the same", async () => {
+    const { root, base, commit } = repository();
+    const inputs = (rev: string, ...paths: string[]) =>
+      checkInputs(exec, root, rev, paths);
+    // A commit elsewhere changes nothing a check of `art` reads.
+    const elsewhere = commit({ "src/main.ts": "m2", "odd/aXb": "x2" });
+    expect(await inputs(elsewhere, "art")).toBe(await inputs(base, "art"));
+    // A path inside another, and one that holds a probe, are entries of their own.
+    expect(await inputs(elsewhere, "art", "art/tests", ".github")).toBe(
+      await inputs(base, "art", "art/tests", ".github"),
+    );
+    // Odd names are taken literally: `a*b` is not `aXb`, `:x` no magic.
+    for (const odd of ["odd/a*b", "odd/:x", 'odd/q"\n'])
+      expect(await inputs(elsewhere, odd)).toBe(await inputs(base, odd));
+    expect(await inputs(elsewhere, "odd/aXb")).not.toBe(
+      await inputs(base, "odd/aXb"),
+    );
+    expect(await inputs(elsewhere, "src")).not.toBe(await inputs(base, "src"));
+
+    // Content deep inside a directory.
+    const deep = commit({ "art/tests/t.py": "t2" });
+    for (const paths of [["art"], ["art/tests"], ["art/a.png", "art"]])
+      expect(await inputs(deep, ...paths)).not.toBe(
+        await inputs(elsewhere, ...paths),
+      );
+    expect(await inputs(deep, "art/a.png")).toBe(
+      await inputs(elsewhere, "art/a.png"),
+    );
+
+    // A mode alone, of the path itself and of a file under it.
+    fs.chmodSync(path.join(root, "art/a.png"), 0o755);
+    const mode = commit({});
+    for (const file of ["art", "art/a.png"])
+      expect(await inputs(mode, file)).not.toBe(await inputs(deep, file));
+    expect(await inputs(mode, "art/tests")).toBe(
+      await inputs(deep, "art/tests"),
+    );
+
+    // A probe that changes, appears or goes away, whatever the paths are.
+    const workflow = commit({ ".github/workflows/ci.yml": "ci2" });
+    expect(await inputs(workflow, "art")).not.toBe(await inputs(mode, "art"));
+    const manifest = commit({ "package.json": "{}" });
+    expect(await inputs(manifest, "art")).not.toBe(
+      await inputs(workflow, "art"),
+    );
+    const gone = commit({ "package.json": null });
+    expect(await inputs(gone, "art")).not.toBe(await inputs(manifest, "art"));
+    expect(await inputs(gone, "art")).toBe(await inputs(workflow, "art"));
+
+    // A file that became a directory of the same name.
+    const typed = commit({ "odd/aXb": null, "odd/aXb/inner": "x2" });
+    expect(await inputs(typed, "odd/aXb")).not.toBe(
+      await inputs(gone, "odd/aXb"),
+    );
+  });
+
+  it("throws instead of answering when it cannot be sure", async () => {
+    const { root, base: rev } = repository();
+    const inputs = (paths: string[], at = rev, through = exec) =>
+      checkInputs(through, root, at, paths);
+    await expect(inputs([])).rejects.toThrow("need a path");
+    // A path the tree does not hold, alone or beside one it holds.
+    await expect(inputs(["assets"])).rejects.toThrow("does not hold assets");
+    await expect(inputs(["art", "art/nope"])).rejects.toThrow("art/nope");
+    // A prefix of a name, a trailing slash and the root are no entry.
+    await expect(inputs(["ar"])).rejects.toThrow("does not hold");
+    for (const file of ["art/", ".", "art/tests/"])
+      await expect(inputs([file])).rejects.toThrow("not asked for");
+    for (const file of ["../art", root, ":(top)art"])
+      await expect(inputs([file])).rejects.toThrow();
+    await expect(inputs(["art"], "no-such-rev")).rejects.toThrow("ls-tree");
+    await expect(inputs(["art"], "")).rejects.toThrow();
+    // An answer that was cut off is none.
+    for (const flaw of [{ killed: true }, { truncated: true }, { code: 1 }]) {
+      const flawed: typeof exec = {
+        exec: async (...args) => ({ ...(await exec.exec(...args)), ...flaw }),
+      };
+      await expect(inputs(["art"], rev, flawed)).rejects.toThrow("ls-tree");
+    }
+    // So is one that ends inside an entry, or holds what is none: a probe
+    // that was cut away would read as absent.
+    for (const cut of [(out: string) => out.slice(0, -3), () => "garbage\0"]) {
+      const flawed: typeof exec = {
+        exec: async (...args) => {
+          const result = await exec.exec(...args);
+          return { ...result, stdout: cut(result.stdout) };
+        },
+      };
+      await expect(inputs(["art"], rev, flawed)).rejects.toThrow("ls-tree");
+    }
+    expect(await inputs(["art"])).toMatch(/^[0-9a-f]{64}$/);
   });
 });
