@@ -3039,6 +3039,14 @@ describe("Orca objectives", () => {
       expect(ended.details.request).toBe(
         "The build ended: Finished P1, as asked. Stopped after P1 (--until)",
       );
+      // The build's own notice said it in the chat: this one is the model's alone.
+      expect(ended.display).toBe(false);
+      expect(ended.content).toContain("The build ended: Finished P1");
+      expect(
+        h.appendEntry.mock.calls
+          .map(([, data]) => (data as { text?: string }).text)
+          .join("\n"),
+      ).toContain("Finished P1, as asked");
       expect(contextJson(ended).objective.state).toBe("ready");
 
       // A small change through the tool builds itself and stops: P2 waits.

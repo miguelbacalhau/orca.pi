@@ -257,6 +257,9 @@ export default function orcaExtension(
         `The build ended: ${outcome.ended.says}. ${outcome.reason}`,
         false,
         `Build · ${outcome.ended.says}`,
+        "followUp",
+        // The build's last notice said it to the user, right before.
+        false,
       ).catch((error) =>
         // The loop's end is recorded; only telling the conversation failed.
         tell(
@@ -566,6 +569,8 @@ export default function orcaExtension(
     repo: Repository,
     request: string,
     summary = "Context loaded",
+    /** False for what a notice in the chat says already: the model alone gets it. */
+    display = true,
   ) => {
     const instructions = fs.readFileSync(
       new URL("./conversation.md", import.meta.url),
@@ -604,7 +609,7 @@ export default function orcaExtension(
     return {
       customType: "orca:context",
       content: `${instructions.trim()}\n\n## Conversation context\n\n${JSON.stringify({ request, capturedAt: new Date().toISOString(), ...snapshot }, null, 2)}`,
-      display: true,
+      display,
       details: { summary, request },
     };
   };
@@ -615,9 +620,10 @@ export default function orcaExtension(
     triggerTurn: boolean | { asked: number },
     summary?: string,
     deliverAs: "followUp" | "nextTurn" = "followUp",
+    display = true,
   ) => {
     const key = loadedObjective(repo);
-    const message = await contextMessage(ctx, repo, request, summary);
+    const message = await contextMessage(ctx, repo, request, summary, display);
     if (!ended && key === loadedObjective(repo)) {
       pi.sendMessage(
         typeof triggerTurn === "object"
