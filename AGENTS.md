@@ -484,7 +484,8 @@ the loaded objective and are named `obj_*`. Where things live:
   question, and is told once: by the signal's `told` and by its id in the chat. Signals,
   entries and evidence are never inside a checkout (`insideCheckout` for what is under the home), and nothing of them goes to a repository
   or an issue tracker. `HEALTH_VERSION` is the records' one version: a file of another is
-  neither read nor touched, only counted (`Unread`).
+  neither read nor touched, only counted (`Unread`), and so is a record under any name but
+  the one its id gives it.
 - Health says what is wrong, and the doctor is how it is fixed. The list is `listHealth`
   (`health-view.ts`, pure) over the records and the live issues (`health-live.ts`): what is
   true of the repository now, such as no usable checks, is computed on each read and never
@@ -495,12 +496,18 @@ the loaded objective and are named `obj_*`. Where things live:
   the chat for that. The time a mark or a merge carries is taken with the records' lock
   held, since a done is over once either is later. `health.ts` keeps the list the session shows (`healthBoard`, `followHealth`): it is
   read again when a stat says a record or one of the setup's files was written, and git is
-  asked only for the latter, never on the tick. The footer count and the `h` mode read that
+  asked only for the latter, never on the tick, and again at the next read while a look at
+  git has not come through whole (`owed`). The footer count and the `h` mode read that
   and nothing else; whoever changes a record calls the `look` that `registerHealth` returns.
 - The doctor (`runDoctor`, a `DoctorRequest`) is the only thing that acts on a health item,
   and only by the user's command: every action is an argument of `/orca doctor`, and no
   other verb, tool or timer starts one. `fixOf` (`doctor-fix.ts`) alone says which fix an
-  item has; the fixes share the four steps it names and no engine. What a validator wrote
+  item has; the fixes share the four steps it names and no engine. What it goes by never
+  changes for an item (`mergeEntry` refuses a signal that names another fix), so what a
+  screen showed is what a key runs: keep it so. A mark asks `live` first, so no command of a
+  session that ended has the last word. Whatever the doctor shows or says goes through
+  `visibleText`: a script to approve is drawn whole, control characters as their pictures,
+  and never cleaned. What a validator wrote
   goes into an objective's idea as JSON after the line that calls it data, and never into a
   command line. An entry about Orca is in every repository's list, so nothing of one
   repository fixes or sets it up. An automatic `done` gives way to what the user decided

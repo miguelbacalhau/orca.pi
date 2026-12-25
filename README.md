@@ -1086,7 +1086,9 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
   whatever project showed it. A directory without the bare layout keeps both under
   `~/.orca/health/<hash>/`. An entry holds the cause, where to fix it, the evidence, a
   suggested improvement and its rough size, the Orca that ran, and the noticer's guess, kept
-  as a guess. A signal with the cause of an entry that exists is added to that entry. What
+  as a guess. A signal with the cause of an entry that exists is added to that entry, unless its
+  validation names another fix: what fixes an entry never changes, so that one gets an entry
+  of its own. What
   you decided about an entry is a file of its own beside them, in `marks/`. Nothing is
   written into a repository or sent anywhere. A record that another version of Orca wrote
   in an older format is not read, converted or removed: the list counts those.
