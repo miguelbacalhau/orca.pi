@@ -21,6 +21,7 @@ import { resolveModels, type StageChoice } from "./config.ts";
 import { validate } from "./contracts.ts";
 import { noteSetupFailure } from "./health-provision.ts";
 import {
+  RESAVE,
   type Spike,
   type SpikeFindings,
   spikeFindingsSchema,
@@ -334,16 +335,29 @@ async function submoduleWork(exec: Exec, cwd: string): Promise<string[]> {
       .filter((entry) => entry.startsWith("160000 "))
       .map((entry) => entry.slice(entry.indexOf("\t") + 1));
     if (!links.length) return;
-    const changed = (
+    // With -z a path is as it is, whatever its characters: quoted, it
+    // would match no gitlink.
+    const entries = (
       await git(
         directory,
-        ...["status", "--porcelain=v2", "--ignore-submodules=none"],
+        ...["status", "--porcelain=v2", "--ignore-submodules=none", "-z"],
       )
-    )
-      .split("\n")
-      .filter((line) => /^[12] \S+ S[C.](M[U.]|\.U)/.test(line))
-      // A changed entry has eight fields before its path.
-      .map((line) => line.split("\t")[0].split(" ").slice(8).join(" "));
+    ).split("\0");
+    const changed: string[] = [];
+    for (let at = 0; at < entries.length; at++) {
+      const entry = entries[at];
+      const renamed = entry.startsWith("2 ");
+      // A changed entry has eight fields before its path, a renamed one
+      // nine, and its old path as the entry after it.
+      if (/^[12] \S+ S[C.](M[U.]|\.U)/.test(entry))
+        changed.push(
+          entry
+            .split(" ")
+            .slice(renamed ? 9 : 8)
+            .join(" "),
+        );
+      if (renamed) at++;
+    }
     for (const link of links) {
       const at = path.join(directory, link);
       if (changed.includes(link)) found.push(prefix + link);
@@ -466,7 +480,10 @@ export async function sweepSpikes(
         try {
           if (cwd !== undefined) {
             assertSpikeScratch(repo, key, spike.id, cwd);
-            if (fs.lstatSync(cwd, { throwIfNoEntry: false })) {
+            // Gone, or another directory by now: nothing of this spike's
+            // to look at there, and the next turn makes its worktree again.
+            if (!isScratch(cwd, spike.worktreeIdentity)) scratch = "removed";
+            else if (fs.lstatSync(cwd, { throwIfNoEntry: false })) {
               // Half of a worktree that was being made again is nothing
               // to look at: it goes, and the next turn makes it whole.
               const settled = await settleScratch(exec, repo, key, spike, cwd, {
@@ -592,6 +609,9 @@ export async function sweepSpikes(
           await removeSpikeScratch(exec, repo, key, spike, cwd);
         } catch (error) {
           if (scratch === "removed") scratch = "kept";
+          // What a turn left there was never seen saved: before it goes.
+          if (claim.state === "running" && !code && !spike.preparing)
+            code = { unsaved: RESAVE };
           kept.push(errorMessage(error));
         }
       }

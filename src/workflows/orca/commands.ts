@@ -821,7 +821,7 @@ export function createObjCommand(
             saveFailure(ended.spike) && ended.spike.worktree
               ? ` Its code could not be saved (${saveFailure(ended.spike)}), so its scratch worktree ${ended.spike.worktree} is kept.`
               : ended.spike.ref
-                ? ` Its code is kept on ${ended.spike.ref}, for reference only.`
+                ? ` ${ended.spike.refEarlier ? "An earlier state of its code" : "Its code"} is kept on ${ended.spike.ref}, for reference only.`
                 : ""
           } Do not start it again unless they ask.`,
           false,

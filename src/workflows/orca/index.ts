@@ -910,7 +910,7 @@ export default function orcaExtension(
         );
         if (outcome.status === "outdated") {
           say(
-            "Nothing was installed or built: the objective, its decisions, its branch or the checks changed since that plan was made. /obj start plans again.",
+            "Nothing was installed or built: the objective, its decisions, a spike they cite, its branch or the checks changed since that plan was made. /obj start plans again.",
             "warning",
             "The user answered the plan that waited, but the objective, its decisions, a spike they rest on, its branch, the installed plan or the repository's checks changed since it was made, so nothing was installed. When they write next, say in a line what changed, and offer to plan again, once no spike is theirs to judge any more.",
           );
@@ -1547,9 +1547,10 @@ export default function orcaExtension(
               judgement: spike.judgement,
               ...(spike.ref
                 ? {
-                    ref: outcome.unsaved
-                      ? `${spike.ref} holds an earlier state of its code: the latest could not be saved`
-                      : spike.ref,
+                    ref:
+                      outcome.unsaved || spike.refEarlier
+                        ? `${spike.ref} holds an earlier state of its code: the latest could not be saved`
+                        : spike.ref,
                   }
                 : {}),
               ...(outcome.problem

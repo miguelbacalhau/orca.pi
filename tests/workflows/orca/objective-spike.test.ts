@@ -408,7 +408,7 @@ describe("a spike", () => {
       .mockImplementationOnce(async ({ options }) => {
         const cwd = options.cwd as string;
         git(cwd, ...allow, "submodule", "update", "--init", "-q");
-        fs.writeFileSync(path.join(cwd, "sub", "inner.txt"), "changed\n");
+        fs.writeFileSync(path.join(cwd, "sub ü", "inner.txt"), "changed\n");
         // A directory where its notes go is no notes file: it is left alone.
         fs.mkdirSync(spikeNotes(cwd));
         fs.writeFileSync(path.join(spikeNotes(cwd), "code.js"), "code\n");
@@ -416,7 +416,7 @@ describe("a spike", () => {
       })
       .mockImplementationOnce(async ({ options }) => {
         // Where the submodule is not checked out, git looks at nothing.
-        const sub = path.join(options.cwd as string, "sub");
+        const sub = path.join(options.cwd as string, "sub ü");
         fs.mkdirSync(sub, { recursive: true });
         fs.writeFileSync(path.join(sub, "probe.js"), "probe\n");
         return findings as never;
@@ -429,24 +429,24 @@ describe("a spike", () => {
     git(
       s.objective.worktree,
       ...allow,
-      ...["submodule", "add", "-q", library, "sub"],
+      ...["submodule", "add", "-q", library, "sub ü"],
     );
     git(s.objective.worktree, "commit", "-q", "-m", "add a submodule");
     const spike = await (
       await s.spikes.start(s.run, s.key, { question: "Inside?" })
     ).done;
-    expect(spike.unsaved).toMatch(/sub: a repository of its own/);
+    expect(spike.unsaved).toMatch(/sub ü: a repository of its own/);
     const cwd = spike.worktree as string;
-    expect(fs.readFileSync(path.join(cwd, "sub", "inner.txt"), "utf8")).toBe(
+    expect(fs.readFileSync(path.join(cwd, "sub ü", "inner.txt"), "utf8")).toBe(
       "changed\n",
     );
     expect(fs.existsSync(path.join(spikeNotes(cwd), "code.js"))).toBe(true);
     const beside = await (
       await s.spikes.start(s.run, s.key, { question: "Beside?" })
     ).done;
-    expect(beside.unsaved).toMatch(/sub: a repository of its own/);
+    expect(beside.unsaved).toMatch(/sub ü: a repository of its own/);
     expect(
-      fs.existsSync(path.join(beside.worktree as string, "sub", "probe.js")),
+      fs.existsSync(path.join(beside.worktree as string, "sub ü", "probe.js")),
     ).toBe(true);
   });
 

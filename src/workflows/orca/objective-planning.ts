@@ -255,6 +255,20 @@ const planIdentity = (
     ...(cited.length ? { spikes: cited } : {}),
   });
 };
+/**
+ * Whether a plan presented under `identity` was made for the records as
+ * they stand. One presented before spikes were handed to the planner says
+ * nothing of them: it holds while everything else does.
+ */
+const madeFor = (
+  identity: string,
+  repo: Repository,
+  records: Parameters<typeof planIdentity>[1],
+  commit: string,
+  checks?: ReturnType<typeof readChecks>,
+): boolean =>
+  identity === planIdentity(repo, records, commit, checks) ||
+  identity === planIdentity(repo, { ...records, spikes: [] }, commit, checks);
 /** The spikes a plan is made with: those the design and the decisions it plans from cite. */
 const planSpikes = (
   objective: Objective,
@@ -330,7 +344,7 @@ const holding = (
   tip: string,
   checks: ReturnType<typeof readChecks>,
 ): Proposal | undefined =>
-  planIdentity(repo, records, tip, checks) === presented.identity
+  madeFor(presented.identity, repo, records, tip, checks)
     ? shownProposal(repo, key, presented)
     : undefined;
 
@@ -854,7 +868,7 @@ export function planningSummary(outcome: PlanningOutcome): string {
     case "answered":
       return `Plan ${outcome.proposal} was answered`;
     case "outdated":
-      return `Plan ${outcome.proposal} is out of date · the objective changed while it was planned`;
+      return `Plan ${outcome.proposal} is out of date · the objective changed while it was planned, or a spike is yours to judge first`;
     default:
       return `No plan: validation refused it twice\n${describeRefusals(outcome.refusals)}`;
   }
