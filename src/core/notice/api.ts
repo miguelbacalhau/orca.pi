@@ -41,6 +41,20 @@ export interface NoticeData {
   text: string;
   /** What it tells of, for who must look whether that was told. */
   id?: string;
+  /**
+   * What its row says while it is closed, where that is less than `text`,
+   * which the opened row says whole. Whoever else reads a notice reads `text`.
+   */
+  closed?: string;
+}
+
+/** A notice as its row says it: `closed` until it is opened, where it has one. */
+export function shownNotice(data: NoticeData, expanded: boolean): NoticeData {
+  return {
+    level: data.level,
+    text:
+      !expanded && typeof data.closed === "string" ? data.closed : data.text,
+  };
 }
 
 /** Each level's glyph after the chip, and the color of the headline. */
@@ -198,9 +212,9 @@ export function registerNotices(
   customType: string,
   source: NoticeSource,
 ): void {
-  pi.registerEntryRenderer<NoticeData>(customType, (entry, _options, theme) =>
+  pi.registerEntryRenderer<NoticeData>(customType, (entry, options, theme) =>
     isNoticeData(entry.data)
-      ? renderNotice(theme, source, entry.data)
+      ? renderNotice(theme, source, shownNotice(entry.data, options.expanded))
       : undefined,
   );
 }
@@ -214,7 +228,8 @@ export function onNotice(listener: typeof heard): void {
 /**
  * Records a lasting outcome — a run that finished, a worktree removed, a pull
  * request opened — as a `customType` notice. Transient progress and replies
- * to a query stay `ctx.ui.notify`.
+ * to a query stay `ctx.ui.notify`. `more` is what else its entry keeps, for
+ * the renderer of its owner: `closed`, or a field of the owner's own.
  */
 export function announce(
   pi: ExtensionAPI,
@@ -222,8 +237,10 @@ export function announce(
   text: string,
   level: NoticeLevel = "info",
   id?: string,
+  more: object = {},
 ): void {
   pi.appendEntry<NoticeData>(customType, {
+    ...more,
     level,
     text,
     ...(id === undefined ? {} : { id }),

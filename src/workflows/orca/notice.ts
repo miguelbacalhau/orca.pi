@@ -51,15 +51,33 @@ export function orcaNotice(
 /** The entry type of an objective's lasting outcomes in the transcript. */
 export const OBJ_NOTICE = "obj:notice";
 
-/** Records a lasting outcome of an objective in the transcript. */
+/** What a notice of an objective may keep beside what every notice has. */
+export interface ObjectiveNotice extends NoticeData {
+  /**
+   * The decision of a build that it tells, by its id (`D8`): with the
+   * finished phases around it, it is one row (`phase-rows.ts`).
+   */
+  decision?: string;
+}
+
+/**
+ * Records a lasting outcome of an objective in the transcript. `more` is what
+ * its row goes by: `closed`, the less it says until it is opened, and
+ * `decision`.
+ */
 export function objNotice(
   pi: ExtensionAPI,
   text: string,
   level: NoticeLevel = "info",
   id?: string,
+  more: Pick<ObjectiveNotice, "closed" | "decision"> = {},
 ): void {
-  announce(pi, OBJ_NOTICE, text, level, id);
+  announce(pi, OBJ_NOTICE, text, level, id, more);
 }
+
+/** A notice whose row is its first line alone until it is opened. */
+export const headlineOnly = (text: string): { closed?: string } =>
+  text.includes("\n") ? { closed: text.slice(0, text.indexOf("\n")) } : {};
 
 /** Whether the session has the objective notice `id`. */
 export function objNoticed(ctx: ExtensionContext, id: string): boolean {
@@ -74,9 +92,25 @@ export function objNoticed(ctx: ExtensionContext, id: string): boolean {
 }
 
 /**
+ * Whether the chat shows the objective notice `id` now: not one of a branch
+ * that `/tree` left, nor one that a compaction took out of it.
+ */
+export function objShown(ctx: ExtensionContext, id: string): boolean {
+  const session = ctx.sessionManager;
+  // A session without a chat of its own has only what was written.
+  const shown = session.buildContextEntries?.() ?? session.getEntries();
+  return shown.some(
+    (entry) =>
+      entry.type === "custom" &&
+      entry.customType === OBJ_NOTICE &&
+      (entry.data as NoticeData).id === id,
+  );
+}
+
+/**
  * The objective's lasting chat lines, one shape whichever executor wrote
  * them: a phase done or blocked, the branch fast-forwarded by a run, and a
- * plan installed.
+ * plan installed, whose phases are its detail (`headlineOnly`).
  */
 export const objectiveLines = {
   phaseDone: (phase: { id: string; title: string }, commit: string) =>
@@ -87,10 +121,12 @@ export const objectiveLines = {
     question?: string,
   ) =>
     `${phase.id} blocked on ${decision} · ${phase.title}${question ? `\n${question}` : ""}`,
+  /** `building`: its build was asked for with it, and starts now. */
   planInstalled: (
     title: string,
     proposal: number,
     phases: readonly { id: string; title: string }[],
+    building = false,
   ) =>
-    `Plan ${proposal} installed · ${phases.length} phase${phases.length === 1 ? "" : "s"} · ${title}${phases.length ? `\n${phases.map((p) => `${p.id} ${p.title}`).join(" · ")}` : ""}`,
+    `${building ? `Building plan ${proposal}` : `Plan ${proposal} installed`} · ${phases.length} phase${phases.length === 1 ? "" : "s"} · ${title}${phases.length ? `\n${phases.map((p) => `${p.id} ${p.title}`).join(" · ")}` : ""}`,
 };

@@ -36,6 +36,12 @@ export interface EntryJoin {
   joins(data: unknown): boolean;
   /** The data of the one entry drawn for these, in their order: two or more. */
   join(data: readonly unknown[]): unknown;
+  /**
+   * They are one row also across what the model does by itself: its replies,
+   * their calls, and a message put to it that shows nothing. Whatever else is
+   * drawn still parts them.
+   */
+  across?: boolean;
 }
 
 /**

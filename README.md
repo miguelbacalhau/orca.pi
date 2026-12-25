@@ -337,8 +337,10 @@ An objective's tool calls stay out of the way of the conversation:
   open or deferred. Several of them in one reply are said by id alone,
   `D2, D3, D4 decided · D6 open · R3 added`, with how many failed, and `ctrl+o` shows each in
   full.
-- The phases a build finishes one after the other are one row that grows, `P2–P10 done`; opened,
-  it has a line for each with its commit. A phase that is blocked keeps its own line.
+- The phases a build finishes and the decisions it makes are one row that grows,
+  `P2–P10 done · 3 decided`; opened, it has a line for each phase with its commit and each
+  decision whole. What the model does to decide comes under it. A phase that is blocked keeps its
+  own line, and your message begins another row.
 - A build's end is said once, by its own notice. The model is told too, without a second row.
 - A row's title names a model only when the call ran an agent: the planner's, a spike's, an
   investigation's.

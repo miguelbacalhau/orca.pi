@@ -44,6 +44,7 @@ import {
   rulingOptions,
   shellWord,
   staleStop,
+  toldAs,
   unchangedChecks,
   verifyFailure,
   waitingFor,
@@ -6521,6 +6522,20 @@ describe("LoopExecutor", () => {
     });
     expect(lastWords(s)[0]).toBe("Finished P1, as asked · Two files");
     expect(lastWords(s)).toContain("Decided for you: 1");
+    // The chat is told as it is made, as a decision, so that a row counts it.
+    const entries = () =>
+      s.pi.appendEntry.mock.calls.map(
+        ([, data]) => data as { text: string; closed?: string },
+      );
+    const [reading] = loadDecisions(s.repo, s.key).filter(
+      (d) => d.source === "P1 (smaller scope)",
+    );
+    expect(entries()).toContainEqual({
+      level: "info",
+      text: `${reading.id} · P1 · changes behavior: Should a.txt end with a newline? → It does not need one`,
+      id: toldAs(s.key, reading),
+      decision: reading.id,
+    });
   });
 
   it("records the commit a decision went into once, also when Orca crashed right after the commit", async () => {

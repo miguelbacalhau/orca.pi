@@ -143,7 +143,10 @@ export const decidedNotes = (decision: Decision): string[] =>
     decision.own?.refused && "nothing came of it, as the commit was refused",
     decision.own?.behavior && "changes behavior",
   ].filter((note) => typeof note === "string");
-/** A decision of Orca's own in one line, no part of it longer than `most`. */
+/**
+ * A decision of Orca's own in one line, no part of it longer than `most`:
+ * whole, what was asked too, when that is no number.
+ */
 export function decidedLine(
   decision: Decision,
   most = 400,
@@ -155,7 +158,11 @@ export function decidedLine(
     ...decidedNotes(decision),
   ];
   return `${[id, ...notes].join(" · ")}: ${[
-    choiceOf(decision, most, Math.min(most, 160)),
+    choiceOf(
+      decision,
+      most,
+      Number.isFinite(most) ? Math.min(most, 160) : most,
+    ),
     ...(why ? [clip(flat(why), most)] : []),
   ].join(" · ")}`;
 }

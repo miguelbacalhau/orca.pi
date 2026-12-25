@@ -142,7 +142,16 @@ export function createConversationView(
         if (run && run.type !== type) close();
         run ??= { type, at: [] };
         run.at.push(index);
-      } else close();
+      } else if (
+        !run ||
+        !joins.get(run.type)?.across ||
+        !(
+          item.kind === "assistant" ||
+          item.kind === "tool" ||
+          (item.kind === "own" && item.shown.type === "turn")
+        )
+      )
+        close();
     });
     close();
     arranged = { from, items };

@@ -74,10 +74,36 @@ function chat() {
   return {
     rows,
     feed,
-    notice(text: string, level = "success", customType = OBJ_NOTICE) {
-      const entry = save({ type: "custom", customType, data: { level, text } });
+    notice(
+      text: string,
+      level = "success",
+      customType = OBJ_NOTICE,
+      more: object = {},
+    ) {
+      const entry = save({
+        type: "custom",
+        customType,
+        data: { ...more, level, text },
+      });
       made.push({ entry, drawn: component(entry) });
     },
+    /** A decision of a build, as `tellDecision` writes it. */
+    decided(
+      id: string,
+      text = `${id} · P1: Repair once more · A round is left`,
+    ) {
+      this.notice(text, "info", OBJ_NOTICE, { decision: id });
+    },
+    /** What the model does by itself: a reply with a call, and its result. */
+    reply: () => {
+      save({ type: "message", message: { role: "assistant", content: [] } });
+      save({ type: "message", message: { role: "toolResult", content: [] } });
+    },
+    system: () =>
+      save({ type: "message", message: { role: "system", content: "" } }),
+    /** A message of ours that is put to the model, shown or not. */
+    put: (display: boolean) =>
+      save({ type: "custom_message", customType: "orca:decision", display }),
     record: (customType = "x:state") =>
       save({ type: "custom", customType, data: { n: 1 } }),
     user: () =>
@@ -168,6 +194,84 @@ describe("a build's finished phases in Pi's chat", () => {
   });
 });
 
+describe("a build's decisions in Pi's chat", () => {
+  it("are counted in the row of the finished phases, across what the model does to decide", () => {
+    const c = chat();
+    c.notice(done(1));
+    c.notice(done(2));
+    // The conversation decides in a turn of its own, which nobody is shown the cause of.
+    c.put(false);
+    c.reply();
+    // Pi draws nothing for a system prompt it saved meanwhile.
+    c.system();
+    c.decided("D4");
+    c.reply();
+    c.notice(done(3));
+    c.decided("D5", "D5: Final acceptance after P3 failed → Add a fix phase");
+    expect(c.drawn()).toEqual(["", "  OBJECTIVE  ✓ P1–P3 done · 2 decided"]);
+    expect(c.drawn(true)).toEqual([
+      "",
+      "  OBJECTIVE  ✓ P1–P3 done · 2 decided",
+      "               P1 done · c0ffee1 · Phase 1",
+      "               P2 done · c0ffee2 · Phase 2",
+      "               D4 · P1: Repair once more · A round is left",
+      "               P3 done · c0ffee3 · Phase 3",
+      "               D5: Final acceptance after P3 failed → Add a fix phase",
+    ]);
+    expect(c.again()).toEqual(c.drawn());
+  });
+
+  it("are a row of their own before the first finished phase, which then joins it", () => {
+    const c = chat();
+    c.decided("D4");
+    expect(c.drawn()).toEqual(["", "  OBJECTIVE  1 decided"]);
+    expect(c.drawn(true)).toEqual([
+      "",
+      "  OBJECTIVE  1 decided",
+      "             D4 · P1: Repair once more · A round is left",
+    ]);
+    c.decided("D5");
+    expect(c.drawn()).toEqual(["", "  OBJECTIVE  2 decided"]);
+    c.notice(done(1));
+    expect(c.drawn()).toEqual(["", "  OBJECTIVE  ✓ P1 done · 2 decided"]);
+    expect(c.again()).toEqual(c.drawn());
+  });
+
+  it("begin another row after whatever is put before the user", () => {
+    const c = chat();
+    c.notice(done(1));
+    c.decided("D4");
+    c.user();
+    c.decided("D5");
+    c.notice(done(2));
+    // A message of ours that is shown parts them as the user's does.
+    c.put(true);
+    c.notice(done(3));
+    c.notice(blocked, "warning");
+    c.decided("D6");
+    expect(c.drawn().filter((row) => row.includes("OBJECTIVE"))).toEqual([
+      "  OBJECTIVE  ✓ P1 done · 1 decided",
+      "  OBJECTIVE  ✓ P2 done · 1 decided",
+      "  OBJECTIVE  ✓ P3 done · c0ffee3 · Phase 3",
+      "  OBJECTIVE  ! P5 blocked on D3 · Phase 5",
+      "  OBJECTIVE  1 decided",
+    ]);
+    expect(c.again()).toEqual(c.drawn());
+  });
+
+  it("draw as they did where an older session told one without saying that it is one", () => {
+    const c = chat();
+    c.notice(done(1));
+    c.notice("D4 · P1: Repair once more · A round is left", "info");
+    c.notice(done(2));
+    expect(c.drawn().filter((row) => row.includes("OBJECTIVE"))).toEqual([
+      "  OBJECTIVE  ✓ P1 done · c0ffee1 · Phase 1",
+      "  OBJECTIVE  D4 · P1: Repair once more · A round is left",
+      "  OBJECTIVE  ✓ P2 done · c0ffee2 · Phase 2",
+    ]);
+  });
+});
+
 describe("a build's finished phases in an objective's room", () => {
   it("are one row in the place of the first, and nobody who reads there is moved", async () => {
     const session = new FakeSession();
@@ -212,6 +316,61 @@ describe("a build's finished phases in an objective's room", () => {
     view.setToolsExpanded(true);
     const open = plain(view.render(80, 30, theme)).join("\n");
     for (const n of [1, 2, 3]) expect(open).toContain(done(n));
+    view.dispose();
+  });
+
+  it("are one row with the build's decisions, across the turns that decide them", async () => {
+    const session = new FakeSession();
+    const c = follow(session);
+    await c.attach(session);
+    const view = createConversationView(c, {
+      requestRender: () => {},
+      renderers: objectiveRenderers(),
+    });
+    const notice = (text: string, level = "success", more: object = {}) =>
+      session.save("custom", {
+        customType: OBJ_NOTICE,
+        data: { ...more, level, text },
+      });
+    const decided = (id: string) =>
+      notice(`${id} · P1: Repair once more`, "info", { decision: id });
+    const rows = () =>
+      plain(view.render(80, 40, theme))
+        .map((row) => row.trim())
+        .filter((row) => row.includes("OBJECTIVE"));
+    session.user("Go");
+    decided("D1");
+    await c.refresh();
+    // Alone it says only that something was decided.
+    expect(rows()).toEqual(["OBJECTIVE  1 decided"]);
+    notice(done(1));
+    // A message put to the model that shows nothing, and its turn.
+    session.message({
+      role: "custom",
+      customType: "orca:decision",
+      content: "Decide",
+      display: false,
+    });
+    session.reply("", ["c1", "bash", { command: "git log" }]);
+    session.result("c1", "bash", "one commit");
+    decided("D2");
+    session.reply("Decided.");
+    notice(done(2));
+    await c.refresh();
+    expect(rows()).toEqual(["OBJECTIVE  ✓ P1–P2 done · 2 decided"]);
+    // What is put before the user begins another.
+    session.user("How far is it?");
+    notice(done(3));
+    decided("D3");
+    await c.refresh();
+    expect(rows()).toEqual([
+      "OBJECTIVE  ✓ P1–P2 done · 2 decided",
+      "OBJECTIVE  ✓ P3 done · 1 decided",
+    ]);
+    view.setToolsExpanded(true);
+    const open = plain(view.render(80, 60, theme)).join("\n");
+    for (const text of [done(1), "D2 · P1: Repair once more", done(3)])
+      expect(open).toContain(text);
     view.dispose();
   });
 });

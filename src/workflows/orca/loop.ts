@@ -960,32 +960,59 @@ function saidAtBase(
   }
 }
 
-/** Records behavior-changing readings as decided decisions, each once. */
+/**
+ * Records behavior-changing readings as decided decisions, each once, and
+ * returns the decision of each: one that was recorded before is as it is now.
+ */
 export function recordReadings(
   repo: Repository,
   key: string,
   phase: string,
   readings: readonly Reading[],
-): void {
+): Decision[] {
   const source = readingSource(phase);
-  for (const reading of readings) {
+  return readings.map((reading) => {
     const question = clip(reading.question);
-    if (
-      loadDecisions(repo, key).some(
+    return (
+      loadDecisions(repo, key).find(
         (d) => d.source === source && d.question === question,
-      )
-    )
-      continue;
-    saveDecision(repo, key, {
-      question,
-      state: "decided",
-      source,
-      options: [],
-      decision: clip(reading.reading),
-      ...(reading.why ? { why: clip(reading.why) } : {}),
-      own: { by: "agent", behavior: true, instead: [] },
-    });
-  }
+      ) ??
+      saveDecision(repo, key, {
+        question,
+        state: "decided",
+        source,
+        options: [],
+        decision: clip(reading.reading),
+        ...(reading.why ? { why: clip(reading.why) } : {}),
+        own: { by: "agent", behavior: true, instead: [] },
+      })
+    );
+  });
+}
+/**
+ * The id of the notice that tells `decision`: that of what was made in the
+ * attempt (`answer`), or for a reading, which nothing asked, one of its own.
+ */
+export const toldAs = (key: string, decision: Decision): string =>
+  decision.answer ?? digest({ objective: key, told: decision.id });
+/**
+ * Says in the chat what a build decided, once (`objNoticed`), whole: a row
+ * shows of it only that something was decided, until it is opened
+ * (`phase-rows.ts`). A step that was cut off may have said it, or only saved
+ * it, and a chat that never had its line gets it when the step is replayed.
+ */
+function tellDecision(
+  { pi, ctx }: Pick<OrcaHost, "pi" | "ctx">,
+  key: string,
+  decision: Decision,
+  level: NoticeLevel = "info",
+): void {
+  const id = toldAs(key, decision);
+  // One that the user changed since is theirs, and no news of the build's.
+  if (!decision.own || objNoticed(ctx, id)) return;
+  objNotice(pi, decidedLine(decision, Number.POSITIVE_INFINITY), level, id, {
+    decision: decision.id,
+  });
 }
 
 /** `<objective>/loop/`: the loop's checkpoints and its executor lock. */
@@ -1588,11 +1615,7 @@ function phaseWorkflow(run: PhaseRun) {
         );
       if (!runtime.stageFinished(`${id}/implement`))
         await runtime.provision(id, cwd, "reused");
-      /** Says in the chat what was `made`: a step that was cut off may have, or only saved it. */
-      const tell = (made: Made, decision: Decision) => {
-        if (!objNoticed(wf.host.ctx, made.id))
-          objNotice(wf.host.pi, decidedLine(decision), "info", made.id);
-      };
+      const tell = (decision: Decision) => tellDecision(wf.host, key, decision);
       const rule = async (
         stop: StopPoint,
         failing: readonly CheckResult[] = [],
@@ -1721,7 +1744,7 @@ function phaseWorkflow(run: PhaseRun) {
               offer,
               made,
             );
-            tell(made, decision);
+            tell(decision);
             return { ...choice, decision: decision.id };
           },
         );
@@ -1818,7 +1841,7 @@ function phaseWorkflow(run: PhaseRun) {
                 why: clip(made.reason),
                 own: { by: made.by, behavior: made.behavior, instead: [] },
               });
-              tell(made, decision);
+              tell(decision);
               answers.push({ question, answer, decision: decision.id });
             }
             return { answers };
@@ -1856,7 +1879,7 @@ function phaseWorkflow(run: PhaseRun) {
             key,
             id,
             (output as { readings?: Reading[] }).readings ?? [],
-          ),
+          ).forEach(tell),
         // One that chose to commit anyway stands no more, whatever comes next.
         refused: (site) => {
           const all = (type: string) =>
@@ -1916,7 +1939,7 @@ function phaseWorkflow(run: PhaseRun) {
             loopRepairSchema,
             phaseImplementPrompt,
           );
-          recordReadings(repo, key, id, output.readings);
+          recordReadings(repo, key, id, output.readings).forEach(tell);
           return output;
         };
         // Each turn that stops to ask runs again with the answers, over
@@ -4010,10 +4033,9 @@ export class LoopExecutor {
           (e) => e.type === "decision-made",
         )?.data as FinalMade | undefined;
         const made = known ?? decideNow();
-        const { id, open, reason } = made;
+        const { open, reason } = made;
         const decision = recordFinalChoice(repo, key, after.id, failure, made);
-        if (!objNoticed(ctx, id))
-          objNotice(pi, decidedLine(decision), "warning", id);
+        tellDecision({ pi, ctx }, key, decision, "warning");
         if (open) {
           const added = addAdHocPhase(
             repo,

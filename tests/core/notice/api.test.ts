@@ -13,6 +13,7 @@ import {
   type NoticeSource,
   registerNotices,
   renderNotice,
+  shownNotice,
 } from "../../../src/core/notice/api.ts";
 import { ONE_DARK } from "../../../src/core/theme/api.ts";
 import { styleThrough } from "../theme/stub.ts";
@@ -188,6 +189,33 @@ describe("registerNotices and announce", () => {
         tagged,
       )?.render(200),
     ).toEqual([" *[<magenta> ORCA </>]* <success>✓</> <text>Run complete</>"]);
+  });
+
+  it("says only what a notice has for its closed row until that is opened, and keeps what else its owner gives it", () => {
+    const { pi, renderers, appendEntry } = recordingPi();
+    registerNotices(pi, "orca:notice", ORCA);
+    announce(pi, "orca:notice", "Done\nAll of it", "success", "n1", {
+      closed: "Done",
+      part: 2,
+    });
+    const data = appendEntry.mock.calls[0]?.[1];
+    expect(data).toEqual({
+      level: "success",
+      text: "Done\nAll of it",
+      id: "n1",
+      closed: "Done",
+      part: 2,
+    });
+    const render = renderers.get("orca:notice");
+    const rows = (expanded: boolean) =>
+      render?.(entry(data), { expanded }, tagged)?.render(200);
+    expect(rows(false)).toHaveLength(1);
+    expect(rows(true)).toHaveLength(2);
+    expect(shownNotice(data, false).text).toBe("Done");
+    // One without it is whole either way.
+    expect(shownNotice({ level: "info", text: "A\nB" }, false).text).toBe(
+      "A\nB",
+    );
   });
 
   it("defaults to info and draws nothing for data it did not write", () => {

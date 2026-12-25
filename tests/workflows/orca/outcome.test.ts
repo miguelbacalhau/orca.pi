@@ -120,6 +120,10 @@ describe("a choice for the report", () => {
     const answer = own(1, undefined, { options: [], question, decision: made });
     expect(choiceOf(answer)).toBe(`${question} → ${made}`);
     expect(decidedLine(answer).length).toBeLessThan(700);
+    // Whole, what was asked too, for a row that is opened.
+    const whole = decidedLine(answer, Number.POSITIVE_INFINITY);
+    expect(whole).toContain(answer.question);
+    expect(whole).toContain(answer.decision as string);
   });
 });
 
