@@ -228,7 +228,10 @@ export function toCommand(check: RepoCheck): Command {
 
 /** One line per check, as the approval lists and diffs them. */
 export function checkLine(check: RepoCheck): string {
-  return `${check.id} (${check.gate}, ${check.timeout}s): ${check.run}`;
+  // What it reads is in the head, where no command's text can look like it,
+  // and as JSON, so that two lists never read alike and none breaks the line.
+  // A line without paths is as it always was.
+  return `${check.id} (${check.gate}, ${check.timeout}s${check.paths ? `, reads ${JSON.stringify(check.paths)}` : ""}): ${check.run}`;
 }
 
 /** `N checks (M final)`: a file's checks in one fact. */

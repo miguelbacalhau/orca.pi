@@ -568,6 +568,14 @@ the loaded objective and are named `obj_*`. Where things live:
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
   `checks.ts`, the doctor's deep pass, which `/orca init` and a fix reach alike. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
+- The doctor proves a check's `paths` as it proves the check: `verifySetup` runs it a second time
+  on its inputs alone (`CheckProbe.paths`, `pathsProven`), and what is not proven goes back in the
+  same repair rounds (`unprovenPaths` beside `failingChecks`). `sortChecks` is the one gate: a
+  proven check whose paths are refused (`refusedPaths`: `pathsRefusal`, or `checkInputs` at the
+  trunk) or unproven is in `proven` without them and in `alwaysRun` with why, so no unproven
+  path reaches `installChecks`, and the approval says that the check always runs. Paths that a
+  revision gave up keep their last reason there. The first entry of an id (`distinct`) is the
+  one that is validated, run and proven.
 
 ## Rules
 
