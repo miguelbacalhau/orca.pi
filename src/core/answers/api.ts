@@ -17,22 +17,71 @@
  */
 
 let showing: (() => string | undefined) | undefined;
+/** Whether this session's chat shows what else is asked (`ask`). */
+let others = false;
+/** What else waits in the chat: a repository's questions, by id. */
+const asked = new Set<string>();
+/** When each question was last put in the chat, by id. */
+const put = new Map<string, number>();
 
 /**
  * Has `asking` say which question the chat shows now, and forgets all that was
- * sent: a session begins. Undefined: none does.
+ * sent and whatever else waited (`ask`): a session begins. Undefined: none
+ * does. Without `more` the chat shows only what `asking` says, as that of a
+ * session a hub hosts, whose user reads another screen.
  */
 export function showQuestion(
   asking: (() => string | undefined) | undefined,
+  more = true,
 ): void {
   showing = asking;
+  others = asking !== undefined && more;
+  asked.clear();
+  put.clear();
   sent.length = 0;
   handed = undefined;
   arrived.length = 0;
 }
 
-/** The question that waits in the chat now, by its id. */
-export const askedNow = (): string | undefined => showing?.();
+/**
+ * Has question `id` wait in the chat beside what `showQuestion` says, put
+ * there at `at`: one of the repository's, which no objective asks. Whoever
+ * asks keeps its record and asks again from that as a session begins.
+ */
+export function ask(id: string, at = Date.now()): void {
+  asked.add(id);
+  put.set(id, at);
+}
+
+/** Notes that question `id`, which `showQuestion` tells of, was put in the chat at `at`. */
+export function posted(id: string, at = Date.now()): void {
+  put.set(id, at);
+}
+
+/** Question `id` waits no more. */
+export function withdraw(id: string): void {
+  asked.delete(id);
+  put.delete(id);
+}
+
+/**
+ * The question that waits in the chat now, by its id. Where several wait it
+ * is the one that was put there last, which is what the user has before them
+ * as they write. Two of which neither is known to be the later are a doubt:
+ * then none is it, and nothing is approved.
+ */
+export function askedNow(): string | undefined {
+  const own = showing?.();
+  const ids = [
+    ...(own === undefined ? [] : [own]),
+    ...(others ? [...asked].filter((id) => id !== own) : []),
+  ];
+  if (ids.length < 2) return ids[0];
+  const [last, before] = ids
+    .map((id) => ({ id, at: put.get(id) ?? 0 }))
+    .sort((a, b) => b.at - a.at);
+  return last.at > before.at ? last.id : undefined;
+}
 
 /** How many of each are kept: what is older reached Pi long ago, or never will. */
 const KEPT = 64;

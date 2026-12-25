@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   arrive,
+  ask,
   askedNow,
   handOn,
+  posted,
   questionBefore,
   rewriting,
   sentWith,
   showQuestion,
   takeSent,
+  withdraw,
 } from "../../../src/core/answers/api.ts";
 
 let asking: string | undefined;
@@ -275,5 +278,63 @@ describe("a session's start", () => {
     expect(takeSent("go")).toBeUndefined();
     expect(takeSent("on")).toBeUndefined();
     expect(questionBefore("more", at)).toBeUndefined();
+  });
+});
+
+describe("what else waits in the chat", () => {
+  it("is the question while it waits, and none once it is withdrawn", () => {
+    ask("doctor");
+    expect(askedNow()).toBe("doctor");
+    withdraw("doctor");
+    expect(askedNow()).toBeUndefined();
+  });
+
+  it("gives way to whichever was put in the chat last", () => {
+    asking = "plan";
+    posted("plan", 10);
+    ask("doctor", 20);
+    expect(askedNow()).toBe("doctor");
+    // The plan is posted again, under the other.
+    posted("plan", 30);
+    expect(askedNow()).toBe("plan");
+    ask("draft", 40);
+    expect(askedNow()).toBe("draft");
+    withdraw("draft");
+    expect(askedNow()).toBe("plan");
+    asking = undefined;
+    expect(askedNow()).toBe("doctor");
+  });
+
+  it("is none when nobody knows which of two came last", () => {
+    asking = "plan";
+    ask("doctor", 0);
+    expect(askedNow()).toBeUndefined();
+    ask("draft", 5);
+    ask("other", 5);
+    expect(askedNow()).toBeUndefined();
+  });
+
+  it("is forgotten as a session begins, and not shown where the chat is another's", () => {
+    ask("doctor");
+    showQuestion(() => asking);
+    expect(askedNow()).toBeUndefined();
+    showQuestion(() => asking, false);
+    ask("doctor");
+    expect(askedNow()).toBeUndefined();
+    asking = "plan";
+    expect(askedNow()).toBe("plan");
+    showQuestion(undefined);
+    ask("doctor");
+    expect(askedNow()).toBeUndefined();
+  });
+
+  it("goes with a client's prompt as it arrives over RPC", () => {
+    ask("doctor");
+    expect(
+      questionBefore("install both", arrives("install both", "rpc")),
+    ).toEqual({
+      question: "doctor",
+      words: "install both",
+    });
   });
 });
