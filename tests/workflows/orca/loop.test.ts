@@ -7283,6 +7283,7 @@ describe("LoopExecutor", () => {
       level: "warning",
       reason: refused,
       ended: { says: "Stopped in P1", level: "warning" },
+      noticed: true,
     });
     back();
     expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
@@ -7461,6 +7462,7 @@ describe("LoopExecutor", () => {
       level: "warning",
       reason: refused("P2"),
       ended: { says: "Stopped before P2", level: "warning" },
+      noticed: true,
     });
     fs.rmSync(stray);
     const second = await run(s);

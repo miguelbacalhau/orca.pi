@@ -3099,6 +3099,14 @@ describe("Orca objectives", () => {
         /^The user ran \/obj start --until P3 with instructions: "add a notes file"\. .*obj_start.*until P3/,
       );
 
+      // The chat does not take this build's last notice: then the context
+      // message is the line that says how it ended.
+      const append = h.appendEntry.getMockImplementation();
+      h.appendEntry.mockImplementation((type, data) => {
+        if ((data as { text?: string })?.text?.startsWith("Finished"))
+          throw new Error("no chat");
+        return append?.(type, data);
+      });
       await h.obj("start");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         "Build started · P2",
@@ -3110,6 +3118,8 @@ describe("Orca objectives", () => {
           "The build ended: Finished. Every phase is done and final acceptance passed",
         ),
       );
+      expect(h.sendMessage.mock.calls.at(-1)?.[0].display).toBe(true);
+      h.appendEntry.mockImplementation(append ?? (() => {}));
       const stopped = data(await h.call("obj_stop", { objective: key }));
       expect(stopped).toMatchObject({ status: "not-running" });
       // All done, then landed too: nothing is planned and nothing built.

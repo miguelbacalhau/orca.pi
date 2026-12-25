@@ -2912,6 +2912,8 @@ export interface LoopOutcome {
   level: NoticeLevel;
   /** The same in the words that the user is told. */
   ended: Ended;
+  /** Whether the chat took the notice that says so. */
+  noticed: boolean;
 }
 /** A loop running in this session. */
 export interface ActiveLoop {
@@ -3819,6 +3821,8 @@ export class LoopExecutor {
       let level: NoticeLevel = "info";
       // What is said when its records do not read.
       let ending: Ended = { says: "Stopped by an error", level: "error" };
+      /** Whether the chat took the build's last notice. */
+      let noticed = false;
       try {
         for (;;) {
           ({ records, state } = await readAtTip(
@@ -4190,6 +4194,7 @@ export class LoopExecutor {
                       }),
                   ending.level,
                 );
+                noticed = true;
                 told = read !== undefined;
               }
             } catch {
@@ -4213,7 +4218,7 @@ export class LoopExecutor {
           status(undefined);
         }
       }
-      const outcome = { reason, done, level, ended: ending };
+      const outcome = { reason, done, level, ended: ending, noticed };
       try {
         this.deps.onEnd?.(ctx, repo, key, outcome);
       } catch {

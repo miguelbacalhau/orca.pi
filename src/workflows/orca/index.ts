@@ -261,8 +261,9 @@ export default function orcaExtension(
         false,
         `Build · ${outcome.ended.says}`,
         "followUp",
-        // The build's last notice said it to the user, right before.
-        false,
+        // The build's last notice said it to the user, right before: only
+        // where the chat did not take that one is this the line that does.
+        !outcome.noticed,
       ).catch((error) =>
         // The loop's end is recorded; only telling the conversation failed.
         tell(
