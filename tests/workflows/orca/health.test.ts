@@ -12,7 +12,12 @@ import {
   leaveRoom,
   type Room,
 } from "../../../src/core/modal/api.ts";
+import { installSetup, setupFile } from "../../../src/core/provision/api.ts";
+import { installChecks } from "../../../src/workflows/orca/checks.ts";
 import {
+  followHealth,
+  healthBoard,
+  refreshHealth,
   registerHealth,
   validatorTask,
 } from "../../../src/workflows/orca/health.ts";
@@ -21,6 +26,7 @@ import {
   type HealthAnswer,
 } from "../../../src/workflows/orca/health-runner.ts";
 import {
+  decide,
   evidenceRoot,
   fileSignal,
   healthDir,
@@ -106,10 +112,18 @@ async function setup(
     tools
       .get("health_signal")
       ?.execute("call", params as never, undefined, undefined, ctx as never);
-  const pills = () =>
+  const lines = () =>
     f.pi.appendEntry.mock.calls
       .filter(([type]) => type === HEALTH_NOTICE)
       .map(([, data]) => data as { id: string; text: string; level: string });
+  /** The pills of the signals, and apart the lines about live issues. */
+  const pills = () => lines().filter((pill) => !pill.id.startsWith("live:"));
+  const live = () => lines().filter((pill) => pill.id.startsWith("live:"));
+  const statuses = new Map<string, string | undefined>();
+  Object.assign(ctx.ui, {
+    setStatus: (key: string, text: string | undefined) =>
+      statuses.set(key, text),
+  });
   return {
     ...f,
     ctx,
@@ -120,6 +134,8 @@ async function setup(
     emit,
     signal,
     pills,
+    live,
+    statuses,
     sent,
     requests,
     answer: (value: unknown) => {
@@ -127,6 +143,22 @@ async function setup(
     },
   };
 }
+
+/** Gives the repository a setup and checks that are current: no live issue. */
+async function ready(f: Awaited<ReturnType<typeof setup>>) {
+  await installSetup(f.pi, f.repo.root, "true\n", {
+    sources: [],
+    verified: "-",
+  });
+  await installChecks(
+    f.pi,
+    f.repo.root,
+    [{ id: "ok", run: "true", timeout: 30, gate: "phase" }],
+    { sources: [] },
+  );
+}
+/** Lets what a look began settle, where nothing is expected to come of it. */
+const refreshNothing = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("health in a session", () => {
   it("files a signal in one call that returns at once, wherever the session is", async () => {
@@ -195,14 +227,119 @@ describe("health in a session", () => {
   it("counts in a room's footer the pills that wait in the hub's chat", async () => {
     const f = await setup();
     f.answer({ ...confirmed, verdict: "not_a_problem", owner: "none" });
+    await ready(f);
     await f.emit("session_start");
     expect(f.health.footer()).toBeUndefined();
     enterRoom({} as Room);
     await f.signal({ what: "odd" });
     await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(f.health.footer()).toBe("health 2");
+    expect(f.health.footer()).toBe("health 2 new");
     leaveRoom();
     expect(f.health.footer()).toBeUndefined();
+  });
+
+  it("counts what is open in the footer, in the hub and in a room, and follows a mark at once", async () => {
+    const f = await setup();
+    await f.emit("session_start");
+    // A new repository opens with what it lacks: the first stops a build.
+    await vi.waitFor(
+      () => expect(f.statuses.get("health")).toBe("! health 2"),
+      wait,
+    );
+    expect(f.health.footer()).toBe("! health 2");
+    expect(f.health.ids()).toEqual(["checks", "setup"]);
+    expect(healthBoard()?.listing.open).toBe(2);
+    const followed = vi.fn();
+    const unfollow = followHealth(followed);
+    decide(f.dir, "setup", { state: "dismissed", bound: "absent" });
+    f.health.look();
+    await vi.waitFor(
+      () => expect(f.statuses.get("health")).toBe("! health 1"),
+      wait,
+    );
+    expect(followed).toHaveBeenCalled();
+    unfollow();
+    // In a room the pills that wait in the hub's chat are counted beside it.
+    f.answer({ ...confirmed, verdict: "not_a_problem", owner: "none" });
+    enterRoom({} as Room);
+    await f.signal({ what: "odd" });
+    await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
+    expect(f.health.footer()).toBe("! health 1 · 2 new");
+    leaveRoom();
+    await ready(f);
+    f.health.look();
+    await vi.waitFor(
+      () => expect(f.statuses.get("health")).toBeUndefined(),
+      wait,
+    );
+    await f.emit("session_shutdown");
+    expect(healthBoard()).toBeUndefined();
+  });
+
+  it("says a live issue in one line when it appears, and not again on a start, a reload or in another Pi", async () => {
+    const f = await setup();
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
+    expect(f.live()[0]).toMatchObject({
+      level: "warning",
+      text: [
+        "No checks yet: a build cannot start",
+        "Not set up yet: new worktrees get tracked files only",
+        "h shows it · /orca doctor fixes it",
+      ].join("\n"),
+    });
+    expect(f.sent).not.toHaveBeenCalled();
+    // A new start, with a chat that never had the line.
+    await f.emit("session_shutdown");
+    f.pi.appendEntry.mockClear();
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(healthBoard()).toBeDefined(), wait);
+    await refreshHealth();
+    expect(f.live()).toEqual([]);
+    // One of the two is fixed and comes back: that one is news, alone.
+    await ready(f);
+    await refreshHealth();
+    expect(f.live()).toEqual([]);
+    fs.rmSync(setupFile(f.repo.root));
+    await refreshHealth();
+    expect(f.live().map((pill) => pill.text.split("\n")[0])).toEqual([
+      "Not set up yet: new worktrees get tracked files only",
+    ]);
+    expect(f.live()[0].level).toBe("info");
+  });
+
+  it("asks git nothing on its look every second, and reads again when a record or the setup was written", async () => {
+    const f = await setup();
+    await ready(f);
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(healthBoard()).toBeDefined(), wait);
+    const exec = vi.spyOn(f.pi, "exec");
+    const read = vi.fn();
+    cleanups.push(followHealth(read));
+    for (let i = 0; i < 3; i++) f.health.look();
+    await refreshNothing();
+    expect([exec.mock.calls.length, read.mock.calls.length]).toEqual([0, 0]);
+    // A record: read again, from the files alone.
+    decide(f.dir, "H-none", { state: "done" });
+    f.health.look();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1), wait);
+    expect(exec).not.toHaveBeenCalled();
+    // The setup's file: now git is asked.
+    fs.rmSync(setupFile(f.repo.root));
+    f.health.look();
+    await vi.waitFor(() => expect(healthBoard()?.listing.open).toBe(1), wait);
+  });
+
+  it("shows no list and sets no footer in an objective's own session", async () => {
+    const hosted = "20260102-100000-two-files";
+    const f = await setup({ hosted });
+    await f.emit("session_start");
+    await refreshNothing();
+    expect([healthBoard(), f.statuses.size, f.live()]).toEqual([
+      undefined,
+      0,
+      [],
+    ]);
   });
 
   it("only signals from an objective's own session, which never validates", async () => {

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -39,7 +38,6 @@ import { canonicalModel, commandSchema } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHealth } from "./health.ts";
-import { healthPlace, readBoard } from "./health-board.ts";
 import { registerHub, tellStaleHost } from "./hub.ts";
 import {
   type ActiveLoop,
@@ -1276,23 +1274,12 @@ export default function orcaExtension(
           // `/obj new`'s own path: the same checks, and into its session.
           create: (ctx, repo, idea, title) =>
             obj.create(asObjContext(ctx), repo, idea, undefined, title),
+          // The footer and the view follow at once, not at the next look.
+          changed: health.look,
         },
         request,
       ),
-    healthIds: async () => {
-      const ctx = currentCtx;
-      if (!ctx) return [];
-      try {
-        // The records alone: completion asks git nothing.
-        const place = await healthPlace(pi, ctx.cwd, deps.home ?? os.homedir());
-        const { listing } = await readBoard(pi, { ...place, repo: undefined });
-        return listing.items
-          .filter((item) => item.kind === "entry")
-          .map((item) => item.id);
-      } catch {
-        return [];
-      }
-    },
+    healthIds: async () => health.ids(),
     rowChoices: async (rows, harness) => {
       const ctx = currentCtx;
       if (!ctx) return { models: [], thinking: [] };

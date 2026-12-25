@@ -24,25 +24,33 @@ import { runningVersion, versionLabel } from "../../session/version/api.ts";
 import { checksFile } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import {
+  type Board,
+  type HealthPlace,
+  healthPlace,
+  liveStamp,
+  readBoard,
+  recordStamp,
+} from "./health-board.ts";
+import {
   buildEvidence,
   removeEvidence,
   sweepEvidence,
 } from "./health-evidence.ts";
 import {
   HEALTH_NOTICE,
+  HEALTH_STATUS,
   HealthRunner,
   healthAnswerSchema,
   type OpenEntry,
   type Pill,
 } from "./health-runner.ts";
 import {
-  healthDir,
-  improvementsDir,
-  insideCheckout,
+  claimTold,
   noteHealth,
-  outsideHealthDir,
   type Signal,
+  unclaimTold,
 } from "./health-store.ts";
+import { type HealthItem, healthCount } from "./health-view.ts";
 import { hostedObjective } from "./objective-child.ts";
 import { runningBuild } from "./objective-owner.ts";
 import { findObjective, objectiveAtPath } from "./objective-session.ts";
@@ -50,7 +58,7 @@ import { objectiveDir } from "./objective-store.ts";
 import { loadedObjective } from "./selection.ts";
 import { objectiveSessions } from "./sessions.ts";
 import { readTools, type StageRunner, stageRunner } from "./stage-runner.ts";
-import { type Repository, repository } from "./store.ts";
+import type { Repository } from "./store.ts";
 
 /**
  * Health in a session: the `health_signal` tool every session of Orca has,
@@ -64,12 +72,7 @@ export const HEALTH_TOOL = "health_signal";
 const GUIDELINE =
   "When something looks wrong with how the work is run, and not with the work itself (Orca or a tool misbehaves, a build stalls or repeats itself, a check that cannot pass, instructions that contradict each other, the machine or a provider failing), call `health_signal` once with what you saw, and carry on. Do not look into it, wait for it or come back to it: a validator checks it in the background, nothing is returned to you, and the user decides later. It asks the user nothing and is no way to report on your task.";
 
-interface Place {
-  /** The health directory of where this session works. */
-  dir: string;
-  /** The repository, in a bare layout. */
-  repo?: Repository;
-}
+type Place = HealthPlace;
 
 export interface HealthDeps {
   /** For tests, the agent that validates. */
@@ -78,24 +81,6 @@ export interface HealthDeps {
   home?: string;
   /** For tests, the platform: only a Mac is asked for its power log. */
   platform?: NodeJS.Platform;
-}
-
-/** Where the health of the directory `ctx` works in is kept. */
-async function placeOf(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  home: string,
-): Promise<Place> {
-  try {
-    const repo = await repository(pi, ctx.cwd);
-    return { dir: healthDir(repo.storage), repo };
-  } catch {
-    // No bare layout, so no `.orca/pi`: under the home, as the log root's key says.
-    const dir = outsideHealthDir(home, logRoot() ?? path.resolve(ctx.cwd));
-    if (insideCheckout(dir))
-      throw new Error(`No place for health outside a checkout: ${dir}`);
-    return { dir };
-  }
 }
 
 /** The objective `named` means, by key or slug, or the one this session works on. */
@@ -166,14 +151,54 @@ export function validatorTask(
 }
 
 /**
- * Registers health with Pi. Returns what an objective's room says of it in
- * its footer: how many pills the hub's chat got while the user was away
- * from it.
+ * The list this session shows: read at its start, and again whenever a
+ * record or one of the setup's files was written. It mirrors the disk and
+ * git and is the home of nothing; every session start reads it anew.
+ */
+interface Shown {
+  board: Board | undefined;
+  /** Reads it again; with `live` the setup and the checks are asked of git too. */
+  refresh(live: boolean): Promise<void>;
+}
+let shown: Shown | undefined;
+const followers = new Set<() => void>();
+
+/** The health list as this session last read it; undefined before that, and where no terminal is. */
+export function healthBoard(): Board | undefined {
+  return shown?.board;
+}
+/** Has `listener` called whenever the list was read again; returns the unsubscribe. */
+export function followHealth(listener: () => void): () => void {
+  followers.add(listener);
+  return () => followers.delete(listener);
+}
+/** Reads the list again, the live issues included: for a view that opens, never for a timer. */
+export function refreshHealth(): Promise<void> {
+  return shown?.refresh(true) ?? Promise.resolve();
+}
+
+/** The one line a chat gets when live issues appear: what is wrong, and where to go. */
+export function livePill(items: readonly HealthItem[]): Pill {
+  return {
+    id: `live:${items.map((item) => `${item.id}=${item.live?.state}`).join(",")}`,
+    level: items.some((item) => item.state === "blocking") ? "warning" : "info",
+    text: [
+      ...items.map((item) => item.title),
+      "h shows it · /orca doctor fixes it",
+    ].join("\n"),
+  };
+}
+
+/**
+ * Registers health with Pi. Returns what the session's other parts need of
+ * it: what an objective's room says in its footer (how many are open, and
+ * how many pills the hub's chat got while the user was away from it), a
+ * look right now for whoever changed a record, and the ids there are.
  */
 export function registerHealth(
   pi: ExtensionAPI,
   deps: HealthDeps = {},
-): { footer(): string | undefined } {
+): { footer(): string | undefined; look(): void; ids(): string[] } {
   const home = deps.home ?? os.homedir();
   let place: Promise<Place> | undefined;
   let current: ExtensionContext | undefined;
@@ -221,7 +246,7 @@ export function registerHealth(
     execute: async (_id, params, _signal, _update, ctx) => {
       // Whatever fails here, the model hears the same: it has no part in it.
       try {
-        place ??= placeOf(pi, ctx, home);
+        place ??= healthPlace(pi, ctx.cwd, home);
         const { dir, repo } = await place;
         const objective = objectiveOf(pi, ctx, repo, params.objective);
         let conversation: string | undefined;
@@ -262,6 +287,88 @@ export function registerHealth(
       };
     },
   });
+
+  const append = (pill: Pill): void => {
+    pi.appendEntry<NoticeData>(HEALTH_NOTICE, {
+      level: pill.level,
+      text: pill.text,
+      id: pill.id,
+    });
+    if (currentRoom() !== undefined) unseen++;
+  };
+
+  /**
+   * Tells the chat, once, of the live issues that are new: each is claimed
+   * in its mark for the state it is in, so no other Pi, start or reload
+   * says it again, and given back when the chat did not take the line.
+   */
+  const tellLive = ({ dir }: Place, board: Board, seen: Date): void => {
+    if (!current) return;
+    const mine: HealthItem[] = [];
+    for (const item of board.listing.items) {
+      if (!item.live || !item.open) continue;
+      try {
+        if (claimTold(dir, item.id, item.live.state, { seen })) mine.push(item);
+      } catch {
+        // The records are busy: it is said at the next look.
+      }
+    }
+    if (!mine.length) return;
+    try {
+      append(livePill(mine));
+    } catch {
+      for (const item of mine)
+        try {
+          unclaimTold(dir, item.id, item.live?.state ?? "");
+        } catch {
+          // Lost: this line is not worth more.
+        }
+    }
+  };
+
+  /** The list of `here`, read again and shown: in the footer, to whoever follows, and what is new in the chat. */
+  const board = (ctx: ExtensionContext, here: Place): Shown => {
+    let reading: Promise<void> = Promise.resolve();
+    const mine: Shown = {
+      board: undefined,
+      refresh: (live) => {
+        const next = reading.then(async () => {
+          if (shown !== mine) return;
+          let read: Board;
+          try {
+            read = await readBoard(
+              pi,
+              here,
+              live ? undefined : mine.board?.facts,
+            );
+          } catch {
+            // Records that do not read now may read at the next look.
+            return;
+          }
+          if (shown !== mine) return;
+          // What could not be asked of git now is as it was, and as old.
+          const kept = read.failed !== undefined && mine.board?.facts;
+          // Facts that were handed in are as old as the look that read them.
+          const seen =
+            live && !kept ? read.seen : (mine.board?.seen ?? read.seen);
+          mine.board = {
+            ...(kept ? await readBoard(pi, here, kept) : read),
+            seen,
+          };
+          try {
+            ctx.ui.setStatus(HEALTH_STATUS, healthCount(mine.board.listing));
+          } catch {
+            // A context that ended has no footer.
+          }
+          tellLive(here, mine.board, seen);
+          for (const follower of followers) follower();
+        });
+        reading = next.catch(() => {});
+        return reading;
+      },
+    };
+    return mine;
+  };
 
   const say = (pill: Pill): boolean => {
     const ctx = current;
@@ -351,6 +458,7 @@ export function registerHealth(
     runner = undefined;
     current = undefined;
     look = undefined;
+    shown = undefined;
     unwatch?.();
     unwatch = undefined;
     await ending?.stop();
@@ -358,7 +466,7 @@ export function registerHealth(
 
   const start = async (ctx: ExtensionContext, before: Promise<void>) => {
     unseen = 0;
-    const found = placeOf(pi, ctx, home);
+    const found = healthPlace(pi, ctx.cwd, home);
     // Without a place nothing is filed here: whoever awaits it finds out.
     found.catch(() => {});
     place = found;
@@ -379,10 +487,7 @@ export function registerHealth(
     current = ctx;
     const mine = new HealthRunner({
       dir: here.dir,
-      // A home that is a checkout keeps Orca's entries with the project's.
-      improvements: insideCheckout(improvementsDir(home))
-        ? here.dir
-        : improvementsDir(home),
+      improvements: here.improvements,
       orca,
       repository: here.repo?.root ?? path.resolve(ctx.cwd),
       validate: (signal, open, abort) =>
@@ -402,7 +507,18 @@ export function registerHealth(
       taken: () => sweepEvidence(here.dir),
     });
     runner = mine;
+    const list = board(ctx, here);
+    shown = list;
+    // What the list was last read at: a few stats say whether to read again.
+    let records = recordStamp(here);
+    let live = liveStamp(here);
     const tick = () => {
+      const [recordsNow, liveNow] = [recordStamp(here), liveStamp(here)];
+      if (liveNow !== live || recordsNow !== records) {
+        // Git is asked only when the setup or the checks were written.
+        void list.refresh(liveNow !== live);
+        [records, live] = [recordsNow, liveNow];
+      }
       // Nothing to validate and nobody to hold the lock for: no directory is made.
       if (!mine.holds && !fs.existsSync(here.dir)) return;
       try {
@@ -419,6 +535,8 @@ export function registerHealth(
       if (currentRoom() === undefined) unseen = 0;
     });
     tick();
+    // The one read at a start that asks git: the session does not wait for it.
+    void list.refresh(true);
   };
   // Never awaited: nothing of a session's start waits for health.
   pi.on("session_start", (_event, ctx) => {
@@ -432,6 +550,17 @@ export function registerHealth(
   });
 
   return {
-    footer: () => (unseen > 0 ? `health ${unseen}` : undefined),
+    footer: () => {
+      const count = shown?.board && healthCount(shown.board.listing);
+      const news = unseen > 0 ? `${unseen} new` : undefined;
+      return count === undefined
+        ? news && `health ${news}`
+        : [count, news].filter(Boolean).join(" · ");
+    },
+    look: () => look?.(),
+    ids: () =>
+      (shown?.board?.listing.items ?? [])
+        .filter((item) => item.kind !== "signal")
+        .map((item) => item.id),
   };
 }

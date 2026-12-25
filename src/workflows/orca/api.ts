@@ -1,4 +1,14 @@
 /** Orca records and executors are consumed through this boundary only. */
+export { type Fix, fixOf } from "./doctor-fix.ts";
+export { followHealth, healthBoard, refreshHealth } from "./health.ts";
+export type { Board } from "./health-board.ts";
+export { timesSeen } from "./health-store.ts";
+export {
+  type HealthItem,
+  type HealthListing,
+  type HealthState,
+  settled,
+} from "./health-view.ts";
 export { OBJECTIVE } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
 export { visitedAgents } from "./objective-agents.ts";
