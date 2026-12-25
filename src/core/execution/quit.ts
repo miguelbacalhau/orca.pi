@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import {
   family,
   type Listed,
@@ -235,7 +236,8 @@ const words = (text: string): string => text.trim().split(/\s+/).join(" ");
  * `command`: with something before it, as a prefix setting puts, or not. A
  * shell that has only one program to run becomes it, so the line of such a
  * command is the command itself, or what comes after the variables it set
- * first, or an `exec`. No other end of it will do: `ssh host server` is no local `server`.
+ * first, or an `exec`. No other end of it will do: `ssh host server` is no
+ * local `server`.
  */
 function runs(line: string, command: string): boolean {
   if (line.endsWith(` -c ${command}`)) return true;
@@ -250,6 +252,11 @@ function runs(line: string, command: string): boolean {
 /** The whole command line of process `pid`, or undefined when it is not said. */
 function commandLine(pid: number): string | undefined {
   try {
+    // There `ps` writes a line break as a blank: the system itself is asked.
+    if (process.platform === "linux")
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8")
+        .replace(/\0$/, "")
+        .replaceAll("\0", " ");
     return (
       execFileSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
         encoding: "utf8",
@@ -268,6 +275,13 @@ function commandLine(pid: number): string | undefined {
   }
 }
 
+/**
+ * How much earlier than it did a process may be said to have begun. The system
+ * says it to the second, and Linux counts from a start of its own that it
+ * knows to the second too.
+ */
+const BORN_SLACK_MS = process.platform === "linux" ? 3000 : 1000;
+
 /** Kills the groups of the user's shell commands that still run. */
 function endCommands(quit: Quit): void {
   if (process.platform === "win32") return;
@@ -284,10 +298,9 @@ function endCommands(quit: Quit): void {
   if (!listed) return;
   for (const { pid, parent, group, born } of listed) {
     if (parent !== process.pid || group !== pid) continue;
-    // The system says when it began to the second.
     const began = Date.parse(born);
     if (Number.isNaN(began)) continue;
-    const since = running.filter(({ at }) => at < began + 1000);
+    const since = running.filter(({ at }) => at < began + BORN_SLACK_MS);
     if (since.length === 0) continue;
     const line = commandLine(pid);
     if (line !== undefined && since.some(({ command }) => runs(line, command)))
