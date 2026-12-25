@@ -45,11 +45,12 @@ const answer = (overrides: Partial<HealthAnswer> = {}): HealthAnswer => ({
 const from = { kind: "session" as const, session: "s1" };
 
 /** A validator the test answers by hand, one call at a time. */
-function setup(overrides: Partial<RunnerDeps> = {}) {
+function setup(overrides: Partial<RunnerDeps> = {}, oneDirectory = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orca-health-run-"));
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, "health");
-  const improvements = path.join(root, "improvements");
+  // A home that is a checkout keeps Orca's entries with the project's.
+  const improvements = oneDirectory ? dir : path.join(root, "improvements");
   const pills: Pill[] = [];
   const calls: {
     signal: Signal;
@@ -132,6 +133,24 @@ describe("health runner", () => {
     expect(
       readEntries(f.dir).find(({ id }) => id === environment?.id),
     ).toMatchObject({ fix: "setup", seen: [{}, {}] });
+  });
+
+  it("keeps the fix on a merge where Orca's entries are kept with the project's", async () => {
+    vi.useFakeTimers();
+    const f = setup({}, true);
+    const runner = f.start();
+    f.signal("the registry was out of reach");
+    await f.look(runner);
+    f.calls[0].resolve(answer({ owner: "project", fix: "none" }));
+    await f.look(runner);
+    const [entry] = readEntries(f.dir);
+    f.signal("it failed again, by the script");
+    await f.look(runner);
+    f.calls[1].resolve(answer({ same_as: entry.id, fix: "setup" }));
+    await f.look(runner);
+    expect(readEntries(f.dir)).toMatchObject([
+      { id: entry.id, fix: "setup", seen: [{}, {}] },
+    ]);
   });
 
   it("validates a signal at once, logs the confirmed problem about Orca under the home, and says both once", async () => {

@@ -342,12 +342,23 @@ async function fill(
     }
   }
 
-  if (sources.setup && fs.existsSync(sources.setup)) {
-    await fs.promises.copyFile(sources.setup, path.join(folder, "setup"));
-    layout.push(
-      "setup: the project's provisioning script (.orca/setup), run in every new worktree",
-    );
-  }
+  if (sources.setup)
+    try {
+      const stat = await fs.promises.stat(sources.setup);
+      if (!stat.isFile()) throw new Error("no regular file");
+      const done = await copyBounded(
+        sources.setup,
+        path.join(folder, "setup"),
+        stat.size,
+      );
+      layout.push(
+        `setup: the project's provisioning script (.orca/setup), run in every new worktree${done.cut ? " (cut to head and tail)" : ""}`,
+      );
+    } catch (error) {
+      // None is the common case; one that cannot be copied costs no validation.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        layout.push("setup: .orca/setup is there and could not be copied");
+    }
 
   if (sources.checks && fs.existsSync(sources.checks)) {
     await fs.promises.copyFile(

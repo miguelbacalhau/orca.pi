@@ -3124,11 +3124,11 @@ export class LoopExecutor {
     const read = readChecks(repo.root);
     if (read.state === "absent")
       throw new Error(
-        "No .orca/checks.json: a build has no checks to gate phases on. Run /orca doctor to derive them.",
+        "No .orca/checks.json: a build has no checks to gate phases on. Run /orca doctor setup to derive them.",
       );
     if (read.state === "invalid")
       throw new Error(
-        `.orca/checks.json is invalid (${read.reason}). Run /orca doctor.`,
+        `.orca/checks.json is invalid (${read.reason}). Run /orca doctor setup.`,
       );
     const checks = read.file.checks;
     // A plan in progress, and what of one is done, are carried into the next.
@@ -3160,7 +3160,7 @@ export class LoopExecutor {
     }
     if (!checks.some((c) => c.gate === "phase"))
       throw new Error(
-        ".orca/checks.json has no phase check to gate phases on. Run /orca doctor.",
+        ".orca/checks.json has no phase check to gate phases on. Run /orca doctor setup.",
       );
     const { objective } = records;
     const cwd = objective.worktree;

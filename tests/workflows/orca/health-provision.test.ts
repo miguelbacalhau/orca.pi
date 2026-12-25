@@ -27,7 +27,7 @@ const run = (setup: Partial<Provisioning["setup"]> = {}): Provisioning => ({
     stamped: true,
     rc: 3,
     seconds: 2,
-    tail: "npm ERR! network request failed",
+    tail: "npm ERR! \x1b[31mnetwork request failed\x1b[0m",
     ...setup,
   },
 });
@@ -64,7 +64,9 @@ describe("a setup that is current and fails", () => {
     });
     expect(signal.key).toMatch(/^setup-failed:[0-9a-f]{16}$/);
     expect(signal.what).toContain("failed with rc 3");
+    // The script's output, without what a terminal would obey.
     expect(signal.what).toContain("npm ERR! network request failed");
+    expect(signal.what).not.toContain("\x1b");
     await f.note(run({ outcome: "timeout", rc: 124, seconds: 900 }));
     expect(readSignals(f.dir)).toMatchObject([{ count: 2 }]);
     // Another script is another signal.

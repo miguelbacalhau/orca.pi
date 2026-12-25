@@ -75,6 +75,21 @@ describe("the health list", () => {
     expect(healthCount(listing)).toBeUndefined();
   });
 
+  it("gives a title nothing a terminal would obey", () => {
+    const p = places();
+    const signal = fileSignal(p.dir, {
+      from: { kind: "orca" },
+      what: "odd\x1b]0;owned\x07 output",
+    });
+    writeEntry(p.dir, signal, {
+      ...confirmed,
+      cause: "The \x1b[2Jcache\nis stale",
+    });
+    const titles = list(p).items.map((item) => item.title);
+    expect(titles).toContain("The cache is stale");
+    expect(titles.join()).not.toContain("\x1b");
+  });
+
   it("orders what blocks, what warns, open entries, signals under way, and then what is settled", () => {
     const p = places();
     const older = writeEntry(

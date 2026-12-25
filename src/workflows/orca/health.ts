@@ -10,8 +10,10 @@ import {
   ExecutionScope,
   withExecutionScope,
 } from "../../core/execution/api.ts";
+import { plainText } from "../../core/layout/api.ts";
 import { currentRoom, onRoomChange } from "../../core/modal/api.ts";
 import type { NoticeData } from "../../core/notice/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { setupFile } from "../../core/provision/api.ts";
 import { recordingFile } from "../../core/subagents/api.ts";
 import {
@@ -176,7 +178,7 @@ export function healthBoard(): Board | undefined {
 }
 /** Which Orca this session runs, as the list's first line says it. */
 export function healthVersion(): string | undefined {
-  return shown?.version;
+  return shown?.version || undefined;
 }
 /** Has `listener` called whenever the list was read again; returns the unsubscribe. */
 export function followHealth(listener: () => void): () => void {
@@ -195,7 +197,7 @@ export function livePill(items: readonly HealthItem[]): Pill {
     level: items.some((item) => item.state === "blocking") ? "warning" : "info",
     text: [
       ...items.map((item) => item.title),
-      "h shows it · /orca doctor fixes it",
+      "h shows it · /orca doctor says how each is fixed",
     ].join("\n"),
   };
 }
@@ -299,10 +301,11 @@ export function registerHealth(
     },
   });
 
+  /** Writes `pill` into the chat: its text is a model's or a tool's, so nothing in it reaches the terminal as a sequence. */
   const append = (pill: Pill): void => {
     pi.appendEntry<NoticeData>(HEALTH_NOTICE, {
       level: pill.level,
-      text: pill.text,
+      text: plainText(pill.text),
       id: pill.id,
     });
     if (currentRoom() !== undefined) unseen++;
@@ -352,32 +355,46 @@ export function registerHealth(
         const next = reading.then(async () => {
           if (shown !== mine) return;
           let read: Board;
+          const handed = live ? undefined : mine.board?.facts;
           try {
-            read = await readBoard(
-              pi,
-              here,
-              live ? undefined : mine.board?.facts,
-            );
-          } catch {
-            // Records that do not read now may read at the next look.
+            read = await readBoard(pi, here, handed);
+          } catch (error) {
+            // Records that do not read now may read at the next look. Until
+            // then the list is as it was, and says that it is.
+            if (shown !== mine) return;
+            mine.board = {
+              ...(mine.board ?? {
+                listing: { items: [], open: 0, blocking: 0, unread: [] },
+                seen: new Date(),
+              }),
+              failed: `the health records: ${errorMessage(error)}`,
+            };
+            for (const follower of followers) follower();
             return;
           }
           if (shown !== mine) return;
-          // What could not be asked of git now is as it was, and as old.
+          // What could not be asked of git now is as it was, and as old,
+          // and the list says that it could not. With no facts yet, every
+          // read asks again, which is the retry of a first look that failed.
           const kept = read.failed !== undefined && mine.board?.facts;
-          // Facts that were handed in are as old as the look that read them.
-          const seen =
-            live && !kept ? read.seen : (mine.board?.seen ?? read.seen);
+          // Only a look that asked git itself saw the live issues as they are.
+          const fresh = read.facts !== undefined && !handed;
+          const seen = fresh ? read.seen : (mine.board?.seen ?? read.seen);
+          const failed =
+            read.failed ?? (handed ? mine.board?.failed : undefined);
           mine.board = {
             ...(kept ? await readBoard(pi, here, kept) : read),
             seen,
+            // A look that failed is said until one that asks git again succeeds.
+            ...(failed === undefined ? {} : { failed }),
           };
           try {
             ctx.ui.setStatus(HEALTH_STATUS, healthCount(mine.board.listing));
           } catch {
             // A context that ended has no footer.
           }
-          tellLive(here, mine.board, seen);
+          // Facts another Pi may have settled since are told of no more.
+          if (fresh) tellLive(here, mine.board, seen);
           for (const follower of followers) follower();
         });
         reading = next.catch(() => {});
@@ -391,12 +408,7 @@ export function registerHealth(
     const ctx = current;
     if (!ctx) return false;
     if (told(ctx, pill.id)) return true;
-    pi.appendEntry<NoticeData>(HEALTH_NOTICE, {
-      level: pill.level,
-      text: pill.text,
-      id: pill.id,
-    });
-    if (currentRoom() !== undefined) unseen++;
+    append(pill);
     return true;
   };
 
@@ -493,7 +505,20 @@ export function registerHealth(
     // does a Pi nobody sits at, which could show no pill and ends unasked.
     if (hostedObjective(pi) !== undefined || ctx.mode !== "tui") return;
     const [here, version] = await Promise.all([
-      found,
+      found.catch((error: unknown) => {
+        // Nowhere to keep health here: the list says so instead of waiting for a read.
+        if (place === found)
+          shown = {
+            board: {
+              listing: { items: [], open: 0, blocking: 0, unread: [] },
+              seen: new Date(),
+              failed: errorMessage(error),
+            },
+            version: "",
+            refresh: async () => {},
+          };
+        throw error;
+      }),
       runningVersion(pi),
       before,
     ]);

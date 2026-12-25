@@ -492,8 +492,8 @@ the loaded objective and are named `obj_*`. Where things live:
   What the user decided is a mark (`marks/<id>.json`): `decide`, `reopen`, and for a live
   issue only a dismissal, bound to the state it was made for. `claimTold` is what makes the
   one `HEALTH` line of a live issue be said once over every start, reload and Pi; never go by
-  the chat for that. Every time a mark or an entry carries is taken with the records' lock
-  held. `health.ts` keeps the list the session shows (`healthBoard`, `followHealth`): it is
+  the chat for that. The time a mark or a merge carries is taken with the records' lock
+  held, since a done is over once either is later. `health.ts` keeps the list the session shows (`healthBoard`, `followHealth`): it is
   read again when a stat says a record or one of the setup's files was written, and git is
   asked only for the latter, never on the tick. The footer count and the `h` mode read that
   and nothing else; whoever changes a record calls the `look` that `registerHealth` returns.

@@ -1143,8 +1143,9 @@ applies. What they are depends on the item, and `enter` shows them:
   name, and shows again if the cause is seen after that.
 - An entry about Orca: the doctor shows the suggestion. Nothing here changes Orca; mark it
   done once your Orca has it.
-- An entry about the machine or about how Orca is used, and an old lock: the doctor shows
-  what to do, and you mark it done.
+- An entry about the machine or about how Orca is used: the doctor shows what to do, and you
+  mark it done. An old lock: the doctor says what to remove, and it goes from the list with
+  that.
 
 The doctor never starts by itself, and nothing of health asks you something or takes the
 input unless you ran the doctor. Inside an objective, `d`, `x` and `u` work as in the hub. A fix is the hub's to

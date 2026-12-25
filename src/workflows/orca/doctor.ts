@@ -50,8 +50,15 @@ import {
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
-import { describeFix, doctorList, fixOf, objectiveOf } from "./doctor-fix.ts";
-import { healthPlace, readBoard } from "./health-board.ts";
+import {
+  describeFix,
+  doctorList,
+  fixOf,
+  isDoctorMark,
+  objectiveOf,
+} from "./doctor-fix.ts";
+import { type Board, healthPlace, readBoard } from "./health-board.ts";
+import { liveIssues, readLiveFacts } from "./health-live.ts";
 import { decide, reopen } from "./health-store.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
 import { orcaNotice } from "./notice.ts";
@@ -745,6 +752,9 @@ function find(listing: HealthListing, id: string): HealthItem | undefined {
   return begun.length === 1 ? begun[0] : undefined;
 }
 
+const NOTHING_TO_SET_UP =
+  "Nothing to set up: .orca/setup and .orca/checks.json are current. /orca doctor setup derives them anew.";
+
 /**
  * `/orca init` and `/orca doctor`. Health says what is wrong; this is how
  * it is fixed, and only ever because the user asked: it lists what there
@@ -766,18 +776,46 @@ export async function runDoctor(
       : undefined;
   const repo =
     outside === undefined ? await repository(deps.pi, ctx.cwd) : undefined;
-  const place = await healthPlace(deps.pi, ctx.cwd, deps.home ?? os.homedir());
   const wantsSetup =
     request.verb === "init" ||
     (request.verb === "fix" &&
       (request.id === "setup" || request.id === "checks"));
+  // Said before the health records are looked for: outside a layout those may have no place.
   if (!repo && wantsSetup) {
     ctx.ui.notify(outside ?? said, "warning");
     return;
   }
+  const place = await healthPlace(deps.pi, ctx.cwd, deps.home ?? os.homedir());
   // One read of the facts serves the state's lines and the list.
-  const board = await readBoard(deps.pi, place);
+  let board: Board;
+  try {
+    board = await readBoard(deps.pi, place);
+  } catch (error) {
+    // Health records that do not read keep nobody from the setup they asked for.
+    if (!(repo && wantsSetup)) throw error;
+    orcaNotice(
+      deps.pi,
+      `${running}\nThe health records could not be read: ${errorMessage(error)}`,
+      "warning",
+    );
+    if (request.verb === "init") {
+      // What the setup lacks is asked of the repository alone.
+      const first = liveIssues(await readLiveFacts(deps.pi, repo)).find(
+        (issue) => issue.fix === "setup",
+      );
+      if (!first) {
+        orcaNotice(deps.pi, NOTHING_TO_SET_UP);
+        return;
+      }
+      orcaNotice(deps.pi, `Setting up · ${first.title}`);
+    }
+    if ((await deepPass(ctx, deps, repo)).length) deps.changed?.();
+    return;
+  }
   const { listing } = board;
+  // What was just read may be news to the footer and the view: the trunk
+  // may have moved, which no file they watch shows. A mark says so itself.
+  if (!isDoctorMark(request.verb)) deps.changed?.();
   const state = (): string => {
     if (!repo) return running;
     if (!board.facts)
@@ -804,10 +842,7 @@ export async function runDoctor(
       return;
     }
     if (!first) {
-      orcaNotice(
-        deps.pi,
-        "Nothing to set up: .orca/setup and .orca/checks.json are current. /orca doctor setup derives them anew.",
-      );
+      orcaNotice(deps.pi, NOTHING_TO_SET_UP);
       return;
     }
     orcaNotice(deps.pi, `Setting up · ${first.title}`);

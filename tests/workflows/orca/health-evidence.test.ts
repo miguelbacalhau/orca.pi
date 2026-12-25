@@ -194,6 +194,17 @@ describe("health evidence", () => {
     await expect(
       buildEvidence({ ...sources, abort: abort.signal }),
     ).rejects.toThrow("Validation stopped");
+    // A setup script that cannot be copied, a directory, costs no validation.
+    fs.mkdirSync(path.join(root, "setup-dir"));
+    const odd = await buildEvidence({
+      ...sources,
+      setup: path.join(root, "setup-dir"),
+    });
+    expect(odd.layout).toContain(
+      "setup: .orca/setup is there and could not be copied",
+    );
+    expect(fs.existsSync(path.join(odd.folder, "setup"))).toBe(false);
+    removeEvidence(odd.folder);
     // A checks file that cannot be copied: a directory.
     fs.mkdirSync(path.join(root, "checks.json"));
     await expect(

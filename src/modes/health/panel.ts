@@ -64,14 +64,16 @@ const ACT_HINT = "f fix · d done · x dismiss · u reopen";
 
 /**
  * The list: which Orca runs, how much is open, and a row per item, the
- * worst first and what is settled dimmed. Exactly `height` rows.
+ * worst first and what is settled dimmed. Exactly `height` rows, with the
+ * id of the item whose row it drew the cursor on (`shown`), if it drew one,
+ * and how many rows the items got (`room`).
  */
 export function renderList(
   view: ListView,
   width: number,
   height: number,
   theme: Theme,
-): string[] {
+): { lines: string[]; shown?: string; room: number } {
   const [columns, rows] = shape(width, height);
   const ink = themeColor(theme, ACCENT);
   const top = [
@@ -82,15 +84,18 @@ export function renderList(
   ];
   const { board } = view;
   if (board === undefined)
-    return fill(
-      [
-        ...top,
-        truncateToWidth(" Health is being read…", columns),
-        hints("esc back", columns, theme),
-      ],
-      columns,
-      rows,
-    );
+    return {
+      lines: fill(
+        [
+          ...top,
+          truncateToWidth(" Health is being read…", columns),
+          hints("esc back", columns, theme),
+        ],
+        columns,
+        rows,
+      ),
+      room: 0,
+    };
   const { listing } = board;
   const summary =
     listing.open === 0
@@ -105,11 +110,11 @@ export function renderList(
   const notes = [
     ...(board.failed === undefined
       ? []
-      : [`The setup and the checks could not be read: ${clean(board.failed)}`]),
+      : [`Not all of it could be read: ${clean(board.failed)}`]),
     ...unreadLines(listing),
   ].map((line) => theme.fg("dim", truncateToWidth(` ${line}`, columns)));
   const foot = hints(
-    `enter details · ${ACT_HINT} · j/k · r reread · esc back`,
+    `enter details · ${ACT_HINT} · r reread · ${SCROLL_HINT} · esc back`,
     columns,
     theme,
   );
@@ -153,12 +158,21 @@ export function renderList(
           theme,
           { focused: true, accent: ink, selected: shown.selected },
         );
-  // The keys stay on the last row, whatever is above them.
-  return fill(
-    [...fill([...top, ...box, ...notes], columns, Math.max(0, rows - 1)), foot],
-    columns,
-    rows,
-  );
+  const under =
+    box.length && shown.selected >= 0 ? listing.items[cursor] : undefined;
+  return {
+    // The keys stay on the last row, whatever is above them.
+    lines: fill(
+      [
+        ...fill([...top, ...box, ...notes], columns, Math.max(0, rows - 1)),
+        foot,
+      ],
+      columns,
+      rows,
+    ),
+    ...(under && columns > 2 ? { shown: under.id } : {}),
+    room: depth,
+  };
 }
 
 const ABOUT: Record<HealthItem["about"], string> = {

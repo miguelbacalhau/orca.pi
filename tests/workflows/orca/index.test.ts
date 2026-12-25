@@ -329,6 +329,13 @@ function modalCommand(name: string): CommandDefinition {
   return command;
 }
 
+import {
+  fileSignal,
+  healthDir,
+  readMarks,
+  writeEntry,
+} from "../../../src/workflows/orca/health-store.ts";
+
 describe("Orca commands and conversation tools", () => {
   it("gives /orca the repository verbs only, and the moved verbs the standard unknown-verb error", async () => {
     const h = await harness();
@@ -629,6 +636,41 @@ describe("Orca commands and conversation tools", () => {
           }),
         ),
       );
+    } finally {
+      await h.stop();
+    }
+  });
+  it("ends the marks of a health item in the order they were asked for", async () => {
+    const h = await harness();
+    try {
+      const dir = healthDir(h.repo.storage);
+      const entry = writeEntry(
+        dir,
+        fileSignal(dir, { from: { kind: "orca" }, what: "lint failed" }),
+        {
+          about: "project",
+          cause: "The lint check reads a stale cache",
+          improvement: "Clear it",
+          evidence: [],
+          orca: "0.1.1",
+          repository: h.repo.root,
+        },
+      );
+      // The first asks git longer than the second: it still ends first.
+      const run = h.exec.getMockImplementation() as ExtensionAPI["exec"];
+      h.exec.mockImplementationOnce(async (...args) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        return run(...args);
+      });
+      const asked = [
+        h.orca("doctor", `dismiss ${entry.id}`),
+        h.orca("doctor", `reopen ${entry.id}`),
+        h.orca("doctor", `done ${entry.id}`),
+        h.orca("doctor", `reopen ${entry.id}`),
+        h.orca("doctor", `dismiss ${entry.id}`),
+      ];
+      await Promise.all(asked);
+      expect(readMarks(dir).get(entry.id)?.decided?.state).toBe("dismissed");
     } finally {
       await h.stop();
     }

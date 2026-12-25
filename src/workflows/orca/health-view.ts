@@ -1,3 +1,4 @@
+import { plainText } from "../../core/layout/api.ts";
 import type { LiveIssue } from "./health-live.ts";
 import {
   type About,
@@ -77,7 +78,9 @@ export interface HealthSources {
 /** How many signals a validator did not confirm are listed, the newest. */
 export const ANSWERED_SHOWN = 30;
 
-const oneLine = (value: string): string => value.replace(/\s+/g, " ").trim();
+/** One line of what a model may have written, without what a terminal would obey. */
+const oneLine = (value: string): string =>
+  plainText(value).replace(/\s+/g, " ").trim();
 
 /** Whether the cause of `entry` was seen after `at`: merged into, or a signal of it counted again. */
 function seenSince(entry: Entry, signals: readonly Signal[], at: string) {

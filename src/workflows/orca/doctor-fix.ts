@@ -1,3 +1,4 @@
+import { plainText } from "../../core/layout/api.ts";
 import type { Entry } from "./health-store.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
 
@@ -87,8 +88,9 @@ export function fixOf(item: HealthItem): Fix | undefined {
   }
 }
 
+/** One bounded line of what a model wrote, without what a terminal would obey. */
 const cut = (value: string, limit: number): string => {
-  const flat = value.replace(/\s+/g, " ").trim();
+  const flat = plainText(value).replace(/\s+/g, " ").trim();
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 };
 
@@ -151,13 +153,13 @@ export function describeFix(item: HealthItem, fix: Fix): string {
   const entry = item.entry;
   return [
     `${item.id} · ${where(item)} · ${cut(item.title, 200)}`,
-    ...(item.live ? [item.live.cause] : []),
+    ...(item.live ? [cut(item.live.cause, 600)] : []),
     ...(entry?.improvement
       ? [
           `Suggested${entry.size ? ` (${entry.size})` : ""}: ${cut(entry.improvement, 600)}`,
         ]
       : []),
-    ...(item.live?.advice ? [item.live.advice] : []),
+    ...(item.live?.advice ? [cut(item.live.advice, 600)] : []),
     ...(item.live?.evidence ?? entry?.evidence ?? [])
       .slice(0, 5)
       .map((one) => `  ${cut(one, 240)}`),

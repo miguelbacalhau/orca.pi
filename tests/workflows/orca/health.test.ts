@@ -22,6 +22,10 @@ import {
   validatorTask,
 } from "../../../src/workflows/orca/health.ts";
 import {
+  healthPlace,
+  readBoard,
+} from "../../../src/workflows/orca/health-board.ts";
+import {
   HEALTH_NOTICE,
   type HealthAnswer,
 } from "../../../src/workflows/orca/health-runner.ts";
@@ -33,10 +37,12 @@ import {
   improvementsDir,
   outsideHealthDir,
   readEntries,
+  readMarks,
   readSignals,
   validatorLock,
 } from "../../../src/workflows/orca/health-store.ts";
 import { OBJECTIVE_FLAG } from "../../../src/workflows/orca/objective-child.ts";
+import { executorLock } from "../../../src/workflows/orca/objective-store.ts";
 import type {
   AgentRequest,
   StageRunner,
@@ -285,7 +291,7 @@ describe("health in a session", () => {
       text: [
         "No checks yet: a build cannot start",
         "Not set up yet: new worktrees get tracked files only",
-        "h shows it · /orca doctor fixes it",
+        "h shows it · /orca doctor says how each is fixed",
       ].join("\n"),
     });
     expect(f.sent).not.toHaveBeenCalled();
@@ -306,6 +312,88 @@ describe("health in a session", () => {
       "Not set up yet: new worktrees get tracked files only",
     ]);
     expect(f.live()[0].level).toBe("info");
+  });
+
+  it("says nothing again of an issue another Pi saw go, from what this one remembers of it", async () => {
+    const f = await setup();
+    await ready(f);
+    const key = "20260102-100000-two-files";
+    const records = path.join(f.repo.storage, "objectives", key);
+    fs.mkdirSync(records, { recursive: true });
+    fs.writeFileSync(path.join(records, "objective.json"), "{}");
+    // A lock an older Orca left: no record of its owner.
+    fs.mkdirSync(executorLock(f.repo, key));
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
+    // It is removed, and another Pi looks: the mark of what was told goes.
+    fs.rmSync(executorLock(f.repo, key), { recursive: true });
+    await readBoard(f.pi, await healthPlace(f.pi, f.ctx.cwd, f.home));
+    expect(readMarks(f.dir).size).toBe(0);
+    // A record changes: this Pi reads again with the lock it remembers.
+    decide(f.dir, "H-none", { state: "done" });
+    f.health.look();
+    await vi.waitFor(() => expect(readMarks(f.dir).has("H-none")).toBe(true));
+    await refreshNothing();
+    await refreshNothing();
+    expect(f.live()).toHaveLength(1);
+    expect([...readMarks(f.dir).keys()]).toEqual(["H-none"]);
+    // Its own next look at git sees it gone.
+    await refreshHealth();
+    expect(healthBoard()?.listing.open).toBe(0);
+    expect(f.live()).toHaveLength(1);
+  });
+
+  it("says that a look failed until one succeeds, and keeps what it knew", async () => {
+    const f = await setup();
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(healthBoard()?.listing.open).toBe(2), wait);
+    // The objectives' place is no directory: the look for old locks fails.
+    const blocked = path.join(f.repo.storage, "objectives");
+    fs.writeFileSync(blocked, "");
+    await refreshHealth();
+    expect(healthBoard()).toMatchObject({
+      failed: expect.any(String),
+      listing: { open: 2 },
+    });
+    // A record changes: read again from what it knew, and still said.
+    decide(f.dir, "H-none", { state: "done" });
+    f.health.look();
+    await vi.waitFor(() => expect(readMarks(f.dir).has("H-none")).toBe(true));
+    await refreshNothing();
+    await refreshNothing();
+    expect(healthBoard()).toMatchObject({
+      failed: expect.any(String),
+      listing: { open: 2 },
+    });
+    fs.rmSync(blocked);
+    await refreshHealth();
+    expect(healthBoard()?.failed).toBeUndefined();
+    // Records that do not read: the list stays as it was, and says so.
+    const entries = path.join(f.dir, "entries");
+    fs.rmSync(entries, { recursive: true, force: true });
+    fs.writeFileSync(entries, "");
+    await refreshHealth();
+    expect(healthBoard()).toMatchObject({
+      failed: expect.stringMatching(/^the health records: /),
+      listing: { open: 2 },
+    });
+    fs.rmSync(entries);
+    await refreshHealth();
+    expect(healthBoard()?.failed).toBeUndefined();
+  });
+
+  it("writes nothing into the chat that a terminal would obey", async () => {
+    const f = await setup();
+    await ready(f);
+    await f.emit("session_start");
+    await f.signal({ what: "odd \x1b]0;owned\x07output\x1b[2J" });
+    await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
+    expect(
+      f
+        .pills()
+        .map((pill) => pill.text)
+        .join(),
+    ).not.toContain("\x1b");
   });
 
   it("asks git nothing on its look every second, and reads again when a record or the setup was written", async () => {

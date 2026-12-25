@@ -211,7 +211,7 @@ async function provision(
   if (warning !== undefined) ctx.ui.notify(`${name}: ${warning}`, "warning");
   else if (result.setup.outcome === "ok")
     ctx.ui.notify(
-      `Provisioned ${name} in ${result.setup.seconds}s${result.setup.stamped ? "" : " (unstamped .orca/setup; run /orca doctor)"}`,
+      `Provisioned ${name} in ${result.setup.seconds}s${result.setup.stamped ? "" : " (unstamped .orca/setup; run /orca doctor setup)"}`,
       "info",
     );
 }

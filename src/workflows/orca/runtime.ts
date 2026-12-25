@@ -872,7 +872,7 @@ export class Runtime {
         .run(["status", "--porcelain", "--untracked-files=all"], cwd)
         .catch(() => "");
       if (dirty !== "")
-        warning = `${warning ?? "Provisioning: ok"}; it left the tree dirty (run /orca doctor): ${dirty.split("\n").slice(0, 5).join(", ")}`;
+        warning = `${warning ?? "Provisioning: ok"}; it left the tree dirty (run /orca doctor setup): ${dirty.split("\n").slice(0, 5).join(", ")}`;
     }
     if (warning) this.provisioning.set(cwd, warning);
     else this.provisioning.delete(cwd);

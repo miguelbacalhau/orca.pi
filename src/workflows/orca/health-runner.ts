@@ -516,7 +516,7 @@ export class HealthRunner {
     // When it was merged is read with the entry's lock held.
     const merging = () => new Date(this.now());
     const merged = same
-      ? (mergeEntry(improvements, same, signal, held, merging) ??
+      ? (mergeEntry(improvements, same, signal, held, merging, fix) ??
         mergeEntry(dir, same, signal, held, merging, fix))
       : undefined;
     const entry =

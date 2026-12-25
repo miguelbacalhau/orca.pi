@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import type { Exec } from "../../core/execution/api.ts";
+import { plainText } from "../../core/layout/api.ts";
 import {
   type Provisioning,
   setupFile,
@@ -17,8 +18,9 @@ import type { Repository } from "./store.ts";
  * down is the validator's to find out; this only files what happened.
  */
 
+/** The end of what a script printed, without what a terminal would obey. */
 const tail = (text: string, limit: number): string => {
-  const trimmed = text.trim();
+  const trimmed = plainText(text).trim();
   return trimmed.length > limit ? `…${trimmed.slice(-limit)}` : trimmed;
 };
 

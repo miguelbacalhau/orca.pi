@@ -24,6 +24,10 @@ const theme = {
   appearance: "dark",
 } as unknown as Theme;
 
+/** The list's rows alone. */
+const listLines = (...args: Parameters<typeof renderList>) =>
+  renderList(...args).lines;
+
 const at = "2026-12-25T10:00:00.000Z";
 const checks: HealthItem = {
   id: "checks",
@@ -166,6 +170,8 @@ function open(items: HealthItem[] = all) {
     autocomplete: undefined,
   };
   def.onEnter?.(mode);
+  // The first frame: it puts the cursor on the first row.
+  def.renderScreen?.(100, 30, theme);
   return {
     def,
     mode,
@@ -187,7 +193,7 @@ const cursor = (lines: string[]) =>
 
 describe("the health list", () => {
   it("says which Orca runs, what is open, and a row per item with the worst first", () => {
-    const lines = renderList(
+    const lines = listLines(
       { board: board(all), version: "Orca: abc1234 (/opt/orca)" },
       100,
       20,
@@ -204,6 +210,19 @@ describe("the health list", () => {
     expect(rows[4]).toContain("· validating signal odd output");
     expect(rows[5]).toContain("· done project The lint check");
     expect(lines.at(-1)).toContain("enter details · f fix · d done");
+    // It says which row the cursor was drawn on, and none where no row fits.
+    const drawn = (height: number, selected?: string) =>
+      renderList(
+        { board: board(all), version: "v", selected },
+        100,
+        height,
+        theme,
+      ).shown;
+    expect([drawn(20, "H-1"), drawn(20, "gone"), drawn(4, "H-1")]).toEqual([
+      "H-1",
+      undefined,
+      undefined,
+    ]);
   });
 
   it("fits every width and height it is given, and keeps the cursor in view", () => {
@@ -217,7 +236,7 @@ describe("the health list", () => {
       [1, 1],
       [0, 0],
     ]) {
-      const lines = renderList(
+      const lines = listLines(
         { board: board(many), version: "Orca: abc", selected: "H-30" },
         width,
         height,
@@ -231,7 +250,7 @@ describe("the health list", () => {
       for (const line of details.lines)
         expect(visibleWidth(line)).toBeLessThanOrEqual(width);
     }
-    const lines = renderList(
+    const lines = listLines(
       { board: board(many), version: "Orca: abc", selected: "H-30" },
       80,
       12,
@@ -242,7 +261,7 @@ describe("the health list", () => {
   });
 
   it("says what it could not read, and that nothing is open", () => {
-    const lines = renderList(
+    const lines = listLines(
       {
         board: {
           ...board([]),
@@ -262,10 +281,10 @@ describe("the health list", () => {
     ).join("\n");
     expect(lines).toContain("Orca: version unknown");
     expect(lines).toContain("Nothing is open.");
-    expect(lines).toContain("could not be read: git is gone");
+    expect(lines).toContain("Not all of it could be read: git is gone");
     expect(lines).toContain("2 records in /h are of another version of Orca");
     expect(
-      renderList({ board: undefined, version: "v" }, 60, 5, theme).join("\n"),
+      listLines({ board: undefined, version: "v" }, 60, 5, theme).join("\n"),
     ).toContain("being read");
   });
 });
@@ -354,6 +373,14 @@ describe("the health mode", () => {
     expect(cursor(f.render())).toContain("done project");
     f.send("g");
     expect(cursor(f.render())).toContain("No checks yet");
+    // The wheel and Pi's page keys move it too: the chat beneath never scrolls.
+    const scroll = f.def.scroller?.();
+    scroll?.({ rows: 2 });
+    expect(cursor(f.render())).toContain("open project");
+    scroll?.({ pages: 1 });
+    expect(cursor(f.render())).toContain("done project");
+    scroll?.("start");
+    expect(cursor(f.render())).toContain("No checks yet");
   });
 
   it("decides nothing: each key that acts gives the doctor's line with the id to the conversation", () => {
@@ -361,6 +388,10 @@ describe("the health mode", () => {
     f.send("x");
     f.send("j");
     f.send("j");
+    // No frame has shown the cursor there yet: nothing to act on.
+    f.send("d");
+    expect(f.acted()).toEqual(["/orca doctor dismiss checks"]);
+    f.render();
     f.send("d");
     f.send("x");
     f.send("u");
@@ -385,6 +416,11 @@ describe("the health mode", () => {
     for (const key of ["f", "d", "x", "u"]) f.send(key);
     f.send("k");
     expect(cursor(f.render())).toContain("open Orca");
+    // A screen with no room for a row shows no cursor: no key acts.
+    f.render(100, 4);
+    for (const key of ["f", "d", "\r"]) f.send(key);
+    expect(f.acted()).toEqual([]);
+    f.render();
     // The row under the cursor goes: no other takes its place by itself.
     f.set([checks, lock]);
     for (const key of ["f", "d", "x", "u"]) f.send(key);
@@ -392,6 +428,7 @@ describe("the health mode", () => {
     expect(f.acted()).toEqual([]);
     expect(f.def.screens.depth).toBe(1);
     f.send("j");
+    f.render();
     f.send("d");
     expect(f.acted()).toEqual(["/orca doctor done checks"]);
   });
@@ -400,6 +437,7 @@ describe("the health mode", () => {
     const f = open();
     f.send("j");
     f.send("j");
+    f.render();
     f.send("\r");
     expect(f.def.screens.depth).toBe(2);
     expect(f.render(80, 10)[0]).toContain("H-1 · project · open");
@@ -420,7 +458,6 @@ describe("the health mode", () => {
     expect(f.acted()).toHaveLength(1);
     expect(f.def.onEscape?.(f.mode)).toBe(true);
     expect(f.def.screens.depth).toBe(1);
-    expect(f.def.scroller?.()).toBeUndefined();
     expect(f.def.onEscape?.(f.mode)).toBe(false);
   });
 
@@ -430,6 +467,37 @@ describe("the health mode", () => {
     expect(f.render(60, 6).join("\n")).toContain("being read");
     for (const key of ["j", "k", "g", "G", "\r", "f", "d"]) f.send(key);
     expect(f.acted()).toEqual([]);
+  });
+
+  it("acts on the row a frame drew the cursor on, never on one that came since", () => {
+    const f = open([entry("H-1")]);
+    // Read again before the next frame: another row is first now.
+    f.set([checks, entry("H-1")]);
+    f.send("f");
+    expect(f.acted()).toEqual(["/orca doctor H-1"]);
+    // The cursor moves onto the row that came, which no frame has shown.
+    const g = open([entry("H-1")]);
+    g.set([entry("H-1"), checks]);
+    g.send("j");
+    g.send("f");
+    expect(g.acted()).toEqual([]);
+    g.render();
+    g.send("f");
+    expect(g.acted()).toEqual(["/orca doctor checks"]);
+    // And with no frame yet, no row was under any cursor.
+    const source = {
+      board: () => board([checks]),
+      version: () => undefined,
+      follow: () => () => {},
+      refresh: async () => {},
+      act: vi.fn(),
+    };
+    const unseen = createHealthMode(source);
+    unseen.onEnter?.(f.mode);
+    for (const key of ["f", "d", "x", "u", "j", "\r"])
+      unseen.handleInput(key, f.mode);
+    expect(source.act).not.toHaveBeenCalled();
+    expect(unseen.screens.depth).toBe(1);
   });
 });
 

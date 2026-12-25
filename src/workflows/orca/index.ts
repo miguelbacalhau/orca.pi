@@ -36,8 +36,9 @@ import {
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
-import { readinessSummary, runDoctor } from "./doctor.ts";
-import { registerHealth } from "./health.ts";
+import { type DoctorRequest, readinessSummary, runDoctor } from "./doctor.ts";
+import { isDoctorMark } from "./doctor-fix.ts";
+import { refreshHealth, registerHealth } from "./health.ts";
 import { registerHub, tellStaleHost } from "./hub.ts";
 import {
   type ActiveLoop,
@@ -1260,28 +1261,38 @@ export default function orcaExtension(
   setStatusColor("objectives", indicatorColor);
   setStatusColor("investigations", indicatorColor);
   setStatusColor("question", indicatorColor);
+  const doctorFor = (ctx: ExtensionContext, request: DoctorRequest) =>
+    runDoctor(
+      ctx,
+      {
+        pi,
+        agent: deps.agent ?? stageRunner(ctx),
+        scopes: researchScopes,
+        ...(deps.home ? { home: deps.home } : {}),
+        // `/obj new`'s own path: the same checks, and into its session.
+        create: (ctx, repo, idea, title) => {
+          // The doctor read for a while: a session that ended begins nothing.
+          assertLive();
+          return obj.create(asObjContext(ctx), repo, idea, undefined, title);
+        },
+        // The footer and the view follow at once, with what git says now:
+        // the doctor may have seen the trunk move, which no file shows.
+        changed: () => void refreshHealth(),
+      },
+      request,
+    );
+  /** The marks of health items, one after the other: keys pressed in a row end in their order. */
+  let marking: Promise<void> = Promise.resolve();
   const orca = createOrcaCommand({
     pi,
     getRepo,
-    doctor: (ctx, request) =>
-      runDoctor(
-        ctx,
-        {
-          pi,
-          agent: deps.agent ?? stageRunner(ctx),
-          scopes: researchScopes,
-          ...(deps.home ? { home: deps.home } : {}),
-          // `/obj new`'s own path: the same checks, and into its session.
-          create: (ctx, repo, idea, title) => {
-            // The doctor read for a while: a session that ended begins nothing.
-            assertLive();
-            return obj.create(asObjContext(ctx), repo, idea, undefined, title);
-          },
-          // The footer and the view follow at once, not at the next look.
-          changed: health.look,
-        },
-        request,
-      ),
+    doctor: (ctx, request) => {
+      const run = () => doctorFor(ctx, request);
+      if (!isDoctorMark(request.verb)) return run();
+      const mine = marking.then(run);
+      marking = mine.catch(() => {});
+      return mine;
+    },
     healthIds: async () => health.ids(),
     rowChoices: async (rows, harness) => {
       const ctx = currentCtx;

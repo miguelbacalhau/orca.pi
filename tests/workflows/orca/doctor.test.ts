@@ -33,11 +33,17 @@ import {
   readinessLine,
   runDoctor,
 } from "../../../src/workflows/orca/doctor.ts";
-import { fixOf, objectiveOf } from "../../../src/workflows/orca/doctor-fix.ts";
+import {
+  describeFix,
+  doctorList,
+  fixOf,
+  objectiveOf,
+} from "../../../src/workflows/orca/doctor-fix.ts";
 import {
   decide,
   fileSignal,
   healthDir,
+  improvementsDir,
   readMarks,
   writeEntry,
 } from "../../../src/workflows/orca/health-store.ts";
@@ -404,7 +410,8 @@ describe("/orca doctor", () => {
       "Setting up · No checks yet: a build cannot start",
     );
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(true);
-    expect(changed).toHaveBeenCalledOnce();
+    // Once for what it read, which the footer may not know, and once for the install.
+    expect(changed).toHaveBeenCalledTimes(2);
     // The answer had no checks, so those are still the first issue.
     await installChecks(f.pi, f.bare.root, [good], { sources: [] });
     await runDoctor(f.ctx, deps, { verb: "init" });
@@ -512,6 +519,26 @@ describe("/orca doctor", () => {
     });
     await runDoctor(f.ctx, deps, { verb: "fix", id: other.id });
     expect(readMarks(f.dir).get(other.id)?.decided?.state).toBe("dismissed");
+  });
+
+  it("runs the deep pass that was asked for although the health records do not read", async () => {
+    const f = await setup({ select: decline });
+    const { agent, requests } = doctorAgent(answer());
+    // Where the entries about Orca would be is a file.
+    fs.mkdirSync(improvementsDir(f.home), { recursive: true });
+    fs.writeFileSync(path.join(improvementsDir(f.home), "entries"), "");
+    const deps = { pi: f.pi, agent, home: f.home };
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    expect(requests).toHaveLength(1);
+    expect(f.notices()[0]).toMatch(/The health records could not be read/);
+    // So does init, by what the repository alone says it lacks.
+    await runDoctor(f.ctx, deps, { verb: "init" });
+    expect(requests).toHaveLength(2);
+    expect(f.notices().at(-2)).toBe(
+      "Setting up · No checks yet: a build cannot start",
+    );
+    // Whatever needs the list says why it has none.
+    await expect(runDoctor(f.ctx, deps, { verb: "list" })).rejects.toThrow();
   });
 
   it("sets nothing up, and calls nothing current, when the setup and the checks cannot be read", async () => {
@@ -909,6 +936,33 @@ describe("the doctor's fixes", () => {
     expect(routes[7]?.propose).toBe("Remove the directory");
     // A signal nobody confirmed has none.
     expect(fixOf({ kind: "signal" } as never)).toBeUndefined();
+    // What a model wrote reaches the chat without what a terminal would obey.
+    const hostile = {
+      id: "H-1",
+      kind: "entry",
+      state: "open",
+      open: true,
+      title: "cause\x1b]0;owned\x07",
+      about: "orca",
+      dir: "/health",
+      entry: {
+        ...problem,
+        about: "orca",
+        improvement: "do \x1b[2Jthis",
+        evidence: ["a\x1b[31mb"],
+      },
+    } as never;
+    const said = describeFix(hostile, fixOf(hostile) as never);
+    expect(said).not.toContain("\x1b");
+    expect(said).toContain("Suggested: do this");
+    expect(
+      doctorList({
+        items: [hostile],
+        open: 1,
+        blocking: 0,
+        unread: [],
+      }),
+    ).not.toContain("\x1b");
   });
 
   it("names the objective of a fix, and so its branch, by the cause", () => {
