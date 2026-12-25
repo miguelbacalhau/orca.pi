@@ -429,3 +429,29 @@ describe("transcript view scrolling", () => {
     expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 40");
   });
 });
+
+describe("an agent's shell calls", () => {
+  it("keeps a row for each command of an agent's log", () => {
+    const reducer = piReducer();
+    const view = createTranscriptView(liveAgent(reducer), {
+      requestRender: () => {},
+    });
+    for (const id of ["c1", "c2"]) {
+      const message = {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id, name: "bash", arguments: { command: id } },
+        ],
+        stopReason: "toolUse",
+      };
+      reducer.apply({ type: "message_start", message });
+      reducer.apply({ type: "message_end", message });
+    }
+    const rows = plain(view.render(80, 40, theme)).map((row) => row.trim());
+    expect(rows.filter((row) => row.startsWith("SHELL"))).toEqual([
+      "SHELL  c1",
+      "SHELL  c2",
+    ]);
+    view.dispose();
+  });
+});

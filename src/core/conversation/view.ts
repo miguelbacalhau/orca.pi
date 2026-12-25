@@ -64,6 +64,15 @@ const SPIN_MS = 80;
 /** Queued messages shown; the others are counted. */
 const QUEUED = 5;
 
+/** What is put to the model: the reply after it is another one. */
+const TURNS: ReadonlySet<OwnItem["shown"]["type"]> = new Set([
+  "user",
+  "custom",
+  "turn",
+  "compaction",
+  "branch",
+]);
+
 /** `text` as part of one row. */
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
@@ -199,6 +208,8 @@ export function createConversationView(
             ),
           ),
         );
+      case "turn":
+        return undefined;
       case "note": {
         const [color, lead] = (
           {
@@ -227,6 +238,9 @@ export function createConversationView(
       hideThinking: options.hideThinking ?? false,
       outputPad,
       chat: true,
+      turn: ({ shown }) => TURNS.has(shown.type),
+      // Not while it compacts or waits to retry: then no reply goes on.
+      replying: () => conversation.activity?.kind === "working",
       tool: (name) =>
         renderers && Object.hasOwn(renderers.tools, name)
           ? renderers.tools[name]

@@ -83,6 +83,11 @@ export type Shown =
       fullOutputPath: string | undefined;
       excluded: boolean;
     }
+  /**
+   * A message put to the model that shows nothing: one without text, or one
+   * an extension hides. It is kept for where it is: a reply begins after it.
+   */
+  | { type: "turn" }
   | { type: "compaction"; summary: string; tokensBefore: number }
   | { type: "branch"; summary: string }
   /** Said by the session and saved nowhere, as Pi's own chat says it. */
@@ -625,7 +630,9 @@ export class Conversation {
           .filter((block) => block.type === "text")
           .map((block) => keepText(block.text))
           .join("");
-        if (text) kept.items = [this.own({ type: "user", text })];
+        kept.items = [
+          this.own(text ? { type: "user", text } : { type: "turn" }),
+        ];
         break;
       }
       case "assistant":
@@ -642,20 +649,23 @@ export class Conversation {
         };
         break;
       case "custom":
-        if (message.display === true)
-          kept.items = [
-            this.own({
-              type: "custom",
-              message: {
-                role: "custom",
-                customType: keepText(message.customType, 256),
-                content: keepBlocks(message.content, OUTPUT_CAP),
-                display: true,
-                details: keepValue(message.details),
-                timestamp: number(message.timestamp),
-              },
-            }),
-          ];
+        kept.items = [
+          this.own(
+            message.display === true
+              ? {
+                  type: "custom",
+                  message: {
+                    role: "custom",
+                    customType: keepText(message.customType, 256),
+                    content: keepBlocks(message.content, OUTPUT_CAP),
+                    display: true,
+                    details: keepValue(message.details),
+                    timestamp: number(message.timestamp),
+                  },
+                }
+              : { type: "turn" },
+          ),
+        ];
         break;
       case "bashExecution":
         kept.items = [

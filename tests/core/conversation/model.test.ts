@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { Conversation } from "../../../src/core/conversation/api.ts";
-import { converged, FakeSession, follow, settle, told } from "./fixture.ts";
+import {
+  converged,
+  FakeSession,
+  follow,
+  isTurn,
+  settle,
+  told,
+} from "./fixture.ts";
 
 /** A run with a tool call, one step at a time. */
 function* aRun(s: FakeSession): Generator<string> {
@@ -397,6 +404,8 @@ describe("what a conversation shows", () => {
     await settle();
     expect(told(c.items)).toEqual(["assistant: Hi"]);
     expect(JSON.stringify(c.items)).not.toContain("Secret");
+    // What was hidden is kept for where it was: a reply begins after it.
+    expect(c.items.filter(isTurn).length).toBeGreaterThan(0);
   });
 
   it("says what the session notifies, in its place, and retries and aborts", async () => {

@@ -1,4 +1,7 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  type AssistantMessage,
+  validateToolArguments,
+} from "@earendil-works/pi-ai";
 import {
   AssistantMessageComponent,
   createBashToolDefinition,
@@ -17,7 +20,7 @@ import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { plainText } from "../layout/api.ts";
 import { clipRows } from "../notice/api.ts";
-import { shellRenderers } from "../shell/api.ts";
+import { type ShellGroup, ShellReplies, shellRenderers } from "../shell/api.ts";
 import { skillReadRenderers } from "../skills/api.ts";
 import { CLAUDE_CALLS, type ClaudeCall } from "./claude-calls.ts";
 import type {
@@ -91,6 +94,14 @@ export interface TranscriptViewOptions<Own extends OwnEntry = never> {
    * rows and an answer in JSON into a written one.
    */
   chat?: boolean;
+  /**
+   * In a chat: whether an entry of the source's own is a message put to the
+   * model. The shell calls between two of those, or two prompts, are one
+   * reply's and share a row (`core/shell`); a log keeps a row for each.
+   */
+  turn?(entry: Own): boolean;
+  /** In a chat: whether the session still works on its last reply. */
+  replying?(): boolean;
   /** How a tool draws that is none of Pi's built-in ones. */
   tool?(name: string): ToolRenderers | undefined;
   /** An entry of the source's own; undefined draws nothing. Made again for a new `rev`, theme or `expanded`. */
@@ -120,10 +131,13 @@ export type ToolRenderers = Pick<
  * itself; any other tool draws with the generic renderer. No `powershell`:
  * stage agents are never allowed it.
  */
-function builtinDefinitions(cwd: string): Record<string, ToolDefinition> {
+function builtinDefinitions(
+  cwd: string,
+  shell: Parameters<typeof shellRenderers>[1],
+): Record<string, ToolDefinition> {
   return {
     read: skillReadRenderers(createReadToolDefinition(cwd)),
-    bash: shellRenderers(createBashToolDefinition(cwd)),
+    bash: shellRenderers(createBashToolDefinition(cwd), shell),
     edit: createEditToolDefinition(cwd),
     write: createWriteToolDefinition(cwd),
     grep: createGrepToolDefinition(cwd),
@@ -131,6 +145,9 @@ function builtinDefinitions(cwd: string): Record<string, ToolDefinition> {
     ls: createLsToolDefinition(cwd),
   };
 }
+
+/** The tool whose calls of one reply share a row in a chat. */
+const SHELL_TOOL = "bash";
 
 /** Pi's short row, for a call in a log that no renderer is for or can take. */
 const SHORT_ROW = {} as ToolDefinition;
@@ -247,6 +264,8 @@ interface Slot {
   component: Component;
   /** The entry rev last applied to the component. */
   rev: number;
+  /** Where its shell call stood among its reply's when `rows` were drawn. */
+  standing?: string;
   tool?: ToolApplied;
   /** Its rows, valid for `width` at `epoch` while not dirty. */
   rows?: { width: number; epoch: number; lines: readonly string[] };
@@ -364,7 +383,21 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   options: TranscriptViewOptions<Own>,
 ): TranscriptView {
   const slots = new Map<number, Slot>();
-  const definitions = builtinDefinitions(agent.cwd);
+  /** A chat's shell calls by reply, as the last walk over its entries found them. */
+  let replies: ShellReplies | undefined;
+  /** Whether the session worked on its last reply, as that walk found it. */
+  let replying = false;
+  const standingOf = (callId: string): ShellGroup | undefined =>
+    replies?.of(callId, replying);
+  /** Whether the shell's own rows draw a call, by the entry it was asked of. */
+  const shellRows = new Map<
+    number,
+    { entry: ToolEntry; rev: number; fit: boolean }
+  >();
+  const definitions = builtinDefinitions(
+    agent.cwd,
+    options.chat ? { of: standingOf } : undefined,
+  );
   const outputPad = options.outputPad ?? 1;
   let toolsExpanded = options.toolsExpanded ?? false;
   let hideThinking = options.hideThinking ?? true;
@@ -497,7 +530,20 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     if (definition === undefined || !("parameters" in definition)) return false;
     const { parameters } = definition;
     try {
-      return !Check(parameters, args);
+      if (Check(parameters, args)) return false;
+      // A chat's call is judged as Pi judges it before it runs: it takes a
+      // number as text, and a null for what was left out.
+      if (!options.chat) return true;
+      validateToolArguments(
+        { name: entry.name, description: "", parameters },
+        {
+          type: "toolCall",
+          id: entry.callId,
+          name: entry.name,
+          arguments: args,
+        },
+      );
+      return false;
     } catch {
       return true;
     }
@@ -754,6 +800,13 @@ export function createTranscriptView<Own extends OwnEntry = never>(
 
   /** The slot's rows, none wider than `width`, drawn only when something changed. */
   function linesOf(slot: Slot, width: number): readonly string[] {
+    // A shell call's rows say where it stands among its reply's.
+    const standing =
+      replies && slot.entry.kind === "tool" && slot.entry.name === SHELL_TOOL
+        ? JSON.stringify(standingOf(slot.entry.callId))
+        : undefined;
+    if (standing !== slot.standing) slot.rows = undefined;
+    slot.standing = standing;
     const cached = slot.rows;
     if (
       cached !== undefined &&
@@ -802,6 +855,39 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         slots.delete(id);
       } else if (counts(slot)) slotFor(entry);
     }
+    for (const id of shellRows.keys()) if (!there.has(id)) shellRows.delete(id);
+  }
+
+  /**
+   * Whether a shell call is drawn by the shell's rows, which alone say where
+   * it stands among its reply's: not one whose arguments the tool cannot
+   * take, or that streams and has none yet. Judged once per change of it.
+   */
+  function shellDraws(entry: ToolEntry): boolean {
+    if (slots.get(entry.id)?.generic === true) return false;
+    const known = shellRows.get(entry.id);
+    if (known?.entry === entry && known.rev === entry.rev) return known.fit;
+    // One that still streams is counted before its command is there, as in
+    // Pi's own chat: otherwise it is a row of its own for a moment.
+    const fit =
+      !misfit(entry) &&
+      (typeof fields(entry.args).command === "string" ||
+        (!entry.argsComplete && entry.result === undefined));
+    shellRows.set(entry.id, { entry, rev: entry.rev, fit });
+    return fit;
+  }
+
+  /**
+   * Whether an entry draws nothing and has no rows made yet: a shell call
+   * that another of its reply followed. A reply of hundreds of commands then
+   * makes one row, not one per command to learn that each is empty.
+   */
+  function unseen(entry: Entry): boolean {
+    if (toolsExpanded || entry.kind !== "tool" || entry.name !== SHELL_TOOL)
+      return false;
+    if (slots.has(entry.id)) return false;
+    const standing = standingOf(entry.callId);
+    return standing !== undefined && !standing.last && !standing.open;
   }
 
   /** Calls drawn as one, by the id of the first: `of` says which, as they were. */
@@ -818,11 +904,23 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     const nextRuns: typeof runs = new Map();
     const nextDrawnBy: typeof drawnBy = new Map();
     let run: { at: number; calls: ToolEntry[] } | undefined;
+    const shell = options.chat ? new ShellReplies() : undefined;
     for (const entry of agent.transcript.entries) {
       if (entry.kind !== "tool") {
+        if (entry.kind === "user") shell?.part();
+        else if (entry.kind === "own" && options.turn?.(entry as Own))
+          shell?.part();
         if (!silent(entry)) run = undefined;
         out.push(entry);
         continue;
+      }
+      if (shell && entry.name === SHELL_TOOL && shellDraws(entry)) {
+        shell.call(entry.callId);
+        if (
+          entry.interrupted !== undefined ||
+          (entry.result?.isError && !entry.partial)
+        )
+          shell.fail(entry.callId);
       }
       const renderers = options.tool?.(entry.name);
       if (
@@ -866,6 +964,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     }
     runs = nextRuns;
     drawnBy = nextDrawnBy;
+    replies = shell;
+    replying = shell !== undefined && (options.replying?.() ?? false);
     return out;
   }
 
@@ -943,12 +1043,15 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         const entry = list[index];
         if (entry === undefined) continue;
         // Never more than a frame: a row can be tens of thousands of lines.
-        const lines = linesOf(slotFor(entry), width).slice(-height);
-        parts.unshift(lines);
+        const lines = unseen(entry)
+          ? []
+          : linesOf(slotFor(entry), width).slice(-height);
+        // Many entries draw nothing: gathered from the end, turned around once.
+        parts.push(lines);
         count += lines.length;
         if (count >= height) break;
       }
-      return parts.flat().slice(-height);
+      return parts.reverse().flat().slice(-height);
     }
 
     const start = list.findIndex((entry) => entry.id === anchor?.entryId);
@@ -1055,6 +1158,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       disposed = true;
       for (const slot of slots.values()) release(slot);
       slots.clear();
+      shellRows.clear();
       anchor = undefined;
     },
   };

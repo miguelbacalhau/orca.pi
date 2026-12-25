@@ -159,45 +159,53 @@ export async function converged(c: Conversation, session: FakeSession) {
   expect(new Set(c.items.map((i) => i.id)).size).toBe(c.items.length);
 }
 
+/** Whether an item is a message that shows nothing: only a reply's begin. */
+export const isTurn = (item: Item): boolean =>
+  item.kind === "own" && item.shown.type === "turn";
+
 /** One line for each row of a conversation. */
 export const told = (items: readonly Item[]): string[] =>
-  items.map((item) => {
-    if (item.kind === "assistant")
-      return `assistant: ${item.message.content
-        .map((b) =>
-          b.type === "text"
-            ? b.text
-            : b.type === "thinking"
-              ? `(${b.thinking})`
-              : `[${b.name}]`,
-        )
-        .join("")}${item.streaming ? " …" : ""}`;
-    if (item.kind === "tool") {
-      const text = item.result?.content[0];
-      return `${item.name}: ${
-        item.interrupted
-          ? "interrupted"
-          : item.result
-            ? `${text?.type === "text" ? text.text : ""}${item.partial ? " …" : ""}`
-            : item.started
-              ? "started"
-              : "waits"
-      }`;
-    }
-    if (item.kind !== "own") return item.kind;
-    const { shown } = item;
-    switch (shown.type) {
-      case "user":
-        return `user: ${shown.text}`;
-      case "custom":
-        return `${shown.message.customType}: ${shown.message.content[0]?.text}`;
-      case "entry":
-        return `entry ${shown.entry.customType}`;
-      case "bash":
-        return `$ ${shown.command}: ${shown.output}`;
-      case "note":
-        return `${shown.level}: ${shown.text}`;
-      default:
-        return `${shown.type}: ${shown.summary}`;
-    }
-  });
+  items
+    .flatMap((item) => (isTurn(item) ? [] : [item]))
+    .map((item) => {
+      if (item.kind === "assistant")
+        return `assistant: ${item.message.content
+          .map((b) =>
+            b.type === "text"
+              ? b.text
+              : b.type === "thinking"
+                ? `(${b.thinking})`
+                : `[${b.name}]`,
+          )
+          .join("")}${item.streaming ? " …" : ""}`;
+      if (item.kind === "tool") {
+        const text = item.result?.content[0];
+        return `${item.name}: ${
+          item.interrupted
+            ? "interrupted"
+            : item.result
+              ? `${text?.type === "text" ? text.text : ""}${item.partial ? " …" : ""}`
+              : item.started
+                ? "started"
+                : "waits"
+        }`;
+      }
+      if (item.kind !== "own") return item.kind;
+      const { shown } = item;
+      switch (shown.type) {
+        case "user":
+          return `user: ${shown.text}`;
+        case "custom":
+          return `${shown.message.customType}: ${shown.message.content[0]?.text}`;
+        case "entry":
+          return `entry ${shown.entry.customType}`;
+        case "bash":
+          return `$ ${shown.command}: ${shown.output}`;
+        case "note":
+          return `${shown.level}: ${shown.text}`;
+        case "turn":
+          return "turn";
+        default:
+          return `${shown.type}: ${shown.summary}`;
+      }
+    });

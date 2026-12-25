@@ -1,13 +1,18 @@
-import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import {
+  initTheme,
+  type Theme,
+  ToolExecutionComponent,
+} from "@earendil-works/pi-coding-agent";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  type Conversation,
+  Conversation,
   type ConversationView,
   type ConversationViewOptions,
   collectRenderers,
   createConversationView,
 } from "../../../src/core/conversation/api.ts";
+import { createTranscriptView } from "../../../src/core/subagents/api.ts";
 import { FakeSession, follow, plain, settle, theme } from "./fixture.ts";
 
 beforeAll(() => initTheme("dark"));
@@ -535,5 +540,198 @@ describe("the view of a conversation", () => {
         saved: s.entriesSaved.length,
       });
     }
+  });
+
+  describe("the shell calls of a reply", () => {
+    const ran = (
+      s: FakeSession,
+      id: string,
+      command: string,
+      failed = false,
+    ) => {
+      s.reply("", [id, "bash", { command }]);
+      s.message({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "bash",
+        isError: failed,
+        content: [{ type: "text", text: `out of ${command}` }],
+      });
+    };
+    const shell = (view: ConversationView, height = 60) =>
+      plain(view.render(80, height, theme))
+        .map((row) => row.trim())
+        .filter((row) => row.startsWith("SHELL"));
+
+    it("are one row that counts them, over text and other rows, and one per reply", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      const view = viewOf(c, { renderers });
+      s.user("Go");
+      s.run(true);
+      ran(s, "c1", "git status");
+      expect(shell(view)).toEqual(["SHELL  git status"]);
+      s.reply("Looking on");
+      ran(s, "c2", "false", true);
+      s.reply("", ["o1", "own", {}]);
+      s.result("o1", "own", "Own result");
+      ran(s, "c3", "git log");
+      expect(shell(view)).toEqual(["SHELL  3 · git log"]);
+      // The calls that draw nothing take no space either: two rows less each.
+      const height = () =>
+        plain(view.render(80, 200, theme)).findLastIndex((row) =>
+          row.includes("SHELL"),
+        );
+      expect(height()).toBeGreaterThan(0);
+      const before = height();
+      ran(s, "c7", "date");
+      expect(height()).toBe(before);
+      s.run(false);
+      await settle();
+      expect(shell(view)).toEqual(["SHELL  4 commands · 1 failed"]);
+      // A message in the middle of a reply parts it, shown or not.
+      s.user("And");
+      ran(s, "c4", "ls");
+      s.message({
+        role: "custom",
+        customType: "x",
+        content: "Hidden",
+        display: false,
+      });
+      ran(s, "c5", "pwd");
+      ran(s, "c6", "date");
+      expect(shell(view)).toEqual([
+        "SHELL  4 commands · 1 failed",
+        "SHELL  ls",
+        "SHELL  2 commands",
+      ]);
+      // Read later, it is the same.
+      const fresh = new Conversation({ cwd: c.cwd, onChange: () => {} });
+      await fresh.attach(s);
+      expect(shell(viewOf(fresh, { renderers }))).toEqual(shell(view));
+      // Opened, every command is there with what it printed.
+      view.setToolsExpanded(true);
+      const open = text(view, 80, 300);
+      for (const command of [
+        "git status",
+        "false",
+        "git log",
+        "ls",
+        "pwd",
+        "date",
+      ])
+        expect(open).toContain(`out of ${command}`);
+      expect(shell(view, 300)).toHaveLength(7);
+    });
+
+    it("leave a call that the shell's rows cannot draw a row of its own", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      const view = viewOf(c, { renderers });
+      s.user("Go");
+      ran(s, "c1", "git status");
+      ran(s, "c2", "git log");
+      // Cut off before its arguments came.
+      s.message({
+        ...s.assistant("", ["c3", "bash", {}]),
+        stopReason: "aborted",
+      });
+      const rows = text(view);
+      expect(rows).toContain("SHELL  2 commands");
+      expect(rows).toContain("bash");
+      // Nor one whose arguments the tool cannot take, on the first frame that has it.
+      const other = new FakeSession();
+      const d = follow(other);
+      await d.attach(other);
+      other.user("Go");
+      ran(other, "c1", "git status");
+      ran(other, "c2", "git log");
+      ran(other, "c3", "bad");
+      other.reply("", ["c4", "bash", { command: "bad", timeout: "oops" }]);
+      expect(shell(viewOf(d, { renderers }))).toEqual(["SHELL  3 commands"]);
+    });
+
+    it("take a call as Pi does before it runs: a number as text, a null for what was left out", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      const view = viewOf(c, { renderers });
+      s.user("Go");
+      ran(s, "c1", "git status");
+      s.reply("", ["c2", "bash", { command: "ls", timeout: null }]);
+      s.result("c2", "bash", "ok");
+      s.reply("", ["c3", "bash", { command: "pwd", timeout: "30" }]);
+      s.result("c3", "bash", "ok");
+      expect(shell(view)).toEqual(["SHELL  3 commands"]);
+    });
+
+    it("count a call that streams before its command is there", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      const view = viewOf(c, { renderers });
+      s.user("Go");
+      s.run(true);
+      ran(s, "c1", "a");
+      ran(s, "c2", "b");
+      expect(shell(view)).toEqual(["SHELL  2 · b"]);
+      const reply = s.assistant("", ["c3", "bash", { command: "c" }]);
+      s.emit("message_start", { message: { ...reply, content: [] } });
+      s.delta("toolcall_start", 0, { id: "c3", toolName: "bash" });
+      // One row on every frame, never a second one without a command.
+      expect(shell(view)).toEqual(["SHELL  3 ·"]);
+      s.delta("toolcall_delta", 0, { delta: '{"command":"c"}' });
+      expect(shell(view)).toHaveLength(1);
+      s.delta("toolcall_end", 0, { toolCall: (reply.content as object[])[0] });
+      expect(shell(view)).toEqual(["SHELL  3 · c"]);
+      s.end(reply);
+      expect(shell(view)).toEqual(["SHELL  3 · c"]);
+    });
+
+    it("make no rows for the calls of a long reply that draw nothing", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      s.user("Go");
+      for (let n = 0; n < 50; n++) ran(s, `c${n}`, `echo ${n}`);
+      const made = vi.spyOn(ToolExecutionComponent.prototype, "updateResult");
+      const view = viewOf(c, { renderers });
+      const rows = plain(view.render(80, 40, theme)).join("\n");
+      expect(rows).toContain("SHELL  50 commands");
+      expect(made.mock.calls.length).toBeLessThan(5);
+      // Opened, each is made and drawn.
+      view.setToolsExpanded(true);
+      expect(plain(view.render(80, 400, theme)).join("\n")).toContain("echo 3");
+      expect(made.mock.calls.length).toBeGreaterThan(40);
+      made.mockRestore();
+    });
+
+    it("asks once a frame whether the session works, however many calls there are", async () => {
+      const s = new FakeSession();
+      const c = follow(s);
+      await c.attach(s);
+      s.user("Go");
+      for (let n = 0; n < 30; n++) ran(s, `c${n}`, `echo ${n}`);
+      let asked = 0;
+      const view = createTranscriptView(
+        { cwd: c.cwd, transcript: { entries: c.items as never } },
+        {
+          requestRender: () => {},
+          chat: true,
+          replying: () => {
+            asked++;
+            return true;
+          },
+        },
+      );
+      view.render(80, 40, theme);
+      const first = asked;
+      view.render(80, 40, theme);
+      // Once for each walk over the entries, of which a frame makes a few.
+      expect(asked - first).toBeLessThan(5);
+      view.dispose();
+    });
   });
 });
