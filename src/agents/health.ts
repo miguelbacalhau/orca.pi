@@ -46,6 +46,10 @@ Answer with:
 - \`same_as\`: the id of the open entry that already records this very
   cause, from the list in the task; empty when none does. The same symptom
   from another cause is not the same.
+- \`fix\`: \`setup\` when the cause lies in the repository's provisioning
+  script (\`.orca/setup\`) or its checks (\`.orca/checks.json\`), which Orca's
+  doctor derives anew and proves; \`none\` for every other cause, as when
+  the script is right and the network, a registry or the machine failed.
 
 Do not agree with the guess because it is there. Before you answer, look for
 the evidence that would prove your own answer wrong. Never report what you

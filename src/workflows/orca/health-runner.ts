@@ -80,6 +80,8 @@ export const healthAnswerSchema = Type.Object(
       Type.Literal("no_guess"),
     ]),
     same_as: Type.String(),
+    /** `setup` when the cause is `.orca/setup` or `.orca/checks.json`. */
+    fix: Type.Union([Type.Literal("setup"), Type.Literal("none")]),
   },
   { additionalProperties: false },
 );
@@ -506,10 +508,11 @@ export class HealthRunner {
         at,
       );
     const held = answer.guess === "no_guess" ? undefined : answer.guess;
+    const fix = answer.fix === "setup" ? ("setup" as const) : undefined;
     const same = answer.same_as.trim();
     const merged = same
-      ? (mergeEntry(improvements, same, signal, held, at) ??
-        mergeEntry(dir, same, signal, held, at))
+      ? (mergeEntry(improvements, same, signal, held, at, fix) ??
+        mergeEntry(dir, same, signal, held, at, fix))
       : undefined;
     const about: About = answer.owner === "none" ? "project" : answer.owner;
     const entry =
@@ -522,6 +525,7 @@ export class HealthRunner {
           cause: summary,
           improvement: answer.improvement.trim(),
           ...(answer.size === "none" ? {} : { size: answer.size }),
+          ...(fix ? { fix } : {}),
           evidence: answer.evidence,
           confidence: answer.confidence,
           orca: this.deps.orca,

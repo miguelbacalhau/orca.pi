@@ -3,7 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  claimTold,
   countFailure,
+  decide,
   fileSignal,
   HEALTH_VERSION,
   healthDir,
@@ -15,8 +17,12 @@ import {
   outsideHealthDir,
   putOff,
   readEntries,
+  readMarks,
+  readRecords,
   readSignal,
   readSignals,
+  reopen,
+  settleMarks,
   setVerdict,
   takeUp,
   timesSeen,
@@ -213,12 +219,147 @@ describe("health store", () => {
     const folder = path.join(dir, "signals");
     fs.writeFileSync(
       path.join(folder, "S-old.json"),
-      JSON.stringify({ ...signal, id: "S-old", version: 0 }),
+      JSON.stringify({ ...signal, id: "S-old", version: 1 }),
     );
     fs.writeFileSync(path.join(folder, "S-torn.json"), "{");
     expect(readSignals(dir)).toEqual([signal]);
     expect(readSignal(dir, "S-old")).toBeUndefined();
     expect(readSignals(temp())).toEqual([]);
+    // What is not read is counted, for whoever shows the list.
+    expect(readRecords(dir)).toMatchObject({
+      signals: [signal],
+      unread: { version: 1, broken: 1 },
+    });
+    expect(readRecords(temp())).toEqual({
+      signals: [],
+      entries: [],
+      marks: new Map(),
+      unread: { version: 0, broken: 0 },
+    });
+  });
+
+  it("keeps on an entry that the doctor's deep pass is its fix", () => {
+    const dir = temp();
+    const signal = fileSignal(dir, { from, what: "setup failed" });
+    const entry = writeEntry(dir, signal, { ...confirmed, fix: "setup" });
+    expect(readEntries(dir)).toEqual([entry]);
+    expect(entry.fix).toBe("setup");
+  });
+
+  it("marks what the user decided, and takes it back", () => {
+    const dir = temp();
+    decide(dir, "H-1", { state: "done", note: "objective fix-it" }, at(1));
+    decide(dir, "lock:a/b:executor", { state: "dismissed", bound: "legacy" });
+    expect(readMarks(dir).get("H-1")?.decided).toEqual({
+      state: "done",
+      at: at(1).toISOString(),
+      note: "objective fix-it",
+    });
+    // An id that no file could be named by is still one mark.
+    expect(readMarks(dir).get("lock:a/b:executor")?.decided?.bound).toBe(
+      "legacy",
+    );
+    expect(fs.readdirSync(path.join(dir, "marks"))).toHaveLength(2);
+    // The later decision replaces the earlier.
+    decide(dir, "H-1", { state: "dismissed" }, at(2));
+    expect(readMarks(dir).get("H-1")?.decided).toEqual({
+      state: "dismissed",
+      at: at(2).toISOString(),
+    });
+    expect(reopen(dir, "H-1")).toBe(true);
+    expect(reopen(dir, "H-1")).toBe(false);
+    expect(readMarks(dir).has("H-1")).toBe(false);
+    expect(fs.readdirSync(path.join(dir, "marks"))).toHaveLength(1);
+  });
+
+  it("lets one chat tell a live issue, once per state", () => {
+    const dir = temp();
+    expect(claimTold(dir, "setup", "absent")).toBe(true);
+    expect(claimTold(dir, "setup", "absent")).toBe(false);
+    // Another state is news; a dismissal is kept beside what was told.
+    decide(dir, "setup", { state: "dismissed", bound: "absent" });
+    expect(claimTold(dir, "setup", "drifted:abc")).toBe(true);
+    expect(readMarks(dir).get("setup")).toMatchObject({
+      decided: { state: "dismissed", bound: "absent" },
+      told: { state: "drifted:abc" },
+    });
+    // Taking the dismissal back keeps what was told.
+    expect(reopen(dir, "setup")).toBe(true);
+    expect(claimTold(dir, "setup", "drifted:abc")).toBe(false);
+    // A look older than what another Pi told since claims nothing.
+    expect(claimTold(dir, "setup", "absent", { seen: new Date(0) })).toBe(
+      false,
+    );
+    expect(readMarks(dir).get("setup")?.told?.state).toBe("drifted:abc");
+    expect(
+      claimTold(dir, "setup", "absent", { seen: new Date(Date.now() + 1000) }),
+    ).toBe(true);
+  });
+
+  it("forgets the mark of a live issue that is gone, and no entry's", () => {
+    const dir = temp();
+    const live = (id: string) => !id.startsWith("H-");
+    // Nothing to forget makes no folder.
+    settleMarks(dir, new Set(), live, at(9));
+    expect(fs.existsSync(dir)).toBe(false);
+    claimTold(dir, "setup", "absent", { now: at(1) });
+    claimTold(dir, "checks", "absent", { now: at(1) });
+    decide(dir, "H-1", { state: "done" }, at(1));
+    settleMarks(dir, new Set(["checks"]), live, at(2));
+    expect([...readMarks(dir).keys()].sort()).toEqual(["H-1", "checks"]);
+    // It is back: told again.
+    expect(claimTold(dir, "setup", "absent", { now: at(5) })).toBe(true);
+    // Whoever looked before that, or at that very time, and saw it gone, takes nothing away.
+    settleMarks(dir, new Set(["checks"]), live, at(4));
+    settleMarks(dir, new Set(["checks"]), live, at(5));
+    expect(readMarks(dir).has("setup")).toBe(true);
+  });
+
+  it("replaces no mark that does not read", () => {
+    const dir = temp();
+    decide(dir, "H-1", { state: "done" });
+    const file = path.join(dir, "marks", "H-1.json");
+    const other = JSON.stringify({ version: 99, id: "H-1" });
+    fs.writeFileSync(file, other);
+    expect(() => decide(dir, "H-1", { state: "dismissed" })).toThrow(
+      /does not read/,
+    );
+    expect(() => claimTold(dir, "H-1", "absent")).toThrow(/does not read/);
+    expect(() => reopen(dir, "H-1")).toThrow(/does not read/);
+    expect(fs.readFileSync(file, "utf8")).toBe(other);
+  });
+
+  it("never moves the time a cause was last seen backwards", () => {
+    const dir = temp();
+    const noticed = {
+      from: { kind: "orca" as const },
+      what: "a retry",
+      key: "k",
+    };
+    const first = fileSignal(dir, noticed, at(5));
+    // One that waited for the lock, with an older time.
+    expect(fileSignal(dir, noticed, at(3))).toMatchObject({
+      count: 2,
+      last: at(5).toISOString(),
+    });
+    const entry = writeEntry(dir, first, confirmed, undefined, at(6));
+    const other = fileSignal(dir, { from, what: "again" }, at(4));
+    const merged = mergeEntry(dir, entry.id, other, undefined, at(4), "setup");
+    expect(merged).toMatchObject({
+      updated: at(6).toISOString(),
+      // What the later validation found to be its fix is kept.
+      fix: "setup",
+    });
+    expect(mergeEntry(dir, entry.id, other, undefined, at(7))?.fix).toBe(
+      "setup",
+    );
+  });
+
+  it("writes no mark through a link", () => {
+    const dir = temp();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.symlinkSync(os.tmpdir(), path.join(dir, "marks"));
+    expect(() => decide(dir, "H-1", { state: "done" })).toThrow(/link/);
   });
 
   it("files a note without ever failing whoever noted it", () => {

@@ -70,10 +70,21 @@ describe(".orca/checks.json", () => {
     });
     commitFile(bare.main, ".github/workflows/ci.yml", "on: [push]\n");
     commitFile(bare.main, "later.txt", "now\n");
-    expect(await checksStatus(exec, bare.root)).toMatchObject({
+    const drifted = await checksStatus(exec, bare.root);
+    expect(drifted).toMatchObject({
       state: "drifted",
       changed: [".github/workflows", "later.txt"],
+      current: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
+    // What the trunk holds now is in the digest: the same again, another once it moves.
+    expect(await checksStatus(exec, bare.root)).toEqual(drifted);
+    commitFile(bare.main, "later.txt", "and now\n");
+    const further = await checksStatus(exec, bare.root);
+    expect(further.state).toBe("drifted");
+    if (drifted.state === "drifted" && further.state === "drifted") {
+      expect(further.changed).toEqual(drifted.changed);
+      expect(further.current).not.toBe(drifted.current);
+    }
   });
 
   it("is invalid when it is not JSON, mismatches the schema, or repeats an id", () => {

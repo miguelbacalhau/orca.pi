@@ -55,6 +55,7 @@ const confirmed: HealthAnswer = {
   confidence: 0.8,
   guess: "no_guess",
   same_as: "",
+  fix: "none",
 };
 
 /** Health wired into a recording `pi`, in a bare repository's main worktree. */

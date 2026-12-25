@@ -8,15 +8,19 @@ import { atomicText } from "./store.ts";
 
 /**
  * Health's records: the signals agents and Orca file about a possible
- * problem, and the entries a validator confirmed. Every function works on
- * the directory it is given and nothing else. A signal is one file under
- * `signals/`, an entry one under `entries/`; whatever changes a file that
+ * problem, the entries a validator confirmed, and the marks of what the
+ * user decided about one. Every function works on the directory it is given
+ * and nothing else. A signal is one file under `signals/`, an entry one
+ * under `entries/`, a mark one under `marks/`; whatever changes a file that
  * exists holds the directory's lock, since several Pi write here at once.
  * Nothing of it is ever inside a checkout.
  */
 
-/** The version of a signal and of an entry: one of another is left unread, by name. */
-export const HEALTH_VERSION = 1;
+/**
+ * The version of a signal, an entry and a mark: one of another is left
+ * unread, and counted (`readRecords`), never migrated.
+ */
+export const HEALTH_VERSION = 2;
 
 /** Where the health of the repository stored at `storage` (`.orca/pi`) is kept. */
 export function healthDir(storage: string): string {
@@ -169,6 +173,8 @@ export const entrySchema = Type.Object(
     cause: text,
     improvement: Type.String(),
     size: Type.Optional(sizeSchema),
+    /** The cause is the setup script or the checks: the doctor's deep pass fixes it. */
+    fix: Type.Optional(Type.Literal("setup")),
     evidence: Type.Array(Type.String()),
     confidence: Type.Optional(Type.Number()),
     /** The Orca that ran when it was confirmed. */
@@ -182,6 +188,42 @@ export const entrySchema = Type.Object(
   { additionalProperties: false },
 );
 export type Entry = Static<typeof entrySchema>;
+
+/**
+ * What the user decided about an entry or a live issue, by its id, and for
+ * a live issue what a chat was told of it. A live issue itself is computed
+ * and never stored: its mark names the `state` it was made for, and counts
+ * for that state alone.
+ */
+export const markSchema = Type.Object(
+  {
+    version: Type.Literal(HEALTH_VERSION),
+    id: text,
+    decided: Type.Optional(
+      Type.Object(
+        {
+          state: Type.Union([Type.Literal("done"), Type.Literal("dismissed")]),
+          at: text,
+          /** The state of the live issue it was decided for. */
+          bound: Type.Optional(Type.String()),
+          /** What was done about it, as the objective that fixes it. */
+          note: Type.Optional(text),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    /** The state of a live issue whose line a chat got. */
+    told: Type.Optional(
+      Type.Object(
+        { state: Type.String(), at: text },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type Mark = Static<typeof markSchema>;
+export type Decided = NonNullable<Mark["decided"]>;
 
 /** What a noticer says, bounded as it is filed. */
 export interface Noticed {
@@ -214,6 +256,7 @@ export function assertPlain(dir: string): void {
     dir,
     signalsDir(dir),
     entriesDir(dir),
+    marksDir(dir),
     evidenceRoot(dir),
   ]) {
     let link = false;
@@ -231,6 +274,10 @@ export function assertPlain(dir: string): void {
 const LOCK_WAIT_MS = 300;
 const signalsDir = (dir: string) => path.join(dir, "signals");
 const entriesDir = (dir: string) => path.join(dir, "entries");
+const marksDir = (dir: string) => path.join(dir, "marks");
+/** An id of a live issue has what no file's name may: it is encoded. */
+const markFile = (dir: string, id: string) =>
+  path.join(marksDir(dir), `${encodeURIComponent(id)}.json`);
 const signalFile = (dir: string, id: string) =>
   path.join(signalsDir(dir), `${id}.json`);
 const entryFile = (dir: string, id: string) =>
@@ -280,31 +327,47 @@ function newId(prefix: string, now: Date): string {
   return `${prefix}-${stamp}-${randomUUID().slice(0, 8)}`;
 }
 
-/** The records of `folder` that read under `schema`, oldest first, and the files that do not. */
+/** Files that did not read: of another version of Orca, or broken. */
+export interface Unread {
+  version: number;
+  broken: number;
+}
+
+/**
+ * The records of `folder` that read under `schema`, oldest first, and how
+ * many files did not: those that say another version, and the broken ones.
+ */
 function readAll<T extends TSchema>(
   folder: string,
   schema: T,
-): { records: Static<T>[]; unread: string[] } {
+): { records: Static<T>[]; unread: Unread } {
+  const unread: Unread = { version: 0, broken: 0 };
   let names: string[];
   try {
     names = fs.readdirSync(folder).filter((name) => name.endsWith(".json"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { records: [], unread: [] };
+      return { records: [], unread };
     throw error;
   }
   const records: Static<T>[] = [];
-  const unread: string[] = [];
   for (const name of names.sort()) {
+    let value: unknown;
     try {
-      const value: unknown = JSON.parse(
-        fs.readFileSync(path.join(folder, name), "utf8"),
-      );
-      if (Check(schema, value)) records.push(value as Static<T>);
-      else unread.push(name);
+      value = JSON.parse(fs.readFileSync(path.join(folder, name), "utf8"));
     } catch {
-      unread.push(name);
+      unread.broken++;
+      continue;
     }
+    if (Check(schema, value)) records.push(value as Static<T>);
+    else if (
+      typeof value === "object" &&
+      value !== null &&
+      "version" in value &&
+      value.version !== HEALTH_VERSION
+    )
+      unread.version++;
+    else unread.broken++;
   }
   return { records, unread };
 }
@@ -319,6 +382,38 @@ export function readSignals(dir: string): Signal[] {
 /** Every entry of `dir`, oldest first. */
 export function readEntries(dir: string): Entry[] {
   return readAll(entriesDir(dir), entrySchema).records;
+}
+/** Every mark of `dir`, by the id of what it is about. */
+export function readMarks(dir: string): Map<string, Mark> {
+  return new Map(
+    readAll(marksDir(dir), markSchema).records.map((mark) => [mark.id, mark]),
+  );
+}
+/**
+ * All of `dir` in one read, and how many of its files did not read: those
+ * of another version of Orca, and broken ones. They are neither shown nor
+ * touched.
+ */
+export function readRecords(dir: string): {
+  signals: Signal[];
+  entries: Entry[];
+  marks: Map<string, Mark>;
+  unread: Unread;
+} {
+  const signals = readAll(signalsDir(dir), signalSchema);
+  const entries = readAll(entriesDir(dir), entrySchema);
+  const marks = readAll(marksDir(dir), markSchema);
+  return {
+    signals: signals.records.sort((a, b) => a.at.localeCompare(b.at)),
+    entries: entries.records,
+    marks: new Map(marks.records.map((mark) => [mark.id, mark])),
+    unread: {
+      version:
+        signals.unread.version + entries.unread.version + marks.unread.version,
+      broken:
+        signals.unread.broken + entries.unread.broken + marks.unread.broken,
+    },
+  };
 }
 export function readSignal(dir: string, id: string): Signal | undefined {
   try {
@@ -369,7 +464,12 @@ export function fileSignal(
         ? undefined
         : readSignals(dir).find((signal) => signal.key === noticed.key);
     if (known)
-      return writeSignal(dir, { ...known, count: known.count + 1, last: at });
+      return writeSignal(dir, {
+        ...known,
+        count: known.count + 1,
+        // Whoever waited for the lock may have seen it before the last one.
+        last: at > known.last ? at : known.last,
+      });
     return writeSignal(
       dir,
       defined({
@@ -452,7 +552,7 @@ export type Confirmed = Pick<
   Entry,
   "about" | "cause" | "improvement" | "evidence" | "orca" | "repository"
 > &
-  Partial<Pick<Entry, "size" | "confidence" | "objective">>;
+  Partial<Pick<Entry, "size" | "confidence" | "objective" | "fix">>;
 
 const seenOf = (
   signal: Signal,
@@ -492,7 +592,8 @@ export function writeEntry(
 
 /**
  * Adds `signal` to the entry `id` of `dir`, whose cause it shares, in place
- * of an entry of its own. Undefined when `dir` has no such entry.
+ * of an entry of its own, with the `fix` its validation named. Undefined
+ * when `dir` has no such entry.
  */
 export function mergeEntry(
   dir: string,
@@ -500,13 +601,17 @@ export function mergeEntry(
   signal: Signal,
   guessHeld?: Static<typeof seenSchema>["guessHeld"],
   now = new Date(),
+  fix?: Entry["fix"],
 ): Entry | undefined {
   return locked(dir, () => {
     const entry = readEntries(dir).find((one) => one.id === id);
     if (!entry) return undefined;
+    const at = now.toISOString();
     const merged: Entry = {
       ...entry,
-      updated: now.toISOString(),
+      // What a later validation found to be its fix is kept on it.
+      ...(fix ? { fix } : {}),
+      updated: at > entry.updated ? at : entry.updated,
       seen: entry.seen.some((one) => one.signal === signal.id)
         ? entry.seen
         : [...entry.seen, seenOf(signal, guessHeld)],
@@ -523,6 +628,116 @@ export function timesSeen(entry: Entry, signals: readonly Signal[]): number {
       sum + (signals.find((signal) => signal.id === seen.signal)?.count ?? 1),
     0,
   );
+}
+
+/** Changes the mark of `id` under the lock; a mark that says nothing any more is removed. */
+function changeMark(
+  dir: string,
+  id: string,
+  change: (mark: Mark) => Mark | undefined,
+): Mark | undefined {
+  return locked(dir, () => {
+    const file = markFile(dir, id);
+    // One that does not read is of another version of Orca: it is not ours to replace.
+    if (fs.existsSync(file) && !readMarks(dir).has(id))
+      throw new Error(`The mark of ${id} does not read: ${file}`);
+    const next = change(
+      readMarks(dir).get(id) ?? { version: HEALTH_VERSION, id },
+    );
+    if (next === undefined) return undefined;
+    if (next.decided === undefined && next.told === undefined) {
+      fs.rmSync(file, { force: true });
+      return undefined;
+    }
+    atomicText(file, `${JSON.stringify(next, null, 2)}\n`);
+    return next;
+  });
+}
+
+/**
+ * Records what the user decided about `id`: an entry is done or dismissed,
+ * a live issue dismissed for the state it is in (`bound`).
+ */
+export function decide(
+  dir: string,
+  id: string,
+  decided: Omit<Decided, "at">,
+  now?: Date,
+): void {
+  // The time is taken with the lock held, so no mark is older than it says.
+  changeMark(dir, id, (mark) => ({
+    ...mark,
+    decided: defined({ ...decided, at: (now ?? new Date()).toISOString() }),
+  }));
+}
+/** Takes back what the user decided about `id`. False when nothing was. */
+export function reopen(dir: string, id: string): boolean {
+  let was = false;
+  changeMark(dir, id, ({ decided, ...mark }) => {
+    was = decided !== undefined;
+    return was ? mark : undefined;
+  });
+  return was;
+}
+/**
+ * Whether the caller is the one to tell a chat that the live issue `id` is
+ * in `state`, which it saw at `seen`: true once per state, whichever Pi
+ * asks first, and never for what another Pi claimed since.
+ */
+export function claimTold(
+  dir: string,
+  id: string,
+  state: string,
+  when: { seen?: Date; now?: Date } = {},
+): boolean {
+  let mine = false;
+  changeMark(dir, id, (mark) => {
+    if (mark.told?.state === state) return undefined;
+    // A newer look than the caller's told another state: that one stands.
+    if (when.seen && mark.told && mark.told.at > when.seen.toISOString())
+      return undefined;
+    mine = true;
+    // The time is taken with the lock held, as that of a decision is.
+    const at = (when.now ?? new Date()).toISOString();
+    return { ...mark, told: { state, at } };
+  });
+  return mine;
+}
+/** Gives back a claim that came to nothing: no chat took the line of `id` in `state`. */
+export function unclaimTold(dir: string, id: string, state: string): void {
+  changeMark(dir, id, ({ told, ...mark }) =>
+    told?.state === state ? mark : undefined,
+  );
+}
+/**
+ * Removes the marks of live issues that are gone: `live` are the ids there
+ * were when the facts were read, at `asOf`, and `isLive` says which marks
+ * are of a live issue at all. One that comes back is told and shown as new.
+ * A mark written since `asOf` is of an issue another Pi saw come back
+ * meanwhile, and stays.
+ */
+export function settleMarks(
+  dir: string,
+  live: ReadonlySet<string>,
+  isLive: (id: string) => boolean,
+  asOf: Date,
+): void {
+  const seen = asOf.toISOString();
+  const gone = () =>
+    [...readMarks(dir).values()]
+      .filter(
+        ({ id, decided, told }) =>
+          isLive(id) &&
+          !live.has(id) &&
+          !((decided?.at ?? "") >= seen) &&
+          !((told?.at ?? "") >= seen),
+      )
+      .map(({ id }) => id);
+  // Mostly there is none, and then no lock is taken and no folder made.
+  if (!gone().length) return;
+  locked(dir, () => {
+    for (const id of gone()) fs.rmSync(markFile(dir, id), { force: true });
+  });
 }
 
 /**

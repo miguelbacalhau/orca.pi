@@ -39,6 +39,7 @@ const answer = (overrides: Partial<HealthAnswer> = {}): HealthAnswer => ({
   confidence: 0.9,
   guess: "no",
   same_as: "",
+  fix: "none",
   ...overrides,
 });
 const from = { kind: "session" as const, session: "s1" };
@@ -104,6 +105,35 @@ function setup(overrides: Partial<RunnerDeps> = {}) {
 }
 
 describe("health runner", () => {
+  it("keeps on the entry that the validator found the setup or the checks at fault", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const runner = f.start();
+    f.signal("the setup failed in a new worktree");
+    await f.look(runner);
+    f.calls[0].resolve(answer({ owner: "project", fix: "setup" }));
+    await f.look(runner);
+    f.signal("the registry was out of reach");
+    await f.look(runner);
+    f.calls[1].resolve(answer({ owner: "environment", fix: "none" }));
+    await f.look(runner);
+    const entries = readEntries(f.dir);
+    const project = entries.find(({ about }) => about === "project");
+    const environment = entries.find(({ about }) => about === "environment");
+    expect(entries).toHaveLength(2);
+    expect([project?.fix, environment?.fix]).toEqual(["setup", undefined]);
+    // A later signal of the same cause, whose validator names the fix.
+    f.signal("the registry failed again, by the script");
+    await f.look(runner);
+    f.calls[2].resolve(
+      answer({ same_as: environment?.id ?? "", fix: "setup" }),
+    );
+    await f.look(runner);
+    expect(
+      readEntries(f.dir).find(({ id }) => id === environment?.id),
+    ).toMatchObject({ fix: "setup", seen: [{}, {}] });
+  });
+
   it("validates a signal at once, logs the confirmed problem about Orca under the home, and says both once", async () => {
     vi.useFakeTimers();
     const f = setup();

@@ -547,6 +547,7 @@ describe("readinessLine", () => {
         ...current,
         state: "drifted",
         changed: ["ci.yml"],
+        current: "d1",
       }),
     ).toMatch(
       /Checks: drifted — changed since \.orca\/checks\.json was derived: ci\.yml\. Run \/orca doctor\.$/,

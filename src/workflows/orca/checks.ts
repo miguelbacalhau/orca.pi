@@ -112,7 +112,13 @@ export type ChecksStatus =
   | { state: "absent" }
   | { state: "invalid"; reason: string }
   | { state: "current"; file: ChecksFile }
-  | { state: "drifted"; file: ChecksFile; changed: string[] };
+  | {
+      state: "drifted";
+      file: ChecksFile;
+      changed: string[];
+      /** A digest of what the trunk holds of the sources now. */
+      current: string;
+    };
 
 /**
  * Read-only: whether `.orca/checks.json` exists, validates, and still
@@ -134,7 +140,14 @@ export async function checksStatus(
     .filter((source) => recorded[source] !== now[source])
     .sort();
   return changed.length
-    ? { state: "drifted", file: read.file, changed }
+    ? {
+        state: "drifted",
+        file: read.file,
+        changed,
+        current: createHash("sha256")
+          .update(JSON.stringify(Object.entries(now).sort()))
+          .digest("hex"),
+      }
     : { state: "current", file: read.file };
 }
 
