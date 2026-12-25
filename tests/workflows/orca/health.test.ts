@@ -382,6 +382,60 @@ describe("health in a session", () => {
     expect(healthBoard()?.failed).toBeUndefined();
   });
 
+  it("shows what git said although the marks could not be settled, and tells nothing from before", async () => {
+    const f = await setup();
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
+    // Both are fixed, and the records stop taking writes: their place is a link.
+    await ready(f);
+    const moved = `${f.dir}-moved`;
+    fs.renameSync(f.dir, moved);
+    fs.symlinkSync(moved, f.dir);
+    // The look takes the files' change with it: after it, only what is owed asks git again.
+    f.health.look();
+    await vi.waitFor(() => expect(healthBoard()?.failed).toBeDefined(), wait);
+    expect(healthBoard()).toMatchObject({
+      failed: expect.any(String),
+      listing: { open: 0 },
+    });
+    expect(f.statuses.get("health")).toBeUndefined();
+    expect(f.live()).toHaveLength(1);
+    // The look is owed until it comes through whole: any change of a record asks git again.
+    fs.rmSync(f.dir);
+    fs.renameSync(moved, f.dir);
+    decide(f.dir, "H-none", { state: "done" });
+    f.health.look();
+    await vi.waitFor(() => expect(healthBoard()?.failed).toBeUndefined(), wait);
+    expect([...readMarks(f.dir).keys()]).toEqual(["H-none"]);
+  });
+
+  it("asks git again once the records read, after a look that their failure cut short", async () => {
+    const f = await setup();
+    await f.emit("session_start");
+    await vi.waitFor(() => expect(healthBoard()?.listing.open).toBe(2), wait);
+    // The entries do not read while the setup and the checks are installed.
+    const entries = path.join(f.dir, "entries");
+    fs.rmSync(entries, { recursive: true, force: true });
+    fs.writeFileSync(entries, "");
+    await ready(f);
+    f.health.look();
+    await vi.waitFor(
+      () => expect(healthBoard()?.failed).toMatch(/^the health records/),
+      wait,
+    );
+    expect(healthBoard()?.listing.open).toBe(2);
+    // They read again: the next look, which no file of the setup asks for, asks git.
+    fs.rmSync(entries);
+    decide(f.dir, "H-none", { state: "done" });
+    f.health.look();
+    await vi.waitFor(
+      () => expect(healthBoard()).toMatchObject({ listing: { open: 0 } }),
+      wait,
+    );
+    expect(healthBoard()?.failed).toBeUndefined();
+    expect(f.statuses.get("health")).toBeUndefined();
+  });
+
   it("writes nothing into the chat that a terminal would obey", async () => {
     const f = await setup();
     await ready(f);

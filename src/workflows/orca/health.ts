@@ -348,16 +348,33 @@ export function registerHealth(
     version: string,
   ): Shown => {
     let reading: Promise<void> = Promise.resolve();
+    /**
+     * A look that asks git is owed: the first, and again after one that did
+     * not come through whole. Until it does, every read is such a look, so
+     * nothing here goes on from facts older than what was last asked for.
+     */
+    let owed = true;
     const mine: Shown = {
       board: undefined,
       version,
       refresh: (live) => {
         const next = reading.then(async () => {
           if (shown !== mine) return;
+          const known = mine.board?.facts;
+          const asks = live || owed;
+          owed = asks;
           let read: Board;
-          const handed = live ? undefined : mine.board?.facts;
+          let fresh = false;
           try {
-            read = await readBoard(pi, here, handed);
+            read = await readBoard(pi, here, asks ? undefined : known);
+            // Only a look that asked git itself saw the live issues as they are.
+            fresh = asks && read.facts !== undefined;
+            // What git did not say now is as it was, and the list says so.
+            if (read.facts === undefined && known)
+              read = {
+                ...(await readBoard(pi, here, known)),
+                ...(read.failed === undefined ? {} : { failed: read.failed }),
+              };
           } catch (error) {
             // Records that do not read now may read at the next look. Until
             // then the list is as it was, and says that it is.
@@ -373,21 +390,10 @@ export function registerHealth(
             return;
           }
           if (shown !== mine) return;
-          // What could not be asked of git now is as it was, and as old,
-          // and the list says that it could not. With no facts yet, every
-          // read asks again, which is the retry of a first look that failed.
-          const kept = read.failed !== undefined && mine.board?.facts;
-          // Only a look that asked git itself saw the live issues as they are.
-          const fresh = read.facts !== undefined && !handed;
+          owed = asks && !(fresh && read.failed === undefined);
+          // Facts that were not asked for now are as old as the look that got them.
           const seen = fresh ? read.seen : (mine.board?.seen ?? read.seen);
-          const failed =
-            read.failed ?? (handed ? mine.board?.failed : undefined);
-          mine.board = {
-            ...(kept ? await readBoard(pi, here, kept) : read),
-            seen,
-            // A look that failed is said until one that asks git again succeeds.
-            ...(failed === undefined ? {} : { failed }),
-          };
+          mine.board = { ...read, seen };
           try {
             ctx.ui.setStatus(HEALTH_STATUS, healthCount(mine.board.listing));
           } catch {
