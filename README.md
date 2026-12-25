@@ -809,8 +809,16 @@ the spike ends, if its objective is still loaded in that session. They are saved
   A spike whose session died is recorded as abandoned. One that had findings from an earlier
   turn keeps them instead: stopped, it ends with them, and after its session died it waits on.
 - A decision or a design point can name the spikes it rests on (`evidence: ["S1"]`). Evidence is
-  shown in `spec.md` and `decisions.md`. It is no part of what a phase is built from, and
-  changing it neither forces a replan nor a new final acceptance.
+  shown in `spec.md` and `decisions.md`. It binds nothing, and changing it neither forces a
+  replan nor a new final acceptance.
+- What a cited spike found reaches the build, as reference. The planner and the plan's reviewer
+  read the spikes the design and the decisions cite: the findings, your feedback and
+  judgement, what the code fakes, and the ref of the code. The implementer of a phase reads
+  those behind the design points and decisions that phase cites, and is told to write the real
+  thing anew: the spec decides, and where a spike differs the spec is right. The code reviewer
+  of that phase gets what the spikes faked, to check that none of it was built in as if it
+  were real. A phase reads them as they were when its attempt began; a plan that waits for
+  your answer is out of date once a spike it was made with reads otherwise.
 - Its scratch worktree, like Orca's other temporary checkouts, is named `orca..<kind>-…`.
   `/worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
 - The digest and the `o` view list the objective's spikes, and say which waits for you

@@ -36,6 +36,7 @@ import {
   type RepairContext,
   type ReviewContext,
   type SettledFinding,
+  type SpikeFakes,
   type StageAnswer,
 } from "./prompts.ts";
 import type { PhaseSession, Runtime } from "./runtime.ts";
@@ -560,6 +561,8 @@ export async function reviewAndCommit<T extends TSchema>(
   policy: ReviewPolicy,
   session: PhaseSession<T>,
   schema: T,
+  /** What the spikes the item rests on only faked, for each review to look for. */
+  faked: readonly SpikeFakes[] = [],
 ): Promise<string> {
   const directory = runtime.manifest.directory;
   // The rulings already made. The findings declined in them are
@@ -1133,6 +1136,7 @@ export async function reviewAndCommit<T extends TSchema>(
                     commands: commands.map(agentCheck),
                     checks,
                     diff,
+                    ...(faked.length ? { faked: [...faked] } : {}),
                   } satisfies ReviewContext,
                   reviewSchema,
                   {

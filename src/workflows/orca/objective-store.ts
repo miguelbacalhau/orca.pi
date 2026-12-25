@@ -66,6 +66,7 @@ import {
   restore,
   type Spike,
   type SpikeFindings,
+  saveFailure,
   spikeLine,
   spikeSchema,
   transitionPhase,
@@ -1191,9 +1192,19 @@ export type SpikeCode =
       again?: true;
     })
   | { unsaved: string };
+/**
+ * What giving up code that could not be saved leaves of a spike's record: no
+ * failure any more, and a ref that is known to hold an earlier state.
+ */
+const givenUp = (
+  prior: Spike,
+): Partial<Pick<Spike, "unsaved" | "refEarlier">> => ({
+  unsaved: undefined,
+  ...(saveFailure(prior) && prior.ref ? { refEarlier: true as const } : {}),
+});
 const codeFields = (
   code: SpikeCode | undefined,
-): Partial<Pick<Spike, "ref" | "refCommit" | "unsaved">> =>
+): Partial<Pick<Spike, "ref" | "refCommit" | "unsaved" | "refEarlier">> =>
   code === undefined
     ? {}
     : "ref" in code
@@ -1201,12 +1212,14 @@ const codeFields = (
           ref: code.ref,
           refCommit: code.commit,
           unsaved: code.again ? RESAVE : undefined,
+          refEarlier: undefined,
         }
       : "clean" in code
         ? {
             ref: undefined,
             refCommit: undefined,
             unsaved: code.again ? RESAVE : undefined,
+            refEarlier: undefined,
           }
         : { unsaved: code.unsaved };
 /**
@@ -1252,7 +1265,7 @@ export function endSpike(
             worktree: undefined,
             worktreeIdentity: undefined,
             // With the worktree, whatever was left to save is gone.
-            unsaved: undefined,
+            ...givenUp({ ...prior, ...codeFields(code) }),
             preparing: undefined,
           }
         : scratch === "kept"
@@ -1391,7 +1404,7 @@ export function recordSpikeCode(
     if (!prior) throw new Error(`Unknown spike ${id}`);
     writeSpike(repo, key, {
       ...prior,
-      ...(code ? codeFields(code) : { unsaved: undefined }),
+      ...(code ? codeFields(code) : givenUp(prior)),
     });
   });
 }
@@ -1507,7 +1520,7 @@ export function forgetSpikeWorktree(
       worktreeIdentity: undefined,
       undrained: undefined,
       // Nothing is left to save.
-      unsaved: undefined,
+      ...givenUp(prior),
       preparing: undefined,
     });
   });

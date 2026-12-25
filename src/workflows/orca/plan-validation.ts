@@ -12,6 +12,7 @@ import {
   phaseSequence,
   phaseStateProblems,
   planDraftSchema,
+  type SpikeReference,
 } from "./objective.ts";
 
 /**
@@ -68,6 +69,8 @@ export interface PlanContext {
   decisions: readonly Decision[];
   /** The installed plan being replanned; none for the first plan. */
   previous?: InstalledPlan;
+  /** The spikes the design points and decisions rest on, for the planner to read. */
+  spikes?: readonly SpikeReference[];
   /**
    * Attempted phases whose work may remain in a worktree. Omitted, every
    * attempted phase not done is assumed to have some: the caller narrows it

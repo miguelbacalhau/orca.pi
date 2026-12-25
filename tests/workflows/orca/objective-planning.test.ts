@@ -803,6 +803,102 @@ describe("planObjective", () => {
   });
 });
 
+describe("spikes in planning", () => {
+  it("hands the planner and the plan reviewer the spikes the design and decisions cite, and plans again when one reads otherwise", async () => {
+    const { agent, calls } = scripted({ plans: [draft(), draft()] });
+    const s = await setup(agent);
+    const found = {
+      verdict: "yes" as const,
+      answer: "LF reads everywhere",
+      tried: [],
+      learned: ["CRLF breaks the diff"],
+      limits: [],
+      faked: ["one file only"],
+    };
+    for (const question of ["LF or CRLF?", "Unrelated?"])
+      startSpike(s.repo, s.key, {
+        question,
+        minutes: 5,
+        commit: "a".repeat(40),
+        judge: true,
+      });
+    endSpike(s.repo, s.key, "S1", { state: "waiting", ...found }, "kept");
+    endSpike(s.repo, s.key, "S2", { state: "abandoned", error: "gone" });
+    judgeSpike(s.repo, s.key, "S1", "LF, as shown");
+    const [decided] = loadRecords(s.repo, s.key).decisions;
+    saveDecision(s.repo, s.key, { ...decided, evidence: ["S1"] });
+    expect(await planObjective(s.gate, s.key)).toMatchObject({
+      status: "presented",
+    });
+    const reference = {
+      id: "S1",
+      state: "done",
+      question: "LF or CRLF?",
+      ...found,
+      judgement: "LF, as shown",
+    };
+    for (const stage of ["planner", "plan-review"]) {
+      const sent = JSON.parse(calls(stage)[0].prompt);
+      expect(sent.spikes.entries).toEqual([reference]);
+      expect(sent.spikes.note).toContain("They bind nothing: the spec decides");
+      expect(sent.instructions).toContain("`spikes`, when given, is reference");
+    }
+    // The plan that waits was made with that judgement: with another it is
+    // no longer the plan to answer.
+    const presented = waitingPlan(s.repo, s.key);
+    expect(presented).toBeDefined();
+    const file = path.join(objectiveDir(s.repo, s.key), "spikes", "S1.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(file, "utf8")),
+        judgement: "CRLF after all",
+      }),
+    );
+    expect(await answerPlan(s.gate, s.key, "1")).toEqual({
+      status: "outdated",
+    });
+  });
+
+  it("leaves a plan made without spikes as it was", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    await planObjective(s.gate, s.key);
+    expect(JSON.parse(calls("planner")[0].prompt)).not.toHaveProperty("spikes");
+    // What it was made for is told as before spikes were handed on: a plan
+    // that waited then still does.
+    const records = loadRecords(s.repo, s.key);
+    expect(
+      journalEvents(s.repo, s.key).findLast(
+        ({ type }) => type === "plan-presented",
+      )?.data,
+    ).toMatchObject({
+      identity: digest({
+        commit: git(
+          s.bare.main,
+          "rev-parse",
+          `refs/heads/${s.objective.branch}`,
+        ),
+        objective: records.objective,
+        decisions: records.decisions,
+        previous: records.plan,
+        checks: readChecks(s.repo.root),
+      }),
+    });
+    // A spike nothing cites is no part of what the plan was made for.
+    startSpike(s.repo, s.key, {
+      question: "Unrelated?",
+      minutes: 5,
+      commit: "a".repeat(40),
+    });
+    endSpike(s.repo, s.key, "S1", { state: "abandoned", error: "gone" });
+    expect(waitingPlan(s.repo, s.key)).toBeDefined();
+    expect(await answerPlan(s.gate, s.key, "1")).toMatchObject({
+      status: "installed",
+    });
+  });
+});
+
 describe("planningRefusal", () => {
   it("lets an open decision a blocked phase waits on through", async () => {
     const { agent } = scripted({ plans: [draft()] });

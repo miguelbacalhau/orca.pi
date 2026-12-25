@@ -164,7 +164,7 @@ export function renderSpike(spike: Spike): string {
       : []),
     ...(spike.ref
       ? [
-          failed && spike.worktree
+          (failed && spike.worktree) || spike.refEarlier
             ? `An earlier state of its code is kept on ${spike.ref}, for reference only: git show ${spike.ref}\n`
             : `Its code is kept on ${spike.ref}, for reference only: git show ${spike.ref}\n`,
         ]

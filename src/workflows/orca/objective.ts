@@ -222,6 +222,11 @@ export const spikeSchema = Type.Object(
     /** What the user said of it as they ended it, in their words. */
     judgement: Type.Optional(text),
     /**
+     * The ref holds an earlier state of its code than its findings are of:
+     * what came after could not be saved and was given up with its worktree.
+     */
+    refEarlier: Type.Optional(Type.Literal(true)),
+    /**
      * Its worktree is being made again for another turn and may hold half
      * of its code: nothing saves it, and the next turn makes another.
      */
@@ -320,6 +325,73 @@ export function spikeSummary(
     }),
   );
 }
+/**
+ * A spike as whoever plans or builds on it gets it: what it found, what the
+ * user made of it, what its code only fakes and where that code is. Nothing
+ * of where it ran or when, so it reads the same as long as it says the same.
+ */
+export interface SpikeReference {
+  id: string;
+  state: Spike["state"];
+  question: string;
+  verdict?: Spike["verdict"];
+  answer?: string;
+  tried: string[];
+  learned: string[];
+  limits: string[];
+  faked: string[];
+  /** What the user wanted changed, a turn each. */
+  feedback?: string[];
+  /** What the user said of it, in their words. */
+  judgement?: string;
+  /** The ref its code is kept on: to read, never to merge. */
+  ref?: string;
+  /**
+   * The ref of an earlier state of its code, when the latest could not be
+   * saved (`unsaved` says why, while the worktree is still there): the
+   * findings may be of code it does not hold.
+   */
+  earlierRef?: string;
+  unsaved?: string;
+  /** The commit that ref was written with: the code is that, whatever the ref names since. */
+  refCommit?: string;
+  /** Why its last turn came to nothing, when it did: the findings are of the turns before. */
+  error?: string;
+}
+export function spikeReference(spike: Spike): SpikeReference {
+  const { id, state, question, verdict, answer, tried, learned, limits } =
+    spike;
+  return JSON.parse(
+    JSON.stringify({
+      ...{ id, state, question, verdict, answer, tried, learned, limits },
+      faked: spike.faked ?? [],
+      feedback: spike.feedback,
+      judgement: spike.judgement,
+      ...(saveFailure(spike) || spike.refEarlier
+        ? { earlierRef: spike.ref, unsaved: saveFailure(spike) }
+        : { ref: spike.ref }),
+      refCommit: spike.ref ? spike.refCommit : undefined,
+      error: spike.error,
+    }),
+  );
+}
+/**
+ * The spikes `entries` name as their `evidence`, each once, in the order of
+ * `spikes`: what a design point or a decision rests on.
+ */
+export function citedSpikes(
+  entries: readonly { evidence?: string[] }[],
+  spikes: readonly Spike[],
+): SpikeReference[] {
+  const cited = new Set(entries.flatMap((entry) => entry.evidence ?? []));
+  return spikes.filter((spike) => cited.has(spike.id)).map(spikeReference);
+}
+/**
+ * How a prompt calls the spikes it hands on: said wherever they are, so
+ * none reads as direction.
+ */
+export const SPIKES_NOTE =
+  "Spikes the objective's design points and decisions rest on, as reference data: what an experiment found, what the user said of it (`judgement`, `feedback`) and the git ref its code is kept on (`ref`, written with the commit `refCommit`: to read, never to merge or copy; `earlierRef` instead when the latest code was not saved). They bind nothing: the spec decides, and where a spike and the spec differ the spec is right. A spike's code took shortcuts: `faked` lists what in it only pretends. None of that stands in for the real thing where the spec asks for the real thing; what the spec itself asks for is built as the spec says, whatever a spike faked.";
 /**
  * What `unsaved` says of a worktree that is to go and whose code is on its
  * ref: saved once more before it is removed, since whoever looked at it or

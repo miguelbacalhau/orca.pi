@@ -20,7 +20,8 @@ read-only and write the whole next plan as the requested JSON. The request
 carries the objective (outcome, requirements R*, non-goals, constraints C*,
 design G*), its decisions (D*), the installed plan when one exists, and the id
 the next new phase takes. Objective and decisions are the authority; the plan
-translates them for this codebase and is the only thing later stages read.
+translates them for this codebase, and later stages build from it and from
+what its phases cite.
 
 A design point binds the plan like a decided decision. It settles how the
 work inside the objective is built: approach, data shapes, interfaces between

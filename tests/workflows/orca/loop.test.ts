@@ -63,6 +63,7 @@ import {
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
   addAdHocPhase,
+  endSpike,
   installPlan,
   journalEvents,
   loadDecisions,
@@ -73,6 +74,7 @@ import {
   planningLock,
   saveDecision,
   saveProposal,
+  startSpike,
   stateOf,
   updateObjective,
   updatePhase,
@@ -6190,6 +6192,78 @@ describe("LoopExecutor", () => {
       item: { id: "P1", design: [{ id: "G7" }] },
     });
     expect(calls("implement", "P1")).toHaveLength(1);
+  });
+
+  it("hands the spikes a phase rests on to its implementer, and what they faked to its reviewer", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    for (const question of ["Does it name itself?", "Unrelated?"]) {
+      const { id } = startSpike(s.repo, s.key, {
+        question,
+        minutes: 5,
+        commit: "a".repeat(40),
+      });
+      endSpike(s.repo, s.key, id, {
+        state: "done",
+        verdict: "yes",
+        answer: "It does",
+        tried: ["a mock"],
+        learned: ["names are stable"],
+        limits: [],
+        faked: ["the name is hardcoded"],
+      });
+    }
+    // Evidence is in no digest: the installed plan still stands.
+    const { objective } = loadRecords(s.repo, s.key);
+    updateObjective(s.repo, s.key, {
+      design: objective.design.map((g) => ({ ...g, evidence: ["S1"] })),
+    });
+    await run(s);
+    const reference = {
+      id: "S1",
+      state: "done",
+      question: "Does it name itself?",
+      verdict: "yes",
+      answer: "It does",
+      tried: ["a mock"],
+      learned: ["names are stable"],
+      limits: [],
+      faked: ["the name is hardcoded"],
+    };
+    const contract = (phase: string) =>
+      JSON.parse(
+        fs.readFileSync(
+          path.join(latestAttempt(s.repo, s.key, phase) ?? "", "contract.json"),
+          "utf8",
+        ),
+      );
+    // Frozen with the attempt, for the phase that cites the point alone.
+    expect(contract("P1").spikes).toEqual([reference]);
+    expect(contract("P2")).not.toHaveProperty("spikes");
+    const [implement] = calls("implement", "P1");
+    expect(contextOf(implement).spikes).toEqual([reference]);
+    expect(implement.prompt).toContain("## Spikes (reference, not binding)");
+    expect(implement.prompt).toContain("They bind nothing: the spec decides");
+    expect(implement.prompt).toContain(
+      '"faked": [\n      "the name is hardcoded"',
+    );
+    const [review] = calls("code-review", "P1");
+    expect(contextOf(review).faked).toEqual([
+      { spike: "S1", faked: ["the name is hardcoded"] },
+    ]);
+    expect(review.prompt).toContain("## Faked in the spikes");
+    expect(review.prompt).toContain('"spike": "S1"');
+    expect(review.prompt).toContain('"the name is hardcoded"');
+    // The reviewer gets what was faked, not the findings.
+    expect(review.prompt).not.toContain("names are stable");
+    for (const request of [
+      ...calls("implement", "P2"),
+      ...calls("code-review", "P2"),
+    ]) {
+      expect(contextOf(request)).not.toHaveProperty("spikes");
+      expect(contextOf(request)).not.toHaveProperty("faked");
+      expect(request.prompt).not.toContain("hardcoded");
+    }
   });
 
   it("records nothing of a failure of the spec as it was", async () => {

@@ -366,6 +366,11 @@ the loaded objective and are named `obj_*`. Where things live:
   (`spikeOwed`). Everything that ends a turn or a spike goes through `settleScratch`: a worktree
   marked undrained is never removed, one whose making was cut off (`preparing`) is never saved,
   and only a turn's end signals what works there.
+  A cited spike reaches the build as a `SpikeReference` under `SPIKES_NOTE`, never as direction:
+  the planner and plan reviewer get those the design and decisions cite (in `planIdentity` too),
+  a phase's attempt freezes those behind what the phase cites in `contract.json` (`spikes`, absent
+  when none, so an attempt without them replays as before and needs no generation), its
+  implementer reads them and its reviewer only their `faked` (`ReviewContext.faked`).
 - Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
   `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
   `entries`, so nothing that lists worktrees offers one; add no other marker.

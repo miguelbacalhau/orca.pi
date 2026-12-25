@@ -63,6 +63,7 @@ import {
   type AdHocPhase,
   addPhase,
   type BaselineEntry,
+  citedSpikes,
   type Decision,
   type DesignPoint,
   degrade,
@@ -77,6 +78,7 @@ import {
   type Phase,
   type ReportPhase,
   recordPhase,
+  type SpikeReference,
   settlesNothing,
   staleDesign,
   staleDesignLine,
@@ -147,6 +149,7 @@ import {
   type CheckResult,
   phaseImplementPrompt,
   redAtBase,
+  type SpikeFakes,
   type StageAnswer,
   stageStatus,
 } from "./prompts.ts";
@@ -1568,7 +1571,7 @@ function phaseWorkflow(run: PhaseRun) {
       const parent = manifest.baseCommit;
       // The contract this attempt started with: a resume replays its steps
       // against exactly the inputs they were journaled with.
-      const { spec, item } = attemptContract(manifest.directory);
+      const { spec, item, spikes } = attemptContract(manifest.directory);
       if (!item) throw new Error(`${id}'s attempt froze no item`);
       const base = await attemptBase(wf, repo, records, manifest);
       const proven = async (command: Command, result: CheckResult) =>
@@ -1894,6 +1897,9 @@ function phaseWorkflow(run: PhaseRun) {
           tip: parent,
           smallerScope: SMALLER_SCOPE,
           asking: stageStatus,
+          // Only where the phase rests on one: a step's input is as it was
+          // for every attempt that has none.
+          ...(spikes?.length ? { spikes } : {}),
         };
         const implement = async (
           step: string,
@@ -1933,6 +1939,7 @@ function phaseWorkflow(run: PhaseRun) {
           policy,
           implementer,
           loopRepairSchema,
+          fakedBy(spikes),
         );
         return { status: "done", commit };
       } catch (error) {
@@ -1997,12 +2004,20 @@ interface Contract {
   spec: Spec;
   item: ReturnType<typeof phaseItem> | null;
   intent?: string;
+  /**
+   * The spikes a phase's design points and decisions rest on, as they read
+   * when the attempt was created: what its implementer reads beside the
+   * spec, and its reviewer the `faked` of. Left out when it cites none, as
+   * in every attempt from before spikes were handed on.
+   */
+  spikes?: SpikeReference[];
 }
 const contractSchema = Type.Object({
   generation: Type.Integer(),
   spec: Type.Optional(Type.Unknown()),
   item: Type.Optional(Type.Unknown()),
   intent: Type.Optional(Type.String()),
+  spikes: Type.Optional(Type.Unknown()),
 });
 /** The contract of an attempt on `phase`, from `records` as they stand. */
 function phaseContract(
@@ -2010,6 +2025,18 @@ function phaseContract(
   phase: Phase,
   checks: readonly RepoCheck[],
 ): Contract {
+  // By what the phase cites: a spike behind another phase's design is not
+  // this one's to read.
+  const spikes = citedSpikes(
+    [
+      ...records.objective.design.filter((g) => phase.design.includes(g.id)),
+      // The decision a retry goes by directs the phase as those it cites.
+      ...records.decisions.filter(
+        (d) => phase.decisions.includes(d.id) || d.id === phase.retryDecision,
+      ),
+    ],
+    records.spikes,
+  );
   return {
     spec: objectiveSpec(
       records.objective,
@@ -2020,6 +2047,7 @@ function phaseContract(
       checks,
     ),
     item: phaseItem(phase, checks, records.objective.design),
+    ...(spikes.length ? { spikes } : {}),
   };
 }
 /**
@@ -2043,6 +2071,11 @@ function finalContract(
     intent: intentDigest(records.objective, records.decisions),
   };
 }
+/** What each spike's code only fakes, for the review of what was built on it. */
+const fakedBy = (spikes: readonly SpikeReference[] = []): SpikeFakes[] =>
+  spikes.flatMap((spike) =>
+    spike.faked.length ? [{ spike: spike.id, faked: spike.faked }] : [],
+  );
 /** The contract the attempt in `directory` froze. */
 function attemptContract(directory: string): Contract {
   const saved = readJson(path.join(directory, "contract.json"), contractSchema);

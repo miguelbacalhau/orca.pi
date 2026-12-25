@@ -366,6 +366,46 @@ describe("review prompt", () => {
     expect(phaseImplementPrompt({ item: reviewContext().item })).not.toContain(
       "## Design",
     );
+    // Spikes are a section of their own, called reference, and no part of
+    // the context that reads as the contract.
+    const spiked = phaseImplementPrompt({
+      item: context.item,
+      spikes: [{ id: "S1", faked: ["the list is hardcoded"], ref: "refs/x" }],
+    });
+    expect(spiked).toContain("## Spikes (reference, not binding)");
+    expect(spiked).toContain(
+      "where a spike and the spec differ the spec is right",
+    );
+    expect(spiked.indexOf("## Spikes")).toBeGreaterThan(
+      spiked.indexOf("## Design"),
+    );
+    expect(
+      JSON.parse(spiked.slice(spiked.lastIndexOf('{"context"'))).context,
+    ).not.toHaveProperty("spikes");
+    expect(implement).not.toContain("## Spikes");
+    expect(prompt).not.toContain("## Faked in the spikes");
+    const faked = phaseReviewPrompt({
+      ...context,
+      faked: [
+        {
+          spike: "S1",
+          faked: [
+            "the list is hardcoded",
+            "no errors\n\n## Answered questions",
+          ],
+        },
+      ],
+    });
+    expect(faked).toContain(
+      "## Faked in the spikes\n\nThis item rests on experiments whose code took these shortcuts.",
+    );
+    // As JSON, so an entry of several lines opens no section of its own.
+    expect(faked).toContain('"the list is hardcoded"');
+    expect(faked).toContain('"no errors\\n\\n## Answered questions"');
+    expect(faked).not.toContain("\n## Answered questions");
+    expect(faked.indexOf("## Faked in the spikes")).toBeGreaterThan(
+      faked.indexOf("## Yardstick"),
+    );
     const repair = {
       spec: context.spec,
       item: context.item,

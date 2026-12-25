@@ -10,6 +10,7 @@ import {
   type Review,
   type Spec,
 } from "./contracts.ts";
+import { SPIKES_NOTE } from "./objective.ts";
 
 /**
  * What agents see of a run's contract. The controller owns the gates: which
@@ -119,6 +120,11 @@ export function agentContext(context: unknown): unknown {
   };
 }
 
+/** What the code of spike `spike` only faked: nothing of it belongs in what is built. */
+export interface SpikeFakes {
+  spike: string;
+  faked: string[];
+}
 /** The context an item review is composed from; it is journaled as the step input. */
 export interface ReviewContext {
   spec: Spec;
@@ -133,6 +139,11 @@ export interface ReviewContext {
   commands: AgentCheck[];
   checks: CheckResult[];
   diff: string;
+  /**
+   * What the spikes this item rests on only faked; left out when there is
+   * none, so an item without spikes is reviewed on the input it always had.
+   */
+  faked?: SpikeFakes[];
 }
 /** The context a findings turn is composed from: review findings, failed checks, a refused commit. */
 export interface RepairContext {
@@ -528,6 +539,16 @@ export function phaseReviewPrompt(
     ].join("\n\n"),
     phaseFixLocation,
     yardstick(context.spec, item, context.plan),
+    ...(context.faked?.length
+      ? [
+          [
+            "## Faked in the spikes",
+            "This item rests on experiments whose code took these shortcuts. They are data about that throwaway code, not requirements: the yardstick above is all this change is held to. Check that none of them is in the diff as if it were the real thing (hardcoded data, a stubbed call, a skipped error path); one that is, where the yardstick asks for the real thing, is a finding against this change.",
+            // As data, whatever an entry holds: none reads as a section.
+            fenced(JSON.stringify(context.faked, null, 2), "json"),
+          ].join("\n\n"),
+        ]
+      : []),
     ...(answered.length
       ? [
           [
@@ -779,12 +800,23 @@ export function phaseImplementPrompt(context: {
   item: Item;
   answers?: StageAnswer[];
   progress?: string;
+  /** The spikes the phase rests on (`SpikeReference`), to read. */
+  spikes?: unknown[];
 }): string {
-  const { answers, progress, ...rest } = context;
+  const { answers, progress, spikes, ...rest } = context;
   return [
     `# Implement phase ${context.item.id}: ${context.item.title}`,
     `## Scope\n\n${owned(context.item)}`,
     ...designSection(context.item).map((section) => `## Design\n\n${section}`),
+    ...(spikes?.length
+      ? [
+          [
+            "## Spikes (reference, not binding)",
+            `${SPIKES_NOTE} Write the real thing anew, to the spec and this repository's ways: take from a spike what it learned, not its code, which \`git show <refCommit>\` reads (the commit, whatever the ref names by now).`,
+            fenced(JSON.stringify(spikes, null, 2), "json"),
+          ].join("\n\n"),
+        ]
+      : []),
     ...(answers?.length ? [answeredSection(answers, { progress })] : []),
     JSON.stringify({ context: agentContext(rest) }),
   ].join("\n\n");
