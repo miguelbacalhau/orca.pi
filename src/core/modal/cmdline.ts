@@ -8,6 +8,7 @@ import {
   matchesKey,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { beginQuit } from "../execution/api.ts";
 import { errorMessage } from "../notice/api.ts";
 import {
   type CustomModeColor,
@@ -17,9 +18,8 @@ import {
   themeColor,
 } from "../theme/api.ts";
 import { tell } from "./pick.ts";
-import { quit } from "./quit.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
-import { currentRoom, giveBack, leaveRoom } from "./room.ts";
+import { currentRoom, giveBack, leaveRoom, quitPi } from "./room.ts";
 import type {
   CommandDefinition,
   ModeContext,
@@ -726,9 +726,15 @@ export function builtinCommands(): CommandDefinition[] {
     },
     {
       name: "quit",
-      description: "Gracefully shut down pi",
+      description: "Quit pi now, stopping whatever runs",
       inRoom: true,
-      execute: (_args, ctx) => quit(ctx, () => ctx.shutdown()),
+      execute: (_args, ctx) => {
+        if (quitPi()) return;
+        // No editor of ours: Pi shuts down only once it is idle. The turn
+        // is aborted before anything is told to stop, as in the editor.
+        beginQuit({ abort: () => ctx.abort() });
+        ctx.shutdown();
+      },
     },
     {
       name: "hub",

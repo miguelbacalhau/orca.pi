@@ -174,8 +174,8 @@ the loaded objective and are named `obj_*`. Where things live:
   live one's.
 - An objective session is a background `pi --mode rpc` in the objective's worktree that a hub,
   the user's own Pi, hosts. `objective-host.ts` launches, tracks and stops them; they belong to
-  the process and end only when it quits (`session_shutdown` with reason `quit`), or with it,
-  through the gate. A session's code reaches the host only by `objectiveHost()` and sets its one
+  the process and end only when it quits (`beginQuit`: a key that quits, or `session_shutdown`
+  with reason `quit`), or with it, through the gate. A session's code reaches the host only by `objectiveHost()` and sets its one
   listener again at each `session_start`. `core/rpc` is the client of any Pi over RPC and knows
   nothing of objectives. The lease alone says who owns an objective: the session claims it itself
   and announces each step (`announce`), and the host keeps no record of its own. Its conversation
@@ -606,10 +606,31 @@ the loaded objective and are named `obj_*`. Where things live:
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
   editor factory the substrate found in the slot, the git and obj mode hosts,
-  `core/subagents`'s live agents, Orca's table of held objective leases, and its host of
+  `core/subagents`'s live agents, `core/execution`'s owned process groups and whether the
+  process quits, Orca's table of held objective leases, and its host of
   objective sessions with the drafts typed to them. None of them is the only home of a fact: each
   holds running children or handles whose record is on disk, questions that a session declines as it
   ends, or the current instance's `pi`, which each `session_start` replaces.
+- Quitting closes Pi at once and asks nothing (`core/execution/quit.ts`). Every way to quit from
+  the input goes through the editor's `quit`, which is Pi's own exit: `ctx.shutdown()` waits for
+  the turn. `beginQuit` is called there, with the turn's abort, which comes before any stop, and
+  through `quitAtShutdown` by every `session_shutdown` handler that waits for something, since a
+  signal or Pi's own `/quit` is heard of only then. An objective's session never quits by itself
+  (`servesClient`): its hub ends it, by an ordinary stop when the user closes it, and when the
+  hub quits it kills what is left of it at `QUIT_SESSION_MS`.
+  Whoever runs something stops it in order from an `onQuit` listener, set at `session_start` and
+  taken away at `session_shutdown`, and waits for that through `quitWait` only: no end of ours
+  holds Pi longer than `QUIT_LIMIT_MS`, and none of an objective session longer than
+  `QUIT_SESSION_MS`. Whatever spawns a detached child lists its group with `ownGroup` until its
+  exit, no longer (the gate's `scopedExec`, the process host's real system, the provisioning
+  envelope): what is still listed is killed with its descendants' groups by the quit's limits and
+  at the exit. A child outside every scope is given to `ownChild`. A quit by a key ends the
+  process itself after `QUIT_EXIT_MS`, whatever tool still holds Pi's shutdown back, and a
+  session that starts says that the process goes on (`quitOver`). Never list a group the code did not spawn itself, and never let a quit's speed write a
+  record that a crash would not leave: what is cut off is the recovery's, which a test shows.
+  Add no question before a quit, and no stop of another kind to these limits: `/obj stop`,
+  `/obj close`, an archive and `/reload` keep their own. A test file ends many a Pi as a quit,
+  so `tests/setup-hooks.ts` has the process quit no more after each test (`forgetQuit`).
 - Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`
   (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, or git
   cannot locate every checkout), and never into a worktree. `session/agents` owns it: it resolves it

@@ -106,6 +106,8 @@ function mount(
   const ctx = {
     mode: "tui",
     cwd: "/r",
+    // What a quit does first.
+    abort: () => {},
     sessionManager: { getSessionId: () => "s1" },
     ui: {
       theme,

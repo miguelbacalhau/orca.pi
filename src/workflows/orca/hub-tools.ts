@@ -553,7 +553,7 @@ export function hubTools(
     description:
       "Ask a running build to stop once its current phase is done. `build` is the one that is meant, as hub_start or hub_look returned it: no later one is stopped. Cancelling at once is the user's.",
     parameters: Type.Object({ objective, build: text }, strict),
-    execute: async ({ objective: ref, build: meant }) => {
+    execute: async ({ objective: ref, build: meant }, _ctx, signal) => {
       const found = find(repo, ref);
       const { key, title } = found;
       const over = () => {
@@ -577,7 +577,8 @@ export function hubTools(
       follow(key);
       let after: string | undefined;
       try {
-        ({ after } = await session.stopBuild(token));
+        // A session that does not answer holds no turn that was cut off.
+        ({ after } = await unless(signal, session.stopBuild(token)));
       } catch (error) {
         if (runningBuild(repo, key) !== token) return over();
         throw error;

@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { ownChild } from "../../core/execution/api.ts";
 import { LONGEST_PAUSE_MS, type Pause } from "./outage.ts";
 
 /** macOS's own tool for it, which ships with the system. */
@@ -19,7 +20,12 @@ export interface AwakeDeps {
 const OWN: AwakeDeps = {
   platform: process.platform,
   pid: process.pid,
-  spawn: (command, args) => spawn(command, args, { stdio: "ignore" }),
+  spawn: (command, args) => {
+    const child = spawn(command, args, { stdio: "ignore" });
+    // It ends by itself once Pi is gone, unless it hangs.
+    ownChild(child);
+    return child;
+  },
 };
 
 /**

@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeAnswers } from "../../../src/core/answers/api.ts";
+import { quitting } from "../../../src/core/execution/api.ts";
 import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
 import {
   builtinCommands,
@@ -29,7 +30,6 @@ import {
 } from "../../../src/core/modal/editor.ts";
 import { dropHeld, holdHubUI, hubWaits } from "../../../src/core/modal/held.ts";
 import { createPickMode, pick } from "../../../src/core/modal/pick.ts";
-import { guardQuit } from "../../../src/core/modal/quit.ts";
 import {
   registerCommand,
   registerMode,
@@ -49,6 +49,7 @@ import {
   presentInHub,
   viewerChanged,
 } from "../../../src/core/modal/viewer.ts";
+import { forgetQuit } from "../execution/forget-quit.ts";
 
 vi.mock("@earendil-works/pi-coding-agent", async (original) => ({
   ...(await original<typeof import("@earendil-works/pi-coding-agent")>()),
@@ -303,17 +304,11 @@ beforeEach(() => {
 afterEach(() => {
   leaveRoom();
   dropHeld();
-  guardQuit(undefined);
   takeAnswers(undefined);
   presentInHub(undefined);
+  forgetQuit();
   h.dispose();
   vi.restoreAllMocks();
-});
-
-/** What quitting would stop: the build of `title`. */
-const stopping = (title: string, build: unknown = title) => ({
-  what: [build],
-  message: `It stops the build of ${title}`,
 });
 
 describe("what is typed in a room", () => {
@@ -1368,88 +1363,42 @@ describe("a reload", () => {
 });
 
 describe("quitting", () => {
-  it.each([
-    ["the hub", undefined],
-    ["a room", "a"],
-  ])(
-    "hides from Pi, in %s, every ctrl+c and ctrl+d but the last",
-    async (_, id) => {
-      const a = id && fakeRoom(id);
-      if (a) enterRoom(a.room);
-      guardQuit(() => stopping("A"));
-      h.send("i", ctrl("c"), ctrl("c"), ctrl("c"), ctrl("d"));
-      expect(h.screen()).toContain("It stops the build of A");
-      pause();
-      // Nor does one more answer it.
-      h.send(ctrl("c"), ctrl("d"));
-      await flush();
-      expect(h.screen()).toContain("It stops the build of A");
-      expect(h.hub).toEqual([]);
-      h.send(TAB, ENTER);
-      await flush();
-      expect(h.hub).toEqual(["exit"]);
-    },
-  );
-
-  it.each<[string, string[], string]>([
-    [":quit", [":", ..."quit", ENTER], "shutdown"],
-    ["ctrl+d", [ctrl("d")], "exit"],
-    ["ctrl+c twice", [ctrl("c"), ctrl("c")], "exit"],
-  ])(
-    "with %s works from a room, and asks once when it would stop something",
-    async (_, keys, done) => {
-      enterRoom(fakeRoom("a").room);
-      h.send(...keys);
-      expect(h.hub).toEqual([done]);
-      h.hub.length = 0;
-      guardQuit(() => stopping("A"));
-      h.send(...keys);
-      expect(h.screen()).toContain("It stops the build of A");
-      pause();
-      h.send(ENTER);
-      await flush();
-      // Staying is what Enter does.
-      expect(h.hub).toEqual([]);
-      h.send(...keys);
-      pause();
-      h.send(TAB, ENTER);
-      await flush();
-      expect(h.hub).toEqual([done]);
-    },
-  );
-
-  it("leaves ctrl+c to a room's question that it waits behind", async () => {
+  // `ctx.shutdown()` only asks Pi to end once its turn is over: the keys end
+  // it through Pi's own exit, which does not wait, and so does `:quit`.
+  it.each<[string, string[]]>([
+    [":quit", [":", ..."quit", ENTER]],
+    ["ctrl+d", [ctrl("d")]],
+    ["ctrl+c twice", [ctrl("c"), ctrl("c")]],
+  ])("with %s ends Pi at once, in the hub and in a room", (_, keys) => {
+    // The hub's turn is aborted first, so that what is stopped knows why.
+    h.send(...keys);
+    expect(h.hub).toEqual(["abort", "exit"]);
+    h.hub.length = 0;
     enterRoom(fakeRoom("a").room);
-    guardQuit(() => stopping("A"));
-    h.send(":", ..."qu");
-    const answer = pick(h.ctx, { title: "Which?", choices, room: "a" });
-    h.send(..."it", ENTER);
-    expect(h.screen()).toContain("Which?");
-    pause();
-    h.send(ctrl("c"));
-    await expect(answer).resolves.toBeUndefined();
-    expect(h.screen()).toContain("It stops the build of A");
-    pause();
-    h.send(ctrl("c"));
-    await flush();
-    expect(h.screen()).toContain("It stops the build of A");
-    expect(h.hub).toEqual([]);
+    h.send(...keys);
+    expect(h.hub).toEqual(["abort", "exit"]);
+    expect(quitting()).toBe(true);
   });
 
-  it("asks again before it stops what began while it asked", async () => {
-    let build = "first";
-    guardQuit(() => stopping("A", build));
-    h.send(ctrl("d"));
-    pause();
-    build = "second";
-    h.send(TAB, ENTER);
-    await flush();
+  it("asks nothing, and clears the draft with the first ctrl+c", () => {
+    h.send("i", ..."hi", ctrl("c"));
     expect(h.hub).toEqual([]);
-    expect(h.screen()).toContain("It stops the build of A");
-    pause();
-    h.send(TAB, ENTER);
-    await flush();
-    expect(h.hub).toEqual(["exit"]);
+    expect(quitting()).toBe(false);
+    h.send(ctrl("d"));
+    expect(h.hub).toEqual(["abort", "exit"]);
+    expect(h.screen()).not.toContain("Quit");
+  });
+
+  it("leaves ctrl+d to a draft that holds something", () => {
+    h.send("i", ..."hi", ctrl("d"));
+    expect(h.hub).toEqual([]);
+    expect(quitting()).toBe(false);
+  });
+
+  it("goes by the action Pi has for its exit where it set no handler for the key", () => {
+    h.editor.onCtrlD = undefined;
+    h.send(":", ..."quit", ENTER);
+    expect(h.hub).toEqual(["abort", "app.exit"]);
   });
 });
 

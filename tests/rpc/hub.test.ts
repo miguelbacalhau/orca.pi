@@ -1,4 +1,9 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { STOP_MS } from "../../src/workflows/orca/objective-host.ts";
+import { sessionLock } from "../../src/workflows/orca/objective-owner.ts";
+import { executorLock } from "../../src/workflows/orca/objective-store.ts";
 import {
   alive,
   type HostFixture,
@@ -77,6 +82,98 @@ describe("a hub", () => {
     expect(pi.errors()).toEqual([]);
     expect(await pi.stop()).toBe(0);
     expect(alive(pid)).toBe(false);
+  });
+
+  it("quits at once with a build in a session, whose stop is recorded", async () => {
+    await pi.prompt(`/host user ${key} /obj start`);
+    expect(f.journal(key)).toContain("executor-started");
+    const began = Date.now();
+    expect(await pi.stop()).toBe(0);
+    // What is asserted: no wait of the kind an ordinary stop allows.
+    expect(Date.now() - began).toBeLessThan(STOP_MS / 2);
+    // Gone with the hub, not some time after it.
+    expect(alive(pid)).toBe(false);
+    expect(f.journal(key).at(-1)).toBe("executor-stopped");
+    const next = f.hub().open(key);
+    await next.ready;
+  });
+
+  it("quits at once with a session that hangs and children that heed no TERM, and leaves what a crash leaves", async () => {
+    await pi.prompt(`/host user ${key} /obj start`);
+    const files = ["owned", "shell"].map((name) =>
+      path.join(f.bare.main, "..", name),
+    );
+    await pi.prompt(`/host user ${key} /owned ${files[0]}`);
+    await pi.prompt(
+      `/host bash ${key} trap '' TERM; echo $$ > ${files[1]}; sleep 600`,
+    );
+    const children = await Promise.all(
+      files.map((file) =>
+        vi.waitFor(() => {
+          const child = Number(fs.readFileSync(file, "utf8"));
+          if (!child) throw new Error("no pid yet");
+          return child;
+        }, wait),
+      ),
+    );
+    expect([pid, ...children].map(alive)).toEqual([true, true, true]);
+    // The workflow of the phase it builds holds a lock of its own, once it runs.
+    const lineages = path.join(
+      f.repo.root,
+      ".orca/pi/objectives",
+      key,
+      "loop/P1/1/workflow/lineages",
+    );
+    const owner = (lock: string): number =>
+      JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")).pid;
+    const workflows = await vi.waitFor(() => {
+      const found = fs
+        .readdirSync(lineages)
+        .map((lineage) => path.join(lineages, lineage, "owner"));
+      expect(found.map(owner)).toEqual([pid]);
+      return found;
+    }, wait);
+    // It hears nothing any more, a request to end least of all.
+    process.kill(pid, "SIGSTOP");
+    const began = Date.now();
+    expect(await pi.stop()).toBe(0);
+    expect(Date.now() - began).toBeLessThan(STOP_MS / 2);
+    // Killed by the hub before it went: only their deaths may be under way.
+    // The limit is what is asserted: the gate of one that the hub missed
+    // would end it too, five seconds after its session.
+    await vi.waitFor(
+      () =>
+        expect([pid, ...children].map(alive)).toEqual([false, false, false]),
+      { ...wait, timeout: 2500 },
+    );
+    // Its build was cut off, as by a crash: the locks are a dead owner's,
+    // taken over once they are stale, and the build goes on from the records.
+    expect(f.journal(key).at(-1)).not.toBe("executor-stopped");
+    for (const lock of [
+      sessionLock(f.repo, key),
+      executorLock(f.repo, key),
+      ...workflows,
+    ])
+      f.expire(lock);
+    const next = f.hub().open(key);
+    await next.ready;
+    const builds = () =>
+      f.journal(key).filter((type) => type === "executor-started").length;
+    expect(builds()).toBe(1);
+    await next.fromUser("/obj start");
+    // The build goes on where it was cut off: its workflow is the new
+    // session's, which no error stopped.
+    await vi.waitFor(() => {
+      expect(builds()).toBe(2);
+      // The lineage it had, or a new one where that had recorded no start.
+      expect(
+        fs
+          .readdirSync(lineages)
+          .map((lineage) => owner(path.join(lineages, lineage, "owner"))),
+      ).toContain(f.pid(key));
+    }, wait);
+    expect(f.pid(key)).not.toBe(pid);
+    expect(f.journal(key).at(-1)).not.toBe("executor-stopped");
   });
 
   it("that is killed leaves no session behind, and its build's stop is recorded", async () => {

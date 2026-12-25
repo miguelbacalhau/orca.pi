@@ -49,14 +49,13 @@ import { OBJECTIVE } from "./notice.ts";
 import type { JournalPayload, Objective } from "./objective.ts";
 import {
   askedOf,
-  besideOf,
   type HostEvent,
   type News,
   type ObjectiveHost,
   type ObjectiveSession,
   type OpenObjective,
 } from "./objective-host.ts";
-import { ownedElsewhere, runningBuild } from "./objective-owner.ts";
+import { ownedElsewhere } from "./objective-owner.ts";
 import { readAnswer } from "./objective-questions.ts";
 import {
   journalEvents,
@@ -1078,33 +1077,6 @@ function buildEnd({
     return undefined;
   }
 }
-
-/** The builds that ending the sessions of `host` would stop: which, and the title. */
-export const building = (
-  host: ObjectiveHost,
-): { build: string; title: string }[] =>
-  host.all().flatMap((session) => {
-    const build = session.over
-      ? undefined
-      : runningBuild(session.repo, session.key);
-    return build === undefined ? [] : [{ build, title: titleOf(session) }];
-  });
-
-/** What ending the sessions of `host` would stop besides: which, and what of which objective. */
-export const besides = (
-  host: ObjectiveHost,
-): { id: string; what: string; title: string }[] =>
-  host
-    .all()
-    .filter((session) => !session.over)
-    .flatMap((session) =>
-      besideOf(session)
-        .filter(
-          ({ starts }) =>
-            !starts || runningBuild(session.repo, session.key) === undefined,
-        )
-        .map(({ id, what }) => ({ id, what, title: titleOf(session) })),
-    );
 
 export function named(session: ObjectiveSession): {
   title: string;

@@ -22,6 +22,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { askedNow, takenAsAnswer } from "../answers/api.ts";
+import { beginQuit } from "../execution/api.ts";
 import { errorMessage } from "../notice/api.ts";
 import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
 import { withNote, withoutNotes } from "./note.ts";
@@ -35,7 +36,6 @@ import {
   pickTakesKeys,
   syncPicks,
 } from "./pick.ts";
-import { askingToQuit, quit } from "./quit.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
 import {
   attachRoomHost,
@@ -574,6 +574,7 @@ class ModalEditor extends CustomEditor {
     // the user's: Pi compares it whole, before it reads anything as a prompt.
     busy: () => this.busy(),
     reload: () => this.submitToPi("/reload"),
+    quit: () => this.quit(),
   };
   /** How the pick queue switches this editor into pick mode and back. */
   readonly pickHost: PickHost = {
@@ -1166,6 +1167,11 @@ class ModalEditor extends CustomEditor {
    */
   private submitToPi(text: string): void {
     if (this.isOver(text)) return;
+    // Pi's own would wait for whatever tool holds the turn, unheard by us.
+    if (text.trim() === "/quit") {
+      this.quit();
+      return;
+    }
     const busy = text === "/reload" ? this.busy() : undefined;
     if (busy !== undefined) {
       this.ui.notify(busy, "warning");
@@ -1356,8 +1362,8 @@ class ModalEditor extends CustomEditor {
   }
 
   /**
-   * The keys that clear the draft and quit. Pi never sees one that would do
-   * either: it counts them too, and quits by its own count without asking.
+   * The keys that clear the draft and quit, in the hub and in a room alike:
+   * Pi would do either to the hub's draft.
    */
   private handleQuit(data: string): boolean {
     const clear = this.kb.matches(data, "app.clear");
@@ -1378,12 +1384,20 @@ class ModalEditor extends CustomEditor {
     }
     return true;
   }
+  /**
+   * Ends Pi now, whatever runs: through Pi's own exit, which does not wait
+   * for a turn as `ctx.shutdown()` does. Nothing is asked first. The turn is
+   * aborted before anything is told to stop, as it is when Pi ends by itself:
+   * a tool that is cut off then knows that it was, and records no failure.
+   */
   private quit(): void {
-    quit(this.ctx, () => {
-      const exit = this.onCtrlD ?? this.actionHandlers.get("app.exit");
-      if (exit) exit();
-      else this.ctx.shutdown();
-    });
+    // A tool that heeds no abort holds Pi back for good: the process ends
+    // anyway. Pi has closed its screen by then, or closes it as it exits.
+    beginQuit({ exit: true, abort: () => this.ctx.abort() });
+    const exit = this.onCtrlD ?? this.actionHandlers.get("app.exit");
+    if (exit) exit();
+    // Pi shuts down by itself only once it is idle, which the abort sees to.
+    else this.ctx.shutdown();
   }
 
   /**
@@ -1575,12 +1589,6 @@ class ModalEditor extends CustomEditor {
   }
 
   private route(data: string): void {
-    // One press too many is no answer to whether to quit.
-    if (
-      askingToQuit() &&
-      (this.kb.matches(data, "app.clear") || this.kb.matches(data, "app.exit"))
-    )
-      return;
     if (this.modeName === PICK && !pickTakesKeys()) {
       this.typeOn(data);
       return;

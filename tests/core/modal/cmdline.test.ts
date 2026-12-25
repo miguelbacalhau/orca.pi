@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { defineCommand } from "../../../src/core/command/api.ts";
+import { quitting } from "../../../src/core/execution/api.ts";
 import {
   builtinCommands,
   createCmdMode,
@@ -1009,7 +1010,7 @@ describe("cmd mode swallowing", () => {
 });
 
 describe("builtinCommands", () => {
-  it("runs ctx.abort() for abort and ctx.shutdown() for quit, nothing else", () => {
+  it("runs ctx.abort() for abort, and for quit without an editor aborts and asks Pi to shut down", () => {
     const run = (name: string) => {
       const spy = spiedCtx();
       builtinCommands()
@@ -1022,9 +1023,14 @@ describe("builtinCommands", () => {
     expect(abort.abort).toHaveBeenCalledTimes(1);
     expect(abort.shutdown).not.toHaveBeenCalled();
 
+    // Pi shuts down only once it is idle: the turn is aborted first.
     const quit = run("quit");
+    expect(quit.abort).toHaveBeenCalledTimes(1);
     expect(quit.shutdown).toHaveBeenCalledTimes(1);
-    expect(quit.abort).not.toHaveBeenCalled();
+    expect(quit.abort.mock.invocationCallOrder[0]).toBeLessThan(
+      quit.shutdown.mock.invocationCallOrder[0],
+    );
+    expect(quitting()).toBe(true);
   });
 });
 
@@ -1136,7 +1142,7 @@ describe("cmd mode suggestions", () => {
     // The registry's `quit` shadows pi's.
     expect(labels(mode)).toEqual(["abort", "quit", "reload", "model"]);
     expect(mode.menu?.()?.items[1]?.description).toBe(
-      "Gracefully shut down pi",
+      "Quit pi now, stopping whatever runs",
     );
     expect(mode.menu?.()?.selected).toBe(-1);
   });

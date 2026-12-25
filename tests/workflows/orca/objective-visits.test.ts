@@ -65,8 +65,6 @@ import {
   objectiveStanding,
 } from "../../../src/workflows/orca/objective-view.ts";
 import {
-  besides,
-  building,
   type VisitDeps,
   Visits,
 } from "../../../src/workflows/orca/objective-visits.ts";
@@ -387,6 +385,7 @@ describe("an objective the user is in", () => {
       covered: () => false,
       busy: () => busy,
       reload: vi.fn(),
+      quit() {},
     };
     let busy: string | undefined = "A paste is on its way";
     attachRoomHost(editor);
@@ -1215,7 +1214,7 @@ describe("/obj in a hub", () => {
     }
   });
 
-  it("asks about the planning that closing or quitting would stop", async () => {
+  it("asks about the planning that closing would stop", async () => {
     const key = await f.objective("Plan for good", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     const pi = await hub(ENTRY);
@@ -1236,9 +1235,6 @@ describe("/obj in a hub", () => {
       expect(session.beside).toEqual([
         { id: expect.any(String), what: "the planning" },
       ]);
-      expect(besides(objectiveHost())).toEqual([
-        { ...first, title: "Plan for good" },
-      ]);
       // Another pass is another thing: a Yes to the first does not cover it.
       await session.fromUser("/obj stop");
       await vi.waitFor(() => expect(session.beside).toEqual([]));
@@ -1255,14 +1251,6 @@ describe("/obj in a hub", () => {
       pi.ui.confirm.mockResolvedValueOnce(true);
       await pi.say(`/obj close ${key}`);
       expect(session.over).toBe(true);
-      expect(besides(objectiveHost())).toEqual([]);
-      // The host outlives a reload that brings another Orca.
-      const old = { ...session, over: false, beside: undefined };
-      expect(
-        besides({ all: () => [old] } as unknown as ReturnType<
-          typeof objectiveHost
-        >),
-      ).toEqual([]);
     } finally {
       leaveRoom();
       await objectiveHost().stopAll(3000);
@@ -1295,9 +1283,6 @@ describe("/obj in a hub", () => {
       for (const message of messages())
         expect(message).toContain("This stops its build");
       expect(session.over).toBe(false);
-      expect(building(objectiveHost())).toEqual([
-        { build: build.token, title: "Stream the export" },
-      ]);
       // So for one command after another of the same name.
       build.release();
       const sleep = () => {
@@ -1410,6 +1395,7 @@ describe("/obj in a hub", () => {
       covered: () => false,
       busy: () => undefined,
       reload() {},
+      quit() {},
     };
     try {
       await pi.say("/obj new Cache answers");
@@ -1447,6 +1433,7 @@ describe("/obj in a hub", () => {
       covered: () => false,
       busy: () => undefined,
       reload() {},
+      quit() {},
     };
     attachRoomHost(editor);
     const give = async (command: string, then: () => void) => {

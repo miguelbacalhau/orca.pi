@@ -172,6 +172,8 @@ function createEditor(
   const notify = vi.fn();
   const ctx = {
     ui: { theme: appTheme, notify },
+    // What a quit does first.
+    abort: () => {},
   } as unknown as ExtensionContext;
   const factory = modalEditorFactory(ctx, previous);
   const editor = factory(tui, editorTheme, makeKeybindings());
@@ -1436,6 +1438,21 @@ describe("a line a mode delivers", () => {
 
     expect(onSubmit).toHaveBeenCalledWith("/reload");
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("quits by the editor where it is Pi's /quit, which would wait for the turn's tool", () => {
+    const context = captureContext();
+    const { editor } = createEditor();
+    const onSubmit = vi.fn();
+    const exit = vi.fn();
+    editor.onSubmit = onSubmit;
+    (editor as unknown as { onCtrlD: () => void }).onCtrlD = exit;
+    send(editor, "f");
+
+    context().target.deliver("/quit");
+
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("keeps the draft while pi takes the line, which a reload carries over", async () => {

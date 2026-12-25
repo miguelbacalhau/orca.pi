@@ -8,6 +8,11 @@ import type {
 import { Type } from "typebox";
 import {
   ExecutionScope,
+  onQuit,
+  quitAtShutdown,
+  quitOver,
+  quitting,
+  quitWait,
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import { plainText } from "../../core/layout/api.ts";
@@ -532,8 +537,9 @@ export function registerHealth(
     const orca = version.commit
       ? [version.release, versionLabel(version)].filter(Boolean).join(" ")
       : versionLabel(version);
-    // Another session began meanwhile, or this one ended.
-    if (place !== found) return;
+    // Another session began meanwhile, or this one ended, or ends now: a
+    // validator that could start nothing would count that against a signal.
+    if (place !== found || quitting()) return;
     current = ctx;
     const mine = new HealthRunner({
       dir: here.dir,
@@ -589,14 +595,27 @@ export function registerHealth(
     void list.refresh(true);
   };
   // Never awaited: nothing of a session's start waits for health.
+  /** The stop a quit began, before Pi said that the session ends. */
+  let quit: Promise<void> | undefined;
+  let unlisten: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     void start(ctx, stop()).catch(() => {
       // Without a place for its records this session has no validator.
     });
+    quitOver();
+    unlisten?.();
+    unlisten = onQuit(() => {
+      quit = stop();
+      quit.catch(() => {});
+    });
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event) => {
+    unlisten?.();
+    unlisten = undefined;
     place = undefined;
-    await stop();
+    quitAtShutdown(event.reason);
+    // While quitting, no longer than that allows: its signal waits on disk.
+    await quitWait(Promise.all([quit, stop()]));
   });
 
   return {

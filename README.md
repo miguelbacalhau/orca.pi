@@ -417,9 +417,21 @@ Inside, the input talks to the objective and to nothing else:
   follows the sessions, which goes on running them and stays as Pi started it. The hub then says so
   in the chat, with both commits: quit Pi and start it again to host the objectives with the
   installed code. It says so at each reload until then, and never ends a session by itself.
-- Quitting ends every session. While a build, planning, an investigation or a spike runs in any
-  of them, Pi asks once, naming it. It cannot ask when it is ended by a signal or by another
-  extension.
+- Quitting ends Pi at once and everything it runs: `:quit`, `ctrl+d` on an empty draft and
+  `ctrl+c` twice, in the hub and in an objective, also in the middle of a turn. Nothing is asked.
+  Every session ends with it, and every build, planning, investigation, spike and other agent in
+  them, with the commands they started: each is told to stop and gets a moment to record that,
+  and what has not ended within about a second is killed. What was cut off is what a crash
+  leaves: `/obj start` goes on with a build from its last finished step and plans anew what a
+  planning had not presented yet, an investigation is lost and has to be asked for again, and a
+  spike stays listed as running until the next spike or an archive records it as abandoned. An
+  objective whose session had to be killed can be opened, and its build started, again after
+  about 15 seconds. A tool that does not let go of its turn cannot hold Pi: it exits by itself
+  two and a half seconds after the key. Only a process whose parent had already ended before the
+  quit, a server that a command put in the background and left, is out of reach and may go on,
+  and so is what a command of Pi's own shell tool or `!` started in a process group of its own.
+  A git command of Orca's own that was moving a phase's files is not waited for either: it
+  finishes or is cut off, as in a crash.
 - `/obj open` hosts no session when Pi runs an Orca that lies in a worktree of the same
   repository, whose code an objective may change. Start Pi with another Orca, or work in the
   worktree itself: `cd orca-<slug> && pi` loads the objective as its own conversation.

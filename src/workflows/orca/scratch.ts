@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Exec } from "../../core/execution/api.ts";
+import { type Exec, quitting } from "../../core/execution/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import type { Repository } from "./store.ts";
 
@@ -185,7 +185,9 @@ export async function endScratchProcesses(
       } catch {
         // Gone already, or not this user's: the look below says which.
       }
-    for (let waited = 0; waited < 1000 && left.some(alive); waited += 25)
+    // A process that quits waits less than its limit for an end in order.
+    const patience = quitting() ? 250 : 1000;
+    for (let waited = 0; waited < patience && left.some(alive); waited += 25)
       await new Promise((resolve) => setTimeout(resolve, 25));
     // What they started meanwhile is seen now.
     found = await scratchProcesses(exec, cwd, identity);

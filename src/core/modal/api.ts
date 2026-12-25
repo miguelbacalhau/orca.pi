@@ -28,7 +28,7 @@
  *
  * A `Room` is another conversation the input talks to in place of Pi's own,
  * the hub's: `enterRoom` draws it over Pi's chat and sends it what is typed,
- * `leaveRoom` goes back. `guardQuit` has quitting asked about first.
+ * `leaveRoom` goes back.
  * Every message goes with the question that was in its chat when it was sent
  * (`core/answers`, `Room.asking`).
  * A conversation may have something to read beside it, a plan or a spec: its
@@ -53,7 +53,6 @@ export {
   runCommand,
   tell,
 } from "./pick.ts";
-export { guardQuit } from "./quit.ts";
 export {
   findMode,
   modeByName,

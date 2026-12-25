@@ -7,7 +7,11 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import wireAnswers from "../../src/core/answers/index.ts";
-import { currentExecutionScope } from "../../src/core/execution/api.ts";
+import {
+  currentExecutionScope,
+  ExecutionScope,
+  scopedExec,
+} from "../../src/core/execution/api.ts";
 import wireMentions from "../../src/core/mentions/index.ts";
 import { input, pick, runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
@@ -30,6 +34,8 @@ const entry = fileURLToPath(import.meta.url);
  * those tools in one turn; it answers anything else, and every result, with
  * `ok`; a pair named `fail` has that very reply fail. An implementer never answers: its build goes on until it is stopped.
  * Nor does a planner whose objective says "Plan for good".
+ * `/owned <file>` starts an owned child that heeds no TERM and writes its pid
+ * to the file.
  * Not a test file.
  */
 export default function child(pi: ExtensionAPI): void {
@@ -87,6 +93,19 @@ export default function child(pi: ExtensionAPI): void {
     // Longer than that takes on a busy machine.
     await new Promise((resolve) => setTimeout(resolve, late ? 1000 : 100));
   });
+  // An owned child, behind the gate as a check or an agent is, that no TERM
+  // ends, and that sleeps longer than a test may take.
+  pi.registerCommand("owned", {
+    handler: async (file, ctx) => {
+      void scopedExec(new ExecutionScope())("/bin/sh", [
+        "-c",
+        `trap '' TERM; echo $$ > "$1"; sleep 600`,
+        "owned",
+        file,
+      ]).catch(() => {});
+      ctx.ui.notify("Owned");
+    },
+  });
 
   // What a hub does with its host, until it has a screen for it.
   pi.registerCommand("host", {
@@ -107,6 +126,12 @@ export default function child(pi: ExtensionAPI): void {
         host.listen(({ type }) => ctx.ui.notify(`heard ${type}`));
       else if (op === "user")
         await host.get(repo, key)?.fromUser(words.join(" ") || "Hello");
+      // A shell command of the session's user, which Pi gives a group of its own.
+      else if (op === "bash")
+        host
+          .get(repo, key)
+          ?.control("bash", { command: words.join(" ") })
+          .catch(() => {});
       ctx.ui.notify(
         JSON.stringify(
           host.all().map(({ key, generation, state }) => ({

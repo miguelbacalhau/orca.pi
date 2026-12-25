@@ -4,6 +4,12 @@
  * answers. No `claude` starts until one of its models is asked.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  onQuit,
+  quitAtShutdown,
+  quitOver,
+  quitWait,
+} from "../execution/api.ts";
 import { harnessAdapter } from "../subagents/api.ts";
 import type { LiveDeps } from "./live.ts";
 import { CLAUDE_PROVIDER } from "./provider-id.ts";
@@ -41,8 +47,20 @@ export default function wireClaudeProvider(
       maxTokens: 32_000,
     })),
   });
+  let unlisten: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
+    // A process in which a session starts did not quit, whatever ended before.
+    quitOver();
     session = { id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd };
+    unlisten?.();
+    // A quit ends them before Pi has aborted the turn that waits for one.
+    unlisten = onQuit(() => void claude.close().catch(() => {}));
   });
-  pi.on("session_shutdown", () => claude.close());
+  pi.on("session_shutdown", (event) => {
+    unlisten?.();
+    unlisten = undefined;
+    quitAtShutdown(event.reason);
+    // While quitting, no longer than that allows: the process ends them.
+    return quitWait(claude.close());
+  });
 }

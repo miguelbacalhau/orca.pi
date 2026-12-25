@@ -211,6 +211,8 @@ interface RoomHost {
   /** Why Pi must not replace its editor now; see `inputBusy`. */
   busy(): string | undefined;
   reload(): void;
+  /** Ends Pi now, as its own key for that does. */
+  quit(): void;
 }
 let host: RoomHost | undefined;
 export function attachRoomHost(next: RoomHost): void {
@@ -236,6 +238,14 @@ export function reloadPi(): string | undefined {
   const busy = inputBusy();
   if (busy === undefined) host?.reload();
   return busy;
+}
+/**
+ * Quits Pi at once, whatever runs, from the hub or a room: as `ctrl+d` on an
+ * empty draft does. Returns whether an editor was there to do it.
+ */
+export function quitPi(): boolean {
+  host?.quit();
+  return host !== undefined;
 }
 /** Asks for a frame: what a room draws changed. */
 export function renderRoom(): void {

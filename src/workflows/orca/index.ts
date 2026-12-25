@@ -7,11 +7,20 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
 import { takeAnswers } from "../../core/answers/api.ts";
-import { ExecutionScope, probeOwnership } from "../../core/execution/api.ts";
+import {
+  ExecutionScope,
+  onQuit,
+  probeOwnership,
+  QUIT_SESSION_MS,
+  quitAtShutdown,
+  quitOver,
+  quitting,
+  quitWait,
+  servesClient,
+} from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
 import {
   currentRoom,
-  guardQuit,
   presentInHub,
   registerSlashAlias,
   runCommand,
@@ -142,12 +151,7 @@ import {
   refreshObjectives,
   resetObjectives,
 } from "./objective-view.ts";
-import {
-  besides,
-  building,
-  type VisitDeps,
-  Visits,
-} from "./objective-visits.ts";
+import { type VisitDeps, Visits } from "./objective-visits.ts";
 import { PhaseRows } from "./phase-rows.ts";
 import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
@@ -2038,6 +2042,11 @@ export default function orcaExtension(
     };
     if (refreshTimer) clearInterval(refreshTimer);
     ended = false;
+    stopped = undefined;
+    // What ends an objective's session is its hub, which is who quits.
+    if (hostedObjective(pi) !== undefined) servesClient();
+    quitOver();
+    listenQuit();
     besideSaid = "[]";
     currentRepo = undefined;
     currentCtx = ctx;
@@ -2091,36 +2100,6 @@ export default function orcaExtension(
       visits.resume();
       // The room a reload came back to covers the chat: it is said there too.
       if (stale) currentRoom()?.say("warning", stale, true);
-      guardQuit(() => {
-        const builds = [
-          ...building(objectiveHost()),
-          ...[...loops.active.values()].map((build) => ({
-            build,
-            title: build.title,
-          })),
-        ];
-        const others = [
-          ...besides(objectiveHost()).map(({ id, what, title }) => ({
-            one: id,
-            says: `${what} of ${title}`,
-          })),
-          ...beside().map((own) => ({ one: own.one, says: ofTitle(own) })),
-        ];
-        if (!builds.length && !others.length) return undefined;
-        const stops = [
-          ...(builds.length
-            ? [`the build of ${builds.map(({ title }) => title).join(", ")}`]
-            : []),
-          ...others.map(({ says }) => says),
-        ];
-        return {
-          what: [
-            ...builds.map(({ build }) => build),
-            ...others.map(({ one }) => one),
-          ],
-          message: `It stops ${stops.join(" and ")}.${builds.length ? " What a build has done is kept, and /obj start goes on with it." : ""}`,
-        };
-      });
     }
     try {
       const repo = await getRepo(ctx);
@@ -2211,7 +2190,13 @@ export default function orcaExtension(
       ctx.ui.notify(`Orca context unavailable: ${errorMessage(error)}`, "info");
     }
   });
-  const stop = async () => {
+  let stopped: Promise<void> | undefined;
+  /** Ends what this session runs, once: a quit asks before Pi does. */
+  const stop = () => {
+    stopped ??= stopNow();
+    return stopped;
+  };
+  const stopNow = async () => {
     ended = true;
     takeAnswers(undefined);
     presentInHub(undefined);
@@ -2234,6 +2219,29 @@ export default function orcaExtension(
       // What has not drained, or waits for an answer, keeps its lease.
       owner.settle();
     }
+  };
+  /** How long the sessions' end is waited for beyond their limit, while quitting. */
+  const REAPED_MS = 200;
+  /**
+   * The process quits: everything of this session is stopped now, and the
+   * objective sessions with it, which end what they run themselves. Whoever
+   * waits for either waits no longer than a quit allows.
+   */
+  const quit = () => {
+    const sessions = objectiveHost().stopAll(QUIT_SESSION_MS);
+    // Nobody may wait for them: neither then ends this process by failing.
+    sessions.catch(() => {});
+    stop().catch(() => {});
+    return Promise.all([
+      quitWait(stop()),
+      quitWait(sessions, QUIT_SESSION_MS + REAPED_MS),
+    ]);
+  };
+  let unlistenQuit: (() => void) | undefined;
+  /** Has a quit stop this session at once; set as it starts. */
+  const listenQuit = () => {
+    unlistenQuit?.();
+    unlistenQuit = onQuit(() => void quit().catch(() => {}));
   };
   // A loop executes inside this session instance, so a switch, fork,
   // /new or /resume would kill it. Refuse those while one executes; /reload
@@ -2282,10 +2290,16 @@ export default function orcaExtension(
     // Where the user is in one stays known, for the session after a reload.
     visits?.close();
     visits = undefined;
-    guardQuit(undefined);
-    const host = objectiveHost();
-    host.listen(undefined);
-    await Promise.all([stop(), event.reason === "quit" && host.stopAll()]);
+    objectiveHost().listen(undefined);
+    unlistenQuit?.();
+    unlistenQuit = undefined;
+    // The first that is heard of a quit by a signal or by Pi's own command.
+    quitAtShutdown(event.reason);
+    if (quitting()) await quit();
+    else if (event.reason === "quit")
+      // A hub ended this session of its: an ordinary stop, as it ever was.
+      await Promise.all([stop(), objectiveHost().stopAll()]);
+    else await stop();
     unregisterContext();
     unregisterClaim();
   });

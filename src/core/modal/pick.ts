@@ -150,10 +150,6 @@ function current(): Pending | undefined {
   return here()[0];
 }
 
-/** Whether the pick on screen is the one asked with `signal`. */
-export const pickShown = (signal: AbortSignal): boolean =>
-  current()?.request.signal === signal;
-
 /**
  * Whether a question of this session waits for the user: a pick, or any
  * question over RPC. A room's questions are another session's.

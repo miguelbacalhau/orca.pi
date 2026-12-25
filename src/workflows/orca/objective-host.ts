@@ -859,7 +859,10 @@ export class ObjectiveHost {
     return [...this.sessions.values()];
   }
 
-  /** Stops every session at once, for quitting: whatever happens, it returns. */
+  /**
+   * Stops every session at once, for quitting, with `QUIT_SESSION_MS` as their
+   * deadline then: whatever happens, it returns.
+   */
   async stopAll(deadline = STOP_MS): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
