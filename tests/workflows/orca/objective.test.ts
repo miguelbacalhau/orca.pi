@@ -14,6 +14,8 @@ import {
   intentDigest,
   nextId,
   nextPhaseId,
+  notRunAt,
+  notRunOf,
   objectiveKey,
   objectiveState,
   phaseStateProblems,
@@ -622,6 +624,57 @@ describe("verificationOf", () => {
     expect(verificationLine(stale)).toBe(
       "pending (last failed on bbbbbbb); /obj start runs it",
     );
+  });
+  it("has what an acceptance did not run with its own verdict, and none of an earlier one", () => {
+    const notRun = [{ id: "art", why: "inputs unchanged since the base 0123" }];
+    const output = (check: string) => ({
+      type: "check-output",
+      data: { commit: SHA, check, directory: `out/${check}` },
+    });
+    const skipping = {
+      ...settled(true),
+      data: { ...settled(true).data, notRun },
+    };
+    const history = [output("art"), output("lint"), moved, skipping];
+    const passed = verificationOf(installed([done]), history, "i1");
+    expect(passed.last).toEqual({ commit: SHA, passed: true, notRun });
+    expect(notRunAt(passed)).toBe(
+      "Not run: art (inputs unchanged since the base 0123)",
+    );
+    // What an earlier acceptance's run of it wrote is no evidence of this one.
+    expect(passed.outputs).toEqual([output("lint").data]);
+    // The same commit judged again, with the check run and red: the failure
+    // has no list, and the pass before it lends it none.
+    const failed = verificationOf(
+      installed([done]),
+      [
+        ...history,
+        {
+          type: "final-assessment",
+          data: { commit: SHA, failure: "check art", evidence: "e" },
+        },
+      ],
+      "i1",
+    );
+    expect(verificationLine(failed)).toMatch(
+      /^failed on bbbbbbb \(check art\)/,
+    );
+    expect(notRunOf(failed)).toEqual([]);
+    expect(notRunAt(failed)).toBeUndefined();
+    expect(failed.outputs).toHaveLength(2);
+    // And a failure that left one out says so itself.
+    const partly = verificationOf(
+      installed([done]),
+      [
+        moved,
+        {
+          type: "final-assessment",
+          data: { commit: SHA, failure: "R1", evidence: "e", notRun },
+        },
+      ],
+      "i1",
+    );
+    expect(notRunOf(partly)).toEqual(notRun);
   });
   it("is pending again once the branch's tip is not the one last judged, unless it landed", () => {
     const other = "c".repeat(40);

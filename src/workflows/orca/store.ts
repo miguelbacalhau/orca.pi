@@ -130,6 +130,18 @@ export type OrcaEvent = Static<typeof eventSchema>;
 const string = Type.String();
 const payloadSchemas: Record<string, TSchema> = {
   "check-output": Type.Object({ check: string, directory: string }),
+  // What a final acceptance's checks with paths read at its tip, and which
+  // of them it does not run; then which were green there, on what.
+  "final-inputs": Type.Object({
+    inputs: Type.Record(string, string),
+    notRun: Type.Array(Type.Object({ id: string, why: string })),
+  }),
+  "final-green": Type.Object({
+    commit: string,
+    checks: Type.Array(
+      Type.Object({ id: string, line: string, inputs: string }),
+    ),
+  }),
   // What a build put to whoever decides for it, each time it did, bound to the
   // step and the tree it is about; and what was decided, before any effect.
   "decision-asked": Type.Object({

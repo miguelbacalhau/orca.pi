@@ -23,10 +23,39 @@ export const repoCheckSchema = Type.Object(
     /** Seconds. */
     timeout: Type.Integer({ minimum: 1, maximum: 3600 }),
     gate: Type.Union([Type.Literal("phase"), Type.Literal("final")]),
+    /**
+     * The repository paths a final check reads: files or directories. Final
+     * acceptance leaves the check out where an objective changed none of
+     * them. Without it the check always runs.
+     */
+    paths: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+    ),
   },
   { additionalProperties: false },
 );
 export type RepoCheck = Static<typeof repoCheckSchema>;
+
+/**
+ * Why the `paths` of `check` cannot be: only a final check has them, and
+ * each is a literal path from the root, as git names it in a tree. Whatever
+ * git would read as something else (a glob, `.`, a trailing slash), or
+ * cannot be asked at all (a NUL), never matches an entry there, and the check would run every time unnoticed.
+ */
+export function pathsRefusal(check: RepoCheck): string | undefined {
+  if (check.paths === undefined) return undefined;
+  if (check.gate !== "final")
+    return `check ${check.id} has paths, which only a final check may have`;
+  const bad = check.paths.find(
+    (file) =>
+      path.isAbsolute(file) ||
+      /[*?[\]\\\0]/.test(file) ||
+      file.split("/").some((part) => ["", ".", ".."].includes(part)),
+  );
+  return bad === undefined
+    ? undefined
+    : `check ${check.id} has the path "${bad}", which is no literal path from the root`;
+}
 
 /** A source's digest, or `-` when the trunk does not hold it. */
 const digestSchema = Type.String({ pattern: "^([0-9a-f]{64}|-)$" });
@@ -77,6 +106,8 @@ export function readChecks(root: string): ChecksRead {
   const duplicate = ids.find((id, i) => ids.indexOf(id) !== i);
   if (duplicate !== undefined)
     return { state: "invalid", reason: `duplicate check id ${duplicate}` };
+  const refusal = value.checks.map(pathsRefusal).find(Boolean);
+  if (refusal !== undefined) return { state: "invalid", reason: refusal };
   return { state: "valid", file: value };
 }
 
@@ -178,12 +209,15 @@ export async function installChecks(
   };
   if (!Check(checksFileSchema, file))
     throw new Error("the checks do not match the checks.json schema");
+  const refusal = checks.map(pathsRefusal).find(Boolean);
+  if (refusal !== undefined) throw new Error(refusal);
   atomicText(checksFile(root), `${JSON.stringify(file, null, 2)}\n`);
   return file;
 }
 
 /** A check as the run options carry it: `bash -c <run>`, its timeout in milliseconds. */
 export function toCommand(check: RepoCheck): Command {
+  // Without its paths: a command is what runs, and the same line of another.
   return {
     id: check.id,
     command: "bash",

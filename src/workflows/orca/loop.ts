@@ -15,6 +15,7 @@ import {
 } from "../../core/execution/api.ts";
 import { pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
+import { checkInputs } from "../../core/provision/api.ts";
 import { sumUsage } from "../../core/subagents/api.ts";
 import {
   defineWorkflow,
@@ -75,6 +76,7 @@ import {
   isPhaseRuling,
   isVerifyRuling,
   nextPhaseId,
+  notRunLine,
   type Phase,
   type ReportPhase,
   recordPhase,
@@ -2011,6 +2013,13 @@ interface Contract {
    * in every attempt from before spikes were handed on.
    */
   spikes?: SpikeReference[];
+  /**
+   * The paths each final check with `paths` reads, by its id, as
+   * `checks.json` had them when a final acceptance was created: what
+   * `unchangedChecks` goes by. Left out when no check has any, as in every
+   * attempt from before there were paths, which so runs all of its checks.
+   */
+  paths?: Record<string, string[]>;
 }
 const contractSchema = Type.Object({
   generation: Type.Integer(),
@@ -2018,6 +2027,7 @@ const contractSchema = Type.Object({
   item: Type.Optional(Type.Unknown()),
   intent: Type.Optional(Type.String()),
   spikes: Type.Optional(Type.Unknown()),
+  paths: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()))),
 });
 /** The contract of an attempt on `phase`, from `records` as they stand. */
 function phaseContract(
@@ -2059,7 +2069,21 @@ function phaseContract(
 function finalContract(
   records: ObjectiveRecords,
   checks: readonly RepoCheck[],
+  /** `checks.json` as it reads when the attempt is created. */
+  now: ReturnType<typeof readChecks>,
 ): Contract {
+  // `checks` are the build's, read as it started. A check goes by its paths
+  // only while the file still has the very entry: one that was corrected
+  // since, in whatever, or a file that no longer reads, has none, and so
+  // it runs.
+  const said = now.state === "valid" ? now.file.checks : [];
+  const paths = checks.flatMap((check) =>
+    check.gate === "final" &&
+    check.paths &&
+    said.some((c) => JSON.stringify(c) === JSON.stringify(check))
+      ? [[check.id, [...check.paths]] as [string, string[]]]
+      : [],
+  );
   return {
     spec: verificationSpec(
       records.objective,
@@ -2069,6 +2093,7 @@ function finalContract(
     ),
     item: null,
     intent: intentDigest(records.objective, records.decisions),
+    ...(paths.length ? { paths: Object.fromEntries(paths) } : {}),
   };
 }
 /** What each spike's code only fakes, for the review of what was built on it. */
@@ -2106,6 +2131,10 @@ function isRuling(decision: Decision): boolean {
 const checkResultsSchema = Type.Array(
   Type.Object({ id: Type.String(), ok: Type.Boolean(), detail: Type.String() }),
 );
+/** The final checks an acceptance did not run, each with why. Never among its results. */
+const notRunSchema = Type.Array(
+  Type.Object({ id: Type.String(), why: Type.String() }),
+);
 /**
  * The red checks final acceptance passes over, by check id, with why: the
  * objective's baseline, and those a phase's ruling accepted for that phase,
@@ -2129,11 +2158,14 @@ function acceptedFinally(
  * check, the plan's final acceptance, and every done phase's own acceptance,
  * since a later phase may have broken what an earlier one delivered. A fix
  * phase's acceptance repeats the commands it restores, so only those of its
- * commands nothing else runs are added.
+ * commands nothing else runs are added. A final check in `notRun`
+ * (`unchangedChecks`) is left out; none of those has the line of a command
+ * that runs.
  */
 export function finalCommands(
   options: Pick<RunOptions, "checks" | "finalChecks">,
   plan: InstalledPlan,
+  notRun: readonly { id: string }[] = [],
 ): Command[] {
   const ids = new Set<string>();
   const lines = new Set<string>();
@@ -2146,7 +2178,8 @@ export function finalCommands(
     commands.push(command);
   };
   for (const c of options.checks) add(c);
-  for (const c of options.finalChecks) add(c);
+  for (const c of options.finalChecks)
+    if (!notRun.some((left) => left.id === c.id)) add(c);
   const done = plan.phases.filter((p) => p.state === "done");
   for (const p of done)
     if (p.source !== "verify") for (const c of p.acceptance) add(c);
@@ -2559,8 +2592,126 @@ type FinalMade = Made & { open?: string[] };
 const finalResultSchema = Type.Object({
   waived: Type.Array(Type.String()),
   checks: checkResultsSchema,
+  // Absent when every check ran.
+  notRun: Type.Optional(notRunSchema),
   assessment: verificationSchema,
 });
+/**
+ * `final-inputs`, once per attempt and before its checks: the digest of
+ * what each final check with paths reads at the tip, where git said, and
+ * the checks that are not run for it. A resume takes the decision from
+ * here, whatever the base or `checks.json` are by then.
+ */
+interface FinalInputs {
+  inputs: Record<string, string>;
+  notRun: Static<typeof notRunSchema>;
+}
+/** `final-green`: the checks with paths that exited 0 at `commit`, each with its line and what it read. */
+interface FinalGreen {
+  commit: string;
+  checks: Array<{ id: string; line: string; inputs: string }>;
+}
+/**
+ * The final checks an acceptance of `manifest` does not run, with why:
+ * those with `paths` whose inputs at the tip (`checkInputs`) are the inputs
+ * at the attempt's base, which the objective so never changed, or the
+ * inputs at a commit where the same command line exited 0 in a final
+ * acceptance of this objective. Decided once and journaled.
+ *
+ * In every doubt the check runs: git that does not answer, a path the tip
+ * lacks, no base. So does one whose id or line a phase check or an acceptance
+ * command has too: those always run, so nothing would be saved, and a fix
+ * phase's copy of the check would run in its place, under an id that
+ * `fixesSoFar` does not know. So does every check while the deliverable is
+ * unverified, as after a phase that went on with a check red, under whatever
+ * id: this acceptance may restore it, and only a run says that all is green.
+ * And so does one that the baseline names.
+ */
+export async function unchangedChecks(
+  wf: WorkflowContext<OrcaHost>,
+  repo: Repository,
+  key: string,
+  manifest: Manifest,
+  {
+    plan,
+    report,
+    baseline,
+  }: Pick<ObjectiveRecords, "report" | "baseline"> & {
+    plan: InstalledPlan;
+  },
+  base: Base,
+  paths: Record<string, string[]>,
+): Promise<FinalInputs["notRun"]> {
+  const { directory, baseCommit: tip, options } = manifest;
+  const decided = events(directory).find((e) => e.type === "final-inputs")
+    ?.data as FinalInputs | undefined;
+  if (decided) return decided.notRun;
+  // A git that failed gives none, and none equals nothing. One that was
+  // stopped has not answered at all.
+  const inputsAt = async (rev: string, files: readonly string[]) => {
+    const digest = await checkInputs(wf.exec, repo.root, rev, files).catch(
+      () => undefined,
+    );
+    wf.signal.throwIfAborted();
+    return digest;
+  };
+  const final = path.join(loopDir(repo, key), "final");
+  const green = (fs.existsSync(final) ? fs.readdirSync(final) : []).flatMap(
+    (attempt) => {
+      // A journal that does not read, as of another version, has no pass.
+      let history: ReturnType<typeof events> = [];
+      try {
+        history = events(path.join(final, attempt));
+      } catch {}
+      return history.flatMap((e) => {
+        if (e.type !== "final-green") return [];
+        const { commit, checks } = e.data as FinalGreen;
+        return checks.map((check) => ({ ...check, commit }));
+      });
+    },
+  );
+  const others = [
+    ...options.checks,
+    ...plan.finalAcceptance,
+    ...plan.phases.flatMap((p) => p.acceptance),
+  ];
+  const owed = new Set([
+    ...others.map((c) => c.id),
+    ...baseline.map((b) => b.check),
+  ]);
+  const lines = new Set(others.map(commandRun));
+  // Pairs, and own properties only: an id may be `constructor`.
+  const inputs: Array<[string, string]> = [];
+  const notRun: FinalInputs["notRun"] = [];
+  for (const check of report.deliverable.state === "unverified"
+    ? []
+    : options.finalChecks) {
+    const files = Object.hasOwn(paths, check.id) ? paths[check.id] : [];
+    if (!files.length || owed.has(check.id) || lines.has(commandRun(check)))
+      continue;
+    const now = await inputsAt(tip, files);
+    if (now === undefined) continue;
+    inputs.push([check.id, now]);
+    const passed = green.find(
+      (g) => g.inputs === now && g.line === commandLine(check),
+    );
+    if ("commit" in base && (await inputsAt(base.commit, files)) === now)
+      notRun.push({
+        id: check.id,
+        why: `inputs unchanged since the base ${base.commit.slice(0, 12)}`,
+      });
+    else if (passed)
+      notRun.push({
+        id: check.id,
+        why: `passed at ${passed.commit.slice(0, 12)} on the same inputs`,
+      });
+  }
+  event(directory, "final-inputs", {
+    inputs: Object.fromEntries(inputs),
+    notRun,
+  });
+  return notRun;
+}
 interface FinalRun {
   repo: Repository;
   key: string;
@@ -2593,8 +2744,19 @@ function finalWorkflow(run: FinalRun) {
       // First: a resume compares with what this attempt began with.
       const base = await attemptBase(wf, repo, records, manifest);
       await runtime.provision("final", cwd, "reused");
-      const commands = finalCommands(manifest.options, plan);
-      const { spec } = attemptContract(manifest.directory);
+      const { spec, paths } = attemptContract(manifest.directory);
+      const notRun = paths
+        ? await unchangedChecks(
+            wf,
+            repo,
+            key,
+            manifest,
+            { ...records, plan },
+            base,
+            paths,
+          )
+        : [];
+      const commands = finalCommands(manifest.options, plan, notRun);
       const candidate = await runtime.candidate(
         "final/checks",
         cwd,
@@ -2629,6 +2791,32 @@ function finalWorkflow(run: FinalRun) {
           return runtime.commands(cwd, commands, "final", candidate);
         },
       );
+      // What was green on which inputs, for a later acceptance to go by. An
+      // attempt cut off before this writes it as it resumes, from the same
+      // results; one that is never resumed leaves none, and the check runs.
+      const read = (
+        events(manifest.directory).find((e) => e.type === "final-inputs")
+          ?.data as FinalInputs | undefined
+      )?.inputs;
+      if (
+        read &&
+        !events(manifest.directory).some((e) => e.type === "final-green")
+      )
+        event(manifest.directory, "final-green", {
+          commit: manifest.baseCommit,
+          checks: commands.flatMap((command) =>
+            Object.hasOwn(read, command.id) &&
+            results.some((r) => r.id === command.id && r.ok)
+              ? [
+                  {
+                    id: command.id,
+                    line: commandLine(command),
+                    inputs: read[command.id],
+                  },
+                ]
+              : [],
+          ),
+        } satisfies FinalGreen);
       const accepted = acceptedFinally(records);
       for (const check of results) {
         const command = commands.find((c) => c.id === check.id);
@@ -2665,6 +2853,8 @@ function finalWorkflow(run: FinalRun) {
           commit: manifest.baseCommit,
           // Only when a red check is an accepted one.
           ...(waived.length ? { accepted: waived } : {}),
+          // Only when a check was left out.
+          ...(notRun.length ? { notRun } : {}),
         },
         verificationSchema,
         { brief: true },
@@ -2672,7 +2862,12 @@ function finalWorkflow(run: FinalRun) {
       await runtime.assertCandidate(cwd, candidate);
       if (!results.length)
         throw new Error("Final acceptance returned no evidence");
-      return { waived: [...accepted.keys()], checks: results, assessment };
+      return {
+        waived: [...accepted.keys()],
+        checks: results,
+        ...(notRun.length ? { notRun } : {}),
+        assessment,
+      };
     },
   });
 }
@@ -3406,7 +3601,12 @@ export class LoopExecutor {
       const prior = active
         ? latestAttempt(repo, key, active.id)
         : finalPending() && !options.adHoc
-          ? finalAttempt(repo, key, tip, finalContract(records, checks))
+          ? finalAttempt(
+              repo,
+              key,
+              tip,
+              finalContract(records, checks, readChecks(repo.root)),
+            )
           : undefined;
       // An attempt to resume runs on the rows it saved, whatever the
       // settings say since; only those are checked for it.
@@ -3615,7 +3815,7 @@ export class LoopExecutor {
             approvalIdentity(latest, tip) !== options.approval
           )
             return { stop: APPROVAL_CHANGED };
-          const contract = finalContract(latest, checks);
+          const contract = finalContract(latest, checks, readChecks(repo.root));
           const directory = finalAttempt(repo, key, tip, contract);
           const manifest =
             readManifest(directory, FINAL_ROWS) ??
@@ -3714,11 +3914,16 @@ export class LoopExecutor {
             level: "warning",
           };
         }
-        const { checks: results, assessment } = result.value;
+        const { checks: results, assessment, notRun } = result.value;
+        const written = journalEvents(repo, key);
         for (const output of checkOutputs(directory, objectiveDir(repo, key))) {
+          // By the journal itself: `verification.outputs` is what is shown.
           if (
-            !latest.verification.outputs?.some(
-              (o) => o.directory === output.directory,
+            !written.some(
+              (e) =>
+                e.type === "check-output" &&
+                (e.data as { directory: string }).directory ===
+                  output.directory,
             )
           )
             journal(repo, key, "check-output", { commit: tip, ...output });
@@ -3749,17 +3954,17 @@ export class LoopExecutor {
           // Passing restores a deliverable lowered only by what it re-checks.
           // Before the settlement, after which no start would come back to it.
           const state = restoreDeliverable(repo, key, tip).deliverable.state;
-          settleFinalAcceptance(repo, key, tip, true, intent);
+          settleFinalAcceptance(repo, key, tip, true, intent, notRun);
           conclude("passed");
           return {
             settled: true,
-            reason: "Every phase is done and final acceptance passed",
+            reason: `Every phase is done and final acceptance passed${notRun?.length ? `. ${notRunLine(notRun)}` : ""}`,
             ...(state === "unverified" ? { level: "warning" as const } : {}),
           };
         }
         // Nothing is decided for a build that lost its lock.
         holds();
-        recordFinalFailure(repo, key, tip, clip(why), directory);
+        recordFinalFailure(repo, key, tip, clip(why), directory, notRun);
         const disputed = disputedItems(failure, plan.phases);
         const phaseFor = (open: readonly string[]) =>
           fixPhase(
@@ -3773,7 +3978,7 @@ export class LoopExecutor {
               ),
               gaps: failure.gaps.filter((g) => open.includes(g.id)),
             },
-            finalCommands(manifest.options, plan),
+            finalCommands(manifest.options, plan, notRun),
             judged.objective,
             disputed,
           );
@@ -3833,7 +4038,7 @@ export class LoopExecutor {
             restorable: true,
           }),
         });
-        settleFinalAcceptance(repo, key, tip, false, intent);
+        settleFinalAcceptance(repo, key, tip, false, intent, notRun);
         conclude("unverified");
         return {
           settled: true,

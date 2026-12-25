@@ -869,6 +869,31 @@ export const finalFindingsSchema = Type.Object(
 );
 export type FinalFindings = Static<typeof finalFindingsSchema>;
 /**
+ * The final checks an acceptance did not run, since what they read was
+ * unchanged, each with why. Neither passed nor failed. It is journaled with
+ * what the acceptance came to (`final-assessment`, `final-acceptance`), absent
+ * when all ran, and every surface reads it beside that verdict, from there.
+ */
+const notRunSchema = Type.Array(
+  Type.Object({ id: text, why: text }, { additionalProperties: false }),
+);
+export type NotRun = Static<typeof notRunSchema>;
+/** `Not run: art-test (inputs unchanged since the base 1a2b3c4d5e6f)`: never as passed. */
+export function notRunLine(notRun: NotRun): string {
+  return `Not run: ${notRun.map((c) => `${c.id} (${c.why})`).join(", ")}`;
+}
+/** The checks that the final acceptance `verification` speaks of did not run; none when all ran. */
+export function notRunOf(verification: Verification | undefined): NotRun {
+  return (verification?.failure ?? verification?.last)?.notRun ?? [];
+}
+/** The same as a line, or none. */
+export function notRunAt(
+  verification: Verification | undefined,
+): string | undefined {
+  const notRun = notRunOf(verification);
+  return notRun.length ? notRunLine(notRun) : undefined;
+}
+/**
  * `report.json`. What is blocked is not stored: `report.md` reads it off the
  * plan's blocked phases, so the two never disagree.
  */
@@ -1216,9 +1241,15 @@ export const journalPayloads = {
     commit: sha,
     failure: text,
     evidence: text,
+    notRun: Type.Optional(notRunSchema),
   }),
   "final-acceptance": Type.Object(
-    { commit: sha, passed: Type.Boolean(), intent: text },
+    {
+      commit: sha,
+      passed: Type.Boolean(),
+      intent: text,
+      notRun: Type.Optional(notRunSchema),
+    },
     { additionalProperties: false },
   ),
   archived: Type.Object(
@@ -1564,9 +1595,15 @@ export interface Verification {
   changed?: true;
   /** What it judged last is not the branch's tip, which the journal cannot know (`atTip`). */
   moved?: true;
+  /** What checks wrote, but for those the acceptance it speaks of did not run. */
   outputs?: Array<{ check: string; directory: string }>;
-  last?: { commit: string; passed: boolean };
-  failure?: { commit: string; failure: string; evidence: string };
+  last?: { commit: string; passed: boolean; notRun?: NotRun };
+  failure?: {
+    commit: string;
+    failure: string;
+    evidence: string;
+    notRun?: NotRun;
+  };
 }
 export function verificationOf(
   plan: InstalledPlan | undefined,
@@ -1574,7 +1611,7 @@ export function verificationOf(
   /** The objective's intent now (`intentDigest`). */
   intent: string,
 ): Verification {
-  const outputs = history
+  const written = history
     .filter((e) => e.type === "check-output")
     .map((e) => e.data as { check: string; directory: string });
   const lastPhase = history.findLastIndex((e) => e.type === "phase");
@@ -1590,7 +1627,16 @@ export function verificationOf(
           commit: string;
           passed: boolean;
           intent: string;
+          notRun?: NotRun;
         });
+  const failure = failed
+    ? (history[assessment].data as NonNullable<Verification["failure"]>)
+    : undefined;
+  // An earlier acceptance's output is no evidence of a check this one left out.
+  const left = (failure ?? last)?.notRun ?? [];
+  const outputs = written.filter(
+    (o) => !left.some((check) => check.id === o.check),
+  );
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
   // Whatever is still to build: a pass of another intent is not a pass of
   // this one.
@@ -1600,14 +1646,16 @@ export function verificationOf(
     pending:
       settled && (failed || lastFinal < 0 || lastFinal < lastPhase || changed),
     ...(changed ? { changed } : {}),
-    ...(failed
+    ...(failure ? { failure } : {}),
+    ...(last
       ? {
-          failure: history[assessment].data as NonNullable<
-            Verification["failure"]
-          >,
+          last: {
+            commit: last.commit,
+            passed: last.passed,
+            ...(last.notRun ? { notRun: last.notRun } : {}),
+          },
         }
       : {}),
-    ...(last ? { last: { commit: last.commit, passed: last.passed } } : {}),
   };
 }
 /**

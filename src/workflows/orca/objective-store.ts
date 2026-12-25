@@ -40,6 +40,7 @@ import {
   type JournalEvent,
   type JournalPayload,
   type JournalType,
+  type NotRun,
   nextId,
   numberedLists,
   type Objective,
@@ -963,6 +964,8 @@ export function recordFinalFailure(
   commit: string,
   failure: string,
   evidence: string,
+  /** The final checks it did not run. */
+  notRun?: NotRun,
 ): void {
   readableRecords(repo, key);
   const prior = journalEvents(repo, key).findLast(
@@ -973,7 +976,12 @@ export function recordFinalFailure(
     (prior.data as { evidence: string }).evidence === evidence
   )
     return;
-  journal(repo, key, "final-assessment", { commit, failure, evidence });
+  journal(repo, key, "final-assessment", {
+    commit,
+    failure,
+    evidence,
+    ...(notRun?.length ? { notRun } : {}),
+  });
   renderDocuments(repo, key);
 }
 /**
@@ -987,10 +995,17 @@ export function settleFinalAcceptance(
   passed: boolean,
   /** The intent it judged (`intentDigest`): it settles that one only. */
   intent: string,
+  /** The final checks it did not run. */
+  notRun?: NotRun,
 ): void {
   withRecords(repo, key, () => {
     readableRecords(repo, key);
-    journal(repo, key, "final-acceptance", { commit, passed, intent });
+    journal(repo, key, "final-acceptance", {
+      commit,
+      passed,
+      intent,
+      ...(notRun?.length ? { notRun } : {}),
+    });
     renderDocuments(repo, key);
   });
 }

@@ -495,6 +495,22 @@ the loaded objective and are named `obj_*`. Where things live:
   attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the
   user has it say something else. What the verifier calls a mere difference counts only for an entry
   that is met and in no conflict (`minorDifferences`); a red check never is one.
+- A final check with `paths` is left out of an acceptance only by `unchangedChecks` (`loop.ts`), on
+  equal digests of `checkInputs` (`core/provision`), which throws wherever it is not sure: whatever
+  is no positive answer runs the check, and an abort is an abort. It decides once per attempt
+  (`final-inputs`), and a resume takes that. A pass that a later acceptance may go by is
+  `final-green` in a final attempt's journal, bound to the command line, the digest and the commit;
+  nothing else is kept. The paths are frozen in `contract.json` (`paths`, absent when no check has
+  any, so an attempt without them runs all and needs no generation), and only those that
+  `checks.json` still has as the very entry the build read (`finalContract`). Never left out: a
+  check whose id or line (`commandRun`) a command that runs anyway has, which keeps a fix phase's
+  copy under the id `fixesSoFar` knows, one that the baseline names, and any while the deliverable
+  is unverified, which covers every check a phase went on with red, under whatever id. A check
+  that did not run is in `notRun`, never among the results. It is journaled with the verdict it
+  stands beside (`final-assessment`, `final-acceptance`), and every surface reads it from
+  `verificationOf` (`notRunOf`, `notRunAt`), never from another record: none calls it passed, and
+  none links what an earlier run of it wrote. What a check reads beside its paths is
+  `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
   say it with `verdict`, and recheck the previewed tip through the session GitHub provider before
   ready publication.

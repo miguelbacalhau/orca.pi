@@ -5,6 +5,7 @@ import {
   type Decision,
   type Executor,
   type InstalledPlan,
+  notRunAt,
   type Objective,
   type ObjectiveReport,
   type ObjectiveState,
@@ -378,6 +379,8 @@ export function renderReport(
 ): string {
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
   const judged = (verification?.failure ?? verification?.last)?.commit;
+  // Beside the line that says how the acceptance went, and never in it.
+  const notRun = settled ? notRunAt(verification) : undefined;
   const word = verdict(report, verification);
   // A saved document cannot follow the branch: it names the commit it speaks of.
   const deliverable =
@@ -432,6 +435,7 @@ export function renderReport(
     ...(verification && settled
       ? [`Final acceptance: ${verificationLine(verification)}\n`]
       : []),
+    ...(notRun ? [`${notRun}\n`] : []),
     ...outputLinks(verification?.outputs),
     ...(report.final?.open.length
       ? [
@@ -530,7 +534,10 @@ export function renderDigest(
       (s) => `  ${staleDesignLine(s)}: replan`,
     ),
     ...(verification && phases.length > 0 && done === phases.length
-      ? [`Final acceptance: ${verificationLine(verification)}`]
+      ? [
+          `Final acceptance: ${verificationLine(verification)}`,
+          ...[notRunAt(verification) ?? []].flat(),
+        ]
       : []),
     ...(proposal !== undefined
       ? [

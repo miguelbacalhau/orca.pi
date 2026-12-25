@@ -958,6 +958,18 @@ reviews the result against the objective, its design points and decisions. When 
   naming or place alone, fails nothing. It is a follow-up in the report, with the reason. In doubt it
   counts as not met. A red check is never one.
 
+A final check with `paths` is not run when what it reads is the same as at the commit the
+objective's branch is built on, or as at a commit where the same command passed in an earlier final
+acceptance of this objective. What it reads is the tree at its paths, and at a fixed list of root
+manifests, lockfiles, task runner files and toolchain pins and `.github/workflows` (`CHECK_PROBES`
+in `src/core/provision/setup.ts`). A dependency file that is not on that list belongs in the
+check's `paths`. In every doubt it runs: a path that the branch does not hold, git that does not answer, no sure
+base unless an earlier pass on the same inputs is there, `paths` that `checks.json` no longer says as the build read them. It also runs
+when a phase check or an acceptance command runs the same line, when it is known red at the base,
+and, like every check, while the deliverable is unverified. A check that is left out is neither passed nor failed. The verifier is
+told so, and the report, the build's last message and `/obj status` name it under "Not run", with
+the reason. The acceptance commands of the plan and of its phases always run.
+
 A build that you had stop
 after a phase, and an acceptance that `/pr` started, leave a fix phase pending for `/obj start`. A
 deliverable that a final acceptance left unverified is verified again once a later one passes. Read
@@ -1298,6 +1310,10 @@ sources the checks came from fingerprinted under `provenance`.
 
 - Checks belong to the repository, not to an objective. `phase` checks gate every phase (each
   review round and every publication). `final` checks run only in final acceptance.
+- A `final` check may say what it reads: `paths`, a list of files and directories from the
+  repository's root, written out (no glob, no `.` or `..`, no trailing slash). Final acceptance
+  then leaves it out where the objective changed none of them. A check without `paths` always
+  runs, and a `phase` check may have none.
 - Fine-grained ids beat one aggregate, because a failing check names itself in the evidence
   repair gets.
 - Each check is proven in the provisioned throwaway worktree. It must exit 0 on the trunk,

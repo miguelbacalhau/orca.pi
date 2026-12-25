@@ -1,12 +1,14 @@
 import { blockingFinding, phaseReview } from "./contracts.ts";
-import type {
-  Decision,
-  Ended,
-  InstalledPlan,
-  JournalEvent,
-  JournalPayload,
-  ObjectiveReport,
-  Verification,
+import {
+  type Decision,
+  type Ended,
+  type InstalledPlan,
+  type JournalEvent,
+  type JournalPayload,
+  notRunAt,
+  notRunOf,
+  type ObjectiveReport,
+  type Verification,
 } from "./objective.ts";
 
 /**
@@ -303,8 +305,15 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
     ...(aside.length ? [`${listed(aside)} set aside`] : []),
     ...(says ? [says] : []),
   ];
+  // Said wherever the end is, so that no "Finished" stands for a check that
+  // did not run. It is how the acceptance was meant to go, and no warning.
+  const notRun = finished ? notRunOf(records.verification).length : 0;
+  const all = [
+    ...rest,
+    ...(notRun ? [`${counted(notRun, "check")} not run`] : []),
+  ];
   return {
-    says: `${first}${rest.length ? `${first === "Stopped" ? ": " : ", "}${rest.join(", ")}` : ""}`,
+    says: `${first}${all.length ? `${first === "Stopped" ? ": " : ", "}${all.join(", ")}` : ""}`,
     level:
       cause === "failed"
         ? "error"
@@ -354,6 +363,7 @@ export function endMessage(
   // Where it finished what it was to, the first line says all of it.
   const explains =
     ended.says.startsWith("Stopped") || left.length > waiting.length;
+  const notRun = finished ? notRunAt(records.verification) : undefined;
   return [
     `${ended.says} · ${title}`,
     `${branch}${tip ? ` at ${tip.slice(0, 12)}` : ""}${done.length ? ` · built ${listed(done)}` : ""}${waiting.length ? ` · still to build: ${waiting.join(", ")}` : ""}`,
@@ -361,6 +371,7 @@ export function endMessage(
     ...(open.length
       ? ["Not verified:", ...some(open, OPEN).map((line) => `  ${line}`)]
       : []),
+    ...(notRun ? [clip(notRun)] : []),
     ...lines,
     ...(told ? [`Decided for you in earlier builds: ${told}`] : []),
     ...(one

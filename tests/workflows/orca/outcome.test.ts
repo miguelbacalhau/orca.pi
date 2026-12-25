@@ -327,6 +327,45 @@ describe("how a build ended", () => {
   });
 });
 
+describe("checks that final acceptance did not run", () => {
+  const notRun = [
+    { id: "art", why: "inputs unchanged since the base 0123456789ab" },
+    { id: "docs", why: "passed at ba9876543210 on the same inputs" },
+  ];
+  const skipping = {
+    ...passed,
+    last: { commit: SHA, passed: true, notRun },
+  } as Verification;
+  it("are counted where a build is said to be finished, which stays a success", () => {
+    const now = records([done(1)], skipping);
+    expect(endOf(now, ends(now, "completed"))).toEqual({
+      says: "Finished, 2 checks not run",
+      level: "success",
+    });
+    const lines = endMessage(now, {
+      end: ends(now, "completed"),
+      ended: endOf(now, ends(now, "completed")),
+      title: "Two files",
+      branch: "feature/two-files",
+      tip: SHA,
+      done: ["P1"],
+      reason: "Why it ended",
+      report: "/r/report.md",
+    }).split("\n");
+    expect(lines[0]).toBe("Finished, 2 checks not run · Two files");
+    expect(lines).toContain(
+      "Not run: art (inputs unchanged since the base 0123456789ab), docs (passed at ba9876543210 on the same inputs)",
+    );
+  });
+  it("are not said of an acceptance that ran all, nor of a build that did not finish", () => {
+    const other = records([done(1)], passed);
+    expect(endOf(other, ends(other, "completed")).says).toBe("Finished");
+    const now = records([done(1)], skipping);
+    const cut = { cause: "cancelled", at: "P1", settled: false } as const;
+    expect(endOf(now, cut).says).toBe("Stopped in the final acceptance");
+  });
+});
+
 describe("a build's last message", () => {
   const message = (
     now: EndRecords,

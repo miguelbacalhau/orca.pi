@@ -22,6 +22,7 @@ import {
   type Ended,
   type Executor,
   type InstalledPlan,
+  notRunAt,
   type Objective,
   type ObjectiveState,
   type Phase,
@@ -642,7 +643,13 @@ function buildView(
             lines: listedLines(decided),
           },
         }),
-    deliverable: verdict(report, records.verification, executor?.running),
+    // A verified one never without the checks that did not run for it.
+    deliverable: [
+      verdict(report, records.verification, executor?.running),
+      ...(executor?.running
+        ? []
+        : [notRunAt(records.verification) ?? []].flat()),
+    ].join(" · "),
     planned: plan !== undefined,
     phases,
     open: decisions

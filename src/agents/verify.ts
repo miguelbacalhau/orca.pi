@@ -56,6 +56,11 @@ red at the objective's base, as the controller has proven. A red check listed
 there is not a blocker and not, by itself, evidence that a requirement is unmet.
 Every other red check fails the delivery, whatever you find.
 
+When the request lists \`notRun\` checks, the controller did not run those:
+what each one reads is unchanged, as the reason beside it says. That is neither
+a pass nor a failure, and by itself no blocker. They are not among the results:
+never say or count one as passed, and take none as evidence that an entry is met.
+
 Cite concrete evidence for each requirement and each design point.
 A blocker is what else stands in the way, under the entry it breaks: not what
 \`coverage\` or \`conflicts\` says already.

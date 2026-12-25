@@ -111,6 +111,65 @@ describe(".orca/checks.json", () => {
   });
 });
 
+describe("a check's paths", () => {
+  const provenance = { derivedAt: "2026-11-06T10:00:00.000Z", sources: {} };
+  const e2e = (paths: unknown, gate = "final") => ({
+    ...checks[2],
+    gate,
+    paths,
+  });
+  it("are literal paths from the root, on a final check only", async () => {
+    const bare = layout();
+    const file = {
+      provenance,
+      checks: [...checks.slice(0, 2), e2e(["art", "assets/a b/:x.png"])],
+    };
+    write(bare.root, file);
+    expect(readChecks(bare.root)).toEqual({ state: "valid", file });
+    // The command that runs has none: a line is the same with or without.
+    expect(toCommand(file.checks[2] as RepoCheck)).toEqual(
+      toCommand(checks[2]),
+    );
+
+    write(bare.root, { provenance, checks: [e2e(["art"], "phase")] });
+    expect(readChecks(bare.root)).toEqual({
+      state: "invalid",
+      reason: "check e2e has paths, which only a final check may have",
+    });
+    for (const bad of [
+      "/art",
+      "art/",
+      ".",
+      "./art",
+      "art/../src",
+      "..",
+      "art//x",
+      "art/*.png",
+      "art/?",
+      "art/[ab]",
+      "art\0test",
+    ]) {
+      write(bare.root, { provenance, checks: [e2e(["art", bad])] });
+      expect(readChecks(bare.root)).toEqual({
+        state: "invalid",
+        reason: `check e2e has the path "${bad}", which is no literal path from the root`,
+      });
+      await expect(
+        installChecks(exec, bare.root, [e2e(["art", bad]) as RepoCheck], {
+          sources: [],
+        }),
+      ).rejects.toThrow("no literal path");
+    }
+    for (const none of [[], [""], "art", [1]]) {
+      write(bare.root, { provenance, checks: [e2e(none)] });
+      expect(readChecks(bare.root)).toEqual({
+        state: "invalid",
+        reason: "schema mismatch",
+      });
+    }
+  });
+});
+
 describe("toCommand", () => {
   it("runs a check through bash with its timeout in milliseconds", () => {
     expect(toCommand(checks[0])).toEqual({
