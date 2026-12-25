@@ -54,7 +54,12 @@ function skillRead(args: unknown): string | undefined {
   const file = b ?? a;
   if (typeof file !== "string" || path.basename(file) !== "SKILL.md")
     return undefined;
-  return path.basename(path.dirname(file)) || undefined;
+  // On one row, whatever the directory is called.
+  return (
+    plainText(path.basename(path.dirname(file)))
+      .replace(/\s+/g, " ")
+      .trim() || undefined
+  );
 }
 
 /** Whether a `read` call reads a file for itself, and loads no skill. */
@@ -114,12 +119,18 @@ class ReadPart implements Component {
     const row = this.row;
     const inner = this.inner;
     if (row.skill !== undefined || !inner?.handleMouse) return undefined;
-    if (row.self) return inner.handleMouse(event);
+    if (row.self) {
+      this.kept = undefined;
+      return inner.handleMouse(event);
+    }
     const y = event.y - (this.part === "call" ? 1 : 0);
     const x = event.x - row.pad;
     const width = Math.max(1, event.width - 2 * row.pad);
     if (y < 0 || x < 0 || x >= width) return undefined;
-    return inner.handleMouse({ ...event, x, y, width });
+    const result = inner.handleMouse({ ...event, x, y, width });
+    // It may draw another thing now.
+    this.kept = undefined;
+    return result;
   }
 
   /** A long file is laid out once per width, not once per frame. */

@@ -22,7 +22,10 @@ export default function skillsExtension(pi: ExtensionAPI): void {
   const reads = followCalls(pi, { counts: readsFile });
   pi.registerToolRenderer((toolName, next) => {
     const base = next();
-    return toolName === "read" && base ? skillReadRenderers(base, reads) : base;
+    // One that draws only a part of its row keeps Pi's own for the other.
+    return toolName === "read" && base?.renderCall && base.renderResult
+      ? skillReadRenderers(base, reads)
+      : base;
   });
 
   pi.on("resources_discover", (event, ctx) => {

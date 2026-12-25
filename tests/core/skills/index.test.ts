@@ -143,6 +143,14 @@ describe("the SKILL chip", () => {
     );
   });
 
+  it("keeps a skill's name on one row whatever its directory is called", () => {
+    const rows = row(read(), { path: "a/foo\nbar/SKILL.md" }).render(60);
+    expect(plain(rows).map((line) => line.trimEnd())).toEqual([
+      "",
+      "  SKILL  foo bar",
+    ]);
+  });
+
   it("leaves another extension's read rows to it, clicks included", () => {
     const clicks: number[] = [];
     const theirs = (self: boolean) => ({
