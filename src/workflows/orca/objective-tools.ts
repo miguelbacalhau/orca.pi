@@ -218,15 +218,20 @@ export function writeObjective(
   });
 }
 
-/** Entries of one list named with their text; past these, their ids alone. */
-const NAMED = 3;
-/** The most of an entry's text a row of the conversation shows. */
+/** The most of a decision's text a row of the conversation shows. */
 const ROW_CHARS = 160;
+/** `text` on one line, cut to what a row shows. */
+const rowText = (text: string): string => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > ROW_CHARS
+    ? `${flat.slice(0, ROW_CHARS - 1).trimEnd()}…`
+    : flat;
+};
 
 const LISTS = {
-  requirements: "Requirements",
-  constraints: "Constraints",
-  design: "Design points",
+  requirements: "requirements",
+  constraints: "constraints",
+  design: "design points",
 } as const;
 /** What of `list` is in `others` too, each matched once: a non-goal has no id, and may repeat. */
 const compared = (list: string[], others: string[]) => {
@@ -244,30 +249,22 @@ const compared = (list: string[], others: string[]) => {
 const moved = (before: string[], after: string[]): boolean =>
   before.join("\0") !== after.join("\0");
 
-/** What a write made of `prior`, a line for each change, for its row in the conversation. */
+/**
+ * What a write made of `prior`, as the one line of its row in the
+ * conversation: what changed, by id, without the text, which the spec shows.
+ */
 export function objectiveChanges(prior: Objective, saved: Objective): string {
-  const row = (label: string, text: string) => {
-    const flat = text.replace(/\s+/g, " ").trim();
-    return `${label} · ${flat.length > ROW_CHARS ? `${flat.slice(0, ROW_CHARS - 1).trimEnd()}…` : flat}`;
-  };
-  const lines: string[] = [];
-  for (const [field, name] of [
-    ["title", "Title"],
-    ["outcome", "Outcome"],
-  ] as const)
+  const parts: string[] = [];
+  for (const field of ["title", "outcome"] as const)
     if (prior[field] !== saved[field])
-      lines.push(row(name, saved[field] || "cleared"));
-  const told = (entries: { id: string; text: string }[], verb: string) => {
-    if (entries.length > NAMED)
-      lines.push(`${entries.map(({ id }) => id).join(", ")} ${verb}`);
-    else
-      lines.push(...entries.map(({ id, text }) => row(`${id} ${verb}`, text)));
+      parts.push(`${field} ${saved[field] ? "changed" : "cleared"}`);
+  const told = (ids: string[], verb: string) => {
+    if (ids.length) parts.push(`${ids.join(", ")} ${verb}`);
   };
   for (const list of ["requirements", "constraints", "design"] as const) {
     const entries = (objective: Objective) =>
       objective[list].map((entry) => ({
         id: entry.id,
-        text: "title" in entry ? entry.title : entry.text,
         // In a fixed order: a stored entry's keys and a written one's differ in it.
         whole: JSON.stringify(
           "title" in entry
@@ -278,40 +275,39 @@ export function objectiveChanges(prior: Objective, saved: Objective): string {
     const [before, after] = [entries(prior), entries(saved)];
     const was = new Map(before.map((entry) => [entry.id, entry.whole]));
     const kept = new Set(after.map(({ id }) => id));
+    const ids = (of: { id: string }[]) => of.map(({ id }) => id);
+    told(ids(after.filter(({ id }) => !was.has(id))), "added");
     told(
-      after.filter(({ id }) => !was.has(id)),
-      "added",
-    );
-    told(
-      after.filter(({ id, whole }) => was.has(id) && was.get(id) !== whole),
+      ids(
+        after.filter(({ id, whole }) => was.has(id) && was.get(id) !== whole),
+      ),
       "changed",
     );
-    told(
-      before.filter(({ id }) => !kept.has(id)),
-      "removed",
-    );
-    const stayed = after.filter(({ id }) => was.has(id)).map(({ id }) => id);
+    told(ids(before.filter(({ id }) => !kept.has(id))), "removed");
     if (
       moved(
-        before.map(({ id }) => id).filter((id) => kept.has(id)),
-        stayed,
+        ids(before).filter((id) => kept.has(id)),
+        ids(after).filter((id) => was.has(id)),
       )
     )
-      lines.push(row(`${LISTS[list]} reordered`, stayed.join(", ")));
+      parts.push(`${LISTS[list]} reordered`);
   }
   const now = compared(saved.nonGoals, prior.nonGoals);
   const then = compared(prior.nonGoals, saved.nonGoals);
-  for (const [changed, verb] of [
-    [now.own, "added"],
-    [then.own, "removed"],
-  ] as const) {
-    if (changed.length > NAMED)
-      lines.push(`${changed.length} non-goals ${verb}`);
-    else lines.push(...changed.map((goal) => row(`Non-goal ${verb}`, goal)));
-  }
-  if (moved(then.kept, now.kept)) lines.push("Non-goals reordered");
-  return lines.join("\n") || "Nothing changed";
+  for (const [count, verb] of [
+    [now.own.length, "added"],
+    [then.own.length, "removed"],
+  ] as const)
+    if (count) parts.push(`${count} non-goal${count === 1 ? "" : "s"} ${verb}`);
+  if (moved(then.kept, now.kept)) parts.push("non-goals reordered");
+  return `Spec · ${parts.join(" · ") || "nothing changed"}`;
 }
+
+/** A decision as the one line of its row: what was decided, or else what it asks. */
+export const decisionRow = (decision: Decision): string =>
+  `${decision.id} ${decision.state} · ${rowText(
+    (decision.state === "decided" && decision.decision) || decision.question,
+  )}`;
 
 /** One section of the objective, as the conversation reads it. */
 export function readSection(

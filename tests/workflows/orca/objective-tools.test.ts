@@ -16,6 +16,7 @@ import {
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
   decide,
+  decisionRow,
   listRevisions,
   numberEntries,
   type ObjectiveWrite,
@@ -106,14 +107,10 @@ describe("objectiveChanges", () => {
       nonGoals: ["No UI"],
       design: [{ title: "Lines", text: "One line each" }],
     });
-    const [outcome, ...rest] = objectiveChanges(first, many).split("\n");
-    expect(outcome).toMatch(/^Outcome · Two files x+…$/);
-    expect(outcome.length).toBeLessThan(180);
-    expect(rest).toEqual([
-      "R1, R2, R3, R4 added",
-      "G1 added · Lines",
-      "Non-goal added · No UI",
-    ]);
+    // One line, by id and without the text, which the spec shows.
+    expect(objectiveChanges(first, many)).toBe(
+      "Spec · outcome changed · R1, R2, R3, R4 added · G1 added · 1 non-goal added",
+    );
     const next = writeObjective(repo, KEY, {
       title: "Three files",
       requirements: [
@@ -125,15 +122,10 @@ describe("objectiveChanges", () => {
       nonGoals: [],
       design: [{ id: "G1", title: "Lines", text: "Two lines each" }],
     });
-    expect(objectiveChanges(many, next).split("\n")).toEqual([
-      "Title · Three files",
-      "R5 added · e",
-      "R2 changed · B",
-      "R4 removed · d",
-      "G1 changed · Lines",
-      "Non-goal removed · No UI",
-    ]);
-    expect(objectiveChanges(next, next)).toBe("Nothing changed");
+    expect(objectiveChanges(many, next)).toBe(
+      "Spec · title changed · R5 added · R2 changed · R4 removed · G1 changed · 1 non-goal removed",
+    );
+    expect(objectiveChanges(next, next)).toBe("Spec · nothing changed");
     // Their order is part of the intent that acceptance judges.
     const turned = writeObjective(repo, KEY, {
       requirements: [
@@ -144,16 +136,51 @@ describe("objectiveChanges", () => {
       ],
       nonGoals: ["No UI", "No API"],
     });
-    expect(objectiveChanges(next, turned).split("\n")).toEqual([
-      "Requirements reordered · R2, R1, R3, R5",
-      "Non-goal added · No UI",
-      "Non-goal added · No API",
-    ]);
+    expect(objectiveChanges(next, turned)).toBe(
+      "Spec · requirements reordered · 2 non-goals added",
+    );
     const goals = writeObjective(repo, KEY, { nonGoals: ["No API", "No UI"] });
-    expect(objectiveChanges(turned, goals)).toBe("Non-goals reordered");
+    expect(objectiveChanges(turned, goals)).toBe("Spec · non-goals reordered");
     // One given twice is taken out once.
     const twice = { ...goals, nonGoals: ["No API", "No UI", "No API"] };
-    expect(objectiveChanges(twice, goals)).toBe("Non-goal removed · No API");
+    expect(objectiveChanges(twice, goals)).toBe("Spec · 1 non-goal removed");
+    // Evidence alone changes a design point.
+    const proven = {
+      ...goals,
+      design: goals.design.map((point) => ({ ...point, evidence: ["S1"] })),
+    };
+    expect(objectiveChanges(goals, proven)).toBe("Spec · G1 changed");
+  });
+});
+
+describe("decisionRow", () => {
+  const decision = {
+    id: "D7",
+    question: "Which line\n ending?",
+    source: "discussion",
+    options: [],
+  };
+  it("shows the answer of a decided decision, and the question of any other", () => {
+    expect(
+      decisionRow({
+        ...decision,
+        state: "decided",
+        decision: "LF,\n never CRLF",
+      }),
+    ).toBe("D7 decided · LF, never CRLF");
+    expect(decisionRow({ ...decision, state: "open" })).toBe(
+      "D7 open · Which line ending?",
+    );
+    expect(
+      decisionRow({ ...decision, state: "deferred", decision: "LF" }),
+    ).toBe("D7 deferred · Which line ending?");
+    const long = decisionRow({
+      ...decision,
+      state: "decided",
+      decision: "x".repeat(400),
+    });
+    expect(long).toMatch(/^D7 decided · x+…$/);
+    expect(long.length).toBeLessThan(180);
   });
 });
 
