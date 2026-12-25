@@ -6,7 +6,11 @@ import {
   fauxToolCall,
   type JsonObject,
 } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  type ExtensionAPI,
+  initTheme,
+  ToolExecutionComponent,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
   afterAll,
@@ -268,6 +272,27 @@ describe("who is a hub", () => {
 
 describe("the hub's tools", () => {
   it("read every objective, and one of them, and start nothing", async () => {
+    // The registered look leaves no row in the chat; what acts has one.
+    initTheme("dark");
+    const row = (name: string) => {
+      const component = new ToolExecutionComponent(
+        name,
+        "1",
+        {},
+        {},
+        pi.session.getToolDefinition(name) as never,
+        { requestRender: () => {} } as never,
+        f.bare.main,
+      );
+      component.updateResult({
+        content: [{ type: "text", text: "{}" }],
+        details: { summary: "Said" },
+        isError: false,
+      });
+      return component.render(60);
+    };
+    expect(row("hub_look")).toEqual([]);
+    expect(row("hub_send").length).toBeGreaterThan(0);
     const { objectives } = await data("hub_look");
     expect(objectives).toContainEqual({
       objective: planned,

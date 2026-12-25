@@ -148,6 +148,7 @@ import { orcaPullRequestContext } from "./pull-request.ts";
 import {
   type ObjectiveTool,
   objectivePresentation,
+  registerHubRows,
   registerRenderers,
   TOOL_LABELS,
   type ToolDetails,
@@ -1202,6 +1203,7 @@ export default function orcaExtension(
     return undefined;
   };
   registerRenderers(pi);
+  registerHubRows(pi);
   const health = registerHealth(pi, {
     ...(deps.agent ? { agent: deps.agent } : {}),
     ...(deps.home ? { home: deps.home } : {}),

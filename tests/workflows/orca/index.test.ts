@@ -164,6 +164,7 @@ async function harness(agent: StageScript | StageRunner = research) {
     getActiveTools: () => [...tools.keys()],
     registerMessageRenderer: vi.fn(),
     registerEntryRenderer: vi.fn(),
+    registerToolRenderer: vi.fn(),
     appendEntry,
   } as unknown as ExtensionAPI;
   /** Loads the extension, again too: what a next session begins with. */

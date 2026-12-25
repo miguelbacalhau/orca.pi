@@ -41,7 +41,7 @@ import { newsOf } from "./objective-visits.ts";
 import {
   HUB_TOOL_LABELS,
   type HubTool,
-  toolPresentation,
+  hubPresentation,
   toolResult,
 } from "./renderers.ts";
 import { standingText } from "./status.ts";
@@ -257,7 +257,7 @@ export function hubTools(
   }): ToolDefinition<P> => ({
     ...rest,
     label: HUB_TOOL_LABELS[rest.name],
-    ...toolPresentation(HUB_TOOL_LABELS[rest.name]),
+    ...hubPresentation(rest.name),
     // One reply may create, message and build: in that order.
     executionMode: "sequential",
     execute: async (_id, params, signal, _update, ctx) => {

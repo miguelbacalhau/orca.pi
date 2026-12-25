@@ -9,7 +9,11 @@ import { createConversationView } from "../../../src/core/conversation/api.ts";
 import { ChipLines, chip } from "../../../src/core/notice/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
 import { OBJECTIVE } from "../../../src/workflows/orca/notice.ts";
-import { toolPresentation } from "../../../src/workflows/orca/renderers.ts";
+import {
+  hubPresentation,
+  registerHubRows,
+  toolPresentation,
+} from "../../../src/workflows/orca/renderers.ts";
 import {
   FakeSession,
   follow,
@@ -272,6 +276,46 @@ describe("a row that only read or loaded instructions", () => {
       "",
       "Nothing was saved: requirements changed since you read it.",
     ]);
+  });
+});
+
+describe("the hub's tools", () => {
+  it("leave no row for a look, and one line when it failed", () => {
+    const look = hubPresentation("hub_look");
+    const found = { text: "{}", details: { summary: "2 objectives" } };
+    expect(chatRow(look, {})).toEqual([]);
+    expect(chatRow(look, { objective: "two" }, found)).toEqual([]);
+    expect(chatRow(look, {}, found, { partial: true })).toEqual([]);
+    expect(chatRow(look, {}, found, { expanded: true })).toEqual([]);
+    const failed = { text: "No objective nope. More.", isError: true };
+    expect(chatRow(look, {}, failed)).toEqual([
+      "",
+      "Look failed · No objective nope",
+    ]);
+    // What acts keeps its row.
+    expect(chatRow(hubPresentation("hub_send"), {})[2]).toBe(
+      "OBJECTIVE  Message",
+    );
+  });
+
+  it("draw in a chat Pi made before the session registered them", () => {
+    let resolver: ((name: string, next: () => unknown) => unknown) | undefined;
+    registerHubRows({
+      registerToolRenderer: (given) => {
+        resolver = given as typeof resolver;
+      },
+    });
+    const none = () => undefined;
+    expect(chatRow(resolver?.("hub_look", none), {}, { text: "{}" })).toEqual(
+      [],
+    );
+    expect(chatRow(resolver?.("hub_start", none), {})[2]).toBe(
+      "OBJECTIVE  Start",
+    );
+    // Another tool, and one that is registered, are left alone.
+    expect(resolver?.("bash", none)).toBeUndefined();
+    const own = {};
+    expect(resolver?.("hub_look", () => own)).toBe(own);
   });
 });
 

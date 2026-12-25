@@ -137,6 +137,7 @@ describe("orca.pi extension root entry", () => {
       ["registerEntryRenderer", "obj:notice"],
       ["registerEntryRenderer", "health:notice"],
       ["registerEntryRenderer", "orca:document"],
+      ["registerToolRenderer", ""],
       ["registerTool", "health_signal"],
       ["on", "session_start"],
       ["on", "session_shutdown"],

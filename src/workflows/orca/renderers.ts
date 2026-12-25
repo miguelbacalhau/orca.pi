@@ -1,4 +1,8 @@
-import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  Theme,
+  ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import {
   type ConversationRenderers,
@@ -93,8 +97,10 @@ export interface RowOptions {
   brief?: boolean;
 }
 
-/** What differs for which conversation tool. */
-const ROWS: Partial<Record<ObjectiveTool, RowOptions>> = {
+/** What differs for which tool of the conversation or the hub. */
+const ROWS: Partial<Record<ObjectiveTool | HubTool, RowOptions>> = {
+  // The hub's model looks before it answers; what it found is in its reply.
+  hub_look: { hidden: () => true, brief: true },
   // A read alone leaves nothing; a write says what it changed.
   obj_update: {
     hidden: (args) => (args as { write?: unknown } | null)?.write == null,
@@ -270,6 +276,28 @@ export function toolPresentation(
 /** How the rows of the conversation tool `name` draw. */
 export const objectivePresentation = (name: ObjectiveTool) =>
   toolPresentation(TOOL_LABELS[name], ROWS[name]);
+
+/** How the rows of the hub's tool `name` draw. */
+export const hubPresentation = (name: HubTool) =>
+  toolPresentation(HUB_TOOL_LABELS[name], ROWS[name]);
+
+/**
+ * Says how the hub's tools draw as the extension loads. The tools themselves
+ * are registered when a session starts as a hub, after Pi has drawn a chat it
+ * resumed or reloaded: without this, their rows there would be Pi's record
+ * of an unknown tool, a read that leaves no row included.
+ */
+export function registerHubRows(
+  pi: Pick<ExtensionAPI, "registerToolRenderer">,
+): void {
+  pi.registerToolRenderer(
+    (name, next) =>
+      next() ??
+      (Object.hasOwn(HUB_TOOL_LABELS, name)
+        ? hubPresentation(name as HubTool)
+        : undefined),
+  );
+}
 
 /** Tools the discussion often calls several times in a row: such calls share one row. */
 const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>([
