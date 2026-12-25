@@ -110,6 +110,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "agent_start"],
       ["on", "agent_end"],
       ["registerToolRenderer", ""],
+      ["on", "user_bash"],
       ["on", "session_start"],
       ["on", "agent_start"],
       ["on", "message_start"],

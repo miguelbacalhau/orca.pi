@@ -10,11 +10,19 @@ import { quitOver } from "../../../src/core/execution/quit.ts";
  */
 export function forgetQuit(): void {
   const state = (globalThis as Record<symbol, unknown>)[
-    Symbol.for("orca.pi/quit/2")
-  ] as { listeners: Set<unknown>; served: boolean; final: boolean } | undefined;
+    Symbol.for("orca.pi/quit/3")
+  ] as
+    | {
+        listeners: Set<unknown>;
+        served: boolean;
+        final: boolean;
+        commands: unknown[];
+      }
+    | undefined;
   if (state) state.final = false;
   quitOver();
   if (!state) return;
   state.listeners.clear();
   state.served = false;
+  state.commands.length = 0;
 }

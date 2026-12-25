@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import {
   family,
   type Listed,
@@ -68,6 +68,15 @@ interface Group {
   swept: boolean;
 }
 
+/** A command Pi ran for the user in a shell. */
+interface Command {
+  command: string;
+  /** When it was noted, right before Pi started it. */
+  at: number;
+  /** Whether it is known to have ended. */
+  over: () => boolean;
+}
+
 /** A process that descended from a listed group when it was looked at. */
 interface Descendant extends Listed {
   lasting: boolean;
@@ -75,7 +84,7 @@ interface Descendant extends Listed {
 }
 
 interface Quit {
-  shape: 2;
+  shape: 3;
   groups: Set<Group>;
   /** Children that lead no group, by what ends each. */
   children: Set<() => void>;
@@ -92,17 +101,19 @@ interface Quit {
   served: boolean;
   /** Whether the user quit by a key: nothing takes that back. */
   final: boolean;
+  /** The last commands Pi ran for the user in a shell. */
+  commands: Command[];
 }
 
 /** The shape is in the key: another load's state of another shape stays its own. */
-const QUIT_KEY = Symbol.for("orca.pi/quit/2");
+const QUIT_KEY = Symbol.for("orca.pi/quit/3");
 
 function state(): Quit {
   const holder = globalThis as Record<symbol, unknown>;
   const existing = holder[QUIT_KEY] as Quit | undefined;
-  if (existing?.shape === 2) return existing;
+  if (existing?.shape === 3) return existing;
   const fresh: Quit = {
-    shape: 2,
+    shape: 3,
     groups: new Set(),
     children: new Set(),
     below: new Map(),
@@ -112,6 +123,7 @@ function state(): Quit {
     hooked: false,
     served: false,
     final: false,
+    commands: [],
   };
   holder[QUIT_KEY] = fresh;
   return fresh;
@@ -192,6 +204,90 @@ function sweep(
     }
   }
   for (const pid of targets) signalGroup(pid, signal);
+}
+
+/** How many of the user's commands are remembered: no more run at once. */
+const COMMANDS = 32;
+
+/**
+ * Notes a command that Pi is about to run for the user in a shell (`!`), so
+ * that a quit ends it too. Pi starts it as a child that leads a group and
+ * ends it itself as it shuts down, which a quit that a tool holds back never
+ * comes to; Pi lets nobody ask what it runs. So the quit looks for it: a
+ * child of this very process that leads its group, began no earlier than the
+ * command was noted, and is a shell that was handed that command, or what
+ * such a shell became when all it had to do was to run it. `over` says
+ * whether the command is known to have ended: nothing is looked for then.
+ * Nothing else is taken for one, whatever else started it.
+ */
+export function ownCommand(command: string, over: () => boolean): void {
+  const { commands } = state();
+  commands.push({ command, at: Date.now(), over });
+  if (commands.length > COMMANDS) commands.shift();
+}
+
+/** `text` with every run of blanks as one. */
+const words = (text: string): string => text.trim().split(/\s+/).join(" ");
+
+/**
+ * Whether a process with this command line is the shell that was handed
+ * `command`: with something before it, as a prefix setting puts, or not. A
+ * shell that has only one program to run becomes it, so the line of such a
+ * command is the command itself, or its end, after what it set first.
+ */
+function runs(line: string, command: string): boolean {
+  if (line.endsWith(` -c ${command}`)) return true;
+  if (line.includes(" -c ") && line.endsWith(`\n${command}`)) return true;
+  const [said, asked] = [words(line), words(command)];
+  return said !== "" && (asked === said || asked.endsWith(` ${said}`));
+}
+
+/** The whole command line of process `pid`, or undefined when it is not said. */
+function commandLine(pid: number): string | undefined {
+  try {
+    return (
+      execFileSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 500,
+        killSignal: "SIGKILL",
+      })
+        .trimEnd()
+        // The system writes a line break, and its like, as a number.
+        .replace(/\\([0-3][0-7]{2})/g, (_, code: string) =>
+          String.fromCharCode(Number.parseInt(code, 8)),
+        )
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** Kills the groups of the user's shell commands that still run. */
+function endCommands(quit: Quit): void {
+  if (process.platform === "win32") return;
+  const running = quit.commands.filter(({ over }) => {
+    try {
+      return !over();
+    } catch {
+      // Nobody says: it may run.
+      return true;
+    }
+  });
+  if (running.length === 0) return;
+  const listed = listProcessesNow();
+  if (!listed) return;
+  for (const { pid, parent, group, born } of listed) {
+    if (parent !== process.pid || group !== pid) continue;
+    // The system says when it began to the second.
+    const began = Date.parse(born);
+    if (Number.isNaN(began)) continue;
+    const since = running.filter(({ at }) => at < began + 1000);
+    if (since.length === 0) continue;
+    const line = commandLine(pid);
+    if (line !== undefined && since.some(({ command }) => runs(line, command)))
+      signalGroup(pid, "SIGKILL");
+  }
 }
 
 /** What the exit of this process does, whatever led to it. */
@@ -324,6 +420,11 @@ export function beginQuit(
     options.abort?.();
   } catch {
     // Pi ends the turn itself as it goes.
+  }
+  try {
+    endCommands(quit);
+  } catch {
+    // Pi ends them itself where it comes to that.
   }
   for (const listener of [...quit.listeners]) {
     try {

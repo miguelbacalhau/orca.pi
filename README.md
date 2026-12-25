@@ -430,6 +430,8 @@ Inside, the input talks to the objective and to nothing else:
   two and a half seconds after the key. Only a process whose parent had already ended before the
   quit, a server that a command put in the background and left, is out of reach and may go on,
   and so is what a command of Pi's own shell tool or `!` started in a process group of its own.
+  A `!` command itself ends with the quit. A git command that is cut off is told to end before
+  it is killed, so that it leaves no `index.lock` behind.
   A git command of Orca's own that was moving a phase's files is not waited for either: it
   finishes or is cut off, as in a crash.
 - `/obj open` hosts no session when Pi runs an Orca that lies in a worktree of the same

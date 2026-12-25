@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { signalGroup } from "./groups.ts";
 import { ownGroup } from "./quit.ts";
@@ -7,6 +8,13 @@ import type { ExecutionScope } from "./scope.ts";
 
 /** How long after its lifeline closed a gate's group may still have members. */
 export const GATE_GRACE_MS = 5000;
+
+/**
+ * How long a git command that is cancelled has to end by itself, and so to
+ * take its lock files away, before its group is killed: far more than it
+ * needs, and less than a quit gives anything (`QUIT_KILL_MS`).
+ */
+export const GIT_TERM_MS = 300;
 
 /**
  * The POSIX gate every owned child runs behind. EOF before `go` means the
@@ -144,6 +152,7 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
       let killed = false;
       let permitted = false;
       let exited = false;
+      let gone = false;
       let failure: Error | undefined;
       // A character may be split between two chunks.
       child.stdout.setEncoding("utf8");
@@ -162,6 +171,7 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
         // Nothing the command started may outlive it, and a leftover holding
         // the pipes open would hold `close` back.
         child.on("exit", () => {
+          gone = true;
           if (child.pid) signalGroup(child.pid, "SIGKILL");
           // Its id may be another group's from here on.
           disown();
@@ -180,6 +190,22 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
         if (!permitted) {
           child.stdin.end();
           return;
+        }
+        // Git takes its lock files away when it is told to end, and cannot
+        // when it is killed: one that was writing the index would leave
+        // `index.lock`, and the next git there would refuse. So it is told
+        // first, and killed with its group a moment later.
+        if (child.pid && path.basename(command) === "git") {
+          if (signalGroup(child.pid, "SIGTERM")) {
+            const pid = child.pid;
+            const timer = setTimeout(() => {
+              // Its id is the group's only until the gate exited.
+              if (!gone) signalGroup(pid, "SIGKILL");
+            }, GIT_TERM_MS);
+            // The exit of this process kills what is listed anyway.
+            timer.unref();
+            return;
+          }
         }
         // SIGKILL is intentional: cancellation must stop the entire owned group.
         try {

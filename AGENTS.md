@@ -624,7 +624,11 @@ the loaded objective and are named `obj_*`. Where things live:
   `QUIT_SESSION_MS`. Whatever spawns a detached child lists its group with `ownGroup` until its
   exit, no longer (the gate's `scopedExec`, the process host's real system, the provisioning
   envelope): what is still listed is killed with its descendants' groups by the quit's limits and
-  at the exit. A child outside every scope is given to `ownChild`. A quit by a key ends the
+  at the exit. A child outside every scope is given to `ownChild`, and a
+  command Pi runs for the user's `!` is noted with `ownCommand` (`core/shell`), by which a quit
+  finds Pi's own child: return nothing from `user_bash`, which other extensions answer. A git
+  command that is cancelled gets TERM before KILL (`GIT_TERM_MS`), since a killed git leaves its
+  `index.lock`; no lock is ever removed by us. A quit by a key ends the
   process itself after `QUIT_EXIT_MS`, whatever tool still holds Pi's shutdown back, and a
   session that starts says that the process goes on (`quitOver`). Never list a group the code did not spawn itself, and never let a quit's speed write a
   record that a crash would not leave: what is cut off is the recovery's, which a test shows.

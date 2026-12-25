@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,7 +8,9 @@ import {
   acquireOwnership,
   beginQuit,
   ExecutionScope,
+  GIT_TERM_MS,
   onQuit,
+  ownCommand,
   ownGroup,
   QUIT_EXIT_MS,
   QUIT_KILL_MS,
@@ -399,5 +401,143 @@ describe("a process that quits", () => {
       owner.kill("SIGKILL");
       await over;
     }
+  });
+});
+
+describe("a command Pi runs for the user in a shell", () => {
+  /** A shell that leads its group and was handed `command`, as Pi starts one. */
+  function shell(command: string): ChildProcess & { pid: number } {
+    const child = spawn("/bin/sh", ["-c", command], {
+      detached: true,
+      stdio: "ignore",
+    });
+    started.push(child);
+    if (child.pid === undefined) throw new Error("no child");
+    return child as ChildProcess & { pid: number };
+  }
+
+  const running = () => false;
+  const stays = (file: string) =>
+    `echo $$ > ${JSON.stringify(file)}; sleep 600 & wait`;
+
+  it("is ended as the quit begins, whether its shell stayed or became it", async () => {
+    const ready = path.join(temp(), "pid");
+    ownCommand(stays(ready), running);
+    const shelled = shell(stays(ready));
+    // A shell with one program to run becomes it, and with what it set first.
+    const became = "TZ=UTC  sleep 600";
+    ownCommand(became, running);
+    const program = spawn("/bin/sh", ["-c", `exec env ${became}`], {
+      detached: true,
+      stdio: "ignore",
+    });
+    started.push(program);
+    await pidIn(ready);
+    const ends = [closed(shelled), closed(program)];
+    // Until it is the program: only then is it what is looked for.
+    await vi.waitFor(() => {
+      const line = execFileSync("ps", ["-o", "args=", "-p", `${program.pid}`]);
+      expect(String(line).trim()).toBe("sleep 600");
+    }, wait);
+    beginQuit();
+    await Promise.all(ends);
+    await vi.waitFor(() => expect(groupAlive(shelled.pid)).toBe(false), wait);
+  });
+
+  it("is not what another started, though it ends with the same words or ran before", async () => {
+    const dir = temp();
+    const ready = ["alike", "over", "early"].map((name) =>
+      path.join(dir, name),
+    );
+    // One that only ends with the words of a command of the user's.
+    ownCommand("sleep 600 & wait", running);
+    const alike = shell(
+      `: -c ; echo $$ > ${JSON.stringify(ready[0])}; sleep 600 & wait`,
+    );
+    // One whose words the user ran, and which ended since.
+    ownCommand(stays(ready[1]), () => true);
+    const over = shell(stays(ready[1]));
+    await Promise.all(ready.slice(0, 2).map(pidIn));
+    expect([alike.pid, over.pid].map(groupAlive)).toEqual([true, true]);
+    beginQuit();
+    expect([alike.pid, over.pid].map(groupAlive)).toEqual([true, true]);
+  });
+
+  it("is not looked for where the user ran none", () => {
+    const kill = vi.spyOn(process, "kill");
+    try {
+      const stranger = shell("sleep 600");
+      beginQuit();
+      expect(kill).not.toHaveBeenCalled();
+      expect(groupAlive(stranger.pid)).toBe(true);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});
+
+describe("a git command that is cancelled", () => {
+  /** A command named git that stands for one holding the index's lock. */
+  function fakeGit(body: string): string {
+    const file = path.join(temp(), "git");
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return file;
+  }
+
+  it("is told to end first, so that it takes its lock away", async () => {
+    const dir = temp();
+    const lock = path.join(dir, "index.lock");
+    const git = fakeGit(
+      `trap 'rm -f "$1"; exit 143' TERM; : > "$1"; sleep 600 & wait`,
+    );
+    const scope = new ExecutionScope();
+    const run = scopedExec(scope)(git, [lock]);
+    await vi.waitFor(() => expect(fs.existsSync(lock)).toBe(true), wait);
+    scope.cancel();
+    await run.catch(() => {});
+    await scope.drain();
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it("is killed a moment later when it does not end, and any other command at once", async () => {
+    const dir = temp();
+    const ready = [path.join(dir, "git"), path.join(dir, "other")];
+    const stubborn = `trap '' TERM; echo $$ > "$1"; sleep 600 & wait`;
+    const git = fakeGit(stubborn);
+    const other = path.join(temp(), "other");
+    fs.copyFileSync(git, other);
+    fs.chmodSync(other, 0o755);
+    const scope = new ExecutionScope();
+    const exec = scopedExec(scope);
+    const ended: string[] = [];
+    const runs = [
+      exec(git, [ready[0]]).finally(() => ended.push("git")),
+      exec(other, [ready[1]]).finally(() => ended.push("other")),
+    ];
+    const pids = await Promise.all(ready.map(pidIn));
+    const kill = vi.spyOn(process, "kill");
+    const began = Date.now();
+    let signals: unknown[][];
+    try {
+      scope.cancel();
+      // What the cancel itself sent: KILL to the one, TERM to git.
+      signals = kill.mock.calls.filter(([, signal]) => signal !== 0);
+    } finally {
+      kill.mockRestore();
+    }
+    const sent = (signal: string) =>
+      signals.filter(([, which]) => which === signal).map(([group]) => group);
+    // Each is told once by its scope and once by its signal.
+    expect(new Set(sent("SIGTERM")).size).toBe(1);
+    expect(sent("SIGKILL").length).toBeGreaterThan(0);
+    expect(sent("SIGKILL")).not.toContain(sent("SIGTERM")[0]);
+    await Promise.allSettled(runs);
+    expect(ended).toContain("git");
+    expect(Date.now() - began).toBeGreaterThanOrEqual(GIT_TERM_MS - 50);
+    await scope.drain();
+    await vi.waitFor(
+      () => expect(pids.map(alive)).toEqual([false, false]),
+      wait,
+    );
   });
 });
