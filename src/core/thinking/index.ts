@@ -46,6 +46,8 @@ export function wireThinking(
   let hidden = false;
   /** The thought on the working line; undefined while it is Pi's own. */
   let shown: string | undefined;
+  /** Whether it is of the message that streams now. */
+  let current = false;
   let ui: ExtensionContext["ui"] | undefined;
   /** Lets go of the terminal's resizes, while a reply is heard. */
   let unheard: (() => void) | undefined;
@@ -86,6 +88,12 @@ export function wireThinking(
     // What is put to the model begins another reply: its thought is not the last one's.
     if (role === "user" || role === "custom") clear();
     if (role !== "assistant") return;
+    // A message Pi put to the model without saying so, as one that waited
+    // for the turn's end, is the last entry by now: a reply goes on only
+    // from a tool's result.
+    const last = ctx.sessionManager.getLeafEntry();
+    if (last?.type !== "message" || last.message.role !== "toolResult") clear();
+    current = false;
     hidden = deps.hidden();
     if (!hidden) clear();
   });
@@ -93,8 +101,15 @@ export function wireThinking(
     if (ctx.mode !== "tui" || !hidden) return;
     if (event.message.role !== "assistant") return;
     const thought = currentThought(event.message.content);
-    if (thought === undefined || thought === shown) return;
     ui = ctx.ui;
+    if (thought === undefined) {
+      // The message had one and has none now: its provider began it anew.
+      if (current) clear();
+      current = false;
+      return;
+    }
+    current = true;
+    if (thought === shown) return;
     shown = thought;
     say(thought);
   });

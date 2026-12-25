@@ -25,7 +25,16 @@ function wired({ mode = "tui", columns = 60 } = {}) {
       },
     },
   );
-  const ctx = { mode, cwd: "/r", ui };
+  /** The last saved entry: a tool's result, as in the middle of a reply. */
+  const saved = { role: "toolResult" };
+  const ctx = {
+    mode,
+    cwd: "/r",
+    ui,
+    sessionManager: {
+      getLeafEntry: () => ({ type: "message", message: { role: saved.role } }),
+    },
+  };
   const emit = (type: string, fields: object = {}) =>
     handlers.get(type)?.({ type, ...fields }, ctx);
   const message = (...thinking: string[]) => ({
@@ -34,6 +43,7 @@ function wired({ mode = "tui", columns = 60 } = {}) {
   });
   return {
     ui,
+    saved,
     setting,
     size,
     emit,
@@ -117,6 +127,22 @@ describe("thinking while the model works", () => {
     w.emit("message_start", { message: { role: "assistant", content: [] } });
     w.think("About the second");
     w.emit("session_compact");
+    expect(w.line()).toBeUndefined();
+  });
+
+  it("is gone at a message Pi put to the model without saying so, and when the message begins anew", () => {
+    const w = wired();
+    w.emit("session_start");
+    w.begin();
+    w.think("About the first");
+    // A message that waited for the turn's end is saved with no event.
+    w.saved.role = "custom";
+    w.emit("message_start", { message: { role: "assistant", content: [] } });
+    expect(w.line()).toBeUndefined();
+    w.think("About the second");
+    expect(w.line()).toBe("About the second");
+    // The provider began the message again, and it has no thought now.
+    w.think();
     expect(w.line()).toBeUndefined();
   });
 

@@ -799,7 +799,7 @@ export class Visits {
     visit: Visit,
     id: string,
   ): Promise<string | undefined> | undefined {
-    const { session, conversation, view } = visit;
+    const { session, conversation } = visit;
     if (id === "app.tools.expand") {
       this.expanded = !this.expanded;
       for (const { view } of this.visits.values())
@@ -808,7 +808,8 @@ export class Visits {
     }
     if (id === "app.thinking.toggle") {
       this.hideThinking = !this.hideThinking;
-      view.setHideThinking(this.hideThinking);
+      for (const each of this.visits.values())
+        each.view.setHideThinking(this.hideThinking);
       return Promise.resolve(undefined);
     }
     const known = [

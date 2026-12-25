@@ -1016,9 +1016,11 @@ export class Conversation {
         break;
       case "thinking_end":
         // Some providers give the thinking whole only here.
-        if (block?.type === "thinking" && typeof event.content === "string")
+        // Also where its start was missed, by a room that began to read since.
+        if (typeof event.content !== "string") return false;
+        if (block?.type === "thinking")
           block.thinking = keepText(event.content);
-        else return false;
+        else set({ type: "thinking", thinking: keepText(event.content) });
         break;
       case "toolcall_start": {
         const id = String(event.id);
