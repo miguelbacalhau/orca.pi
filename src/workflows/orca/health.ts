@@ -12,6 +12,7 @@ import {
 } from "../../core/execution/api.ts";
 import { currentRoom, onRoomChange } from "../../core/modal/api.ts";
 import type { NoticeData } from "../../core/notice/api.ts";
+import { setupFile } from "../../core/provision/api.ts";
 import { recordingFile } from "../../core/subagents/api.ts";
 import {
   defaultChoice,
@@ -414,7 +415,9 @@ export function registerHealth(
           logs === undefined
             ? []
             : [...new Set(sessions)].map((id) => recordingFile(logs, id)),
-        ...(repo ? { checks: checksFile(repo.root) } : {}),
+        ...(repo
+          ? { checks: checksFile(repo.root), setup: setupFile(repo.root) }
+          : {}),
         orca: (await runningVersion(pi)).root,
         exec: pi,
         ...(deps.platform ? { platform: deps.platform } : {}),

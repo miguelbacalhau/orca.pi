@@ -9,6 +9,7 @@ import {
 } from "../../core/provision/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { renderDigest } from "./documents.ts";
+import { noteSetupFailure } from "./health-provision.ts";
 import {
   atTip,
   type Objective,
@@ -191,20 +192,25 @@ export async function provisionObjective(
   let warning: string | undefined;
   try {
     warning = provisionWarning(
-      await provisionWorktree(
+      await noteSetupFailure(
         { exec: scopedExec(scope) },
-        repo.root,
-        objective.worktree,
-        "created",
-        {
-          secrets: true,
-          signal: scope.signal,
-          onSpawn: (child) =>
-            scope.registerChild({
-              kill: child.kill,
-              drain: () => child.exited,
-            }),
-        },
+        repo,
+        await provisionWorktree(
+          { exec: scopedExec(scope) },
+          repo.root,
+          objective.worktree,
+          "created",
+          {
+            secrets: true,
+            signal: scope.signal,
+            onSpawn: (child) =>
+              scope.registerChild({
+                kill: child.kill,
+                drain: () => child.exited,
+              }),
+          },
+        ),
+        { cwd: objective.worktree, objective: objective.key },
       ),
     );
   } catch (error) {

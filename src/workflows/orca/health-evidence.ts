@@ -32,6 +32,8 @@ export interface EvidenceSources {
   records?: string;
   /** The recordings of that objective's agents, and of the session that signalled. */
   recordings: readonly string[];
+  /** The project's provisioning script, `.orca/setup`. */
+  setup?: string;
   /** The project's checks file. */
   checks?: string;
   /** The package directory of the Orca that runs. */
@@ -338,6 +340,13 @@ async function fill(
     } catch {
       // The session never saved, or its file is gone.
     }
+  }
+
+  if (sources.setup && fs.existsSync(sources.setup)) {
+    await fs.promises.copyFile(sources.setup, path.join(folder, "setup"));
+    layout.push(
+      "setup: the project's provisioning script (.orca/setup), run in every new worktree",
+    );
   }
 
   if (sources.checks && fs.existsSync(sources.checks)) {

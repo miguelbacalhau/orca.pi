@@ -43,6 +43,7 @@ import {
   validate,
 } from "./contracts.ts";
 import { takeHealthNotes, withHealthNotes } from "./health-notes.ts";
+import { noteSetupFailure } from "./health-provision.ts";
 import { healthDir, type Noticed, noteHealth } from "./health-store.ts";
 import { withSnapshot } from "./objective-research.ts";
 import {
@@ -855,6 +856,12 @@ export class Runtime {
             drain: () => child.exited,
           }),
       },
+    );
+    await noteSetupFailure(
+      this.wf.exec,
+      repositoryAt(this.manifest.repository),
+      result,
+      { cwd, objective: this.objective, phase: key.split("/")[0] },
     );
     let warning = provisionWarning(result);
     // A fresh tree must stay clean: an unverified script that rewrites a

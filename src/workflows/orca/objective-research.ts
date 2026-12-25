@@ -29,6 +29,7 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
+import { noteSetupFailure } from "./health-provision.ts";
 import type { ObjectiveInvestigation, Research } from "./objective.ts";
 import {
   loadDecisions,
@@ -220,20 +221,25 @@ export async function withSnapshot<R>(
     await sweepSnapshots(repo);
     await git.createWorktree({ path: cwd, detach: true, commit });
     const provisioning = provisionWarning(
-      await provisionWorktree(
+      await noteSetupFailure(
         { exec: scopedExec(scope) },
-        repo.root,
-        cwd,
-        "created",
-        {
-          secrets: false,
-          signal: scope.signal,
-          onSpawn: (child) =>
-            scope.registerChild({
-              kill: child.kill,
-              drain: () => child.exited,
-            }),
-        },
+        repo,
+        await provisionWorktree(
+          { exec: scopedExec(scope) },
+          repo.root,
+          cwd,
+          "created",
+          {
+            secrets: false,
+            signal: scope.signal,
+            onSpawn: (child) =>
+              scope.registerChild({
+                kill: child.kill,
+                drain: () => child.exited,
+              }),
+          },
+        ),
+        { cwd },
       ),
     );
     const ask = <T extends TSchema>(

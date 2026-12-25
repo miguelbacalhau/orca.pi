@@ -19,6 +19,7 @@ import { integrationGit } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
 import { validate } from "./contracts.ts";
+import { noteSetupFailure } from "./health-provision.ts";
 import {
   type Spike,
   type SpikeFindings,
@@ -472,20 +473,25 @@ export class SpikeRunner {
       }
       scope.signal.throwIfAborted();
       const provisioning = provisionWarning(
-        await provisionWorktree(
+        await noteSetupFailure(
           { exec: scopedExec(scope) },
-          repo.root,
-          cwd,
-          "created",
-          {
-            secrets: false,
-            signal: scope.signal,
-            onSpawn: (child) =>
-              scope.registerChild({
-                kill: child.kill,
-                drain: () => child.exited,
-              }),
-          },
+          repo,
+          await provisionWorktree(
+            { exec: scopedExec(scope) },
+            repo.root,
+            cwd,
+            "created",
+            {
+              secrets: false,
+              signal: scope.signal,
+              onSpawn: (child) =>
+                scope.registerChild({
+                  kill: child.kill,
+                  drain: () => child.exited,
+                }),
+            },
+          ),
+          { cwd, objective: key },
         ),
       );
       scope.signal.throwIfAborted();

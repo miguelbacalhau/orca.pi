@@ -61,6 +61,8 @@ describe("health evidence", () => {
     write(conversation, '{"type":"message"}\n');
     const checks = path.join(root, "checks.json");
     write(checks, '{"checks":[]}\n');
+    const script = path.join(root, "setup");
+    write(script, "npm ci\n");
     const orca = path.join(root, "orca-package");
     write(path.join(orca, "src", "index.ts"), "export {};\n");
     write(path.join(orca, "README.md"), "# Orca\n");
@@ -88,6 +90,7 @@ describe("health evidence", () => {
         path.join(logs, "never-written.jsonl"),
       ],
       checks,
+      setup: script,
       orca,
       platform: "darwin",
       // Validated days later, the power log still begins before the signal.
@@ -128,6 +131,7 @@ describe("health evidence", () => {
     ]);
     expect(fs.existsSync(at("noticer-conversation.jsonl"))).toBe(true);
     expect(fs.existsSync(at("checks.json"))).toBe(true);
+    expect(fs.readFileSync(at("setup"), "utf8")).toBe("npm ci\n");
     expect(fs.existsSync(at("orca", "src", "index.ts"))).toBe(true);
     expect(fs.existsSync(at("orca", "node_modules"))).toBe(false);
     expect(asked).toEqual([["pmset", "-g", "log"]]);
@@ -139,6 +143,7 @@ describe("health evidence", () => {
       "objective/20260102-100000-two-files/",
       "recordings/*.jsonl",
       "noticer-conversation.jsonl",
+      "setup",
       "checks.json",
       "orca/",
       "power.log",
