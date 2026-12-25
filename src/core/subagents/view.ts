@@ -574,9 +574,10 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     const { parameters } = definition;
     try {
       if (Check(parameters, args)) return false;
-      // A chat's call is judged as Pi judges it before it runs: it takes a
-      // number as text, and a null for what was left out.
-      if (!options.chat) return true;
+      // A chat's shell call is judged as Pi judges it before it runs: it
+      // takes a number as text, and a null for what was left out. Only that
+      // one: its row shows such arguments as they are, another tool's may not.
+      if (!options.chat || entry.name !== SHELL_TOOL) return true;
       validateToolArguments(
         { name: entry.name, description: "", parameters },
         {
@@ -872,7 +873,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   }
 
   const rowsOf = (entry: Entry, width: number): number =>
-    linesOf(slotFor(entry), width).length;
+    unseen(entry) ? 0 : linesOf(slotFor(entry), width).length;
 
   /** Whether Pi's row of a command counts its seconds, until a final result. */
   const counts = ({ tool }: Slot): boolean =>
@@ -1131,7 +1132,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     for (let index = start; index < list.length; index++) {
       const entry = list[index];
       if (entry === undefined) continue;
-      const lines = linesOf(slotFor(entry), width);
+      const lines = unseen(entry) ? [] : linesOf(slotFor(entry), width);
       const from = index === start ? anchor.rowOffset : 0;
       out.push(...lines.slice(from, from + height));
       if (out.length >= height) break;

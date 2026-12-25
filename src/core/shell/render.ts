@@ -2,7 +2,11 @@ import type {
   Theme,
   ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type {
+  Component,
+  TuiMouseEvent,
+  TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { plainText } from "../layout/api.ts";
 import {
   BOX_PADDING,
@@ -130,6 +134,19 @@ class OutputRows implements Component {
   invalidate(): void {
     this.kept = undefined;
     this.output?.invalidate();
+  }
+
+  /** A click on what the tool's renderer drew goes on to it, at its place in the box. */
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const { row, output } = this;
+    if (!output?.handleMouse || !open(row)) return undefined;
+    const x = event.x - row.pad;
+    const width = Math.max(1, event.width - 2 * row.pad);
+    if (x < 0 || x >= width) return undefined;
+    const result = output.handleMouse({ ...event, x, width });
+    // It may draw another thing now.
+    this.kept = undefined;
+    return result;
   }
 
   /** A long output is laid out once per width, not once per frame. */

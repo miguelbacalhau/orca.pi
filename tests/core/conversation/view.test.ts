@@ -752,6 +752,13 @@ describe("the view of a conversation", () => {
       const rows = plain(view.render(80, 40, theme)).join("\n");
       expect(rows).toContain("SHELL  50 commands");
       expect(made.mock.calls.length).toBeLessThan(5);
+      // Scrolled up too, where the rows are measured from where the reader is.
+      view.scrollBy(-1);
+      view.render(80, 40, theme);
+      view.toStart();
+      view.render(80, 40, theme);
+      expect(made.mock.calls.length).toBeLessThan(5);
+      view.follow();
       // Opened, each is made and drawn.
       view.setToolsExpanded(true);
       expect(plain(view.render(80, 400, theme)).join("\n")).toContain("echo 3");

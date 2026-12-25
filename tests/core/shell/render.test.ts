@@ -206,6 +206,55 @@ describe("a call that was never made after all", () => {
   });
 });
 
+describe("another extension's shell rows", () => {
+  it("still get the clicks on what they drew, once the call is open", () => {
+    const clicks: number[] = [];
+    const component = new ToolExecutionComponent(
+      "bash",
+      "1",
+      { command: "ls" },
+      {},
+      shellRenderers({
+        ...createBashToolDefinition("/r"),
+        renderResult: () => ({
+          render: () => [`clicked ${clicks.length}`],
+          invalidate() {},
+          handleMouse: (event: { y: number }) => {
+            clicks.push(event.y);
+            return { handled: true };
+          },
+        }),
+      } as never) as never,
+      { requestRender: () => {} } as never,
+      "/r",
+    );
+    component.updateResult({
+      content: [{ type: "text", text: "out" }],
+      isError: false,
+    });
+    component.setExpanded(true);
+    const rows = () => plain(component.render(60)).map((row) => row.trim());
+    const at = rows().indexOf("clicked 0");
+    expect(at).toBeGreaterThan(0);
+    component.handleMouse({
+      type: "click",
+      button: "left",
+      x: 3,
+      y: at,
+      screenX: 3,
+      screenY: at,
+      width: 60,
+      height: 9,
+      shift: false,
+      alt: false,
+      ctrl: false,
+    });
+    expect(clicks).toHaveLength(1);
+    // What it draws since is shown.
+    expect(rows()).toContain("clicked 1");
+  });
+});
+
 describe("a reply's shell rows in Pi's chat", () => {
   /** Rows of Pi's own, sharing who groups them. */
   function chat() {

@@ -13,6 +13,7 @@ export function followCalls(
   const calls = new SessionCalls(kind);
   pi.on("session_start", (_event, ctx) => calls.attach(ctx.sessionManager));
   pi.on("session_tree", () => calls.reread());
+  pi.on("tool_execution_start", (event) => calls.ran(event.toolCallId));
   pi.on("agent_start", () => calls.setRunning(true));
   pi.on("agent_end", () => calls.setRunning(false));
   return calls;

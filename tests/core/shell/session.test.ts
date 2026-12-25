@@ -324,10 +324,57 @@ describe("the shell calls of Pi's chat, by reply", () => {
     groups.setRunning(true);
     // A call some tool made by itself: no message of the model has it.
     streamed(groups, "nested");
-    groups.drawn("nested", { expanded: false, waiting: false });
+    groups.ran("nested");
     session.reply(["b"]);
     expect(groups.dropped("nested")).toBe(false);
     expect(standing(groups, ["nested"])).toEqual(["1/0*w"]);
+  });
+
+  it("lets go of a streamed call when the reply is cut off, though Pi gives its row a result", () => {
+    const session = new Session();
+    session.user();
+    const groups = attached(session);
+    groups.setRunning(true);
+    streamed(groups, "a");
+    session.reply(["a"]);
+    groups.ran("a");
+    session.result("a");
+    streamed(groups, "gone", "b");
+    // Aborted: every row that waits gets an error, then the message is saved.
+    groups.drawn("gone", { expanded: false, waiting: false });
+    groups.drawn("b", { expanded: false, waiting: false });
+    session.reply(["b"], "aborted");
+    groups.setRunning(false);
+    expect(standing(groups, ["a", "gone", "b"])).toEqual(["2/1", "-", "2/1*"]);
+    expect(groups.dropped("gone")).toBe(true);
+    // Opening the rows draws it again, and it stays dropped.
+    groups.setRunning(true);
+    groups.drawn("gone", { expanded: true, waiting: true });
+    groups.drawn("gone", { expanded: false, waiting: true });
+    expect(groups.dropped("gone")).toBe(true);
+    expect(standing(groups, ["a", "gone", "b"])).toEqual([
+      "2/1w",
+      "-",
+      "2/1*w",
+    ]);
+  });
+
+  it("takes in a saved call whose row is made while nothing runs, as when the chat is made anew", () => {
+    const session = new Session();
+    session.user();
+    const groups = attached(session);
+    groups.setRunning(true);
+    streamed(groups, "a");
+    session.reply(["a"]);
+    session.result("a");
+    // Its tool's name came late: the row Pi made then is not the shell's.
+    session.reply(["late"]);
+    session.result("late", true);
+    groups.setRunning(false);
+    expect(standing(groups, ["a", "late"])).toEqual(["1/0*", "-"]);
+    // Pi makes the chat anew at the same entry, with a shell row for it.
+    groups.drawn("late", { expanded: false, waiting: false });
+    expect(standing(groups, ["a", "late"])).toEqual(["2/0", "2/0*"]);
   });
 
   it("takes in a call whose row Pi makes only once its message is saved", () => {

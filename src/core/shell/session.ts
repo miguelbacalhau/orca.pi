@@ -85,18 +85,30 @@ export class SessionCalls implements CallGroups {
     // Every row waits for its result as Pi makes it, one of a chat it
     // rebuilds too: only while a reply runs can it be a call that streams,
     // and then the entries are read first, which have all the others.
-    // One that has a result was made, whatever its message came to hold.
-    if (!row.waiting) this.heard.delete(callId);
-    if (!this.running || !row.waiting) return;
     this.sync();
-    if (this.replies.has(callId)) return;
-    this.gone.delete(callId);
-    // Its message was saved before Pi made the row: it is the reply's for good.
+    // A saved call whose shell row Pi makes only now, as it runs or as the
+    // chat is made anew: it is the reply's for good.
     const cut = this.unclaimed.get(callId);
-    if (cut === undefined) this.heard.add(callId);
-    else this.unclaimed.delete(callId);
+    if (cut !== undefined) {
+      this.unclaimed.delete(callId);
+      this.replies.call(callId);
+      if (cut) this.replies.fail(callId);
+      return;
+    }
+    // One that was dropped stays so, however often its row is drawn again.
+    if (!this.running || !row.waiting || this.gone.has(callId)) return;
+    if (this.replies.has(callId)) return;
+    this.heard.add(callId);
     this.replies.call(callId);
-    if (cut) this.replies.fail(callId);
+  }
+
+  /**
+   * The call began to run: it was made, whatever the message saved after
+   * it holds. A result alone does not say so, since Pi gives one to every
+   * row that waits when a reply is cut off.
+   */
+  ran(callId: string): void {
+    this.heard.delete(callId);
   }
 
   private sync(): void {
