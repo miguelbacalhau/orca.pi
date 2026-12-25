@@ -302,6 +302,20 @@ A `✓`, `!`, or `✕` after the chip gives the outcome. These lines are session
 come back on `/resume` and never reach the model. Progress lines and replies to a query stay
 Pi's own transient lines.
 
+An objective's tool calls stay out of the way of the conversation:
+
+- A call that only reads the objective or loads instructions leaves no row, neither while it
+  runs nor after. What a build had decided for it is a notice of its own.
+- A change to the spec is one line that names what changed by id, as in
+  `Spec · R3, R4 added · G1 changed`. The text is in the spec, which `s` shows.
+- A decision's row says what was decided, `D7 decided · LF, never CRLF`, or the question while
+  it is open or deferred.
+- A row's title names a model only when the call ran an agent: the planner's, a spike's, an
+  investigation's.
+- A write the model got wrong and repeats by itself is one dim line, `Update failed · …`, with
+  the whole error on `ctrl+o`. What you act through (planning, a build's start and stop,
+  research, an investigation, a spike) says its error in full.
+
 ## Orca
 
 Orca takes a feature from a one-line idea to a reviewed, integrated branch. Its unit of work

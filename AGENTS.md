@@ -292,6 +292,13 @@ the loaded objective and are named `obj_*`. Where things live:
   `core/subagents`' transcript view, the one scrolled drawing of a session, and knows none of Orca's
   types: whatever a session of ours writes into its chat must have its renderer in
   `objectiveRenderers()` (`renderers.ts`) too, since Pi lets nobody ask for the registered ones.
+- A row of an `obj_*` or `hub_*` tool is drawn whole by `toolPresentation` (`renderShell: "self"`),
+  since the box Pi puts around a tool's renderers keeps an empty row where they draw nothing; a
+  test holds it equal to that box. `ROWS` in `renderers.ts` says which tool's calls leave no row
+  (`hidden`, by the arguments alone, so that one never shows while they stream in) and whose
+  failure is one line (`brief`): a new tool that only reads, or whose errors the model answers by
+  itself, is added there, and its summary stays one line. What a row shows is `details`, never
+  what the model receives.
 - An agent's log is drawn as a chat would be, by that view alone (`claude-calls.ts`,
   `written-reply.ts`): the transcript and the recording keep what the agent said. `chat` leaves all
   of this out, for a conversation of the user's.
