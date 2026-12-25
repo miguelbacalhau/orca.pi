@@ -12,6 +12,7 @@ import {
   type NoticeLevel,
   type NoticeSource,
 } from "../../core/notice/api.ts";
+import { HEALTH_COLOR } from "../../core/theme/api.ts";
 import {
   type About,
   countFailure,
@@ -29,7 +30,6 @@ import {
   waiting,
   writeEntry,
 } from "./health-store.ts";
-import { ORCA } from "./notice.ts";
 
 /**
  * The one validator of a health directory. Whoever holds its lock looks at
@@ -39,8 +39,8 @@ import { ORCA } from "./notice.ts";
  * still waits, and the next holder validates it again.
  */
 
-/** The voice of health in the chat, in Orca's color. */
-export const HEALTH: NoticeSource = { name: "health", color: ORCA.color };
+/** The voice of health in the chat, in a color of its own. */
+export const HEALTH: NoticeSource = { name: "health", color: HEALTH_COLOR };
 /** The entry type of a health pill. */
 export const HEALTH_NOTICE = "health:notice";
 

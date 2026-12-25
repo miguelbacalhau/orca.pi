@@ -16,6 +16,7 @@ export const ONE_DARK = {
   red: parseColor("#e06c75"),
   orange: parseColor("#d19a66"),
   yellow: parseColor("#e5c07b"),
+  green: parseColor("#98c379"),
   blue: parseColor("#61afef"),
   cyan: parseColor("#56b6c2"),
   magenta: parseColor("#c678dd"),
@@ -51,6 +52,16 @@ export const GIT_COLOR: CustomModeColor = {
 };
 
 /**
+ * Health's color: its mode's box, its view and its pills in the chat, apart
+ * from Orca's own voice. Green, else pi's success color; what is wrong is
+ * still said in the colors of its level.
+ */
+export const HEALTH_COLOR: CustomModeColor = {
+  hue: ONE_DARK.green,
+  fallback: "success",
+};
+
+/**
  * The color of guidance the model was given: the SKILL and RULES chips. No
  * mode's own. Mint, else pi's type color.
  */
@@ -67,8 +78,8 @@ export const GUIDANCE_COLOR: CustomModeColor = {
  * The color policy the rest of the package follows: `muted` is secondary
  * text and metadata (timestamps, counts, models, descriptions); `dim` is
  * decoration only (separators, borders, placeholders, empty states). An
- * empty state is `dim`, never `warning`. Green (`success`) means done, and a
- * branch name is always `GIT_COLOR`.
+ * empty state is `dim`, never `warning`. Green (`success`) means done, but for
+ * `HEALTH_COLOR`, and a branch name is always `GIT_COLOR`.
  */
 export function themeColor(theme: Theme, color: ModeColor): Ink {
   if (typeof color === "string") return color;

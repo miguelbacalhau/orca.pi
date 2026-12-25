@@ -11,19 +11,23 @@ import {
   windowed,
 } from "../../core/layout/api.ts";
 import { SCROLL_HINT } from "../../core/modal/api.ts";
-import { type ModeColor, paint, themeColor } from "../../core/theme/api.ts";
+import {
+  HEALTH_COLOR,
+  type ModeColor,
+  paint,
+  themeColor,
+} from "../../core/theme/api.ts";
 import {
   type Board,
   fixOf,
   type HealthItem,
   type HealthState,
-  ORCA,
   settled,
   unreadLines,
 } from "../../workflows/orca/api.ts";
 
-/** Health speaks in Orca's color, as its pills in the chat do. */
-export const ACCENT: ModeColor = ORCA.color;
+/** The color of health, as its pills in the chat have it. */
+export const ACCENT: ModeColor = HEALTH_COLOR;
 
 /** What the list draws: the session's list, which Orca runs, and the cursor. */
 export interface ListView {
