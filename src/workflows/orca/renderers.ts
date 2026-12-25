@@ -3,7 +3,12 @@ import type {
   Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Text,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import {
   type ConversationRenderers,
   collectRenderers,
@@ -146,14 +151,19 @@ export function writesLine(
   notes: readonly (string | undefined)[],
   failed = 0,
 ): string {
-  const said = notes.filter((note) => note !== undefined);
+  const came = notes.filter((note) => note !== undefined);
+  // A result that says nothing of itself: an old one, whose details are gone.
+  const said = came.filter((note) => note !== "");
+  const silent = came.length - said.length;
   const refused = failed ? [`${failed} failed`] : [];
   const [only] = said;
-  if (said.length === 1 && only !== undefined)
+  if (came.length === 1 && only !== undefined)
     return [only.split("\n")[0], ...refused].join(" · ");
   /** A decision's last state, in the order they were first written. */
   const decisions = new Map<string, string>();
   const entries = new Map<string, string[]>();
+  /** Non-goals added and removed, which each write only counts. */
+  const counted = new Map<string, number>();
   const other: string[] = [];
   for (const note of said) {
     const [line = ""] = note.split("\n");
@@ -167,7 +177,15 @@ export function writesLine(
           entries.set(ids[2], of);
           for (const id of ids[1].split(", "))
             if (!of.includes(id)) of.push(id);
-        } else if (part !== "nothing changed" && !other.includes(part))
+          continue;
+        }
+        const count = /^(\d+) non-goals? (added|removed)$/.exec(part);
+        if (count?.[1] && count[2])
+          counted.set(
+            count[2],
+            (counted.get(count[2]) ?? 0) + Number(count[1]),
+          );
+        else if (part !== "nothing changed" && !other.includes(part))
           other.push(part);
       }
     else if (line && !other.includes(line)) other.push(line);
@@ -177,8 +195,18 @@ export function writesLine(
     states.set(state, [...(states.get(state) ?? []), id]);
   const told = (of: Map<string, string[]>) =>
     [...of].map(([what, ids]) => `${ids.join(", ")} ${what}`);
-  const spec = [...told(entries), ...other];
+  const spec = [
+    ...told(entries),
+    ...[...counted].map(
+      ([what, count]) => `${count} non-goal${count === 1 ? "" : "s"} ${what}`,
+    ),
+    ...other,
+  ];
   const parts = [...told(states), ...spec];
+  if (parts.length === 0 && silent > 0)
+    return [`${silent} write${silent === 1 ? "" : "s"}`, ...refused].join(
+      " · ",
+    );
   if (parts.length === 0 && !failed) return "Spec · nothing changed";
   // Without a decision before it, an id alone does not say what it is of.
   const lead = states.size === 0 && spec.length > 0 ? "Spec · " : "";
@@ -285,14 +313,25 @@ class RowPart implements Component {
       this.pad,
       width,
     );
+    if (settled === 0)
+      return clipRows(
+        [
+          margin +
+            lead +
+            theme.fg("dim", truncateToWidth(`${this.label}…`, room, "…")),
+        ],
+        width,
+      );
+    // What failed is said whatever else there is room for.
+    const failed = group.failed ? `${group.failed} failed` : "";
+    const said = writesLine(notes);
+    const tail = failed && said ? ` · ${failed}` : failed;
     const line =
-      settled === 0
-        ? theme.fg("dim", truncateToWidth(`${this.label}…`, room, "…"))
-        : theme.fg(
-            "muted",
-            truncateToWidth(writesLine(notes, group.failed), room, "…"),
-          );
-    return clipRows([margin + lead + line], width);
+      truncateToWidth(said, Math.max(0, room - visibleWidth(tail)), "…") + tail;
+    return clipRows(
+      [margin + lead + theme.fg("muted", truncateToWidth(line, room, "…"))],
+      width,
+    );
   }
 
   private box(width: number, parts: Component[]): string[] {

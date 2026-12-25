@@ -6,7 +6,7 @@ import {
 import type { Component } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createConversationView } from "../../../src/core/conversation/api.ts";
-import { EntryFeed } from "../../../src/core/shell/feed.ts";
+import { EntryFeed } from "../../../src/core/shell/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
 import {
   OBJ_NOTICE,

@@ -11,6 +11,7 @@ import {
   renderNotice,
 } from "../../core/notice/api.ts";
 import type { EntryFeed, EntryReader } from "../../core/shell/api.ts";
+import { ORCA_DOCUMENT } from "./approval.ts";
 import { OBJ_NOTICE, OBJECTIVE } from "./notice.ts";
 
 /**
@@ -120,17 +121,19 @@ export class PhaseRows implements EntryReader {
         this.current = undefined;
       return;
     }
-    // An entry that is no notice is a record, which nothing draws.
-    if (!isNoticeData(entry.data)) return;
-    if (
-      entry.customType !== OBJ_NOTICE ||
-      phaseDone(entry.data) === undefined
-    ) {
+    const { data } = entry;
+    // An entry that is neither a notice nor a document is a record, which
+    // nothing draws.
+    if (!isNoticeData(data)) {
+      if (entry.customType === ORCA_DOCUMENT) this.current = undefined;
+      return;
+    }
+    if (entry.customType !== OBJ_NOTICE || phaseDone(data) === undefined) {
       this.current = undefined;
       return;
     }
     this.current ??= { first: entry.id, lines: [] };
-    this.current.lines.push(entry.data.text);
+    this.current.lines.push(data.text);
     this.runs.set(entry.id, this.current);
   }
 

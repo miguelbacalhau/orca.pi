@@ -555,10 +555,11 @@ the loaded objective and are named `obj_*`. Where things live:
   (`renderShell: "self"`), and reads where it stands when it is drawn, since a later call changes
   an earlier row. Only a chat groups: an agent's log keeps a row for each call. A call that
   streamed and was dropped by a retry draws nothing (`dropped`); only `tool_execution_start`
-  says that a call was made. Pi's HTML export asks none of these renderers.
+  says that a call was made. Pi's HTML export draws `bash` and `read` by itself, and asks an
+  `obj_*` row's renderers with no sign that it is the export.
 - Hidden thinking is the working line, never a row (`core/thinking`, and the working row of a
-  room): whether it is hidden is the user's setting, read through `pi.getSettings()` and never
-  written, and while it is shown in the chat the working line stays Pi's own.
+  room): whether it is hidden is the user's setting, read through `pi.getSettings()` (a room goes by
+  what it was when its session began, and by its own `ctrl+t`) and never written, and while it is shown in the chat the working line stays Pi's own.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
   chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
   every screen, in `core/modal/scroll.ts`.

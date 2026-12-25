@@ -580,12 +580,19 @@ describe("what several writes of a reply came to", () => {
         "Spec · R3 added · 2 non-goals added · R1 changed",
       ]),
     ).toBe(
-      "Spec · R1, R2, R3 added · C1 removed · R1 changed · requirements reordered · 2 non-goals added",
+      "Spec · R1, R2, R3 added · C1 removed · R1 changed · 2 non-goals added · requirements reordered",
     );
     expect(
       writesLine(["Spec · nothing changed", "Spec · nothing changed"]),
     ).toBe("Spec · nothing changed");
     expect(writesLine([undefined, undefined], 2)).toBe("2 failed");
+    // A non-goal has no id: each write counts its own.
+    expect(
+      writesLine(["Spec · 1 non-goal added", "Spec · 1 non-goal added"]),
+    ).toBe("Spec · 2 non-goals added");
+    // Results that came and say nothing, as old ones whose details are gone.
+    expect(writesLine(["", ""])).toBe("2 writes");
+    expect(writesLine(["", "D1 decided · Yes"])).toBe("D1 decided");
     // A line of another shape is kept as it is.
     expect(writesLine(["Something else", "D1 decided · Yes"])).toBe(
       "D1 decided · Something else",
