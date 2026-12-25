@@ -78,6 +78,10 @@ export async function removeScratch(
         fs.renameSync(trash, cwd);
     }
   }
+  // What git would not remove while half of it was there (a removal cut
+  // off before) it forgets once nothing is.
+  if (!fs.existsSync(cwd) && (await git.registered(cwd)))
+    await git.removeWorktree(cwd, { force: "locked" }).catch(() => undefined);
   if (fs.existsSync(cwd) || (await git.registered(cwd)))
     throw new Error(`${cwd} could not be removed: ${removal}`);
 }

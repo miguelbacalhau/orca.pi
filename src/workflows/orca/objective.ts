@@ -186,6 +186,44 @@ export const spikeVerdictSchema = Type.Union([
   Type.Literal("partial"),
   Type.Literal("inconclusive"),
 ]);
+/** What a spike found: what its agent answers with, and what ends it `done`. */
+export const spikeFindingsSchema = Type.Object(
+  {
+    verdict: spikeVerdictSchema,
+    answer: text,
+    tried: strings,
+    learned: strings,
+    limits: strings,
+    faked: strings,
+    look: Type.Optional(text),
+  },
+  { additionalProperties: false },
+);
+export type SpikeFindings = Static<typeof spikeFindingsSchema>;
+/**
+ * How a turn of a spike ended: with what it found, or with why it found
+ * nothing (`error`), which leaves what the turns before it found standing.
+ */
+export const spikeEndSchema = Type.Union([
+  Type.Object(
+    {
+      state: Type.Union([Type.Literal("done"), Type.Literal("waiting")]),
+      ...spikeFindingsSchema.properties,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      state: Type.Union([
+        Type.Literal("done"),
+        Type.Literal("waiting"),
+        Type.Literal("abandoned"),
+      ]),
+      error: text,
+    },
+    { additionalProperties: false },
+  ),
+]);
 /**
  * `spikes/S<n>.json`: one question answered by experiment, in a scratch
  * worktree detached at `commit` that is removed when the spike ends. Its
@@ -239,6 +277,18 @@ export const spikeSchema = Type.Object(
     /** That directory's identity (`scratchIdentity`): cleanup removes no other. */
     worktreeIdentity: Type.Optional(text),
     /**
+     * The removal of that worktree has begun: what is there since is what a
+     * removal cut off left of it, and no code of the spike. Nothing saves
+     * it, and whoever comes next removes the rest.
+     */
+    removing: Type.Optional(Type.Literal(true)),
+    /**
+     * How the turn it runs ended, written before its worktree is settled: a
+     * session that ends meanwhile leaves the rest to the next one, which
+     * ends the spike with this.
+     */
+    settling: Type.Optional(spikeEndSchema),
+    /**
      * Why processes of the spike may still be running in the worktree: while
      * this is set nothing removes it automatically.
      */
@@ -282,20 +332,6 @@ export const spikeSchema = Type.Object(
   { additionalProperties: false },
 );
 export type Spike = Static<typeof spikeSchema>;
-/** What a spike found: what its agent answers with, and what ends it `done`. */
-export const spikeFindingsSchema = Type.Object(
-  {
-    verdict: spikeVerdictSchema,
-    answer: text,
-    tried: strings,
-    learned: strings,
-    limits: strings,
-    faked: strings,
-    look: Type.Optional(text),
-  },
-  { additionalProperties: false },
-);
-export type SpikeFindings = Static<typeof spikeFindingsSchema>;
 /** A spike at a glance: its state, and the answer or why it has none. */
 export function spikeSummary(
   spike: Spike,

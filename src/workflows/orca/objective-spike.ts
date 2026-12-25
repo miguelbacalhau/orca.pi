@@ -28,6 +28,7 @@ import {
 } from "./objective.ts";
 import type { SnapshotAgent } from "./objective-research.ts";
 import {
+  beginSpikeRemoval,
   continueSpike,
   endSpike,
   forgetSpikeWorktree,
@@ -43,6 +44,7 @@ import {
   type SpikeCode,
   type SpikeEnd,
   type SpikeScratch,
+  settleSpike,
   spikeLock,
   spikeScratchPrefix,
   startSpike,
@@ -316,8 +318,9 @@ export async function saveCode(
 /**
  * The submodules of the checkout at `cwd`, at any depth, that hold what no
  * commit of the checkout would: changed or new files in one that is checked
- * out, any file where one is not. From the index's own gitlinks, so one that
- * git status takes for untouched is looked at too.
+ * out, any file where one is not. From the index's own gitlinks, and each
+ * asked itself, so one that the checkout's status takes for untouched is
+ * looked at too.
  */
 async function submoduleWork(exec: Exec, cwd: string): Promise<string[]> {
   const git = async (directory: string, ...args: string[]) => {
@@ -335,35 +338,20 @@ async function submoduleWork(exec: Exec, cwd: string): Promise<string[]> {
       .filter((entry) => entry.startsWith("160000 "))
       .map((entry) => entry.slice(entry.indexOf("\t") + 1));
     if (!links.length) return;
-    // With -z a path is as it is, whatever its characters: quoted, it
-    // would match no gitlink.
-    const entries = (
-      await git(
-        directory,
-        ...["status", "--porcelain=v2", "--ignore-submodules=none", "-z"],
-      )
-    ).split("\0");
-    const changed: string[] = [];
-    for (let at = 0; at < entries.length; at++) {
-      const entry = entries[at];
-      const renamed = entry.startsWith("2 ");
-      // A changed entry has eight fields before its path, a renamed one
-      // nine, and its old path as the entry after it.
-      if (/^[12] \S+ S[C.](M[U.]|\.U)/.test(entry))
-        changed.push(
-          entry
-            .split(" ")
-            .slice(renamed ? 9 : 8)
-            .join(" "),
-        );
-      if (renamed) at++;
-    }
     for (const link of links) {
       const at = path.join(directory, link);
-      if (changed.includes(link)) found.push(prefix + link);
-      else if (fs.existsSync(path.join(at, ".git")))
-        await look(at, `${prefix}${link}/`);
-      else if (
+      if (fs.existsSync(path.join(at, ".git"))) {
+        // Asked of the submodule itself, and with every new file: what
+        // the checkout's status says of it leaves those out where the
+        // user's configuration shows none (`status.showUntrackedFiles`).
+        const changed = await git(
+          at,
+          ...["status", "--porcelain", "-z", "--untracked-files=all"],
+          "--ignore-submodules=none",
+        );
+        if (changed) found.push(prefix + link);
+        else await look(at, `${prefix}${link}/`);
+      } else if (
         fs.statSync(at, { throwIfNoEntry: false })?.isDirectory() &&
         fs.readdirSync(at).length > 0
       )
@@ -391,7 +379,9 @@ async function busy(
 }
 
 /**
- * Removes a spike's scratch worktree (`removeScratch`). A record that names
+ * Removes a spike's scratch worktree (`removeScratch`), and says in its
+ * record that this began before anything is deleted: what a removal cut off
+ * leaves there is never taken for the spike's code. A record that names
  * anything but a scratch directory of that spike is refused.
  */
 async function removeSpikeScratch(
@@ -402,7 +392,33 @@ async function removeSpikeScratch(
   cwd: string,
 ): Promise<void> {
   assertSpikeScratch(repo, key, spike.id, cwd);
+  beginSpikeRemoval(repo, key, spike.id, cwd);
   await removeScratch(exec, repo, cwd, spike.worktreeIdentity);
+}
+
+/**
+ * Goes on with the removal of a spike's scratch worktree that had begun
+ * (`removing`), which saves nothing: its code was saved before. Whoever
+ * came to work there since still keeps it. Returns why it is still there.
+ */
+async function resumeRemoval(
+  exec: Exec,
+  repo: Repository,
+  key: string,
+  spike: Spike,
+): Promise<string | undefined> {
+  const cwd = spike.worktree;
+  if (cwd === undefined) return undefined;
+  try {
+    assertSpikeScratch(repo, key, spike.id, cwd);
+    const working = await busy(exec, cwd, spike.worktreeIdentity);
+    if (working !== undefined)
+      return `Spike ${spike.id}'s scratch worktree ${cwd}, whose removal had begun, is kept: ${working}`;
+    await removeSpikeScratch(exec, repo, key, spike, cwd);
+    return undefined;
+  } catch (error) {
+    return errorMessage(error);
+  }
 }
 
 /**
@@ -469,9 +485,15 @@ export async function sweepSpikes(
   try {
     for (const { spike: claim } of claimed) {
       let spike = claim;
+      // How its turn ended, when that was known before its session ended:
+      // only its cleanup was cut off, and it ends as it would have.
+      const settling = spike.state === "running" ? spike.settling : undefined;
       // A later turn died with its session: what it had found stands.
       const found = spike.state === "running" && (spike.turns ?? 0) > 0;
-      if (found && live === "leave") {
+      if (
+        (settling ? settling.state === "waiting" : found) &&
+        live === "leave"
+      ) {
         // Settled as its session would have: what it left running ended,
         // its code saved, its worktree kept for the user.
         let scratch: SpikeScratch = "kept";
@@ -482,14 +504,20 @@ export async function sweepSpikes(
             assertSpikeScratch(repo, key, spike.id, cwd);
             // Gone, or another directory by now: nothing of this spike's
             // to look at there, and the next turn makes its worktree again.
-            if (!isScratch(cwd, spike.worktreeIdentity)) scratch = "removed";
-            else if (fs.lstatSync(cwd, { throwIfNoEntry: false })) {
+            // What git still knows of it, as of one whose making was cut
+            // off, goes first.
+            if (!isScratch(cwd, spike.worktreeIdentity)) {
+              await removeSpikeScratch(exec, repo, key, spike, cwd);
+              scratch = "removed";
+            } else {
               // Half of a worktree that was being made again is nothing
               // to look at: it goes, and the next turn makes it whole.
+              // Nothing there is signalled: what works in it since the
+              // session died may be the user's, and nothing tells which.
               const settled = await settleScratch(exec, repo, key, spike, cwd, {
                 stay: !spike.preparing,
                 save: !spike.preparing,
-                signal: true,
+                signal: false,
               });
               code = settled.code;
               if (settled.removed) scratch = "removed";
@@ -498,6 +526,13 @@ export async function sweepSpikes(
               if (settled.problem !== undefined)
                 kept.push(
                   `Spike ${spike.id}'s scratch worktree ${cwd}: ${settled.problem}`,
+                );
+              const working = settled.removed
+                ? undefined
+                : await busy(exec, cwd, spike.worktreeIdentity);
+              if (working !== undefined)
+                kept.push(
+                  `Spike ${spike.id}'s session ended during its turn, and in its worktree ${cwd} ${working}: what its session left running or you started since, which nothing here ends. The spike goes on once that is gone`,
                 );
             }
           }
@@ -508,7 +543,10 @@ export async function sweepSpikes(
           repo,
           key,
           spike.id,
-          { state: "waiting", error: "Its session ended before its turn did" },
+          settling ?? {
+            state: "waiting",
+            error: "Its session ended before its turn did",
+          },
           scratch,
           code,
         );
@@ -537,7 +575,15 @@ export async function sweepSpikes(
         if (code || spike.unsaved) recordSpikeCode(repo, key, spike.id, code);
         return code;
       };
-      if (spike.worktree !== undefined) {
+      if (spike.worktree !== undefined && spike.removing) {
+        // Its removal had begun, after its code was saved: what is left
+        // there is no code of it, and only goes.
+        const left = await resumeRemoval(exec, repo, key, spike);
+        if (left !== undefined) {
+          scratch = "kept";
+          kept.push(left);
+        }
+      } else if (spike.worktree !== undefined) {
         const cwd = spike.worktree;
         // Marked on its own, so it holds for a spike whose end was never
         // recorded too.
@@ -569,28 +615,19 @@ export async function sweepSpikes(
               }`,
             );
           }
-          // What a dead session's experiment left running is ended, but
-          // never who works there from a terminal, nor anything in the
-          // worktree of a spike that had ended: that is somebody's since.
-          const working = !there
-            ? undefined
-            : spike.state === "running"
-              ? await endScratchProcesses(exec, cwd, spike.worktreeIdentity)
-              : await busy(exec, cwd, spike.worktreeIdentity);
+          // Nothing there is signalled: what a dead session's experiment
+          // left running and what the user started there since cannot be
+          // told apart. Whatever works there keeps the worktree, and once
+          // it is gone the next spike or an archive saves and removes it.
+          const working = there
+            ? await busy(exec, cwd, spike.worktreeIdentity)
+            : undefined;
           if (working !== undefined) {
-            // What its own processes still write is nobody's to remove
-            // before somebody saw them gone, as when its session ends it.
-            if (spike.state === "running") {
-              markUndrained(repo, key, spike.id, working);
-              scratch = { undrained: working };
-              // What it wrote is on no ref: one of a turn before is not it.
-              if (!spike.preparing)
-                code = {
-                  unsaved: `its processes could not be ended (${working})`,
-                };
-            }
+            // What it wrote is on no ref: one of a turn before is not it.
+            if (spike.state === "running" && !spike.preparing)
+              code = { unsaved: `something still works there (${working})` };
             throw new Error(
-              `Spike ${spike.id}'s scratch worktree ${cwd} is kept: ${working}`,
+              `Spike ${spike.id}'s scratch worktree ${cwd} is kept: ${working}${spike.state === "running" ? ", which its session left running or you started since: once it is gone, the next spike or an archive saves its code and removes it" : ""}`,
             );
           }
           const saved = stale ? await save(cwd) : undefined;
@@ -620,9 +657,21 @@ export async function sweepSpikes(
           repo,
           key,
           spike.id,
-          found
-            ? { state: "done", error: "Its session ended before its turn did" }
-            : { state: "abandoned", error: "Its session ended before it did" },
+          (settling === undefined
+            ? undefined
+            : settling.state === "waiting"
+              ? // Nobody is left to wait for under an archive.
+                { ...settling, state: "done" as const }
+              : settling) ??
+            (found
+              ? {
+                  state: "done",
+                  error: "Its session ended before its turn did",
+                }
+              : {
+                  state: "abandoned",
+                  error: "Its session ended before it did",
+                }),
           scratch,
           code,
         );
@@ -741,6 +790,13 @@ async function settleScratch(
   /** Why its own processes are not known to be gone, when they are not. */
   undrained?: string,
 ): Promise<Settled> {
+  // Its removal had begun: what is left is no code, and only goes.
+  if (spike.removing) {
+    const problem = await resumeRemoval(exec, repo, key, spike);
+    return problem === undefined
+      ? { removed: true }
+      : { removed: false, problem };
+  }
   // Marked before this: only whoever saw its processes gone removes it.
   const marked = undrainedReason(repo, key, spike);
   // What the experiment started on its own (a server in the background)
@@ -970,8 +1026,10 @@ export class SpikeRunner {
         if (
           prior.worktree !== undefined &&
           isScratch(prior.worktree, prior.worktreeIdentity) &&
-          // One that was never made whole holds half of its code at most.
-          !prior.preparing
+          // One that was never made whole holds half of its code at most,
+          // and one whose removal had begun what that left.
+          !prior.preparing &&
+          !prior.removing
         )
           return undefined;
         former = prior;
@@ -1158,9 +1216,16 @@ export class SpikeRunner {
     scratch: SpikeScratch,
     code: SpikeCode | undefined,
   ): Promise<Spike> {
+    return this.retried(() =>
+      endSpike(repo, key, spike.id, end, scratch, code),
+    );
+  }
+
+  /** Tries a write to the records again when they are busy. */
+  private async retried<T>(write: () => T): Promise<T> {
     for (let attempt = 1; ; attempt++)
       try {
-        return endSpike(repo, key, spike.id, end, scratch, code);
+        return write();
       } catch (error) {
         if (attempt >= RECORD_ATTEMPTS) throw error;
         await new Promise((resolve) =>
@@ -1476,6 +1541,14 @@ export class SpikeRunner {
     } finally {
       clearTimeout(timer);
     }
+    // Before anything of its cleanup, which a session that ends is cut off
+    // in: whoever finds the spike then ends it with this.
+    const known = end;
+    await this.retried(() => settleSpike(repo, key, spike.id, known)).catch(
+      () => {
+        // Records that stay unreadable: the end of its turn says so.
+      },
+    );
     let undrained: string | undefined;
     try {
       scope.cancel();

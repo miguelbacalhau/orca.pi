@@ -1213,10 +1213,11 @@ describe("Orca commands and conversation tools", () => {
         "Its end could not be fully recorded",
       );
       vi.mocked(objectiveStore.endSpike).mockRestore();
-      // Still on record as running, and nobody runs it: the stop settles it.
+      // Still on record as running, and nobody runs it: the stop settles
+      // it, as its turn had ended.
       await h.obj("spike", "stop S1");
       expect(last()).toBe(
-        "Spike S1 has ended already (abandoned: Its session ended before it did).",
+        "Spike S1 has ended already (abandoned: Stopped by the user).",
       );
     } finally {
       drained();

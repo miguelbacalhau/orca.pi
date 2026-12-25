@@ -817,6 +817,10 @@ its agent has answered, if its objective is still loaded in that session. They a
   as inconclusive when they held nothing. `/obj spike stop S1` ends one early, as abandoned.
   A spike whose session died is recorded as abandoned. One that had findings from an earlier
   turn keeps them instead: stopped, it ends with them, and after its session died it waits on.
+  One whose turn was over when its session ended, with only its cleanup cut off, ends as that
+  turn did. Nothing that still works in the worktree of a session that died is ended for you,
+  since it may be yours: the worktree stays, Orca names the process, and once that is gone the
+  next spike or an archive saves the code and removes it.
 - A decision or a design point can name the spikes it rests on (`evidence: ["S1"]`). Evidence is
   shown in `spec.md` and `decisions.md`. It binds nothing, and changing it neither forces a
   replan nor a new final acceptance.

@@ -365,7 +365,11 @@ the loaded objective and are named `obj_*`. Where things live:
   `obj_spike` takes one only while `userBehind`. `planningRefusal` refuses until it is judged
   (`spikeOwed`). Everything that ends a turn or a spike goes through `settleScratch`: a worktree
   marked undrained is never removed, one whose making was cut off (`preparing`) is never saved,
-  and only a turn's end signals what works there.
+  and only a turn's own end signals what works there: `sweepSpikes` signals nothing, since what a
+  dead session left and what the user started since cannot be told apart. A turn's end is in the
+  record before its cleanup (`settling`), so a sweep ends a spike cut off there as its turn ended;
+  `removeSpikeScratch` marks the record (`removing`) before anything is deleted, and from then on
+  nothing saves what is there.
   A cited spike reaches the build as a `SpikeReference` under `SPIKES_NOTE`, never as direction:
   the planner and plan reviewer get those the design and decisions cite (in `planIdentity` too),
   a phase's attempt freezes those behind what the phase cites in `contract.json` (`spikes`, absent

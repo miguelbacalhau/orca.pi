@@ -65,7 +65,6 @@ import {
   researchSchema,
   restore,
   type Spike,
-  type SpikeFindings,
   saveFailure,
   spikeLine,
   spikeSchema,
@@ -1167,10 +1166,7 @@ export function startSpike(
  * for one that has findings whose later turn came to nothing: as the turn
  * before left it, `waiting` still or `done`, with why in `error`.
  */
-export type SpikeEnd =
-  | ({ state: "done" | "waiting" } & SpikeFindings)
-  | { state: "abandoned"; error: string }
-  | { state: "done" | "waiting"; error: string };
+export type SpikeEnd = NonNullable<Spike["settling"]>;
 /**
  * What became of an ended spike's scratch worktree: verified `removed`;
  * `kept` for a later sweep to remove; or left with processes of the spike
@@ -1272,6 +1268,8 @@ export function endSpike(
           ? {}
           : { undrained: scratch.undrained }),
       ...(end.state === "waiting" ? {} : { endedAt: new Date().toISOString() }),
+      settling: undefined,
+      ...(scratch === "removed" ? { removing: undefined } : {}),
     });
     // Each turn's end is said, whatever the journal says of the one before.
     if (record.state === "waiting")
@@ -1282,6 +1280,42 @@ export function endSpike(
     else completeSpike(repo, key, record, journalEvents(repo, key));
     if (scratch === "removed") clearUndrained(repo, key, id);
     return record;
+  });
+}
+/**
+ * Says how the turn spike `id` runs ended, before anything of its cleanup:
+ * its processes ended, its code saved, its worktree removed, all of which a
+ * session that ends may be cut off in. Whoever finds the spike still running
+ * then ends it with this, and not as one whose turn died.
+ */
+export function settleSpike(
+  repo: Repository,
+  key: string,
+  id: string,
+  end: SpikeEnd,
+): void {
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (prior?.state === "running")
+      writeSpike(repo, key, { ...prior, settling: end });
+  });
+}
+/**
+ * Says that the removal of spike `id`'s scratch worktree at `cwd` begins,
+ * before anything of it is deleted: from here on what is there is no code
+ * of the spike, and is never saved as such. Nothing is written for another
+ * directory than the one on record.
+ */
+export function beginSpikeRemoval(
+  repo: Repository,
+  key: string,
+  id: string,
+  cwd: string,
+): void {
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (prior?.worktree === cwd && !prior.removing)
+      writeSpike(repo, key, { ...prior, removing: true });
   });
 }
 /**
@@ -1327,7 +1361,12 @@ export function continueSpike(
     const record = writeSpike(repo, key, {
       ...prior,
       ...(scratch
-        ? { ...scratch, undrained: undefined, preparing: true as const }
+        ? {
+            ...scratch,
+            undrained: undefined,
+            removing: undefined,
+            preparing: true as const,
+          }
         : {}),
       state: "running",
       minutes: turn.minutes,
@@ -1519,6 +1558,7 @@ export function forgetSpikeWorktree(
       worktree: undefined,
       worktreeIdentity: undefined,
       undrained: undefined,
+      removing: undefined,
       // Nothing is left to save.
       ...givenUp(prior),
       preparing: undefined,
