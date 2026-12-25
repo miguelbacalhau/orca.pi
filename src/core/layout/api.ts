@@ -25,6 +25,20 @@ export function plainText(text: string): string {
 }
 
 /**
+ * Text that is shown for what it is, a script to approve or what a command
+ * printed, made safe to draw without leaving anything out: each control
+ * character but the newline and the tab becomes its picture (`␛` for
+ * escape), so a sequence is read and not obeyed.
+ */
+export function visibleText(text: string): string {
+  return text.replace(CONTROL, (char) => {
+    const code = char.charCodeAt(0);
+    if (code < 0x20) return String.fromCharCode(0x2400 + code);
+    return code === 0x7f ? "␡" : `\\x${code.toString(16)}`;
+  });
+}
+
+/**
  * Keep ANSI sequences and graphemes intact, and pad by terminal columns,
  * clipping what does not fit. Nothing here is ever sized through
  * `String.length`: an escape occupies no columns at all.

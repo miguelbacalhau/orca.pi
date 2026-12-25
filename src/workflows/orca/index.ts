@@ -1275,6 +1275,7 @@ export default function orcaExtension(
           assertLive();
           return obj.create(asObjContext(ctx), repo, idea, undefined, title);
         },
+        live: assertLive,
         // The footer and the view follow at once, with what git says now:
         // the doctor may have seen the trunk move, which no file shows.
         changed: () => void refreshHealth(),

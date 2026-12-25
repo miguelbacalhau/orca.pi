@@ -326,6 +326,41 @@ describe("/orca doctor", () => {
     });
   });
 
+  it("shows a control character of the candidate and of its output for what it is, and installs it as it was", async () => {
+    const f = await setup();
+    const candidate = "echo '\x1b[31mred\x1b]0;owned\x07'\n";
+    const { agent } = doctorAgent(
+      answer({
+        candidate,
+        report: { ...answer().report, whatItDoes: "Prints\x1b[2J red." },
+      }),
+    );
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
+    const said = JSON.stringify(vi.mocked(f.pi.appendEntry).mock.calls);
+    expect(said).not.toContain("\\u001b");
+    expect(said).not.toContain("\\u0007");
+    const document = vi
+      .mocked(f.pi.appendEntry)
+      .mock.calls.find(([type]) => type === "orca:document")?.[1] as {
+      summary: string;
+      details: string;
+    };
+    // The script to approve, the agent's words and what the script printed.
+    expect(document.summary).toContain("echo '␛[31mred␛]0;owned␇'");
+    expect(document.details).toContain("Prints␛[2J red.");
+    expect(
+      document.details.slice(document.details.indexOf("Verification output")),
+    ).toContain("␛[31mred");
+    // What was approved is what is installed, to the byte.
+    expect(fs.readFileSync(setupFile(f.bare.root), "utf8")).toContain(
+      candidate,
+    );
+  });
+
   it("installs nothing when the user declines, whatever the agent wrote", async () => {
     const f = await setup({ select: decline });
     const { agent } = doctorAgent(answer());
@@ -507,6 +542,23 @@ describe("/orca doctor", () => {
       state: "done",
       note: `objective ${key}`,
     });
+    // A command of a session that ended records nothing: its successor's word stands.
+    const late = writeEntry(
+      f.dir,
+      fileSignal(f.dir, { from: { kind: "orca" }, what: "late" }),
+      problem,
+    );
+    const ended = {
+      ...deps,
+      live: () => {
+        throw new Error("The session that ran this command has ended");
+      },
+    };
+    for (const verb of ["done", "dismiss", "reopen"] as const)
+      await expect(
+        runDoctor(f.ctx, ended, { verb, id: late.id }),
+      ).rejects.toThrow(/has ended/);
+    expect(readMarks(f.dir).has(late.id)).toBe(false);
     // What the user decided while the objective was made stands.
     const other = writeEntry(
       f.dir,

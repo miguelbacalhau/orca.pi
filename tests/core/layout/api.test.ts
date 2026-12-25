@@ -15,6 +15,7 @@ import {
   plainText,
   section,
   shape,
+  visibleText,
   windowed,
 } from "../../../src/core/layout/api.ts";
 
@@ -171,6 +172,15 @@ describe("fill and shape", () => {
 
   it("floors and clamps a screen's shape", () => {
     expect(shape(10.7, -2)).toEqual([10, 0]);
+  });
+});
+
+describe("visibleText", () => {
+  it("draws every control character but the newline and the tab, and drops none", () => {
+    expect(visibleText("a\x1b[31mred\x07\r\n\tb\x7f\x9b2J")).toBe(
+      "a␛[31mred␇␍\n\tb␡\\x9b2J",
+    );
+    expect(visibleText("plain ünïcode ✓")).toBe("plain ünïcode ✓");
   });
 });
 

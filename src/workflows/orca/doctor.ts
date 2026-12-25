@@ -13,6 +13,7 @@ import {
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
+import { visibleText } from "../../core/layout/api.ts";
 import { input } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
@@ -572,7 +573,9 @@ export function renderDiagnosis(
         ]
       : []),
   ].join("\n\n");
-  return { summary, details };
+  // A model, a script and the repository's files wrote most of this. It is
+  // shown for approval, so nothing is dropped: a control character is drawn.
+  return { summary: visibleText(summary), details: visibleText(details) };
 }
 
 /** The single-line `verified:` record the header keeps. */
@@ -608,7 +611,20 @@ export interface DoctorCommandDeps {
   ): Promise<{ key: string } | undefined>;
   /** Called when a mark or an install changed what the health list shows. */
   changed?(): void;
+  /**
+   * Throws once the session that runs the command has ended: a mark is the
+   * last word about its item, and no command of a session that is gone may
+   * have it over what its successor recorded since.
+   */
+  live?(): void;
 }
+
+/**
+ * A line of the doctor in the chat. What it says holds a model's words and
+ * a command's output, so a control character in it is drawn, never obeyed.
+ */
+const say: typeof orcaNotice = (pi, text, level) =>
+  orcaNotice(pi, visibleText(text), level);
 
 /** What `/orca init` and `/orca doctor` are asked for. */
 export type DoctorRequest =
@@ -665,7 +681,7 @@ async function deepPass(
     const reportFile = path.join(repo.storage, "doctor", "report.md");
     atomicText(reportFile, `${rendered.details}\n`);
     if (diagnosis.answer.outcome === "undetermined") {
-      orcaNotice(
+      say(
         deps.pi,
         `The doctor could not derive a script it would stand behind\n${diagnosis.answer.report.openQuestions.trim() || "No open questions given."}\nReport: ${reportFile}`,
         "warning",
@@ -676,7 +692,7 @@ async function deepPass(
         "What do you run in a fresh clone before you can build?",
       );
       if (!reply?.trim()) {
-        orcaNotice(deps.pi, `Nothing installed. Report: ${reportFile}`);
+        say(deps.pi, `Nothing installed. Report: ${reportFile}`);
         return [];
       }
       answer = reply.trim();
@@ -684,7 +700,7 @@ async function deepPass(
     }
     const verification = diagnosis.verification;
     if (verification === undefined || !verified(verification)) {
-      orcaNotice(
+      say(
         deps.pi,
         `The candidate still fails verification after ${REPAIR_ROUNDS} repair rounds; nothing installed.\n${verification ? renderVerification(verification) : ""}\nReport: ${reportFile}`,
         "warning",
@@ -737,7 +753,7 @@ async function deepPass(
         `Installed ${checksFile(repo.root)} (${countChecks(diagnosis.proven)}${diagnosis.leftOut.length ? `; left out: ${diagnosis.leftOut.map((l) => l.check.id).join(", ")}` : ""}).`,
       );
     }
-    orcaNotice(deps.pi, lines.join("\n"), "success");
+    say(deps.pi, lines.join("\n"), "success");
     return wrote;
   }
 }
@@ -793,7 +809,7 @@ export async function runDoctor(
   } catch (error) {
     // Health records that do not read keep nobody from the setup they asked for.
     if (!(repo && wantsSetup)) throw error;
-    orcaNotice(
+    say(
       deps.pi,
       `${running}\nThe health records could not be read: ${errorMessage(error)}`,
       "warning",
@@ -804,10 +820,10 @@ export async function runDoctor(
         (issue) => issue.fix === "setup",
       );
       if (!first) {
-        orcaNotice(deps.pi, NOTHING_TO_SET_UP);
+        say(deps.pi, NOTHING_TO_SET_UP);
         return;
       }
-      orcaNotice(deps.pi, `Setting up · ${first.title}`);
+      say(deps.pi, `Setting up · ${first.title}`);
     }
     if ((await deepPass(ctx, deps, repo)).length) deps.changed?.();
     return;
@@ -827,7 +843,7 @@ export async function runDoctor(
     const first = listing.items.find(
       (item) => item.kind === "live" && item.live?.fix === "setup",
     );
-    orcaNotice(
+    say(
       deps.pi,
       `${state()}${request.verb === "list" ? `\n${doctorList(listing)}` : ""}`,
       listing.open > 0 ? "warning" : "info",
@@ -842,10 +858,10 @@ export async function runDoctor(
       return;
     }
     if (!first) {
-      orcaNotice(deps.pi, NOTHING_TO_SET_UP);
+      say(deps.pi, NOTHING_TO_SET_UP);
       return;
     }
-    orcaNotice(deps.pi, `Setting up · ${first.title}`);
+    say(deps.pi, `Setting up · ${first.title}`);
     if ((await deepPass(ctx, deps, repo)).length) deps.changed?.();
     return;
   }
@@ -853,7 +869,7 @@ export async function runDoctor(
   const item = find(listing, request.id);
   if (request.verb === "fix" && repo && wantsSetup) {
     // The direct route to the deep pass, also when nothing is wrong with either.
-    orcaNotice(deps.pi, state(), item?.open ? "warning" : "info");
+    say(deps.pi, state(), item?.open ? "warning" : "info");
     if ((await deepPass(ctx, deps, repo)).length) deps.changed?.();
     return;
   }
@@ -865,6 +881,7 @@ export async function runDoctor(
     return;
   }
   if (request.verb === "reopen") {
+    deps.live?.();
     ctx.ui.notify(
       reopen(item.dir, item.id)
         ? `Open again · ${item.id}`
@@ -889,6 +906,7 @@ export async function runDoctor(
       );
       return;
     }
+    deps.live?.();
     decide(item.dir, item.id, { state: "done" });
     ctx.ui.notify(
       `Done · ${item.id}. It shows again when the same cause is seen again.`,
@@ -898,6 +916,7 @@ export async function runDoctor(
     return;
   }
   if (request.verb === "dismiss") {
+    deps.live?.();
     decide(item.dir, item.id, {
       state: "dismissed",
       ...(item.live ? { bound: item.live.state } : {}),
@@ -921,7 +940,7 @@ export async function runDoctor(
       ctx.ui.notify(outside ?? said, "warning");
       return;
     }
-    orcaNotice(deps.pi, `${state()}\nFixing ${item.id} · ${item.title}`);
+    say(deps.pi, `${state()}\nFixing ${item.id} · ${item.title}`);
     const installed = await deepPass(ctx, deps, repo, {
       cause: entry.cause,
       evidence: entry.evidence,
@@ -958,5 +977,5 @@ export async function runDoctor(
     deps.changed?.();
     return;
   }
-  orcaNotice(deps.pi, describeFix(item, fix));
+  say(deps.pi, describeFix(item, fix));
 }
