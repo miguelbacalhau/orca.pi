@@ -1222,7 +1222,7 @@ it("says in the first row that a build runs, not that prompts are taken, and tha
       executor: { kind: "loop" },
     });
     h.act(c, { busy: false });
-    expect(screen()).toContain("Two files · building P1/2");
+    expect(screen()).toContain("Two files · building P1 of 2");
     h.ask(c, select("q1", "Waive it?"));
     expect(screen()).toContain("Two files · ! needs you");
   } finally {
@@ -1497,21 +1497,21 @@ describe("/obj in a hub", () => {
       await vi.waitFor(async () =>
         expect(await inside.send("/obj start", "prompt")).toBeUndefined(),
       );
-      await vi.waitFor(() => expect(screen()).toContain("· building P1/2"), {
+      await vi.waitFor(() => expect(screen()).toContain("· building P1 of 2"), {
         interval: 100,
       });
       const pid = f.pid(key);
       leaveRoom();
       await pi.say(`/obj close ${key}`);
       expect(pi.said().at(-1)).toMatch(
-        /^Not closed: the session of Build two files is running its build \(P1\/2.*\)\.\n\/obj close build-two-files --stop stops that and closes it\. The conversation and what is done are kept, and \/obj start goes on with the build\.$/,
+        /^Not closed: the session of Build two files is running its build \(P1 of 2.*\)\.\n\/obj close build-two-files --stop stops that and closes it\. The conversation and what is done are kept, and \/obj start goes on with the build\.$/,
       );
       expect(alive(pid)).toBe(true);
       await pi.say(`/obj close --stop ${key}`);
       expect(pi.ui.confirm).not.toHaveBeenCalled();
       expect(alive(pid)).toBe(false);
       expect(pi.said().at(-1)).toMatch(
-        /^Closed the session of Build two files, which stopped its build \(P1\/2.*\)$/,
+        /^Closed the session of Build two files, which stopped its build \(P1 of 2.*\)$/,
       );
       expect(f.journal(key).at(-1)).toBe("executor-stopped");
       await pi.say(`/obj close ${key}`);

@@ -1740,7 +1740,7 @@ describe("Orca objectives", () => {
       );
       expect(written.state).toBe("discussing");
       expect(written.digest).toContain("Outcome: Retries back off");
-      expect(written.digest).toContain("1 requirement (R1)");
+      expect(written.digest).toContain("Scope: 1 requirement, ");
       expect(
         data(await h.call("obj_update", { objective: key, read: "objective" }))
           .objective.requirements,
@@ -2739,7 +2739,7 @@ describe("Orca objectives", () => {
       expect(loadPlan(h.repo, h.key)?.phases[0].state).toBe("active");
       commitFile(h.ctx.cwd, "t.txt", "t\n");
       const before = h.types();
-      const why = "P1 cannot go on from another commit";
+      const why = "P1 cannot resume: feature/two-files is no longer on";
       h.reaches({ role: "user" });
       await expect(h.call("obj_start", { objective: h.key })).rejects.toThrow(
         why,

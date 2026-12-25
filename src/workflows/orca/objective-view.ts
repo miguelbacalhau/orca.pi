@@ -92,7 +92,7 @@ import { digest, events, lockPresent, type Repository } from "./store.ts";
 /**
  * A phase's row mark: `✓ done <sha>`, `◌ pending`, `✕ blocked on D7`, and
  * for an active phase what it is doing and who runs it, `● implement ·
- * code-review r2 · loop`. An active phase whose executor is not running reads
+ * code-review round 2 · loop`. An active phase whose executor is not running reads
  * `● interrupted`, with the round it reached.
  */
 export function phaseRowMark(
@@ -102,7 +102,9 @@ export function phaseRowMark(
 ): string {
   if (phase.state !== "active") return phaseMark(phase);
   const doing = running ? (activity.stage ?? "starting") : "interrupted";
-  const round = activity.round ? `code-review r${activity.round}` : undefined;
+  const round = activity.round
+    ? `code-review round ${activity.round}`
+    : undefined;
   const parts = [
     doing === "code-review" && round ? round : doing,
     doing === "code-review" ? undefined : round,

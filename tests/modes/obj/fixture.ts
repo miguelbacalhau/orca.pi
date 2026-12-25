@@ -75,7 +75,7 @@ export const objectiveView = (
       title: "Create b",
       state: "active",
       dependencies: ["P1"],
-      mark: "● implement · code-review r2 · loop",
+      mark: "● implement · code-review round 2 · loop",
       worktree: "/r/orca-two-files-P2",
     },
     {

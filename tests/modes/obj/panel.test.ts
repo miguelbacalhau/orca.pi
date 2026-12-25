@@ -205,7 +205,7 @@ describe("objective screens", () => {
     const text = draw({}, objectivePanel());
     const order = [
       "┌ Objective",
-      "Two files  ·  active  ·  building P2/4 code-review r2",
+      "Two files  ·  active  ·  building P2 of 4 code-review round 2",
       "branch feature/two-files  ·  base main (aaaaaaa)",
       "worktree /r/orca-two-files",
       "tokens ",
@@ -222,7 +222,7 @@ describe("objective screens", () => {
     // Each phase row form, with its dependencies.
     expect(text).toMatch(/P1 +✓ done bbbbbbb +Create a/);
     expect(text).toMatch(
-      /P2 +● implement · code-review r2 · loop +Create b +← P1/,
+      /P2 +● implement · code-review round 2 · loop +Create b +← P1/,
     );
     expect(text).toMatch(/P3 +◌ pending +Create c/);
     expect(text).toMatch(/P4 +✕ blocked on D7 +Create d/);
@@ -252,7 +252,7 @@ describe("objective screens", () => {
     expect(fg).toHaveBeenCalledWith("success", "✓ done bbbbbbb");
     expect(fg).toHaveBeenCalledWith(
       "customMessageLabel",
-      "● implement · code-review r2 · loop",
+      "● implement · code-review round 2 · loop",
     );
     expect(fg).toHaveBeenCalledWith("dim", "◌ pending");
     expect(fg).toHaveBeenCalledWith("error", "✕ blocked on D7");
@@ -346,9 +346,9 @@ describe("objective screens", () => {
       expect(
         lines.slice(1, 5).map((line) => /^│ (.*?) *│/.exec(line)?.[1]),
       ).toEqual([
-        "  Retry      ! needs you: Which format?  discussing",
-        "› Two files  ● building P2/4 implement   active      1/4",
-        "  Idle       · not running               ready       0/2",
+        "  Retry      ! needs you: Which format?    discussing",
+        "› Two files  ● building P2 of 4 implement  active      1/4",
+        "  Idle       · not running                 ready       0/2",
         "2 archived · /obj archive --undo restores one",
       ]);
       expect(text).toContain("enter go in · d details · x close session");
@@ -491,7 +491,7 @@ describe("the status of the selected objective", () => {
       "│ ! needs you  ",
       "Both are read today.",
       "2. JSON",
-      "● building P2/4 code-review r2  ·  2m12s",
+      "● building P2 of 4 code-review round 2  ·  2m12s",
       "│   Create b",
       "implement  3m12s  Read a.ts",
       "● spike S2: Is it fast?",

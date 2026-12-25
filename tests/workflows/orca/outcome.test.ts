@@ -336,7 +336,7 @@ describe("how a build ended", () => {
 
 describe("checks that final acceptance did not run", () => {
   const notRun = [
-    { id: "art", why: "inputs unchanged since the base 0123456789ab" },
+    { id: "art", why: "nothing it reads changed since the base 0123456789ab" },
     { id: "docs", why: "passed at ba9876543210 on the same inputs" },
   ];
   const skipping = {
@@ -361,7 +361,7 @@ describe("checks that final acceptance did not run", () => {
     }).split("\n");
     expect(lines[0]).toBe("Finished, 2 checks not run · Two files");
     expect(lines).toContain(
-      "Not run: art (inputs unchanged since the base 0123456789ab), docs (passed at ba9876543210 on the same inputs)",
+      "Not run: art (nothing it reads changed since the base 0123456789ab), docs (passed at ba9876543210 on the same inputs)",
     );
     // The closed row counts them, and names them only once it is opened.
     expect(

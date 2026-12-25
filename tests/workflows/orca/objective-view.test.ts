@@ -178,15 +178,15 @@ describe("phase row marks", () => {
       executor: { kind: "loop" },
     });
     expect(phaseRowMark(run, { stage: "implement", round: 2 })).toBe(
-      "● implement · code-review r2 · loop",
+      "● implement · code-review round 2 · loop",
     );
     const loop = phase(1, { state: "active", executor: { kind: "loop" } });
     expect(phaseRowMark(loop, { stage: "code-review", round: 2 })).toBe(
-      "● code-review r2 · loop",
+      "● code-review round 2 · loop",
     );
     expect(phaseRowMark(loop)).toBe("● starting · loop");
     expect(phaseRowMark(loop, { stage: "code-review", round: 2 }, false)).toBe(
-      "● interrupted · code-review r2 · loop",
+      "● interrupted · code-review round 2 · loop",
     );
   });
 });
@@ -240,7 +240,7 @@ describe("objective view", () => {
           title: "Create a",
           state: "active",
           dependencies: [],
-          mark: "● code-review r1 · loop",
+          mark: "● code-review round 1 · loop",
           worktree: path.join(repo.root, "orca-two-files"),
         },
         {
@@ -253,7 +253,7 @@ describe("objective view", () => {
         },
       ]);
       expect(await liveDigest(exec, repo, key, true)).toMatch(
-        /\n {2}P1 Create a · ● code-review r1 · loop\n[\s\S]*\nExecutor: loop · running · stopping$/,
+        /\n {2}P1 Create a · ● code-review round 1 · loop\n[\s\S]*\nExecutor: loop · running · stopping$/,
       );
     } finally {
       lock.release();
@@ -267,7 +267,9 @@ describe("objective view", () => {
     // Nobody holds the lock: the phase was interrupted.
     const after = await objectiveView(exec, repo, key);
     expect(after.executor).toMatchObject({ running: false });
-    expect(after.phases[0]?.mark).toBe("● interrupted · code-review r1 · loop");
+    expect(after.phases[0]?.mark).toBe(
+      "● interrupted · code-review round 1 · loop",
+    );
     expect(await liveDigest(exec, repo, key)).toContain(
       "Executor: loop · interrupted",
     );
@@ -680,14 +682,14 @@ describe("objective listing", () => {
       const again = await objectiveListing(exec, repo, { moved: true });
       expect(again.objectives[0]).toMatchObject({
         state: "active",
-        standing: { word: "building P1/2 plan" },
+        standing: { word: "building P1 of 2 plan" },
       });
       // Its process lives, so it is still built, whatever its lock says.
       const old = new Date(Date.now() - 60_000);
       const lock = executorLock(repo, building);
       fs.utimesSync(path.join(lock, "owner.json"), old, old);
       expect(objectiveStanding(repo, building).word).toBe(
-        "building P1/2 plan, does not answer",
+        "building P1 of 2 plan, does not answer",
       );
       expect(runningBuild(repo, building)).toBe(executor.token);
     } finally {

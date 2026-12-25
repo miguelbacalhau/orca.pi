@@ -77,7 +77,7 @@ async function locate(inv: WorktreeInvocation): Promise<
   const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
   if (location.kind === "none" || snapshot === undefined) {
     inv.ctx.ui.notify(
-      `/worktree: ${location.kind === "none" ? location.reason : "no snapshot"}`,
+      `/worktree: ${location.kind === "none" ? location.reason : "this is not a git repository Orca can read"}`,
       "warning",
     );
     return undefined;

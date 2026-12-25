@@ -25,6 +25,7 @@ import {
   type SpikeOutcome,
   SpikeRunner,
   type SpikeRunnerOptions,
+  spikeLeft,
   spikeNotes,
   sweepSpikes,
 } from "../../../src/workflows/orca/objective-spike.ts";
@@ -1144,6 +1145,43 @@ wait
     expect(fs.existsSync(s.objective.worktree)).toBe(true);
     expect(fs.lstatSync(linked).isSymbolicLink()).toBe(true);
     fs.rmSync(linked);
+  });
+});
+
+describe("what is said of a scratch folder that is left", () => {
+  const at = { id: "S2", worktree: "/w/orca..spike-ab12" };
+  const says = (
+    state: "waiting" | "done",
+    outcome: { undrained?: boolean; unsaved?: boolean },
+  ) =>
+    spikeLeft(
+      { ...at, state },
+      { stopped: false, problem: "EPERM", ...outcome },
+    ).split("\n");
+
+  it("says what is the matter, what becomes of the code and what to do, in sentences of their own", () => {
+    expect(says("waiting", { undrained: true })).toEqual([
+      "Spike S2: some of its processes are still running (EPERM) in /w/orca..spike-ab12.",
+      "Its latest changes are not saved yet. Ending the spike saves them.",
+      "To continue the spike instead: wait for the processes to end, then delete that folder. Unsaved changes are lost; it continues from the last saved code.",
+    ]);
+    expect(says("waiting", { unsaved: true })).toEqual([
+      "Spike S2: its code could not be saved (EPERM). The only copy is in /w/orca..spike-ab12.",
+      "Orca tries to save it again before the spike's next turn and when the spike ends.",
+    ]);
+    expect(says("done", { undrained: true })).toEqual([
+      "Spike S2: some of its processes are still running (EPERM), so /w/orca..spike-ab12 is kept.",
+      "Its code is not saved yet. Once the processes have ended, the next spike or /obj archive saves it.",
+      "Delete the folder after that. Deleting it before gives the code up.",
+    ]);
+    expect(says("done", { unsaved: true })).toEqual([
+      "Spike S2: its code could not be saved (EPERM), so /w/orca..spike-ab12 is kept.",
+      "The next spike or /obj archive tries again. Deleting the folder yourself gives the code up.",
+    ]);
+    expect(says("done", {})).toEqual([
+      "Spike S2: its scratch folder /w/orca..spike-ab12 could not be removed (EPERM).",
+      "The next spike or /obj archive tries again, or delete it yourself.",
+    ]);
   });
 });
 

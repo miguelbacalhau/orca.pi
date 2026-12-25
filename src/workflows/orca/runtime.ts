@@ -1135,7 +1135,7 @@ export class Runtime {
             reason: String(error),
           });
           host.ctx.ui.notify(
-            `Baseline unproven for ${command.id}: ${String(error)}. Check remains required.`,
+            `Could not tell whether ${command.id} was already failing before this build (${errorMessage(error).replace(/\.$/, "")}). It is treated as this build's failure and must pass.`,
             "warning",
           );
         } else event(directory, "comparison-failed", { id });

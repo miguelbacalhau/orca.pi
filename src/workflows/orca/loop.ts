@@ -1330,8 +1330,8 @@ function readManifest(
   if (generation !== GENERATION)
     throw new Error(
       generation !== undefined && generation > GENERATION
-        ? `Newer attempt generation ${generation}. Resume with the build that created it.`
-        : `Older attempt generation. Finish it on the last build that ran it (${LAST_BUILD[generation ?? 0] ?? LAST_BUILD[0]}).`,
+        ? "This phase was started by a newer Orca, whose records this version cannot continue. Finish it with that version: update Orca, then run /obj start."
+        : `This phase was started by an older Orca, whose records this version cannot continue. Finish it with the last version that can (commit ${LAST_BUILD[generation ?? 0] ?? LAST_BUILD[0]}), then come back to this one.`,
     );
   const manifest = readAttempt(directory, manifestSchema);
   const saved = stages.filter((stage) => manifest.options.models[stage]);
@@ -1519,7 +1519,16 @@ async function worktreeStop(
   const left = await movedFrom(exec, cwd, saved);
   if (left) {
     const kept = await dirty(exec, cwd);
-    return `${branch} is no longer on ${left.slice(0, 7)}, where ${next.id} left it: it was rebased, merged, reset or committed to since, and ${next.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj start; what was committed since stays in git reflog. Rebase or merge once ${next.id} is done`;
+    // Each command names the worktree: who reads this may be in another checkout.
+    const git = `git -C ${shellWord(cwd)}`;
+    return [
+      `${next.id} cannot resume: ${branch} is no longer on ${left.slice(0, 7)}, where ${next.id} left it. It was rebased, merged, reset or committed to since. Nothing was changed${kept ? `, and the uncommitted work is still in ${cwd}` : ""}.`,
+      "To go on, put the branch back:",
+      ...(kept ? [`  ${git} stash -u`] : []),
+      `  ${git} reset --hard ${left}`,
+      ...(kept ? [`  ${git} stash pop --index`] : []),
+      `Then run /obj start. What was committed since stays in git reflog; rebase or merge once ${next.id} is done`,
+    ].join("\n");
   }
   // The turn that comes next is that of the writer that was cut off.
   const last = events(saved.directory).findLast(({ type }) =>
@@ -2775,7 +2784,7 @@ export async function unchangedChecks(
     if ("commit" in base && (await inputsAt(base.commit, files)) === now)
       notRun.push({
         id: check.id,
-        why: `inputs unchanged since the base ${base.commit.slice(0, 12)}`,
+        why: `nothing it reads changed since the base ${base.commit.slice(0, 12)}`,
       });
     else if (passed)
       notRun.push({
@@ -4109,7 +4118,7 @@ export class LoopExecutor {
           conclude("fix");
           return {
             added,
-            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is pending; /obj start runs it, then final acceptance again`,
+            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is has not run yet. /obj start runs it, then final acceptance again`,
             level: "warning",
           };
         }

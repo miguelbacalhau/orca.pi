@@ -251,7 +251,7 @@ function requirePr(
   if (resolution.kind === "pr") return resolution;
   throw new Error(
     resolution.kind === "none"
-      ? `no open pull request for ${resolution.branch}; /pr create opens one`
+      ? `no open pull request for ${resolution.branch}; /pr create drafts one`
       : resolution.reason,
   );
 }
@@ -295,7 +295,7 @@ async function locate(inv: PrInvocation): Promise<
   });
   if (resolution.kind === "unknown" || snapshot === undefined) {
     inv.ctx.ui.notify(
-      `/pr: ${resolution.kind === "unknown" ? resolution.reason : "no snapshot"}`,
+      `/pr: ${resolution.kind === "unknown" ? resolution.reason : "this is not a git repository Orca can read"}`,
       "warning",
     );
     return undefined;
@@ -343,7 +343,7 @@ const command = defineCommand<PrInvocation>({
         const { resolution } = at;
         if (resolution.kind === "none") {
           inv.ctx.ui.notify(
-            `No open pull request for ${resolution.branch}. /pr create opens one.`,
+            `No open pull request for ${resolution.branch}. /pr create drafts one.`,
             "info",
           );
           return;
@@ -734,7 +734,7 @@ async function runCreate(
   const result = await handle.wait();
   if (result.status !== "completed") {
     throw new Error(
-      `pr-drafter ${result.status}${result.errorMessage === undefined ? "" : `: ${result.errorMessage}`}\n${TRANSCRIPT_HINT}`,
+      `The pull request could not be drafted: its agent ${result.status === "aborted" ? "was stopped" : "failed"}${result.errorMessage === undefined ? "" : ` (${result.errorMessage})`}. Nothing was pushed or opened.\n${TRANSCRIPT_HINT}`,
     );
   }
   postDraft(pi, {

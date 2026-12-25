@@ -447,7 +447,7 @@ describe("objective documents", () => {
         "Two files · planning",
         "feature/two-files from main (aaaaaaa) · /repo/orca-two-files",
         "Outcome: Deliver two independent files",
-        "Scope: 2 requirements (R1, R2), 1 constraint (C1), 1 non-goal, 1 design point (G1)",
+        "Scope: 2 requirements, 1 constraint, 1 non-goal, 1 design point",
         "Decisions: 1 open, 1 decided, 0 deferred",
         "  D2: Retry budget?",
         "Phases: 1/2 done",

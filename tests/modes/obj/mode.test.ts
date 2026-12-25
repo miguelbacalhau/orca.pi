@@ -1500,13 +1500,13 @@ describe("the status of the objective under the cursor", () => {
     );
     t.press("j");
     await wait(150);
-    expect(t.render()).toContain("● building P2/4 implement  ·  2m12s");
+    expect(t.render()).toContain("● building P2 of 4 implement  ·  2m12s");
     const reads = [t.asked().length, t.readPanel.mock.calls.length];
     vi.mocked(t.mode.requestRender).mockClear();
     vi.mocked(Date.now).mockReturnValue(NOW + 1000);
     t.look();
     expect(t.mode.requestRender).toHaveBeenCalledOnce();
-    expect(t.render()).toContain("● building P2/4 implement  ·  2m13s");
+    expect(t.render()).toContain("● building P2 of 4 implement  ·  2m13s");
     expect([t.asked().length, t.readPanel.mock.calls.length]).toEqual(reads);
   });
 

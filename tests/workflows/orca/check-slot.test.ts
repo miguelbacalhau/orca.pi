@@ -482,12 +482,12 @@ describe("builds", () => {
     await waits();
     const build = buildOf(f.repo, key);
     expect(build && buildLabel(build)).toBe(
-      "P1/1, waits for the checks of Second thing",
+      "P1 of 1, waits for the checks of Second thing",
     );
     const standing = standingOf({ build });
     expect(standing.rank).toBe(1);
     expect(standingText(standing)).toBe(
-      "building P1/1, waits for the checks of Second thing",
+      "building P1 of 1, waits for the checks of Second thing",
     );
     expect(await liveDigest(exec, f.repo, key)).toContain(
       "Executor: loop · running · waits for the checks of Second thing",
@@ -496,7 +496,7 @@ describe("builds", () => {
     // Longer than the check may take.
     await pause(1200);
     expect(statuses.at(-1)).toContain(
-      "orca P1/1, waits for the checks of Second thing",
+      "orca P1 of 1, waits for the checks of Second thing",
     );
     end();
     expect((await loop.done).reason).toContain("final acceptance passed");

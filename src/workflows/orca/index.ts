@@ -153,7 +153,7 @@ import {
   objectiveDigest,
   provisionObjective,
 } from "./objective-session.ts";
-import { MAX_MINUTES, SpikeRunner } from "./objective-spike.ts";
+import { MAX_MINUTES, SpikeRunner, spikeLeft } from "./objective-spike.ts";
 import {
   answeredSince,
   journal,
@@ -314,20 +314,7 @@ export default function orcaExtension(
     // discussion asked the question and waits for its answer. One that was
     // stopped (an archive, the session's end) answers nobody.
     onEnd: (ctx, repo, key, spike, outcome) => {
-      if (outcome.problem)
-        tell(
-          ctx,
-          spike.state === "waiting"
-            ? outcome.undrained
-              ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); it waits for you in ${spike.worktree}, where they may still write, and no further turn runs there. What its last turn changed is on no ref yet: it is saved when you end the spike. To go on with it instead, remove the worktree once they are gone, which gives up what is not saved, and it goes on in a new one with the code its ref holds`
-              : `The code of spike ${spike.id}, which waits for you in ${spike.worktree}, could not be saved (${outcome.problem}): it is saved again before its next turn and when it ends, and until then that worktree is its only copy`
-            : outcome.undrained
-              ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept. Its code is on no ref yet: once they are gone, the next spike or /obj archive saves it. Remove the worktree after that, or before to give the code up`
-              : outcome.unsaved
-                ? `Spike ${spike.id}'s scratch worktree ${spike.worktree} is kept (${outcome.problem}); the next spike or /obj archive tries to save it again, or remove it yourself to give the code up`
-                : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive tries again, or remove it yourself`,
-          "warning",
-        );
+      if (outcome.problem) tell(ctx, spikeLeft(spike, outcome), "warning");
       if (ended || outcome.stopped || loadedObjective(repo) !== key) return;
       const code =
         outcome.unsaved && saveFailure(spike) && spike.worktree

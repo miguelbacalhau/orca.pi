@@ -636,7 +636,7 @@ describe("a list based on an old read", () => {
         write: { requirements: [{ id: "R2", text: "Cap" }] },
         revisions: read.revisions,
       }),
-    ).toContain("1 requirement (R2)");
+    ).toContain("Scope: 1 requirement, ");
   });
 
   it("is refused to the second of two writes in one reply, which run in turn", async () => {

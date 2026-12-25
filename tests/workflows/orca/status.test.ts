@@ -45,8 +45,10 @@ describe("executor indicator", () => {
   it("says a loop's phase, its count and stage, and a stop", () => {
     expect(
       executorIndicator({ phase: "P3", total: 6, stage: "code-review" }, 0),
-    ).toBe("⠋ orca P3/6 code-review");
-    expect(executorIndicator({ phase: "P1", total: 2 }, 1)).toBe("⠙ orca P1/2");
+    ).toBe("⠋ orca P3 of 6 code-review");
+    expect(executorIndicator({ phase: "P1", total: 2 }, 1)).toBe(
+      "⠙ orca P1 of 2",
+    );
     expect(executorIndicator({ total: 2 }, 0)).toBe("⠋ orca final acceptance");
     expect(
       executorIndicator({ phase: "P3", total: 6, stopping: true }, 0),
@@ -98,22 +100,22 @@ describe("what an objective does", () => {
   it.each<[StandingFacts, number, string]>([
     // An open question needs the user, a build beside it or not.
     [{ session: up, build, question: "Which?" }, 0, "needs you: Which?"],
-    [{ session: up, build }, 1, "building P3/6 code-review r2"],
+    [{ session: up, build }, 1, "building P3 of 6 code-review round 2"],
     [
       { session: { ...up, busy: true }, build },
       1,
-      "building P3/6 code-review r2",
+      "building P3 of 6 code-review round 2",
     ],
     [{ session: up, build: { total: 6 } }, 1, "building final acceptance"],
     [
       { session: up, build: { ...build, waitsFor: "Two files" } },
       1,
-      "building P3/6, waits for the checks of Two files",
+      "building P3 of 6, waits for the checks of Two files",
     ],
     [
       { session: up, build: { ...build, decides: true } },
       1,
-      "building P3/6 code-review r2, decides how to go on",
+      "building P3 of 6 code-review round 2, decides how to go on",
     ],
     [
       {
@@ -127,7 +129,7 @@ describe("what an objective does", () => {
         },
       },
       1,
-      "building P3/6 code-review r2, waits for the connection to the provider since Nov 5 23:04, tries again at 09:30",
+      "building P3 of 6 code-review round 2, waits for the connection to the provider since Nov 5 23:04, tries again at 09:30",
     ],
     [{ session: { ...up, busy: true }, planning: true }, 1, "planning"],
     [{ session: { ...up, busy: true } }, 1, "working"],
@@ -171,7 +173,7 @@ describe("what an objective does", () => {
     [
       { owner: "pid 7", build },
       1,
-      "building P3/6 code-review r2: in another Pi, pid 7",
+      "building P3 of 6 code-review round 2: in another Pi, pid 7",
     ],
     [{ session: ended("exited"), owner: "pid 7" }, 2, "in another Pi: pid 7"],
     [{ here: true }, 2, "this conversation"],

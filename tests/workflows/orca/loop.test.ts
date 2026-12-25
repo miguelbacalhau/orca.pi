@@ -3016,40 +3016,40 @@ describe("LoopExecutor", () => {
     // Written before attempts had a generation.
     [
       undefined,
-      /Older attempt generation\. Finish it on the last build that ran it \(3f08e63\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 3f08e63\)/,
     ],
     // The generation before rows froze a harness.
     [
       1,
-      /Older attempt generation\. Finish it on the last build that ran it \(2d7f11c\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 2d7f11c\)/,
     ],
     // The generation whose phases froze a `repair` row and spawned a fresh
     // repair agent each round.
     [
       2,
-      /Older attempt generation\. Finish it on the last build that ran it \(19a1c33\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 19a1c33\)/,
     ],
     // The generation whose items carried no design points.
     [
       3,
-      /Older attempt generation\. Finish it on the last build that ran it \(29488dc\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 29488dc\)/,
     ],
     // The generation whose final acceptance froze no intent beside its spec.
     [
       4,
-      /Older attempt generation\. Finish it on the last build that ran it \(e218a76\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit e218a76\)/,
     ],
     // The generation that froze the reviewer's row as `review`.
     [
       5,
-      /Older attempt generation\. Finish it on the last build that ran it \(2dc5b72\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 2dc5b72\)/,
     ],
     // The generation whose rounds did not say which red checks gated them.
     [
       6,
-      /Older attempt generation\. Finish it on the last build that ran it \(36c55cc\)/,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 36c55cc\)/,
     ],
-    [999, /Newer attempt generation 999/],
+    [999, /started by a newer Orca.*update Orca, then run \/obj start/],
   ])(
     "refuses incompatible generation %s before touching an active attempt",
     async (generation, message) => {
@@ -6337,7 +6337,7 @@ describe("LoopExecutor", () => {
     expect(
       renderDigest(loadRecords(s.repo, s.key), "verify").split("\n").at(-1),
     ).toMatch(
-      /^Final acceptance: pending \(last passed on [a-f0-9]{7}; the spec or a decision changed since\); \/obj start runs it$/,
+      /^Final acceptance: needs to run again, since the spec or a decision changed after it last passed on [a-f0-9]{7}\. \/obj start runs it$/,
     );
     expect((await run(s)).outcome.reason).toBe(
       "Every phase is done and final acceptance passed",
@@ -7066,7 +7066,7 @@ describe("LoopExecutor", () => {
     git(s.worktree, "stash", "-u");
     git(s.worktree, "merge", "--no-ff", "--no-edit", "main");
     expect(git(s.worktree, "rev-parse", "HEAD^")).toBe(began);
-    expect(await refusal(s)).toContain(`git reset --hard ${began}`);
+    expect(await refusal(s)).toContain(` reset --hard ${began}`);
   });
 
   it("starts nothing once what it rests on changed while the models were checked", async () => {
@@ -7142,7 +7142,7 @@ describe("LoopExecutor", () => {
     fs.rmSync(hook);
     const began = git(s.worktree, "rev-parse", "HEAD");
     git(s.worktree, "commit", "-m", "feat: mine");
-    expect(await refusal(s)).toContain(`git reset --hard ${began}`);
+    expect(await refusal(s)).toContain(` reset --hard ${began}`);
   });
 
   it("goes on from the phase's own commit alone once that is journaled, or from all of it staged, until that is refused", async () => {
@@ -7172,7 +7172,7 @@ describe("LoopExecutor", () => {
     }
     const commit = git(s.worktree, "rev-parse", "HEAD");
     git(s.worktree, "reset", "--hard", "HEAD^");
-    expect(await refusal(s)).toContain(`git reset --hard ${commit}`);
+    expect(await refusal(s)).toContain(` reset --hard ${commit}`);
     git(s.worktree, "reset", "--hard", commit);
     git(s.worktree, "reset", "--soft", "HEAD^");
     // Made again, it is refused, and its repair is cut off.
@@ -7330,15 +7330,26 @@ describe("LoopExecutor", () => {
     trunk(s, "t.txt");
     onto.rebase(s);
     const refused = await refusal(s, { resume: true });
-    expect(refused).toContain("P1 cannot go on from another commit");
+    expect(refused).toContain(
+      "P1 cannot resume: feature/two-files is no longer on",
+    );
     expect(fs.readFileSync(path.join(s.worktree, "a.txt"), "utf8")).toBe(
       "P1\n",
     );
-    const said = /\((git stash -u, .*?)\)/.exec(refused ?? "")?.[1] ?? "";
-    expect(said).toContain(began);
+    // Its commands stand on lines of their own, each naming the worktree.
+    const said = (refused ?? "")
+      .split("\n")
+      .filter((line) => line.startsWith("  git -C "));
+    expect(
+      said.map((line) => line.trim().split(" ").slice(3).join(" ")),
+    ).toEqual(["stash -u", `reset --hard ${began}`, "stash pop --index"]);
+    expect(said.every((line) => line.includes(s.worktree))).toBe(true);
+    expect(refused).toContain(
+      `Nothing was changed, and the uncommitted work is still in ${s.worktree}.`,
+    );
     const back = () => {
-      for (const line of said.split(", "))
-        git(s.worktree, ...line.split(" ").slice(1));
+      for (const line of said)
+        git(s.worktree, ...line.trim().split(" ").slice(3));
     };
     back();
     // Moved once the start was answered, it ends the build with the same words.
@@ -7408,7 +7419,7 @@ describe("LoopExecutor", () => {
       reason: expect.stringContaining(`${keep}, then /obj start`),
     });
     expect(await refusal(s, { resume: true })).toContain(
-      `git reset --hard ${began}`,
+      ` reset --hard ${began}`,
     );
     // As given, from any other directory.
     git(os.tmpdir(), ...keep.split(" ").slice(1));
@@ -7448,7 +7459,7 @@ describe("LoopExecutor", () => {
       /^Stopped now\. feature\/two-files moved while a writer of P1 was cut off, .*: P1 cannot go on from here\. Nothing was changed$/,
     );
     expect(await refusal(s, { resume: true })).toContain(
-      "P1 cannot go on from another commit",
+      "P1 cannot resume: feature/two-files is no longer on",
     );
   });
 
@@ -7475,7 +7486,7 @@ describe("LoopExecutor", () => {
     expect(outcome.reason).not.toMatch(/resumes it|git reset/);
     // As it says: neither as it is, nor put back.
     expect(await refusal(s, { resume: true })).toContain(
-      "P1 cannot go on from another commit",
+      "P1 cannot resume: feature/two-files is no longer on",
     );
     git(s.worktree, "reset", "--soft", began);
     expect(await refusal(s, { resume: true })).toContain(
@@ -7500,7 +7511,7 @@ describe("LoopExecutor", () => {
     const began = git(s.worktree, "rev-parse", "HEAD");
     const { outcome } = await run(s);
     const refused = await refusal(s, { resume: true });
-    expect(refused).toContain(`git reset --hard ${began}`);
+    expect(refused).toContain(` reset --hard ${began}`);
     expect(outcome).toMatchObject({
       done: [],
       level: "error",
@@ -7708,7 +7719,7 @@ describe("final checks that say what they read", () => {
     ];
     const s = await setup(agent, { final });
     const base = git(s.worktree, "merge-base", "main", "HEAD").slice(0, 12);
-    const docs = `docs (inputs unchanged since the base ${base})`;
+    const docs = `docs (nothing it reads changed since the base ${base})`;
 
     const first = (await run(s)).outcome;
     const tip = git(s.worktree, "rev-parse", "HEAD");
@@ -7722,7 +7733,7 @@ describe("final checks that say what they read", () => {
     expect(ran()).toEqual(["e2e", "gone", "constructor"]);
     // The results, the verifier and the report have one list.
     const notRun = [
-      { id: "docs", why: `inputs unchanged since the base ${base}` },
+      { id: "docs", why: `nothing it reads changed since the base ${base}` },
     ];
     expect(verified(calls).checks.map((c) => c.id)).toEqual([
       "lint",
@@ -7872,7 +7883,9 @@ describe("final checks that say what they read", () => {
     // Decided anew, it would run: the objective wrote a.txt.
     rewrite(s, [logged(log, "docs", ["a.txt"])]);
     const { reason } = (await run(s, { resume: true })).outcome;
-    expect(reason).toMatch(/passed\. Not run: docs \(inputs unchanged since/);
+    expect(reason).toMatch(
+      /passed\. Not run: docs \(nothing it reads changed since/,
+    );
     expect(attempts(s)).toEqual([attempt]);
     expect(ran()).toEqual([]);
     expect(of(attempt, "final-inputs")).toEqual(decided);
@@ -7932,7 +7945,7 @@ describe("final checks that say what they read", () => {
     state.s = await setup(agent, { final });
     const s = state.s;
     expect((await run(s)).outcome.reason).toMatch(
-      /passed\. Not run: same \(inputs unchanged since the base [0-9a-f]{12}\)$/,
+      /passed\. Not run: same \(nothing it reads changed since the base [0-9a-f]{12}\)$/,
     );
     // The build runs the commands it read as it started, each of them.
     expect(ran()).toEqual(["wider", "plain", "line", "slower"]);
@@ -8055,7 +8068,7 @@ describe("final checks that say what they read", () => {
     commit(s, "notes.txt", "later\n");
     expect((await again(s)).outcome.reason).toMatch(
       new RegExp(
-        `Not run: e2e \\(passed at ${tip.slice(0, 12)} on the same inputs\\), docs \\(inputs unchanged since the base [0-9a-f]{12}\\)$`,
+        `Not run: e2e \\(passed at ${tip.slice(0, 12)} on the same inputs\\), docs \\(nothing it reads changed since the base [0-9a-f]{12}\\)$`,
       ),
     );
     expect(ran()).toEqual([]);
@@ -8139,7 +8152,7 @@ describe("final checks that say what they read", () => {
   it("runs a check wherever git gives no sure answer, and stops on an abort", async () => {
     const skipped = decide(() => entry("a"));
     expect(await skipped.decided).toEqual([
-      { id: "docs", why: "inputs unchanged since the base base" },
+      { id: "docs", why: "nothing it reads changed since the base base" },
     ]);
     for (const answer of [
       // The inputs differ, git fails at the tip or at the base, or was cut off.
@@ -9266,7 +9279,7 @@ describe("the rows an attempt freezes", () => {
     const journaled = journalEvents(s.repo, s.key).length;
     await expect(
       s.executor.start(s.ctx, s.repo, s.key, { finalOnly: true, resume: true }),
-    ).rejects.toThrow(/Older attempt generation.*2d7f11c/);
+    ).rejects.toThrow(/started by an older Orca.*2d7f11c/);
     expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
   });
 
@@ -9453,7 +9466,7 @@ describe("the rows an attempt freezes", () => {
       JSON.stringify({ ...JSON.parse(saved), generation: 1 }),
     );
     await expect(run(s, { resume: true, until: "P1" })).rejects.toThrow(
-      /Older attempt generation.*2d7f11c/,
+      /started by an older Orca.*2d7f11c/,
     );
     fs.writeFileSync(contract, saved);
     const resumed = await run(s, { resume: true, until: "P1" });
@@ -9756,7 +9769,7 @@ describe("a phase's implementer session", () => {
             (item as { id: string }).id === "P3"
           )
             await vi.waitFor(() =>
-              expect(footer).toContain("P3/3 code-review r1"),
+              expect(footer).toContain("P3 of 3 code-review round 1"),
             );
           return undefined;
         },

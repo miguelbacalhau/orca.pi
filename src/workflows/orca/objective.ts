@@ -881,7 +881,7 @@ const notRunSchema = Type.Array(
   Type.Object({ id: text, why: text }, { additionalProperties: false }),
 );
 export type NotRun = Static<typeof notRunSchema>;
-/** `Not run: art-test (inputs unchanged since the base 1a2b3c4d5e6f)`: never as passed. */
+/** `Not run: art-test (nothing it reads changed since the base 1a2b3c4d5e6f)`: never as passed. */
 export function notRunLine(notRun: NotRun): string {
   return `Not run: ${notRun.map((c) => `${c.id} (${c.why})`).join(", ")}`;
 }
@@ -1686,7 +1686,7 @@ export function atTip<
     },
   };
 }
-/** `passed on <sha>`, `failed on <sha>, unverified`, or what runs it. */
+/** `passed on <sha>`, `failed on <sha>, unverified`, or that it is due, why, and what runs it. */
 export function verificationLine(
   verification: Verification,
   length = 7,
@@ -1697,8 +1697,15 @@ export function verificationLine(
   const was = last
     ? `${last.passed ? "passed" : "failed"} on ${last.commit.slice(0, length)}`
     : undefined;
-  if (pending)
-    return `pending${was ? ` (last ${was}${verification.changed ? "; the spec or a decision changed since" : verification.moved ? "; the branch changed since" : ""})` : ""}; /obj start runs it`;
+  if (pending) {
+    if (!was) return "has not run yet. /obj start runs it";
+    const since = verification.changed
+      ? "the spec or a decision changed"
+      : verification.moved
+        ? "the branch changed"
+        : undefined;
+    return `${since ? `needs to run again, since ${since} after it last ${was}` : `needs to run again (it last ${was})`}. /obj start runs it`;
+  }
   if (!last) return "not run";
   return last.passed ? (was as string) : `${was}, unverified`;
 }

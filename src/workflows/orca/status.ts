@@ -145,7 +145,7 @@ function clock(at: string): string {
 export const outageLabel = ({ since, until }: Outage): string =>
   `waits for the connection to the provider since ${clock(since)}, tries again at ${clock(until)}`;
 
-/** Where a build stands, the same words everywhere: `P3/6 code-review r2`. */
+/** Where a build stands, the same words everywhere: `P3 of 6 code-review round 2`. */
 export function buildLabel(build: Build): string {
   const { phase, total, stage, round, silent, waitsFor, outage, decides } =
     build;
@@ -153,10 +153,10 @@ export function buildLabel(build: Build): string {
     phase === undefined
       ? ["final acceptance"]
       : [
-          `${phase}/${total}`,
+          `${phase} of ${total}`,
           // The last stage is over while it waits.
           ...(waitsFor === undefined
-            ? [stage, stage === "code-review" && round && `r${round}`]
+            ? [stage, stage === "code-review" && round && `round ${round}`]
             : []),
         ];
   const waits =
@@ -176,7 +176,7 @@ export interface ExecutorIndicator extends Build {
 }
 
 /**
- * The footer's indicator for an objective's executor: `⠋ orca P3/6 review`
+ * The footer's indicator for an objective's executor: `⠋ orca P3 of 6 review`
  * for a loop, `■ orca stopping` once asked to stop.
  */
 export function executorIndicator(

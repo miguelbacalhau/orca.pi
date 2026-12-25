@@ -598,7 +598,9 @@ describe("verificationOf", () => {
     });
     const pending = verificationOf(installed([done]), [moved], "i1");
     expect(pending).toEqual({ pending: true });
-    expect(verificationLine(pending)).toBe("pending; /obj start runs it");
+    expect(verificationLine(pending)).toBe(
+      "has not run yet. /obj start runs it",
+    );
     const passed = verificationOf(
       installed([done]),
       [moved, settled(true)],
@@ -622,11 +624,13 @@ describe("verificationOf", () => {
     );
     expect(stale.pending).toBe(true);
     expect(verificationLine(stale)).toBe(
-      "pending (last failed on bbbbbbb); /obj start runs it",
+      "needs to run again (it last failed on bbbbbbb). /obj start runs it",
     );
   });
   it("has what an acceptance did not run with its own verdict, and none of an earlier one", () => {
-    const notRun = [{ id: "art", why: "inputs unchanged since the base 0123" }];
+    const notRun = [
+      { id: "art", why: "nothing it reads changed since the base 0123" },
+    ];
     const output = (check: string) => ({
       type: "check-output",
       data: { commit: SHA, check, directory: `out/${check}` },
@@ -639,7 +643,7 @@ describe("verificationOf", () => {
     const passed = verificationOf(installed([done]), history, "i1");
     expect(passed.last).toEqual({ commit: SHA, passed: true, notRun });
     expect(notRunAt(passed)).toBe(
-      "Not run: art (inputs unchanged since the base 0123)",
+      "Not run: art (nothing it reads changed since the base 0123)",
     );
     // What an earlier acceptance's run of it wrote is no evidence of this one.
     expect(passed.outputs).toEqual([output("lint").data]);
@@ -693,7 +697,7 @@ describe("verificationOf", () => {
     expect(at(other)).toEqual([
       true,
       "stale",
-      `pending (last ${passed}; the branch changed since); /obj start runs it`,
+      `needs to run again, since the branch changed after it last ${passed}. /obj start runs it`,
     ]);
     expect(at(other, true)).toEqual([false, "stale", passed]);
     // A branch that is gone cannot be judged.
@@ -710,7 +714,7 @@ describe("verificationOf", () => {
       last: { commit: SHA, passed: true },
     });
     expect(verificationLine(changed)).toBe(
-      "pending (last passed on bbbbbbb; the spec or a decision changed since); /obj start runs it",
+      "needs to run again, since the spec or a decision changed after it last passed on bbbbbbb. /obj start runs it",
     );
     // Not publishable on the unchanged tip.
     expect(verdict(emptyReport(), changed)).toBe("pending");
