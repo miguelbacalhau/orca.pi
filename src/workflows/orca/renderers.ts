@@ -110,99 +110,133 @@ function firstSentence(error: string): string {
     : short;
 }
 
-/** What the result's renderer leaves for the row, which Pi draws before it. */
+/** What the result's renderer leaves for the title, which Pi makes before it. */
 interface RowState {
   /** The models that did the call's work. */
   models?: string[];
-  result?: { content: { type: string; text?: string }[]; details?: unknown };
+  /** Whether the call has a result, which then closes the box. */
+  result?: boolean;
 }
 
 type RowContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+type Output = Parameters<NonNullable<ToolDefinition["renderResult"]>>[0];
 
-const NOTHING: Component = { render: () => [], invalidate: () => {} };
+/** A row of the box's padding. */
+const PADDING: Component = { render: () => [""], invalidate: () => {} };
 
 /**
- * A tool's whole row, drawn by itself (`renderShell: "self"`), since the box
- * Pi puts around a tool's renderers leaves an empty row where they draw
- * nothing. It is the same box otherwise: the chip, the tool's label and the
- * models that did its work, an empty row, what came of it.
+ * One of the two parts of a tool's row, which draws itself
+ * (`renderShell: "self"`): the box Pi puts around a tool's renderers keeps an
+ * empty row where they draw nothing. Together the parts are that box: the
+ * chip, the tool's label and the models that did its work, then an empty row
+ * and what came of it. Each is whole by itself too, as an export draws them.
  */
-class ToolRow implements Component {
+class RowPart implements Component {
   private drawn: { width: number; lines: string[] } | undefined;
+  private readonly state: RowState | undefined;
+  private readonly args: unknown;
+  private readonly failed: boolean;
+  private readonly partial: boolean;
+  private readonly expanded: boolean;
+  private readonly pad: number;
 
+  /** No more of `context` is kept: it leads to every row drawn before. */
   constructor(
     private readonly theme: Theme,
     private readonly label: string,
     private readonly options: RowOptions,
-    private readonly context: RowContext,
-  ) {}
+    context: RowContext,
+    /** The result, in the part that draws it. */
+    private readonly output?: Output,
+  ) {
+    this.state = context.state as RowState | undefined;
+    this.args = context.args;
+    this.failed = context.isError;
+    this.partial = context.isPartial;
+    this.expanded = context.expanded;
+    this.pad = context.outputPad;
+  }
 
   invalidate(): void {
     this.drawn = undefined;
   }
 
-  /** Read as the row is drawn: the result's renderer ran since this was made. */
+  /** Read as the row is drawn: the result's renderer ran since the title was made. */
   render(width: number): string[] {
     if (this.drawn?.width !== width)
       this.drawn = { width, lines: this.lines(width) };
     return this.drawn.lines;
   }
 
+  private box(width: number, parts: Component[]): string[] {
+    const tone = this.partial
+      ? "toolPendingBg"
+      : this.failed
+        ? "toolErrorBg"
+        : "toolSuccessBg";
+    const box = new Box(this.pad, 0, (row) => this.theme.bg(tone, row));
+    for (const part of parts) box.addChild(part);
+    return box.render(width).slice();
+  }
+
   private lines(width: number): string[] {
     const theme = this.theme;
-    const context = this.context;
-    const state = context.state as RowState | undefined;
-    const result = state?.result;
-    const failed = context.isError && result !== undefined;
+    const output = this.output;
+    const brief = this.failed && this.options.brief;
+    if (!this.failed && this.options.hidden?.(this.args)) return [];
+    if (output === undefined) {
+      // A failure that is one line has no title.
+      if (brief && this.state?.result) return [];
+      const models = this.state?.models ?? [];
+      return this.box(width, [
+        PADDING,
+        new ChipLines(
+          `${chip(theme, OBJECTIVE)} `,
+          theme.fg("toolTitle", theme.bold(this.label)) +
+            (models.length ? theme.fg("dim", ` · ${modelNames(models)}`) : ""),
+        ),
+        ...(this.state?.result ? [] : [PADDING]),
+      ]);
+    }
     const content = () =>
-      (result?.content ?? [])
-        .flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []))
+      output.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n");
-    if (failed && this.options.brief) {
+    if (brief) {
       const error = content().trim();
       const why = firstSentence(error);
       const line = `${this.label} failed${why ? ` · ${why}` : ""}`;
       return new Text(
         theme.fg("dim", line) +
-          (context.expanded && error ? `\n${theme.fg("error", error)}` : ""),
-        context.outputPad,
+          (this.expanded && error ? `\n${theme.fg("error", error)}` : ""),
+        this.pad,
         0,
       )
         .render(width)
         .slice();
     }
-    if (!failed && this.options.hidden?.(context.args)) return [];
-    const details = result?.details as ToolDetails | undefined;
-    const models = state?.models ?? [];
+    const details = output.details as ToolDetails | undefined;
     const text = (
-      result === undefined
-        ? ""
-        : failed
-          ? content()
-          : context.isPartial
-            ? "Working…"
-            : typeof details?.summary === "string"
-              ? details.summary
-              : content()
+      this.failed
+        ? content()
+        : this.partial
+          ? "Working…"
+          : typeof details?.summary === "string"
+            ? details.summary
+            : content()
     ).replace(/^(?:[ \t]*\n)+|^\s+$/, "");
-    const tone = context.isPartial
-      ? "toolPendingBg"
-      : failed
-        ? "toolErrorBg"
-        : "toolSuccessBg";
-    const box = new Box(context.outputPad, 1, (row) => theme.bg(tone, row));
-    box.addChild(
-      new ChipLines(
-        `${chip(theme, OBJECTIVE)} `,
-        theme.fg("toolTitle", theme.bold(this.label)) +
-          (models.length ? theme.fg("dim", ` · ${modelNames(models)}`) : ""),
-      ),
-    );
-    if (text)
-      box.addChild(
-        new Text(`\n${theme.fg(failed ? "error" : "muted", text)}`, 0, 0),
-      );
-    return box.render(width).slice();
+    return this.box(width, [
+      ...(text
+        ? [
+            new Text(
+              `\n${theme.fg(this.failed ? "error" : "muted", text)}`,
+              0,
+              0,
+            ),
+          ]
+        : []),
+      PADDING,
+    ]);
   }
 }
 
@@ -214,14 +248,16 @@ export function toolPresentation(
   return {
     renderShell: "self",
     renderCall: (_args, theme, context) =>
-      new ToolRow(theme, label, options, context),
-    renderResult: (output, _options, _theme, context) => {
-      const state = context.state as RowState;
+      new RowPart(theme, label, options, context),
+    renderResult: (output, _options, theme, context) => {
+      const state = context.state as RowState | undefined;
       const details = output.details as ToolDetails | undefined;
-      if (Array.isArray(details?.models) && details.models.length)
-        state.models = details.models;
-      state.result = output;
-      return NOTHING;
+      if (state) {
+        if (Array.isArray(details?.models) && details.models.length)
+          state.models = details.models;
+        state.result = true;
+      }
+      return new RowPart(theme, label, options, context, output);
     },
   };
 }

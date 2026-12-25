@@ -115,6 +115,64 @@ describe("an objective or hub tool's row", () => {
     expect(states(toolPresentation("Look"))).toEqual(states(boxed));
   });
 
+  it("keeps none of the rows drawn before it, and draws its result by itself too", () => {
+    const { tools } = objectiveRenderers();
+    const component = new ToolExecutionComponent(
+      "obj_update",
+      "1",
+      {},
+      {},
+      tools.obj_update as never,
+      { requestRender: () => {} } as never,
+      "/r",
+    );
+    for (const title of ["a", "ab", "abc"]) {
+      component.updateArgs({ write: { title } });
+      component.render(60);
+    }
+    // Pi hands each renderer the component before it.
+    const { callRendererComponent: row } = component as unknown as {
+      callRendererComponent: object;
+    };
+    expect(
+      Object.values(row).filter(
+        (value) => value?.constructor === row.constructor,
+      ),
+    ).toEqual([]);
+    expect(JSON.stringify(row)).not.toContain("lastComponent");
+    // As an export asks for it: the call first, drawn at once, then the result.
+    const plainest = {
+      ...theme,
+      style: (text: string) => text,
+      inverse: (text: string) => text,
+    } as unknown as typeof theme;
+    const context = {
+      state: {},
+      args: { write: {} },
+      outputPad: 1,
+      isPartial: false,
+      isError: false,
+      expanded: false,
+    };
+    const lines = (part?: { render(width: number): readonly string[] }) =>
+      plain(part?.render(60) ?? []).map((line) => line.trim());
+    expect(
+      lines(
+        tools.obj_update?.renderCall?.({} as never, plainest, context as never),
+      ),
+    ).toEqual(["", "OBJECTIVE  Update", ""]);
+    expect(
+      lines(
+        tools.obj_update?.renderResult?.(
+          { content: [], details: { summary: "Spec · R1 added" } },
+          { expanded: false, isPartial: false },
+          plainest,
+          context as never,
+        ),
+      ),
+    ).toEqual(["", "Spec · R1 added", ""]);
+  });
+
   it("is drawn before its result, and names the agents' models alone", () => {
     expect(chatRow(toolPresentation("Look"), {})).toEqual([
       "",
