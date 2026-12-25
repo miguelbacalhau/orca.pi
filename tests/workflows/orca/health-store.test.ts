@@ -368,15 +368,34 @@ describe("health store", () => {
       at(6),
     );
     const other = fileSignal(dir, { from, what: "again" }, at(4));
-    const merged = mergeEntry(dir, entry.id, other, undefined, at(4), "setup");
-    expect(merged).toMatchObject({
-      updated: at(6).toISOString(),
-      // What the later validation found to be its fix is kept.
-      fix: "setup",
-    });
-    expect(mergeEntry(dir, entry.id, other, undefined, at(7))?.fix).toBe(
-      "setup",
+    const merged = mergeEntry(dir, entry.id, other, undefined, at(4));
+    expect(merged).toMatchObject({ updated: at(6).toISOString() });
+    // What fixes an entry never changes: a signal whose validation names
+    // another fix is not merged into it.
+    expect(
+      mergeEntry(dir, entry.id, other, undefined, at(7), "setup"),
+    ).toBeUndefined();
+    expect(readEntries(dir)).toEqual([merged]);
+    // A copy of an entry under another name stands for nothing, and is
+    // never written over the entry itself.
+    fs.writeFileSync(
+      path.join(dir, "entries", "0-backup.json"),
+      JSON.stringify({ ...entry, cause: "an old copy" }),
     );
+    fs.copyFileSync(
+      path.join(dir, "signals", `${first.id}.json`),
+      path.join(dir, "signals", "0-backup.json"),
+    );
+    expect(readEntries(dir)).toEqual([merged]);
+    expect(readSignals(dir).map(({ id }) => id)).toEqual(
+      [first.id, other.id].sort(),
+    );
+    expect(readRecords(dir).unread).toEqual({ version: 0, broken: 2 });
+    expect(mergeEntry(dir, entry.id, other, undefined, at(7))?.cause).toBe(
+      entry.cause,
+    );
+    fs.rmSync(path.join(dir, "entries", "0-backup.json"));
+    fs.rmSync(path.join(dir, "signals", "0-backup.json"));
     // An entry about Orca is in every repository's list: no setup fixes it.
     const orca = writeEntry(dir, first, confirmed, undefined, at(6));
     expect(

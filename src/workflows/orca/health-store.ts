@@ -340,7 +340,8 @@ export interface Unread {
 function readAll<T extends TSchema>(
   folder: string,
   schema: T,
-  named: (record: Static<T>, name: string) => boolean = () => true,
+  /** The file a record is kept in. One under another name, a copy, counts as broken. */
+  fileOf: (record: Static<T>) => string,
 ): { records: Static<T>[]; unread: Unread } {
   const unread: Unread = { version: 0, broken: 0 };
   let names: string[];
@@ -362,7 +363,8 @@ function readAll<T extends TSchema>(
     }
     if (Check(schema, value)) {
       // A record under a name that is not its own stands for nothing.
-      if (named(value as Static<T>, name)) records.push(value as Static<T>);
+      if (path.basename(fileOf(value as Static<T>)) === name)
+        records.push(value as Static<T>);
       else unread.broken++;
     } else if (
       typeof value === "object" &&
@@ -379,25 +381,23 @@ function readAll<T extends TSchema>(
 /** Every signal of `dir`, oldest first. One of another version is not among them. */
 export function readSignals(dir: string): Signal[] {
   // An id's stamp has the second only: within one, the time decides.
-  return readAll(signalsDir(dir), signalSchema).records.sort((a, b) =>
-    a.at.localeCompare(b.at),
-  );
+  return allSignals(dir).records.sort((a, b) => a.at.localeCompare(b.at));
 }
 /** Every entry of `dir`, oldest first. */
 export function readEntries(dir: string): Entry[] {
-  return readAll(entriesDir(dir), entrySchema).records;
+  return allEntries(dir).records;
 }
+const allSignals = (dir: string) =>
+  readAll(signalsDir(dir), signalSchema, ({ id }) => signalFile(dir, id));
+const allEntries = (dir: string) =>
+  readAll(entriesDir(dir), entrySchema, ({ id }) => entryFile(dir, id));
 /** Every mark of `dir`, by the id of what it is about. */
 export function readMarks(dir: string): Map<string, Mark> {
   return new Map(allMarks(dir).records.map((mark) => [mark.id, mark]));
 }
 /** The marks of `dir`, each in the file its id names. */
 const allMarks = (dir: string) =>
-  readAll(
-    marksDir(dir),
-    markSchema,
-    (mark, name) => name === path.basename(markFile(dir, mark.id)),
-  );
+  readAll(marksDir(dir), markSchema, ({ id }) => markFile(dir, id));
 /** The mark of `id` from its own file: undefined when there is none, and it throws for one that does not read. */
 function readMark(dir: string, id: string): Mark | undefined {
   const file = markFile(dir, id);
@@ -430,8 +430,8 @@ export function readRecords(dir: string): {
   marks: Map<string, Mark>;
   unread: Unread;
 } {
-  const signals = readAll(signalsDir(dir), signalSchema);
-  const entries = readAll(entriesDir(dir), entrySchema);
+  const signals = allSignals(dir);
+  const entries = allEntries(dir);
   const marks = allMarks(dir);
   return {
     signals: signals.records.sort((a, b) => a.at.localeCompare(b.at)),
@@ -450,7 +450,7 @@ export function readSignal(dir: string, id: string): Signal | undefined {
     const value: unknown = JSON.parse(
       fs.readFileSync(signalFile(dir, id), "utf8"),
     );
-    return Check(signalSchema, value) ? value : undefined;
+    return Check(signalSchema, value) && value.id === id ? value : undefined;
   } catch {
     return undefined;
   }
@@ -622,8 +622,10 @@ export function writeEntry(
 
 /**
  * Adds `signal` to the entry `id` of `dir`, whose cause it shares, in place
- * of an entry of its own, with the `fix` its validation named. Undefined
- * when `dir` has no such entry.
+ * of an entry of its own. Undefined when `dir` has no such entry, and when
+ * its validation named a `fix` the entry does not have: what fixes an entry
+ * never changes, so that what a screen showed of it is what a key runs, and
+ * the signal gets an entry of its own.
  */
 export function mergeEntry(
   dir: string,
@@ -636,13 +638,12 @@ export function mergeEntry(
   return locked(dir, () => {
     const entry = readEntries(dir).find((one) => one.id === id);
     if (!entry) return undefined;
+    // One about Orca is no repository's to set up, whatever was named.
+    if (fix && fix !== entry.fix && entry.about !== "orca") return undefined;
     // The time is taken with the lock held: no mark written before is later.
     const at = (typeof now === "function" ? now() : now).toISOString();
     const merged: Entry = {
       ...entry,
-      // What a later validation found to be its fix is kept on it, never on
-      // one about Orca, which is no repository's to set up.
-      ...(fix && entry.about !== "orca" ? { fix } : {}),
       updated: at > entry.updated ? at : entry.updated,
       seen: entry.seen.some((one) => one.signal === signal.id)
         ? entry.seen

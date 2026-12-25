@@ -106,7 +106,7 @@ function setup(overrides: Partial<RunnerDeps> = {}, oneDirectory = false) {
 }
 
 describe("health runner", () => {
-  it("keeps on the entry that the validator found the setup or the checks at fault", async () => {
+  it("keeps on the entry that the validator found the setup or the checks at fault, and never changes what fixes one", async () => {
     vi.useFakeTimers();
     const f = setup();
     const runner = f.start();
@@ -127,15 +127,36 @@ describe("health runner", () => {
     f.signal("the registry failed again, by the script");
     await f.look(runner);
     f.calls[2].resolve(
-      answer({ same_as: environment?.id ?? "", fix: "setup" }),
+      answer({
+        owner: "project",
+        same_as: environment?.id ?? "",
+        fix: "setup",
+      }),
     );
     await f.look(runner);
+    // What fixes an entry is what a screen showed of it: the signal is not
+    // merged into it, and has an entry of its own that says the fix.
+    const after = readEntries(f.dir);
+    expect(after.find(({ id }) => id === environment?.id)).toEqual(environment);
+    expect(after).toHaveLength(3);
+    // Told from the two before by its id: one second holds all three.
     expect(
-      readEntries(f.dir).find(({ id }) => id === environment?.id),
+      after.find(({ id }) => id !== project?.id && id !== environment?.id),
+    ).toMatchObject({ fix: "setup", seen: [{}] });
+    // One that names the fix the entry has is merged as ever.
+    f.signal("the setup failed once more");
+    await f.look(runner);
+    f.calls[3].resolve(
+      answer({ owner: "project", same_as: project?.id ?? "", fix: "setup" }),
+    );
+    await f.look(runner);
+    expect(readEntries(f.dir)).toHaveLength(3);
+    expect(
+      readEntries(f.dir).find(({ id }) => id === project?.id),
     ).toMatchObject({ fix: "setup", seen: [{}, {}] });
   });
 
-  it("keeps the fix on a merge where Orca's entries are kept with the project's", async () => {
+  it("keeps the fix a later validation names where Orca's entries are kept with the project's", async () => {
     vi.useFakeTimers();
     const f = setup({}, true);
     const runner = f.start();
@@ -146,11 +167,17 @@ describe("health runner", () => {
     const [entry] = readEntries(f.dir);
     f.signal("it failed again, by the script");
     await f.look(runner);
-    f.calls[1].resolve(answer({ same_as: entry.id, fix: "setup" }));
+    f.calls[1].resolve(
+      answer({ owner: "project", same_as: entry.id, fix: "setup" }),
+    );
     await f.look(runner);
-    expect(readEntries(f.dir)).toMatchObject([
-      { id: entry.id, fix: "setup", seen: [{}, {}] },
-    ]);
+    const entries = readEntries(f.dir);
+    expect(entries).toHaveLength(2);
+    expect(entries.find(({ id }) => id === entry.id)).toEqual(entry);
+    expect(entries.find(({ id }) => id !== entry.id)).toMatchObject({
+      fix: "setup",
+      seen: [{}],
+    });
   });
 
   it("validates a signal at once, logs the confirmed problem about Orca under the home, and says both once", async () => {
