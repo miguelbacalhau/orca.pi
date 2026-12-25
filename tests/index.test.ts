@@ -114,7 +114,9 @@ describe("orca.pi extension root entry", () => {
       ["on", "agent_start"],
       ["on", "message_start"],
       ["on", "message_update"],
+      ["on", "session_compact"],
       ["on", "agent_end"],
+      ["on", "session_shutdown"],
       ["registerProvider", "claude-code"],
       ["on", "session_start"],
       ["on", "session_shutdown"],
@@ -329,7 +331,7 @@ describe("orca.pi extension root entry", () => {
       finish();
       expect((await running.wait()).status).toBe("completed");
       // The agents module's shutdown ends the session's own recording.
-      shutdowns[1]?.[1]({ type: "session_shutdown" }, ctx);
+      shutdowns[2]?.[1]({ type: "session_shutdown" }, ctx);
 
       const ids = [running.id, fresh.id, before.recording ?? ""];
       expect(fs.readdirSync(after).sort()).toEqual(

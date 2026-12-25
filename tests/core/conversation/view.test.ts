@@ -460,9 +460,26 @@ describe("the view of a conversation", () => {
     expect(dock()).not.toMatch(/Now the/);
     thinks("Last");
     expect(dock()).toMatch(/Last/);
+    // A reply that failed is tried again: its thought is not the new one's.
+    s.message({
+      ...s.assistant(""),
+      stopReason: "error",
+      errorMessage: "Overloaded",
+      content: [{ type: "thinking", thinking: "Of the failed one" }],
+    });
+    expect(dock()).not.toMatch(/Of the failed one/);
+    // A provider may give the thinking whole only as it ends.
+    const reply = s.assistant("Then");
+    s.emit("message_start", { message: { ...reply, content: [] } });
+    s.delta("thinking_start", 0);
+    s.delta("thinking_delta", 0, { delta: "Half" });
+    expect(dock()).toMatch(/Half/);
+    s.delta("thinking_end", 0, { content: "Half\n\nThe whole of it" });
+    expect(dock()).toMatch(/The whole of it/);
+    s.end(reply);
     s.run(false);
     await settle();
-    expect(dock()).not.toMatch(/Last|Working/);
+    expect(dock()).not.toMatch(/Last|Working|whole/);
   });
 
   it("spins only while the session works and someone looks, and leaves no timer", async () => {

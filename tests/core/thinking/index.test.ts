@@ -6,12 +6,24 @@ import { wireThinking } from "../../../src/core/thinking/index.ts";
 function wired({ mode = "tui", columns = 60 } = {}) {
   const handlers = new Map<string, (event: object, ctx: object) => void>();
   const setting = { hidden: true };
+  const size: { columns: number; resized?: (() => void) | undefined } = {
+    columns,
+  };
   const ui = { setWorkingMessage: vi.fn(), setHiddenThinkingLabel: vi.fn() };
   wireThinking(
     {
       on: (event: string, handler: never) => handlers.set(event, handler),
     } as unknown as ExtensionAPI,
-    { hidden: () => setting.hidden, columns: () => columns },
+    {
+      hidden: () => setting.hidden,
+      columns: () => size.columns,
+      onResize: (listener) => {
+        size.resized = listener;
+        return () => {
+          size.resized = undefined;
+        };
+      },
+    },
   );
   const ctx = { mode, cwd: "/r", ui };
   const emit = (type: string, fields: object = {}) =>
@@ -23,6 +35,7 @@ function wired({ mode = "tui", columns = 60 } = {}) {
   return {
     ui,
     setting,
+    size,
     emit,
     begin: () => {
       emit("agent_start");
@@ -88,6 +101,40 @@ describe("thinking while the model works", () => {
     expect(w.line()).toBeUndefined();
     w.think("Above again");
     expect(w.ui.setWorkingMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("is gone when another message is put to the model in the middle of a reply", () => {
+    const w = wired();
+    w.emit("session_start");
+    w.begin();
+    w.think("About the first");
+    expect(w.line()).toBe("About the first");
+    // A result of a tool keeps it; the user's steering does not.
+    w.emit("message_start", { message: { role: "toolResult" } });
+    expect(w.line()).toBe("About the first");
+    w.emit("message_start", { message: { role: "user", content: [] } });
+    expect(w.line()).toBeUndefined();
+    w.emit("message_start", { message: { role: "assistant", content: [] } });
+    w.think("About the second");
+    w.emit("session_compact");
+    expect(w.line()).toBeUndefined();
+  });
+
+  it("is cut again when the terminal gets narrower, and hears no resize after the reply", () => {
+    const w = wired({ columns: 60 });
+    w.emit("session_start");
+    w.begin();
+    w.think("A thought that is much longer than the line");
+    expect(w.line()).toBe("A thought that is much longer than the line");
+    w.size.columns = 24;
+    w.size.resized?.();
+    expect(w.line()).toBe("A thought that is m…");
+    w.emit("agent_end");
+    expect(w.size.resized).toBeUndefined();
+    w.begin();
+    expect(w.size.resized).toBeDefined();
+    w.emit("session_shutdown");
+    expect(w.size.resized).toBeUndefined();
   });
 
   it("touches no working line outside a terminal", () => {

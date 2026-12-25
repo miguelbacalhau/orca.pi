@@ -408,11 +408,14 @@ export class Conversation {
           : block?.type === "toolCall"
             ? block.name
             : undefined;
-    const thought = this.thought();
+    const thought = () => this.thought();
     return {
       kind: "working",
       ...(doing === undefined ? {} : { doing }),
-      ...(thought === undefined ? {} : { thought }),
+      // Read from the reply only when somebody shows it.
+      get thought() {
+        return thought();
+      },
     };
   }
 
@@ -421,6 +424,10 @@ export class Conversation {
     for (let index = this.items.length - 1; index >= 0; index--) {
       const item = this.items[index];
       if (item?.kind === "assistant") {
+        // A reply that failed is tried again: its thought is not the new one's.
+        const { stopReason } = item.message;
+        if (stopReason === "error" || stopReason === "aborted")
+          return undefined;
         const thought = currentThought(item.message.content);
         if (thought !== undefined) return thought;
       } else if (item?.kind === "own" && TURNS.has(item.shown.type))
@@ -1006,6 +1013,12 @@ export class Conversation {
       case "thinking_delta":
         if (block?.type === "thinking") block.thinking += delta;
         else set({ type: "thinking", thinking: `…${delta}` });
+        break;
+      case "thinking_end":
+        // Some providers give the thinking whole only here.
+        if (block?.type === "thinking" && typeof event.content === "string")
+          block.thinking = keepText(event.content);
+        else return false;
         break;
       case "toolcall_start": {
         const id = String(event.id);

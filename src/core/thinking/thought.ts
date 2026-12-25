@@ -8,8 +8,20 @@ interface Block {
   thinking?: unknown;
 }
 
-/** The marks Markdown puts around a line that is a title or a list item. */
-const MARKS = /^(?:[#>*_`~\s-]+)|(?:[*_`~\s]+)$/g;
+/** The marks Markdown puts before a line that is a title or a list item, and around one. */
+const BEFORE = new Set("#>*_`~- ");
+const AFTER = new Set("*_`~ ");
+/** What stands in a thinking's place once it was cut for its size. */
+const CUT = /^… \[truncated, .* total\]$/;
+
+/** `line`, whose whitespace is single spaces, without the marks around it: one pass from either end. */
+function unmarked(line: string): string {
+  let from = 0;
+  let to = line.length;
+  while (from < to && BEFORE.has(line[from] ?? "")) from++;
+  while (to > from && AFTER.has(line[to - 1] ?? "")) to--;
+  return line.slice(from, to);
+}
 
 /**
  * What the model thinks right now, on one line: the last line of the last
@@ -35,10 +47,12 @@ const TAIL = 4096;
 function lastLine(thinking: string): string {
   const lines = thinking.slice(-TAIL).split("\n");
   for (let index = lines.length - 1; index >= 0; index--) {
-    const line = plainText(lines[index] ?? "")
-      .replace(MARKS, "")
-      .replace(/`|\*\*/g, "")
+    const whole = plainText(lines[index] ?? "")
       .replace(/\s+/g, " ")
+      .trim();
+    if (CUT.test(whole)) continue;
+    const line = unmarked(whole)
+      .replace(/`|\*\*/g, "")
       .trim();
     if (line) return line;
   }
