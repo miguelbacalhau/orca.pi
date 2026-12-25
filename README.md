@@ -299,23 +299,47 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
 - `AGENTS` on the model's [web research](#web-research), and when a subagent of this session
   fails and no workflow owns it, unless its spawner reports the failure itself. `/commit` and `/pr create` report a failed drafter once, in their
   own error, with where its transcript is.
-- `SHELL` on a command the model runs: one row, without its output. Click it, or press `ctrl+o` for
-  every row, to see the whole command and what it printed.
-- `SKILL` on a skill the model loads or `/skill:name` hands it.
+- `SHELL` on the commands the model runs: one row for all of a reply, from your message to the end
+  of the model's work. While it works the row counts them and names the last,
+  `SHELL  7 · git branch -a`; after it, a dim `SHELL  7 commands · 1 failed`. A single command
+  is the command itself. Click the row, or press `ctrl+o` for every row, to see each command of
+  the reply in order, whole and with what it printed.
+- `READ` on the files the model reads, in the same way: `READ  5 · src/a.ts`, then
+  `READ  5 files read`, and each file once the row is opened.
+- `SKILL` on a skill the model loads or `/skill:name` hands it: one line with its name. Opened,
+  or when the read failed, it shows the file too.
 - `RULES` on a path-scoped rule of `.claude/rules/`, when a matching file brings it in.
 
 A `✓`, `!`, or `✕` after the chip gives the outcome. These lines are session entries, so they
 come back on `/resume` and never reach the model. Progress lines and replies to a query stay
 Pi's own transient lines.
 
+A reply's row is worked out from the session whenever the chat is drawn, so it is the same after
+`/resume`, `/reload`, `/tree` and a compaction. A message put to the model in the middle of its
+work, yours or an extension's, begins a new row. Pi's HTML export does not know these rows: there
+every command and every read is the row Pi makes of it.
+
+Thinking shows only while the model works. With thinking hidden, which `ctrl+t` toggles and Pi
+remembers, it leaves nothing in the chat, and the model's current thought is the working line
+above the input: one row, replaced by the next thought and gone when the reply ends. Orca cannot
+hide thinking for you, since that is your setting: press `ctrl+t` once. While thinking is shown
+in the chat, the working line stays Pi's own, so nothing is said twice. An objective's room does
+the same on its working row.
+
 An objective's tool calls stay out of the way of the conversation:
 
 - A call that only reads the objective or loads instructions leaves no row, neither while it
-  runs nor after. What a build had decided for it is a notice of its own.
-- A change to the spec is one line that names what changed by id, as in
-  `Spec · R3, R4 added · G1 changed`. The text is in the spec, which `s` shows.
-- A decision's row says what was decided, `D7 decided · LF, never CRLF`, or the question while
-  it is open or deferred.
+  runs nor after, and neither does the hub's look at the objectives. What a build had decided
+  for it is a notice of its own.
+- What a reply writes to the objective is one row. A change to the spec names what changed by
+  id, as in `Spec · R3, R4 added · G1 changed`; the text is in the spec, which `s` shows. A
+  decision says what was decided, `D7 decided · LF, never CRLF`, or the question while it is
+  open or deferred. Several of them in one reply are said by id alone,
+  `D2, D3, D4 decided · D6 open · R3 added`, with how many failed, and `ctrl+o` shows each in
+  full.
+- The phases a build finishes one after the other are one row that grows, `P2–P10 done`; opened,
+  it has a line for each with its commit. A phase that is blocked keeps its own line.
+- A build's end is said once, by its own notice. The model is told too, without a second row.
 - A row's title names a model only when the call ran an agent: the planner's, a spike's, an
   investigation's.
 - A write the model got wrong and repeats by itself is one dim line, `Update failed · …`, with
@@ -1230,7 +1254,7 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 
 | Mode | Color | Under a light theme |
 |---|---|---|
-| insert (and the `INSERT` chip) | blue | `mdLink` |
+| insert (and the `INSERT` and `READ` chips) | blue | `mdLink` |
 | discuss (and the `DISCUSS` chip) | cyan | `syntaxVariable` |
 | cmd | red | `error` |
 | shell (and the `SHELL` chip) | yellow | `warning` |

@@ -30,7 +30,7 @@ const SKILL: NoticeSource = { name: "skill", color: GUIDANCE_COLOR };
 /** The voice of the model's reads of files. */
 const READ: NoticeSource = {
   name: "read",
-  color: { hue: ONE_DARK.blue, fallback: "accent" },
+  color: { hue: ONE_DARK.blue, fallback: "mdLink" },
 };
 
 /** How a tool draws, whatever its arguments, details and state are. */

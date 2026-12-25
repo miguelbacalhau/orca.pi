@@ -101,8 +101,8 @@ A core module is one of two kinds:
 
 - A **registering module** registers something with Pi and has `core/<name>/index.ts`
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
-  and calls. These are the modal substrate (`modal`) and eight leaf registrars that hold no read
-  model (`footer`, `header`, `answers`, `mentions`, `rules`, `skills`, `shell`,
+  and calls. These are the modal substrate (`modal`) and nine leaf registrars that hold no read
+  model (`footer`, `header`, `answers`, `mentions`, `rules`, `skills`, `shell`, `thinking`,
   `claude-provider`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `questions`, `rpc`, `state`,
   `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
@@ -298,7 +298,17 @@ the loaded objective and are named `obj_*`. Where things live:
   (`hidden`, by the arguments alone, so that one never shows while they stream in) and whose
   failure is one line (`brief`): a new tool that only reads, or whose errors the model answers by
   itself, is added there, and its summary stays one line. What a row shows is `details`, never
-  what the model receives.
+  what the model receives. The calls that write the objective (`WRITES`) share one row per reply,
+  which `writesLine` makes from the one line each has: keep `decisionRow` and `objectiveChanges`
+  in the shapes it reads. The hub's rows are registered as the extension loads
+  (`registerHubRows`), since its tools come only with a session and Pi draws a resumed chat
+  before that.
+- A notice is an entry that never changes, so what several of them say together is worked out
+  when the chat is drawn: a build's finished phases are one row in the place of the first
+  (`phase-rows.ts`), which in Pi's own chat is the only one that returns a component, since Pi
+  keeps an empty row above whatever an entry's renderer returns. A context message that only
+  repeats a notice is sent with `display: false`, as a build's end is, unless the notice was not
+  written.
 - An agent's log is drawn as a chat would be, by that view alone (`claude-calls.ts`,
   `written-reply.ts`): the transcript and the recording keep what the agent said. `chat` leaves all
   of this out, for a conversation of the user's.
@@ -534,6 +544,21 @@ the loaded objective and are named `obj_*`. Where things live:
   only at import scope. A store may instead hold a deliberately non-durable pointer to durable
   facts, which its owner resets in `session_start`, as Orca's loaded objective. Whoever changes
   what a read model mirrors calls its owner's refresh afterwards, in-process.
+- A reply's calls of one kind are one row in a chat: its shell commands (`SHELL`), its reads of
+  files (`READ`), an objective's writes. `core/shell` has the one rule (`ReplyCalls`: a reply is
+  what the model does between two messages put to it) and the one row (`replyLine`), and whoever
+  knows a conversation feeds it: `followCalls` for Pi's own chat, from the session's entries
+  (`EntryFeed`, read anew only when the leaf moved, so a frame costs one comparison, and whole
+  after `/tree` or a compaction), and `core/subagents`' view for a room, on each walk over its
+  entries (`grouped` for a caller's tool). Neither keeps a fact: both are made again from the
+  record. A row that draws nothing takes no space only when it draws itself
+  (`renderShell: "self"`), and reads where it stands when it is drawn, since a later call changes
+  an earlier row. Only a chat groups: an agent's log keeps a row for each call. A call that
+  streamed and was dropped by a retry draws nothing (`dropped`); only `tool_execution_start`
+  says that a call was made. Pi's HTML export asks none of these renderers.
+- Hidden thinking is the working line, never a row (`core/thinking`, and the working row of a
+  room): whether it is hidden is the user's setting, read through `pi.getSettings()` and never
+  written, and while it is shown in the chat the working line stays Pi's own.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
   chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
   every screen, in `core/modal/scroll.ts`.
