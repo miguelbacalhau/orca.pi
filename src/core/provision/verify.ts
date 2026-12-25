@@ -10,7 +10,6 @@ import {
 import { integrationGit, scratchName } from "../worktree/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
-  CHECK_PROBES,
   type EnvelopeOptions,
   resolveTrunk,
   runEnvelope,
@@ -49,11 +48,6 @@ export interface CheckProbe {
   run: string;
   /** Its wall-clock cap. */
   timeoutMs: number;
-  /**
-   * The repository paths it says it reads. Once it is proven it runs a
-   * second time, on those and the `CHECK_PROBES` alone (`CheckProof.inputs`).
-   */
-  paths?: readonly string[];
 }
 
 /** What one check did in the provisioned throwaway worktree. */
@@ -69,29 +63,11 @@ export interface CheckProof {
   dirty: string[];
   /** The last 4 KB of its output. */
   tail: string;
-  /**
-   * Its second run, with every tracked file outside its inputs removed.
-   * Absent when the probe named no paths or the check itself is not proven.
-   */
-  inputs?: { rc: number; timedOut: boolean; seconds: number; tail: string };
 }
 
 /** Whether a check is proven: green at the trunk, within its cap, the tree left clean. */
 export function proven(proof: CheckProof): boolean {
   return proof.rc === 0 && !proof.timedOut && proof.clean;
-}
-
-/**
- * Whether a check's paths are proven: it is proven, and green within its cap
- * on its inputs alone too. False for a check that ran no second time.
- */
-export function pathsProven(proof: CheckProof): boolean {
-  return (
-    proven(proof) &&
-    proof.inputs !== undefined &&
-    proof.inputs.rc === 0 &&
-    !proof.inputs.timedOut
-  );
 }
 
 export interface VerifyOptions {
@@ -133,10 +109,8 @@ export function verified(result: Verification): boolean {
  * output fails here instead of breaking integration later. After a
  * successful candidate each of `checks` runs in the same provisioned tree,
  * stdin closed under its own cap, and is judged on its exit status, its
- * cap, and whether it left the tree as it found it. Once all are judged,
- * each proven check that names `paths` runs once more with every tracked
- * file outside its inputs removed (`setAside`), from a tree that is made
- * the commit again first. The worktree is removed on failure too.
+ * cap, and whether it left the tree as it found it. The worktree is removed
+ * on failure too.
  */
 export async function verifySetup(
   exec: Exec,
@@ -202,38 +176,6 @@ export async function verifySetup(
         );
         return status === "" ? [] : status.split("\n");
       };
-      /**
-       * Makes the worktree the commit again, whatever a run left of it, and
-       * says whether it is: `HEAD`, the index and the tracked bytes as they
-       * were when it was created. By a detached checkout, never a reset: a
-       * check may have left `HEAD` on a branch, which a reset would move.
-       * Ignored files stay as they are.
-       */
-      const atCommit = async (): Promise<boolean> => {
-        try {
-          // Without the repository's hooks: a `post-checkout` may wait for
-          // anything, and nothing caps this git.
-          await git.run(
-            [
-              "-c",
-              "core.hooksPath=/dev/null",
-              "checkout",
-              "-q",
-              "--detach",
-              "-f",
-              commit,
-            ],
-            worktree,
-          );
-          await git.run(["clean", "-fdq"], worktree);
-          return (
-            (await git.run(["rev-parse", "HEAD"], worktree)) === commit &&
-            (await git.trackedDigest(worktree)) === bytes
-          );
-        } catch {
-          return false;
-        }
-      };
       const dirty = await porcelain();
       const unchanged = (await git.trackedDigest(worktree)) === bytes;
       const checks: CheckProof[] = [];
@@ -268,33 +210,6 @@ export async function verifySetup(
             await git.run(["clean", "-fdq"], worktree);
           }
         }
-      // The second runs come after every ordinary proof, so that what one
-      // does to the dependencies, the outputs or the secrets reaches none.
-      if (run.rc === 0)
-        for (const [index, probe] of (options.checks ?? []).entries()) {
-          const proof = checks[index];
-          if (!probe.paths?.length || !proven(proof)) continue;
-          // No proof from a tree that is not the commit, or that keeps a
-          // tracked file outside the inputs. An abort that made either fail
-          // is an abort, not a missing proof.
-          const ready =
-            (await atCommit()) && (await setAside(exec, worktree, probe.paths));
-          options.signal?.throwIfAborted();
-          if (!ready) continue;
-          const again = await runEnvelope(["-c", probe.run], {
-            cwd: worktree,
-            env: environment,
-            timeoutMs: probe.timeoutMs,
-            signal: options.signal,
-            onSpawn,
-          });
-          proof.inputs = {
-            rc: again.rc,
-            timedOut: again.timedOut,
-            seconds: again.seconds,
-            tail: again.tail,
-          };
-        }
       result = {
         rc: run.rc,
         checkRc,
@@ -318,91 +233,6 @@ export async function verifySetup(
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
-}
-
-/**
- * Removes from `worktree`, which is at its commit, every tracked file outside
- * the inputs of a check that reads `paths`: those and the `CHECK_PROBES`,
- * files or directories with all they hold. What git does not track stays:
- * installed dependencies, build outputs, the secrets' symlinks.
- *
- * A check that is green in such a tree does not read the removed files to
- * pass. That is evidence for its paths, not proof: a file that the check only
- * lists or counts, or one whose absence makes a test skip itself, is missed
- * without a failure, and so is one that an ignored output of an earlier run
- * (a cache) stands in for.
- *
- * False when the proof cannot be had, with nothing said to be proven: git's
- * list of the tracked files is empty, cut off or not as expected, it holds
- * none of a declared path, or a file outside the inputs cannot be removed (a
- * submodule, one under a link that leads out of the worktree). A kept file
- * outside the inputs must never end in a proven result.
- */
-async function setAside(
-  exec: Exec,
-  worktree: string,
-  paths: readonly string[],
-): Promise<boolean> {
-  // Asked directly: the flags of a listing that was cut off are needed, and
-  // every byte of it.
-  const listing = await exec.exec("git", ["ls-files", "--stage", "-z"], {
-    cwd: worktree,
-  });
-  if (
-    listing.code !== 0 ||
-    listing.killed ||
-    listing.truncated ||
-    !listing.stdout.endsWith("\0")
-  )
-    return false;
-  const tracked: string[] = [];
-  let removable = true;
-  for (const entry of listing.stdout.slice(0, -1).split("\0")) {
-    const match = /^(\d{6}) [0-9a-f]{40,64} 0\t([\s\S]+)$/.exec(entry);
-    // A name that is no UTF-8 reads as another's: U+FFFD stands for any byte.
-    if (match === null || match[2].includes("\uFFFD")) return false;
-    tracked.push(match[2]);
-    if (match[1] === "160000") removable = false;
-  }
-  const under = (file: string, input: string) =>
-    file === input || file.startsWith(`${input}/`);
-  if (!paths.every((input) => tracked.some((file) => under(file, input))))
-    return false;
-  const outside = tracked.filter(
-    (file) => ![...CHECK_PROBES, ...paths].some((input) => under(file, input)),
-  );
-  try {
-    // Never through a link that leads out of the worktree: all are looked
-    // at before the first file goes.
-    const top = fs.realpathSync(worktree);
-    const directories = new Set(
-      outside.map((file) => path.dirname(path.join(worktree, file))),
-    );
-    for (const directory of directories)
-      if (
-        !`${fs.realpathSync(directory)}${path.sep}`.startsWith(top + path.sep)
-      )
-        removable = false;
-    if (!removable) return false;
-    for (const file of outside) {
-      fs.rmSync(path.join(worktree, file));
-      // A directory left empty would still be there for the check to find.
-      for (
-        let parent = path.dirname(path.join(worktree, file));
-        parent !== worktree;
-        parent = path.dirname(parent)
-      ) {
-        try {
-          fs.rmdirSync(parent);
-        } catch {
-          break;
-        }
-      }
-    }
-  } catch {
-    return false;
-  }
-  return true;
 }
 
 /**

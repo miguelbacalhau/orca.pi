@@ -79,9 +79,8 @@ export const SETUP_PROBES = [
 ] as const;
 
 /**
- * What every check with paths reads beside them (`checkInputs`, and the run
- * on its inputs alone): the setup probes, and the root lockfiles and
- * toolchain pins those lack. A list of its own, since `SETUP_PROBES` is the
+ * What every check with paths reads beside them (`checkInputs`): the setup
+ * probes, and the root lockfiles and toolchain pins those lack. A list of its own, since `SETUP_PROBES` is the
  * plugin's too and may not grow here.
  */
 export const CHECK_PROBES: readonly string[] = [
