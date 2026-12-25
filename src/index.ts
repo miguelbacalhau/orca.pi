@@ -8,6 +8,7 @@ import wireModal from "./core/modal/index.ts";
 import wireRules from "./core/rules/index.ts";
 import wireShell from "./core/shell/index.ts";
 import wireSkills from "./core/skills/index.ts";
+import wireThinking from "./core/thinking/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireDiscuss from "./modes/discuss/index.ts";
 import wireGit from "./modes/git/index.ts";
@@ -50,6 +51,7 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireRules(pi);
   wireSkills(pi);
   wireShell(pi);
+  wireThinking(pi);
   wireClaudeProvider(pi);
   wireWorktrees(pi);
   wireGithub(pi);

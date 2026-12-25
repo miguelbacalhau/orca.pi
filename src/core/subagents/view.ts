@@ -629,7 +629,9 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       undefined,
       hideThinking,
       markdownTheme(),
-      undefined,
+      // In a chat hidden thinking draws nothing, its spacing included: what
+      // the model thinks shows while it works, below. A log keeps Pi's label.
+      options.chat ? "" : undefined,
       outputPad,
     );
     component.updateContent(drawn(message, streaming), streaming);

@@ -39,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, answers, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, version, web, orca, discuss, git, obj mode, agents mode, health mode, and modal last", () => {
+  it("wires footer, header, answers, mentions, rules, skills, shell, thinking, claude provider, then worktrees, github, agents, origin, version, web, orca, discuss, git, obj mode, agents mode, health mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -103,6 +103,11 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_tree"],
       ["on", "agent_start"],
+      ["on", "agent_end"],
+      ["on", "session_start"],
+      ["on", "agent_start"],
+      ["on", "message_start"],
+      ["on", "message_update"],
       ["on", "agent_end"],
       ["registerProvider", "claude-code"],
       ["on", "session_start"],
@@ -178,23 +183,23 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[11]?.({ type: "session_start", reason: "startup" }, {
-      mode: "tui",
-    } as ExtensionContext);
-    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[12]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("git")?.entryKey).toBe("g");
+    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[13]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(modeByName("git")?.entryKey).toBe("g");
     starts[14]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
+    expect(modeByName("obj")?.entryKey).toBe("o");
+    starts[15]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");
-    starts[14]?.({ type: "session_start", reason: "startup" }, {
+    starts[16]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("health")?.entryKey).toBe("h");
@@ -265,8 +270,8 @@ describe("orca.pi extension root entry", () => {
         switchSession,
       } as unknown as ExtensionCommandContext;
       const start = { type: "session_start", reason: "reload" };
-      await starts[5]?.[1](start, ctx);
       await starts[6]?.[1](start, ctx);
+      await starts[7]?.[1](start, ctx);
 
       const before = spawnOptions(ctx);
       expect(before.logRoot).toBe(path.join(repo.root, ".git", "orca", "logs"));

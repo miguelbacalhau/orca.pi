@@ -10,6 +10,7 @@ import type {
   ToolResult,
   TranscriptEntry,
 } from "../subagents/api.ts";
+import { currentThought } from "../thinking/api.ts";
 import {
   clean,
   type Json,
@@ -93,6 +94,15 @@ export type Shown =
   /** Said by the session and saved nowhere, as Pi's own chat says it. */
   | { type: "note"; level: "info" | "warning" | "error"; text: string };
 
+/** What is put to the model: the reply after it is another one. */
+export const TURNS: ReadonlySet<Shown["type"]> = new Set([
+  "user",
+  "custom",
+  "turn",
+  "compaction",
+  "branch",
+]);
+
 export interface OwnItem extends OwnEntry {
   shown: Shown;
 }
@@ -103,8 +113,11 @@ type Block = Reply["content"][number];
 
 /** What the session does now. */
 export type Activity =
-  /** `doing`: the tools that run, or what the model writes, when known. */
-  | { kind: "working"; doing?: string }
+  /**
+   * `doing`: the tools that run, or what the model writes, when known.
+   * `thought`: what it last thought in this reply, on one line.
+   */
+  | { kind: "working"; doing?: string; thought?: string }
   | { kind: "compacting" }
   | { kind: "retrying"; attempt: number; of: number; until: number };
 
@@ -395,7 +408,25 @@ export class Conversation {
           : block?.type === "toolCall"
             ? block.name
             : undefined;
-    return { kind: "working", ...(doing === undefined ? {} : { doing }) };
+    const thought = this.thought();
+    return {
+      kind: "working",
+      ...(doing === undefined ? {} : { doing }),
+      ...(thought === undefined ? {} : { thought }),
+    };
+  }
+
+  /** The last thought of the reply that goes on: none of one before it. */
+  private thought(): string | undefined {
+    for (let index = this.items.length - 1; index >= 0; index--) {
+      const item = this.items[index];
+      if (item?.kind === "assistant") {
+        const thought = currentThought(item.message.content);
+        if (thought !== undefined) return thought;
+      } else if (item?.kind === "own" && TURNS.has(item.shown.type))
+        return undefined;
+    }
+    return undefined;
   }
 
   // The record.

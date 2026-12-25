@@ -410,8 +410,59 @@ describe("the view of a conversation", () => {
     const view = viewOf(c);
     expect(text(view)).toContain("Hmm, sixteen");
     view.setHideThinking(true);
-    expect(text(view)).not.toContain("Hmm, sixteen");
-    expect(text(view)).toContain("Thinking...");
+    // Hidden, it leaves nothing: no label, and no gap where it was.
+    const shown = text(view).trimEnd().split("\n");
+    expect(shown.join("\n")).not.toMatch(/Hmm, sixteen|Thinking/);
+    // Its reply, and the row that names the model.
+    expect(shown.filter((row) => row.trim()).slice(0, -1)).toEqual([" 16"]);
+    expect(shown[0]).toBe("");
+    expect(shown[1]).toBe(" 16");
+    view.setHideThinking(false);
+    expect(text(view)).toContain("Hmm, sixteen");
+  });
+
+  it("says the current thought on its working row while thinking is hidden", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    const view = viewOf(c, { hideThinking: true });
+    const dock = () => text(view).trimEnd().split("\n").at(-1) ?? "";
+    const thinks = (thinking: string, ...calls: [string, string, object][]) =>
+      s.message({
+        ...s.assistant("", ...calls),
+        content: [
+          { type: "thinking", thinking },
+          ...(s.assistant("", ...calls).content as object[]),
+        ],
+      });
+    s.user("Go");
+    s.run(true);
+    expect(dock()).toMatch(/Working/);
+    thinks("**Reading**\n\nThe branches first", [
+      "c1",
+      "bash",
+      { command: "ls" },
+    ]);
+    // It stays while the tools run, and the next one takes its place.
+    expect(dock()).toMatch(/^ . The branches first/);
+    expect(text(view)).not.toContain("Reading");
+    s.result("c1", "bash", "ok");
+    expect(dock()).toMatch(/The branches first/);
+    thinks(`Now the ${"long ".repeat(40)}tail`);
+    expect(dock()).toMatch(/Now the long/);
+    expect(visibleWidth(dock())).toBeLessThanOrEqual(80);
+    // Shown in the chat, it is not said twice.
+    view.setHideThinking(false);
+    expect(dock()).not.toMatch(/Now the/);
+    view.setHideThinking(true);
+    // The next reply does not begin with the last one's thought, and the end leaves none.
+    s.user("More");
+    expect(dock()).not.toMatch(/Now the/);
+    thinks("Last");
+    expect(dock()).toMatch(/Last/);
+    s.run(false);
+    await settle();
+    expect(dock()).not.toMatch(/Last|Working/);
   });
 
   it("spins only while the session works and someone looks, and leaves no timer", async () => {

@@ -23,7 +23,7 @@ import {
 import { fill, shape } from "../layout/api.ts";
 import { clipRows, errorMessage } from "../notice/api.ts";
 import { createTranscriptView } from "../subagents/api.ts";
-import type { Conversation, OwnItem } from "./model.ts";
+import { type Conversation, type OwnItem, TURNS } from "./model.ts";
 import type { ConversationRenderers } from "./renderers.ts";
 import { clean } from "./retain.ts";
 
@@ -64,15 +64,6 @@ const SPIN_MS = 80;
 /** Queued messages shown; the others are counted. */
 const QUEUED = 5;
 
-/** What is put to the model: the reply after it is another one. */
-const TURNS: ReadonlySet<OwnItem["shown"]["type"]> = new Set([
-  "user",
-  "custom",
-  "turn",
-  "compaction",
-  "branch",
-]);
-
 /** `text` as part of one row. */
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
@@ -81,6 +72,7 @@ export function createConversationView(
   options: ConversationViewOptions,
 ): ConversationView {
   const { renderers, outputPad = 1 } = options;
+  let hideThinking = options.hideThinking ?? false;
   let spin: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
@@ -235,7 +227,7 @@ export function createConversationView(
     {
       requestRender: options.requestRender,
       toolsExpanded: options.toolsExpanded ?? false,
-      hideThinking: options.hideThinking ?? false,
+      hideThinking,
       outputPad,
       chat: true,
       turn: ({ shown }) => TURNS.has(shown.type),
@@ -265,7 +257,10 @@ export function createConversationView(
         ? `Retrying (${now.attempt}/${now.of}) in ${Math.max(0, Math.ceil((now.until - at) / 1000))}s`
         : now.kind === "compacting"
           ? "Compacting context"
-          : `Working${now.doing === undefined ? "" : ` · ${flat(now.doing)}`}`;
+          : // Hidden thinking leaves nothing above: the current thought is here.
+            hideThinking && now.thought !== undefined
+            ? now.thought
+            : `Working${now.doing === undefined ? "" : ` · ${flat(now.doing)}`}`;
     return `${theme.fg(now.kind === "retrying" ? "warning" : "accent", glyph)} ${theme.fg("muted", text)}`;
   }
 
@@ -351,7 +346,10 @@ export function createConversationView(
       return transcript.following;
     },
     setToolsExpanded: transcript.setToolsExpanded,
-    setHideThinking: transcript.setHideThinking,
+    setHideThinking(hide) {
+      hideThinking = hide;
+      transcript.setHideThinking(hide);
+    },
     dispose() {
       disposed = true;
       clearTimeout(spin);
