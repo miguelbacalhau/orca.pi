@@ -483,10 +483,37 @@ the loaded objective and are named `obj_*`. Where things live:
   entry (`HEALTH_NOTICE`) written with `pi.appendEntry`, never `announce`, a message or a
   question, and is told once: by the signal's `told` and by its id in the chat. Signals,
   entries and evidence are never inside a checkout (`insideCheckout` for what is under the home), and nothing of them goes to a repository
-  or an issue tracker.
+  or an issue tracker. `HEALTH_VERSION` is the records' one version: a file of another is
+  neither read nor touched, only counted (`Unread`).
+- Health says what is wrong, and the doctor is how it is fixed. The list is `listHealth`
+  (`health-view.ts`, pure) over the records and the live issues (`health-live.ts`): what is
+  true of the repository now, such as no usable checks, is computed on each read and never
+  stored. A new kind of issue is added there, with a `state` that changes whenever it does.
+  What the user decided is a mark (`marks/<id>.json`): `decide`, `reopen`, and for a live
+  issue only a dismissal, bound to the state it was made for. `claimTold` is what makes the
+  one `HEALTH` line of a live issue be said once over every start, reload and Pi; never go by
+  the chat for that. Every time a mark or an entry carries is taken with the records' lock
+  held. `health.ts` keeps the list the session shows (`healthBoard`, `followHealth`): it is
+  read again when a stat says a record or one of the setup's files was written, and git is
+  asked only for the latter, never on the tick. The footer count and the `h` mode read that
+  and nothing else; whoever changes a record calls the `look` that `registerHealth` returns.
+- The doctor (`runDoctor`, a `DoctorRequest`) is the only thing that acts on a health item,
+  and only by the user's command: every action is an argument of `/orca doctor`, and no
+  other verb, tool or timer starts one. `fixOf` (`doctor-fix.ts`) alone says which fix an
+  item has; the fixes share the four steps it names and no engine. What a validator wrote
+  goes into an objective's idea as JSON after the line that calls it data, and never into a
+  command line. An entry about Orca is in every repository's list, so nothing of one
+  repository fixes or sets it up. An automatic `done` gives way to what the user decided
+  meanwhile (`decide`'s `was`). In a room only the marks pass (`objective-visits.ts`).
+- The `h` mode (`src/modes/health/`) decides nothing and reads nothing: a key gives a
+  `/orca doctor` line with the selected item's id to `mode.target`, and acts on no item but
+  the one selected on screen. It has no host on `globalThis`: it needs no `pi`. A record's
+  text is a model's, so it is drawn through `plainText`.
+- `noteSetupFailure` (`health-provision.ts`) wraps every `provisionWorktree` of the
+  workflow: a new caller goes through it too.
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
-  `checks.ts`. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
+  `checks.ts`, the doctor's deep pass, which `/orca init` and a fix reach alike. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
 
 ## Rules
 
@@ -591,7 +618,7 @@ the loaded objective and are named `obj_*`. Where things live:
   compares two Orcas.
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
-  re-seeding the modal registry or registering a second `g` or `a` mode.
+  re-seeding the modal registry or registering a second `g`, `a` or `h` mode.
 - `.pi/extensions` is a committed relative symlink to `..` used for dogfooding: Pi finds the root
   `package.json` through it and loads `src/index.ts` as exactly one extension. Never add real files
   under `.pi/`, which every tool config excludes so that no file is seen twice.

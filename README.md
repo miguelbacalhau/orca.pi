@@ -69,9 +69,9 @@ TypeScript directly.
 2. **Adopt the bare layout.** In a repository, run `/worktree init` to convert it in place, or
    run `/worktree init <url> [<path>]` to clone a repository straight into the layout. Every
    mutating step asks you first.
-3. **Set the repository up.** `/orca init` checks the layout and offers the doctor. The doctor
-   derives a worktree provisioning script and the repository's checks, proves them in a
-   throwaway worktree, and asks for your approval.
+3. **Set the repository up.** `/orca init` checks the layout and goes to the doctor for the
+   first thing that is missing. The doctor derives a worktree provisioning script and the
+   repository's checks, proves them in a throwaway worktree, and asks for your approval.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, and takes you into the objective's own session, which researches
    the code and starts the discussion. `:hub` goes back to where you were.
@@ -95,8 +95,9 @@ The extension takes over Pi's editor with four modes:
 - **shell** (`!`, labelled SH), which runs Pi's `!` bash lines and completes `@` file
   references.
 
-From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives (the
-obj mode). `d` is insert for [only discussing](#only-discussing).
+From normal mode, `g` opens the git view, `a` the live agents, `o` the objectives (the
+obj mode), and `h` [what is wrong](#health). `d` is insert for
+[only discussing](#only-discussing).
 
 When a command asks for a decision, the input switches to pick mode (labelled PICK). The input
 holds the question and the choices; `enter` picks and `esc` cancels. Afterwards, the mode you
@@ -275,6 +276,11 @@ When an objective you are not in needs you, the footer names it:
 when its session finished a reply you have not seen and nothing else of it runs: no build, planning,
 investigation or spike. One line in the chat says so too, once. Going into it clears it. This is
 said of the sessions this Pi runs, not of those in another Pi.
+
+When something of [health](#health) is open, the footer counts it: `health 3`, or `! health 3`
+when one of them stops a build. Inside an objective the count stays, with the lines the hub's
+chat got meanwhile beside it (`health 3 · 2 new`). Nothing is counted once it is fixed, marked
+done or dismissed.
 
 While this session runs an Orca build, the footer also shows a short indicator in its
 status color: `⠋ orca P3/6 review`, `! orca needs you`, or
@@ -548,11 +554,17 @@ are said to the objective itself: go in first, or
 - `/orca init` sets a repository up for Orca.
   - It checks the layout, pointing at `/worktree init` outside it.
   - It shows the provisioning and checks state.
-  - It offers the doctor's deep pass, so a repository set up through it has both `.orca/setup`
-    and `.orca/checks.json`.
-
-  `/orca doctor` repeats the diagnosis. See
-  [Worktree provisioning and checks](#worktree-provisioning-and-checks).
+  - When the setup or the checks are missing, hand-written or drifted, it runs the doctor's
+    deep pass for that, without asking first: what gets installed is what you approve. With
+    both current it says so and runs nothing.
+- `/orca doctor` is how anything of [health](#health) gets fixed, and only ever because you
+  asked.
+  - Alone it says which Orca answers and the state of the setup, the checks and the secrets,
+    then lists what there is to fix, each with its id.
+  - `/orca doctor setup` runs the deep pass, also when nothing is wrong. See
+    [Worktree provisioning and checks](#worktree-provisioning-and-checks).
+  - `/orca doctor <id>` runs the fix of that item. An id may be shortened while it names one.
+  - `/orca doctor done <id>`, `dismiss <id>` and `reopen <id>` record what you decided.
 - `/orca config` opens the configuration menu.
   - General sets the default worktree, the same setting as `/worktree default`, and **Checks at
     once**: how many objectives may run [the repository's checks](#checks-of-parallel-builds)
@@ -973,7 +985,7 @@ what you stopped, of a build another Pi ran, or of an objective whose row or det
 
 ### Stopping and recovery
 
-`/obj start` requires a valid `.orca/checks.json` with a phase check. Use `/orca doctor` to
+`/obj start` requires a valid `.orca/checks.json` with a phase check. Use `/orca doctor setup` to
 derive checks. Each agent runs in its own Pi process with restricted tools. These tools do
 not provide an operating-system sandbox.
 
@@ -1052,13 +1064,13 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
   optionally its guess. It returns at once and nothing comes back to that session. A build's
   implementer and reviewer note the same in their reply, which Orca files when their turn
   ends. Orca files a signal itself when an agent fails although its provider is in reach,
-  when a step of a build fails and is tried again, and when a review is asked for the very
-  tree the last one read. A repeat of one of Orca's own only raises its count.
+  when a step of a build fails and is tried again, when a review is asked for the very
+  tree the last one read, and when a setup script that looks current fails in a new worktree. A repeat of one of Orca's own only raises its count.
 - **Who validates.** One Pi per repository: the hub, or whichever Pi you sit at when there is
   none. An objective's own session never does. The validator is a read-only agent on the
   `health` row, without a shell, with five minutes. It works in a throwaway folder of copies:
   the objective's records and its agents' recordings, the chat of the session that
-  signalled, `.orca/checks.json`, the source of the Orca that runs, and on a Mac when the
+  signalled, `.orca/setup` and `.orca/checks.json`, the source of the Orca that runs, and on a Mac when the
   machine slept and woke, from 24 hours before the signal. Large files are copied as their head and
   tail. The folder is removed when the validation ends.
 - **What it answers.** Confirmed, not a problem, could not tell, or too early. A signal that
@@ -1066,18 +1078,77 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
   answer stands. A validation that fails by itself is tried once more a minute later. One
   that a `/reload` or a quit cut off runs again in the next session.
 - **What you see.** A `HEALTH` line in the chat of the Pi that validates says when a signal
-  is taken up, and later what came of it. The model never reads these lines. While you are
-  inside an objective the footer counts them (`health 2`) until you are back in the hub.
+  is taken up, and later what came of it. The model never reads these lines. The footer
+  counts what is open, and `h` shows all of it.
 - **Where it is kept.** A signal is a file in `<root>/.orca/pi/health/signals/`. A confirmed
   problem of the project, the machine or your own choices is an entry in
   `<root>/.orca/pi/health/entries/`. One of Orca itself goes to `~/.orca/improvements/entries/`,
   whatever project showed it. A directory without the bare layout keeps both under
   `~/.orca/health/<hash>/`. An entry holds the cause, where to fix it, the evidence, a
   suggested improvement and its rough size, the Orca that ran, and the noticer's guess, kept
-  as a guess. A signal with the cause of an entry that exists is added to that entry. Nothing
-  is written into a repository or sent anywhere.
+  as a guess. A signal with the cause of an entry that exists is added to that entry. What
+  you decided about an entry is a file of its own beside them, in `marks/`. Nothing is
+  written into a repository or sent anywhere. A record that another version of Orca wrote
+  in an older format is not read, converted or removed: the list counts those.
 
-There is no view of the entries yet, and nothing acts on one: they are JSON files to read.
+Health says what is wrong; the doctor is how you fix it.
+
+**What is wrong right now.** Beside the entries, the list holds what Orca works out from the
+repository as it is, and stores nowhere:
+
+- `.orca/checks.json` is missing, does not read, or has no check that gates a phase: no build
+  can start. This is the one kind that stops a build, and it is on top.
+- `.orca/checks.json` or `.orca/setup` drifted from what it was derived from.
+- `.orca/setup` is missing, or hand-written, so that nothing can tell when it is stale.
+- A lock of an objective that an Orca from before the owner records left behind.
+
+Such an issue goes by itself once it is fixed. When one first appears, one `HEALTH` line in
+the chat says so, once: not again at the next start, after a `/reload`, or in a second Pi.
+
+Orca also files a signal when `.orca/setup` looks current and yet fails or runs out of time
+where a worktree is really provisioned. The validator reads the script too, and when the
+script or the checks are the cause, the entry's fix is the doctor's deep pass.
+
+**The list, on `h`.** From normal mode `h` fills the screen with the list under the Orca that
+runs: what stops a build, what warns, the open entries of this repository and those about
+Orca, the signals that wait for their validator, and last, dimmed, what is done, dismissed
+or was not confirmed.
+
+| Key | What it does |
+| --- | --- |
+| `j` `k` `g` `G` | move |
+| `enter` | the item whole: cause, where to fix it, the evidence, the suggested improvement and its size, how often it was seen, the noticer's guess and whether it held, and the Orca that ran |
+| `f` | fix it: `/orca doctor <id>` |
+| `d` | mark it done: `/orca doctor done <id>` |
+| `x` | dismiss it: `/orca doctor dismiss <id>` |
+| `u` | take that back: `/orca doctor reopen <id>` |
+| `r` | read everything again |
+| `esc` | back |
+
+The view decides nothing: each of those keys runs the command beside it, which you can type
+as well. An entry that is done shows again, as seen again, when the same cause is noticed
+after that. One that is dismissed stays so. A live issue cannot be marked done, since it
+goes when it is fixed; dismissing it hides it as it is now, and it is back when its state
+changes.
+
+**The doctor.** Every fix takes the same four steps: it proposes, it proves, you approve, it
+applies. What they are depends on the item, and `enter` shows them:
+
+- The setup or the checks, and an entry whose cause they are: the
+  [deep pass](#worktree-provisioning-and-checks). The entry is marked done once something
+  was installed.
+- An entry about the project: a new objective, as `/obj new` makes one, with the cause, the
+  evidence and the suggestion as its idea. Its research, plan and reviews prove it, you
+  answer its plan, and its build applies it. The entry is marked done, with the objective's
+  name, and shows again if the cause is seen after that.
+- An entry about Orca: the doctor shows the suggestion. Nothing here changes Orca; mark it
+  done once your Orca has it.
+- An entry about the machine or about how Orca is used, and an old lock: the doctor shows
+  what to do, and you mark it done.
+
+The doctor never starts by itself, and nothing of health asks you something or takes the
+input unless you ran the doctor. Inside an objective, `d`, `x` and `u` work as in the hub. A fix is the hub's to
+run: `esc` goes there.
 
 ### Worktree provisioning and checks
 
@@ -1107,11 +1178,11 @@ A snapshot, for research, planning or a comparison with the base, is removed how
 One that could not be removed, or whose session died, is tried again before each later snapshot. It
 stays while something works in it, a shell of yours too.
 
-Setup must leave tracked files unchanged and the worktree clean. Run `/orca doctor`
-when setup or checks drift from their sources.
+Setup must leave tracked files unchanged and the worktree clean. Run `/orca doctor setup`
+when setup or checks drift from their sources; the [health list](#health) says when they do.
 
-`/orca doctor` first says which Orca answers, then the state of the setup, the checks and the
-secrets. It is the repository's setup agent:
+`/orca doctor setup` first says which Orca answers, then the state of the setup, the checks
+and the secrets. It is the repository's setup agent, the doctor's deep pass:
 
 1. A read-only agent reads the repository's own evidence: an existing setup script, the
    devcontainer, CI, lockfiles, package scripts, the README.
