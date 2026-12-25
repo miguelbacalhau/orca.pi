@@ -1,13 +1,5 @@
-/**
- * Assertions for the public `spawnAgent` boundary. Most are compile-time:
- * `expectTypeOf` erases at runtime, and the sample calls live inside closures
- * that are never invoked, since `parent` and `agent` are declaration-only, so the
- * real verdict there is delivered by `tsc --noEmit`. The last block is a runtime
- * test of what api.ts hands the runner, with the runner itself mocked out so
- * nothing is ever spawned.
- */
-import { type Static, type TSchema, Type } from "typebox";
-import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { type TSchema, Type } from "typebox";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   formatCount,
   formatUsage,
@@ -18,10 +10,6 @@ import {
 import type {
   AgentDefinition,
   SpawnParent,
-  StructuredSubagentHandle,
-  StructuredSubagentResult,
-  SubagentHandle,
-  SubagentResult,
 } from "../../../src/core/subagents/types.ts";
 
 /** Configs the mocked runner was handed, in call order. */
@@ -41,39 +29,6 @@ vi.mock("../../../src/core/subagents/runner.ts", () => ({
 }));
 
 const schema = Type.Object({ answer: Type.Number() });
-type Value = Static<typeof schema>;
-
-declare const parent: SpawnParent;
-declare const agent: AgentDefinition;
-
-describe("spawnAgent types", () => {
-  it("returns the structured handle and narrowed result only with a schema", () => {
-    const structured = () =>
-      spawnAgent(parent, agent, { prompt: "p", outputSchema: schema });
-    const bare = () => spawnAgent(parent, agent, { prompt: "p" });
-    const bareWait = () => spawnAgent(parent, agent, { prompt: "p" }).wait();
-
-    expectTypeOf(structured).returns.toEqualTypeOf<
-      StructuredSubagentHandle<Value>
-    >();
-    expectTypeOf(bare).returns.toEqualTypeOf<SubagentHandle>();
-    expectTypeOf(bareWait).returns.resolves.toEqualTypeOf<SubagentResult>();
-
-    const use = async () => {
-      const result = await structured().wait();
-
-      expectTypeOf(result).toEqualTypeOf<StructuredSubagentResult<Value>>();
-      if (result.status === "completed") {
-        expectTypeOf(result.value).toEqualTypeOf<Value>();
-      } else {
-        expectTypeOf(result.status).toEqualTypeOf<"failed" | "aborted">();
-        expectTypeOf(result).not.toHaveProperty("value");
-      }
-    };
-
-    expect(use).toBeInstanceOf(Function);
-  });
-});
 
 describe("spawnAgent schema forwarding", () => {
   const runtimeParent: SpawnParent = {

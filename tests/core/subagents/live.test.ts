@@ -224,10 +224,20 @@ describe("live registry retention", () => {
     live.dismissLiveAgent("x");
     expect(live.liveAgents("s1")).toEqual([]);
     expect(live.liveAgent("x")).toBeUndefined();
+    // A hidden entry still signals changes while leased. A freed one cannot.
+    const changed = vi.fn();
+    const flush = () => vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS);
+    flush();
+    live.subscribeLiveAgents("s1", changed);
+    live.touchLiveAgent("x");
+    flush();
+    expect(changed).toHaveBeenCalledOnce();
     release();
-    // Gone for good: a new lease on it gets nothing to hold.
-    expect(live.retainLiveAgent("x")).toBeTypeOf("function");
-    expect(live.liveAgents("s1")).toEqual([]);
+    flush();
+    changed.mockClear();
+    live.touchLiveAgent("x");
+    flush();
+    expect(changed).not.toHaveBeenCalled();
   });
 });
 

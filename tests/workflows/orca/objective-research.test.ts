@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type ExecutionScope,
@@ -12,7 +13,6 @@ import { VERSION } from "../../../src/workflows/orca/contracts.ts";
 import {
   investigateObjective,
   researchObjective,
-  researchOutputSchema,
   type SnapshotAgent,
   withSnapshot,
 } from "../../../src/workflows/orca/objective-research.ts";
@@ -47,9 +47,6 @@ const answer = {
   unknowns: [],
   approaches: ["One way: cheap, leaves the cap open"],
 };
-it("asks the one research pass for the approaches too", () => {
-  expect(researchOutputSchema.required).toContain("approaches");
-});
 const findings = {
   explanation: "Because",
   evidence: ["file.ts:1"],
@@ -97,6 +94,10 @@ describe("researchObjective", () => {
     });
     const request = agent.mock.calls[0][0];
     expect(request.stage).toBe("research");
+    // The schema the agent receives must require approaches.
+    const { approaches: _approaches, ...incomplete } = answer;
+    expect(Check(request.schema, answer)).toBe(true);
+    expect(Check(request.schema, incomplete)).toBe(false);
     expect(request.prompt).toBe("Add retry backoff");
     expect(request.options).toMatchObject({
       model: "fake/model",

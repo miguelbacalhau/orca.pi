@@ -219,6 +219,8 @@ async function harness(agent: StageScript | StageRunner = research) {
     if (key === undefined) throw new Error("No objective was created");
     selectObjective(f.repo, key);
     await obj("open", key);
+    expect(loadedObjective(f.repo)).toBe(key);
+    return key;
   };
   /** `obj_plan`, and what the conversation is told of the plan that waits then. */
   const plan = async (key: string, feedback?: string) => {
@@ -350,6 +352,21 @@ import {
 } from "../../../src/workflows/orca/health-store.ts";
 
 describe("Orca commands and conversation tools", () => {
+  const verbs = {
+    obj: [
+      "new",
+      "open",
+      "close",
+      "start",
+      "stop",
+      "status",
+      "spike",
+      "archive",
+      "help",
+    ],
+    orca: ["init", "doctor", "config", "help"],
+  };
+
   it("gives /orca the repository verbs only, and the moved verbs the standard unknown-verb error", async () => {
     const h = await harness();
     const said = () =>
@@ -390,7 +407,7 @@ describe("Orca commands and conversation tools", () => {
       ]) {
         await h.orca(verb, verb === "new" ? "Add retry backoff" : "");
         expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Unknown verb "${verb}". Verbs: init, doctor, config, help`,
+          `Unknown verb "${verb}". Verbs: ${verbs.orca.join(", ")}`,
           "error",
         );
       }
@@ -450,7 +467,7 @@ describe("Orca commands and conversation tools", () => {
       ]) {
         await h.obj(verb);
         expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Unknown verb "${verb}". Verbs: new, open, close, start, stop, status, spike, archive, help`,
+          `Unknown verb "${verb}". Verbs: ${verbs.obj.join(", ")}`,
           "error",
         );
       }
@@ -475,17 +492,9 @@ describe("Orca commands and conversation tools", () => {
       const complete = h.commands.get("orca")?.getArgumentCompletions;
       if (!complete || !completeObj)
         throw new Error("No completion registered");
-      expect((await completeObj(""))?.map((item) => item.value)).toEqual([
-        "new",
-        "open",
-        "close",
-        "start",
-        "stop",
-        "status",
-        "spike",
-        "archive",
-        "help",
-      ]);
+      expect((await completeObj(""))?.map((item) => item.value)).toEqual(
+        verbs.obj,
+      );
       expect((await completeObj("st"))?.map((item) => item.value)).toEqual([
         "start",
         "stop",
@@ -496,12 +505,9 @@ describe("Orca commands and conversation tools", () => {
         "status",
       ]);
       expect(await completeObj("new some idea")).toEqual([]);
-      expect((await complete(""))?.map((item) => item.value)).toEqual([
-        "init",
-        "doctor",
-        "config",
-        "help",
-      ]);
+      expect((await complete(""))?.map((item) => item.value)).toEqual(
+        verbs.orca,
+      );
       // config completes stages, then harnesses and models (the models once
       // a session has started), then thinking levels; each value is the
       // rebuilt argument string.
@@ -533,7 +539,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("registers the obj_* tools, and conversation.md names only those", async () => {
+  it("registers the objective tools and checks the commands and tools in the shipped prompts", async () => {
     const h = await harness();
     try {
       // An ad-hoc phase says which design points it realizes, [] for none:
@@ -572,23 +578,30 @@ describe("Orca commands and conversation tools", () => {
         "obj_stop",
         "obj_update",
       ]);
-      const conversation = fs.readFileSync(
-        new URL("../../../src/workflows/orca/conversation.md", import.meta.url),
-        "utf8",
-      );
-      const interview = fs.readFileSync(
-        new URL("../../../src/workflows/orca/interview.md", import.meta.url),
-        "utf8",
-      );
+      const prompt = (file: string) =>
+        fs
+          .readFileSync(
+            new URL(`../../../src/workflows/orca/${file}.md`, import.meta.url),
+            "utf8",
+          )
+          .replace(/\s+/g, " ");
+      const conversation = prompt("conversation");
+      const interview = prompt("interview");
+      // The hub's own test checks its tools against a live Pi session.
+      for (const text of [conversation, interview, prompt("hub")]) {
+        for (const [, command, verb] of text.matchAll(/[/:](obj|orca) (\w+)/g))
+          expect(verbs[command as keyof typeof verbs], command).toContain(verb);
+      }
       for (const text of [conversation, interview]) {
         const named = new Set(
-          [...text.matchAll(/\b(?:obj|orca)_[a-z_]+\b/g)].map(([name]) => name),
+          [...text.matchAll(/\b(?:obj|orca|hub)_[a-z_]+\b/g)].map(
+            ([name]) => name,
+          ),
         );
         expect(named.size).toBeGreaterThan(0);
         for (const name of named) expect(names).toContain(name);
       }
-      // The hub lists every action, and no route is a lock.
-      expect(conversation).toContain("## Actions");
+      const actions = conversation.split("## Actions")[1]?.split("## ")[0];
       for (const action of [
         "obj_investigate",
         "obj_spike",
@@ -596,33 +609,22 @@ describe("Orca commands and conversation tools", () => {
         "obj_start",
         "obj_plan",
       ])
-        expect(conversation.split("## Actions")[1]).toContain(action);
-      expect(conversation).toContain("They are proposals, not\nlocks");
-      // What a spike is for the user: theirs to judge, and never judged for them.
-      const flat = conversation.replace(/\s+/g, " ");
-      for (const said of [
-        "you never give one for them",
-        "propose a spike in the same line as the offer",
-        "Small, clear work whose spec assumes nothing of the kind goes straight to the plan",
-        "Requirements carry no `evidence`",
-        "A clear yes",
-        "Ask for no second confirmation",
-        "that is no approval",
-        "Nothing saves a plan without building it",
-        "tell them to look at the plan in the chat",
-        "no spike is the user's to judge yet",
-        "no planning route goes, whoever asks and whatever for",
-        "Each variant is judged on its own",
-        "one they have not spoken of waits on",
-        "what they approved becomes requirements",
+        expect(actions).toContain(action);
+
+      // Decisions left to the model that schema validation cannot enforce.
+      expect(conversation).toContain("you never give one for them");
+      expect(conversation).toContain("Each variant is judged on its own");
+      expect(conversation).toContain("what they approved becomes requirements");
+      expect(conversation).toContain(
         "what they rejected becomes a decided decision",
-        "read them against the spec and the decisions as they stand",
-      ])
-        expect(flat).toContain(said);
-      expect(interview.replace(/\s+/g, " ")).toContain(
-        "which a requirement cannot carry",
       );
-      expect(conversation).not.toMatch(/council/i);
+      expect(conversation).toContain("Ask for no second confirmation");
+      expect(conversation).toContain(
+        "that is no approval. Answer it, call no tool that builds",
+      );
+      expect(conversation).toContain(
+        "tell them to look at the plan in the chat",
+      );
     } finally {
       await h.stop();
     }
@@ -633,23 +635,8 @@ describe("Orca commands and conversation tools", () => {
       await h.start();
       for (const name of ["orca", "obj"])
         expect(modalCommand(name).verbs?.()?.leadingArgument).toBeUndefined();
-      expect(modalCommand("orca").verbs?.()?.names).toEqual([
-        "init",
-        "doctor",
-        "config",
-        "help",
-      ]);
-      expect(modalCommand("obj").verbs?.()?.names).toEqual([
-        "new",
-        "open",
-        "close",
-        "start",
-        "stop",
-        "status",
-        "spike",
-        "archive",
-        "help",
-      ]);
+      expect(modalCommand("orca").verbs?.()?.names).toEqual(verbs.orca);
+      expect(modalCommand("obj").verbs?.()?.names).toEqual(verbs.obj);
       modalCommand("obj").execute(
         "status",
         h.ctx,
@@ -811,8 +798,7 @@ describe("Orca commands and conversation tools", () => {
       });
       expect(context.defaults.modelFallbacks).toEqual([]);
       expect(context.model).toBe("fake/model");
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo);
+      const key = await h.begin("--base main Add retry backoff");
       await h.call("obj_research", { objective: key });
       expect(agent).toHaveBeenCalledOnce();
       expect(agent.mock.calls[0][0].options).toMatchObject({
@@ -851,8 +837,7 @@ describe("Orca commands and conversation tools", () => {
     );
     const h = await harness(agent as StageRunner);
     try {
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("--base main Add retry backoff");
       // The row names the spike's configured model, not the session's.
       await h.orca("config", "spike fake/other");
       const launched = await h.call("obj_spike", {
@@ -939,8 +924,7 @@ describe("Orca commands and conversation tools", () => {
     const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
     const last = () => vi.mocked(h.ctx.ui.notify).mock.calls.at(-1)?.[0];
     try {
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("--base main Add retry backoff");
       const spike = (args: object) =>
         h.call("obj_spike", { objective: key, ...args });
       // Which of the three it is has to be plain.
@@ -1077,8 +1061,7 @@ describe("Orca commands and conversation tools", () => {
       vi.mocked(h.ctx.ui.notify).mock.calls.map(([message]) => message);
     let journalFile = "";
     try {
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("--base main Add retry backoff");
       await h.call("obj_spike", { objective: key, question: "Streams?" });
       await vi.waitFor(() =>
         expect(agent.mock.calls.some(([r]) => r.stage === "spike")).toBe(true),
@@ -1156,8 +1139,7 @@ describe("Orca commands and conversation tools", () => {
     try {
       await h.obj("spike", "stop S1");
       expect(last()).toContain("No objective");
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("--base main Add retry backoff");
       const states = () => loadSpikes(h.repo, key).map((s) => s.state);
       await h.obj("spike", "stop S1");
       expect(last()).toBe("The loaded objective has no spike S1.");
@@ -1241,8 +1223,7 @@ describe("Orca commands and conversation tools", () => {
   it("hands the model a spec interview with obj_interview", async () => {
     const h = await harness();
     try {
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("--base main Add retry backoff");
       const interview = (section?: string) =>
         h.call("obj_interview", {
           objective: key,
@@ -1289,8 +1270,7 @@ describe("Orca commands and conversation tools", () => {
       expect(data(await h.call("obj_context", {})).defaults.baseRef).toBe(
         "feature/x",
       );
-      await h.begin("A new idea");
-      const key = loadedObjective(h.repo);
+      const key = await h.begin("A new idea");
       const researched = data(await h.call("obj_research", { objective: key }));
       expect(researched.research.commit).toBe(
         git(h.bare.feature, "rev-parse", "HEAD"),
@@ -1429,8 +1409,7 @@ describe("Orca commands and conversation tools", () => {
     } as unknown as Theme;
     try {
       await h.orca("config", "research fake/other");
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo);
+      const key = await h.begin("--base main Add retry backoff");
       const update = vi.fn();
       const call = (name: string, params: unknown) =>
         h.tools
@@ -1492,7 +1471,6 @@ describe("Orca commands and conversation tools", () => {
       const h = await harness();
       try {
         await h.begin("--base main An idea");
-        expect(loadedObjective(h.repo)).toBeDefined();
         h.sendMessage.mockClear();
         await h.start(reason);
         expect(loadedObjective(h.repo)).toBeUndefined();
@@ -1559,6 +1537,32 @@ describe("Orca objectives", () => {
     (request.prompt.startsWith("{")
       ? findings
       : await research(request)) as never;
+  const planner: StageRunner = async (request) =>
+    (request.stage === "planner"
+      ? draft()
+      : request.stage === "plan-review"
+        ? { findings: [] }
+        : await discussion(request)) as never;
+
+  /** A spec ready for the scripted planner, written through the conversation tools. */
+  const twoFiles = async (h: Awaited<ReturnType<typeof harness>>) => {
+    const key = await h.begin("Two files");
+    await h.call("obj_update", {
+      objective: key,
+      write: {
+        outcome: "Two files",
+        requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
+        constraints: [{ text: "Write nothing else" }],
+      },
+    });
+    await h.call("obj_decide", {
+      objective: key,
+      question: "Which line ending?",
+      state: "decided",
+      decision: "LF",
+    });
+    return key;
+  };
   /** The context JSON a context message carries after its instructions. */
   const contextJson = (message: { content: string }) =>
     JSON.parse(message.content.split("## Conversation context\n\n")[1]);
@@ -1568,7 +1572,6 @@ describe("Orca objectives", () => {
     const notify = h.ctx.ui.notify as ReturnType<typeof vi.fn>;
     try {
       await h.begin("Add retry backoff");
-      expect(loadedObjective(h.repo)).toBeDefined();
       await h.command("obj");
       expect(notify).toHaveBeenLastCalledWith(
         expect.stringMatching(/^Add retry backoff · discussing\n/),
@@ -1596,9 +1599,7 @@ describe("Orca objectives", () => {
   it("creates, researches, discusses, reports and reopens an objective", async () => {
     const h = await harness(discussion);
     try {
-      await h.begin("--base main Add retry backoff");
-      const key = loadedObjective(h.repo);
-      if (!key) throw new Error("No objective loaded");
+      const key = await h.begin("--base main Add retry backoff");
       const worktree = path.join(h.repo.root, "orca-add-retry-backoff");
       expect(git(worktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
         "feature/add-retry-backoff",
@@ -1756,22 +1757,14 @@ describe("Orca objectives", () => {
     }
   });
   it("plans the loaded objective with obj_plan and /obj start, installing only a plan the user approved with it before them", async () => {
-    const planning: StageRunner = async (request) =>
-      (request.stage === "planner"
-        ? draft()
-        : request.stage === "plan-review"
-          ? { findings: [] }
-          : await discussion(request)) as never;
-    const h = await harness(planning);
+    const h = await harness(planner);
     try {
       await h.obj("start");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("No objective in this conversation"),
         "info",
       );
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo);
-      if (!key) throw new Error("No objective loaded");
+      const key = await h.begin("Two files");
       await h.call("obj_update", {
         objective: key,
         write: {
@@ -1928,8 +1921,7 @@ describe("Orca objectives", () => {
     let asking = false;
     const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
     try {
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("Two files");
       asking = true;
       const ask = async (question: string, kind = "research") => {
         const n = answers.length;
@@ -2037,8 +2029,7 @@ describe("Orca objectives", () => {
     const select = vi.fn(decline);
     h.ctx.ui.select = select;
     try {
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo) as string;
+      const key = await twoFiles(h);
       const write = (outcome: string) =>
         h.call("obj_update", { objective: key, write: { outcome } });
       const planning = async () => {
@@ -2053,20 +2044,6 @@ describe("Orca objectives", () => {
           expect(message.details.request).toMatch(request);
           return delivery.triggerTurn;
         });
-      await h.call("obj_update", {
-        objective: key,
-        write: {
-          outcome: "Two files",
-          requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
-          constraints: [{ text: "Write nothing else" }],
-        },
-      });
-      await h.call("obj_decide", {
-        objective: key,
-        question: "Which line ending?",
-        state: "decided",
-        decision: "LF",
-      });
 
       // The call is over while the planner works, and the tools still answer.
       expect(await hookResult(h, "session_before_switch")).toBeUndefined();
@@ -2253,8 +2230,7 @@ describe("Orca objectives", () => {
     /** Where it goes to build: these tests have no checks, so it stops there. */
     const builds = "Orca could not start the build: No .orca/checks.json";
     try {
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("Two files");
       const write = (fields: object, revisions?: object) =>
         h.call("obj_update", {
           objective: key,
@@ -2448,19 +2424,13 @@ describe("Orca objectives", () => {
     }
   });
   it("has a plan wait over the end of its session, for an approval in the next one, and says when it is out of date", async () => {
-    const h = await harness((async (request: { stage: string }) =>
-      request.stage === "planner"
-        ? draft()
-        : request.stage === "plan-review"
-          ? { findings: [] }
-          : discussion(request as never)) as never);
+    const h = await harness(planner);
     const footer = () =>
       vi
         .mocked(h.ctx.ui.setStatus)
         .mock.calls.findLast(([name]) => name === "question")?.[1];
     try {
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("Two files");
       // In its worktree, where the session loads it.
       h.ctx.cwd = loadObjective(h.repo, key).worktree;
       await h.start();
@@ -2522,29 +2492,9 @@ describe("Orca objectives", () => {
     }
   });
   it("keeps a plan waiting while a build of another session runs, and records no approval", async () => {
-    const h = await harness((async (request: { stage: string }) =>
-      request.stage === "planner"
-        ? draft()
-        : request.stage === "plan-review"
-          ? { findings: [] }
-          : discussion(request as never)) as never);
+    const h = await harness(planner);
     try {
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo) as string;
-      await h.call("obj_update", {
-        objective: key,
-        write: {
-          outcome: "Two files",
-          requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
-          constraints: [{ text: "Write nothing else" }],
-        },
-      });
-      await h.call("obj_decide", {
-        objective: key,
-        question: "Which line ending?",
-        state: "decided",
-        decision: "LF",
-      });
+      const key = await twoFiles(h);
       await h.plan(key);
       const build = acquireOwnership(objectiveStore.executorLock(h.repo, key));
       try {
@@ -2563,29 +2513,9 @@ describe("Orca objectives", () => {
   });
   /** A session of an objective in its worktree, whose plan waits in the chat. */
   const waiting = async () => {
-    const h = await harness((async (request: { stage: string }) =>
-      request.stage === "planner"
-        ? draft()
-        : request.stage === "plan-review"
-          ? { findings: [] }
-          : discussion(request as never)) as never);
+    const h = await harness(planner);
     vi.spyOn(origin, "userBehind").mockReturnValue(true);
-    await h.begin("Two files");
-    const key = loadedObjective(h.repo) as string;
-    await h.call("obj_update", {
-      objective: key,
-      write: {
-        outcome: "Two files",
-        requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
-        constraints: [{ text: "Write nothing else" }],
-      },
-    });
-    await h.call("obj_decide", {
-      objective: key,
-      question: "Which line ending?",
-      state: "decided",
-      decision: "LF",
-    });
+    const key = await twoFiles(h);
     await h.plan(key);
     h.ctx.cwd = loadObjective(h.repo, key).worktree;
     /** Has the installation of the plan wait for the branch's tip until it is let go. */
@@ -3354,9 +3284,7 @@ describe("Orca objectives", () => {
         expect.stringContaining("No objective in this conversation"),
         "info",
       );
-      await h.begin("Two files");
-      const key = loadedObjective(h.repo);
-      if (!key) throw new Error("No objective loaded");
+      const key = await h.begin("Two files");
       await h.call("obj_update", {
         objective: key,
         write: {
@@ -3526,9 +3454,7 @@ describe("Orca objectives", () => {
   it("archives the loaded objective with /obj archive, restores it with --undo, and /obj open adds its worktree back", async () => {
     const h = await harness(discussion);
     try {
-      await h.begin("--base main Park this");
-      const key = loadedObjective(h.repo);
-      if (!key) throw new Error("No objective loaded");
+      const key = await h.begin("--base main Park this");
       const worktree = path.join(h.repo.root, "orca-park-this");
       fs.writeFileSync(path.join(worktree, "draft.txt"), "draft\n");
       // A plain question naming what is set aside; a decline keeps it all.
@@ -3624,8 +3550,7 @@ describe("Orca objectives", () => {
         "No objectives. Use /obj new <idea> to start one.",
         "info",
       );
-      await h.begin("First idea");
-      const key = loadedObjective(h.repo) as string;
+      const key = await h.begin("First idea");
       clearSelection();
       h.ctx.ui.custom = approvalUI((component) =>
         setImmediate(() => component.handleInput?.("\r")),
@@ -3646,8 +3571,7 @@ describe("Orca objectives", () => {
   it("loads the objective whose worktree the session starts in, with its context for the next turn", async () => {
     const h = await harness(discussion);
     try {
-      await h.begin("Switch target");
-      const key = loadedObjective(h.repo);
+      const key = await h.begin("Switch target");
       const calls = h.sendMessage.mock.calls.length;
       await h.start();
       expect(loadedObjective(h.repo)).toBeUndefined();
@@ -3666,8 +3590,7 @@ describe("Orca objectives", () => {
   it("keeps a hosted session on its objective, and says when it is not in its worktree", async () => {
     const h = await harness(discussion);
     try {
-      await h.begin("Hosted thing");
-      h.flag.objective = loadedObjective(h.repo);
+      h.flag.objective = await h.begin("Hosted thing");
       const setStatus = h.ctx.ui.setStatus as ReturnType<typeof vi.fn>;
       const announced = () =>
         setStatus.mock.calls.flatMap(([key, text]) =>

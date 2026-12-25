@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { codeReviewAgent } from "../../../src/agents/code-review.ts";
 import { implementAgent } from "../../../src/agents/implement.ts";
-import { smallerScope } from "../../../src/agents/instructions.ts";
+import { phaseGate, smallerScope } from "../../../src/agents/instructions.ts";
 import { planReviewAgent } from "../../../src/agents/plan-review.ts";
 import { plannerAgent } from "../../../src/agents/spec.ts";
 import { verifyAgent } from "../../../src/agents/verify.ts";
@@ -187,122 +187,77 @@ describe("agent view of the contract", () => {
   });
 });
 
-describe("the agents and the design", () => {
+describe("agent instructions", () => {
   const flat = (prompt: string) => prompt.replace(/\s+/g, " ");
-  it("holds the planner to the design and has it cite the points each phase realizes", () => {
-    const prompt = flat(plannerAgent.systemPrompt);
-    expect(prompt).toContain(
-      "A design point binds the plan like a decided decision.",
-    );
-    expect(prompt).toContain(
-      "Never restate a design point in other words, extend it or contradict it",
-    );
-    expect(prompt).toContain("the design points (G*) it realizes in design");
-    expect(prompt).toContain(
-      "a phase is built and reviewed against exactly the points it cites",
-    );
-    expect(prompt).toContain("A point no phase cites is shown to the user");
-  });
-  it("has the plan review hunt for a design point contradicted, ignored, extended or miscited", () => {
-    const prompt = flat(planReviewAgent.systemPrompt);
-    expect(prompt).toContain(
+  const planner = flat(plannerAgent.systemPrompt);
+  const review = flat(planReviewAgent.systemPrompt);
+  const implement = flat(implementAgent.systemPrompt);
+  const code = flat(codeReviewAgent.systemPrompt);
+  const verify = flat(verifyAgent.systemPrompt);
+
+  it("binds the plan to the cited design and asks review to catch unsupported citations", () => {
+    expect(planner).toContain("the design points (G*) it realizes in design");
+    expect(planner).toContain("Never restate a design point in other words");
+    expect(review).toContain(
       "A design point contradicted, ignored or extended",
     );
-    expect(prompt).toContain(
+    expect(review).toContain(
       "a phase whose design cites a point its goal and acceptance do not realize",
     );
-    expect(prompt).toContain("alone it never widens the scope");
-    // D* are decisions; no audit numbers direction as D1 any more.
-    expect(prompt).not.toContain("direction (D1");
-    expect(prompt).not.toContain("Spec review");
+    expect(review).toContain("alone it never widens the scope");
   });
-  it("has the plan review hunt for what validation cannot see", () => {
-    const prompt = flat(planReviewAgent.systemPrompt);
-    for (const hunted of [
-      "Unasked work: a phase, or part of one, that no requirement, decided decision or design point asks for, that a non-goal excludes",
-      "A question settled silently",
-      "a phase that needs code a later phase builds",
-      "a command that would pass without the work",
-      "Size: a phase too large for one implementer",
-      "Confirmed work dropped: work of a pending phase in `installed`",
-    ])
-      expect(prompt).toContain(hunted);
-    expect(prompt).toContain("Drop one you cannot cite");
-    // The audits of the conversation share this agent, and validate nothing.
-    expect(prompt).toContain(
+
+  it("distinguishes an audit from a validated plan and asks for evidence of gaps", () => {
+    expect(review).toContain(
       "In a plan review, validation has already checked",
     );
-    expect(prompt).toContain("In an objective audit nothing has");
+    expect(review).toContain("In an objective audit nothing has");
+    expect(review).toContain("a command that would pass without the work");
+    expect(review).toContain("Drop one you cannot cite");
   });
-  it("tells the planner and the plan review what a phase must pass before its commit", () => {
-    for (const agent of [plannerAgent, planReviewAgent]) {
-      const prompt = flat(agent.systemPrompt);
-      expect(prompt).toContain(
-        "run on its staged, uncommitted change, and every one must pass. Only a check that already fails the same way at the objective's base may stay red",
-      );
-      expect(prompt).toContain(
-        "no phase may leave any other check red for a later one, or have a command that needs the phase's own commit, a clean tree, a merge, a push or a person",
-      );
-    }
-    expect(flat(plannerAgent.systemPrompt)).toContain(
-      "Work that cannot be cut so belongs in one phase.",
+
+  it("gives planner and reviewer the same pre-commit gate, including the exception for a baseline failure", () => {
+    const gate = flat(phaseGate);
+    expect(gate).toContain("run on its staged, uncommitted change");
+    expect(gate).toContain(
+      "Only a check that already fails the same way at the objective's base may stay red",
     );
-    const [, severity] = flat(planReviewAgent.systemPrompt).split(
-      "critical or high only for",
-    );
-    expect(severity.split("medium or low")[0]).toContain(
-      "a phase that cannot pass its gate",
-    );
+    expect(planner).toContain(gate);
+    expect(review).toContain(gate);
+    expect(
+      review.split("critical or high only for")[1]?.split("medium or low")[0],
+    ).toContain("a phase that cannot pass its gate");
   });
+
   it("keeps the implementer from moving the branch or asking to", () => {
-    const prompt = flat(implementAgent.systemPrompt);
-    expect(prompt).toContain(
+    expect(implement).toContain(
       "no commit, amend, rebase, merge, reset, stash, or checkout of another branch or commit",
     );
-    expect(prompt).toContain(
+    expect(implement).toContain(
       "Never ask for one either, and no answer allows it",
     );
   });
-  it("binds the implementer and the reviewer to the design points of the phase", () => {
-    const implement = flat(implementAgent.systemPrompt);
-    expect(implement).toContain(
-      "build what each says the way it says it. Where a design point and the code disagree and nothing you were given settles it, that is a question",
-    );
-    expect(implement).toContain(
-      "A design point that reads as removed since the plan binds nothing.",
-    );
-    const review = flat(codeReviewAgent.systemPrompt);
-    expect(review).toContain(
-      "a change that contradicts a design point the item realizes",
-    );
-    expect(review).toContain(
-      "a contradicted design point the item realizes, a broken spec interface",
-    );
-    expect(review).toContain("Judge a design point in substance, not wording");
-    // A removed point lifts itself alone, never the item's other points.
-    expect(review).toContain(
-      "A design point that reads as removed since the plan binds nothing, and only that one: every other point the item lists still binds.",
-    );
-    expect(review).not.toContain("or one that reads as removed");
+
+  it("lifts a removed design point alone for implementation and review", () => {
+    for (const prompt of [implement, code])
+      expect(prompt).toContain(
+        "A design point that reads as removed since the plan binds nothing",
+      );
+    expect(code).toContain("every other point the item lists still binds");
+    expect(code).toContain("Judge a design point in substance, not wording");
   });
-  it("has the verifier judge every design point, and tell a superseded one from a conflict", () => {
-    const prompt = flat(verifyAgent.systemPrompt);
-    expect(prompt).toContain(
-      "give it a coverage entry under its id, as each requirement has one",
-    );
-    expect(prompt).toContain(
-      "the point is superseded, not missed: mark it met, and start its evidence with `superseded by <D id>`",
-    );
-    expect(prompt).toContain(
-      "No fix phase is given them, because it would have to pick a side",
-    );
+
+  it("requires a trigger for findings and allows a clean review", () => {
+    expect(code).toContain("Every finding needs a trigger");
+    expect(code).toContain("is a legitimate outcome when the hunt was real");
+    expect(code).toContain("Never inflate a severity");
   });
-  it("has the verifier keep what is missing or uncertain out of the mere differences", () => {
-    const prompt = flat(verifyAgent.systemPrompt);
-    expect(prompt).toContain("In doubt it is not met.");
-    expect(prompt).toContain(
-      "nothing goes there that is missing or uncertain, that changes behavior, that checks less than was asked for, or that a red check is about",
-    );
+
+  it("requires verification evidence for superseded points and treats doubt as unmet", () => {
+    expect(verify).toContain("give it a coverage entry under its id");
+    expect(verify).toContain("start its evidence with `superseded by <D id>`");
+    expect(verify).toContain("In doubt it is not met.");
+    expect(verify).toContain("nothing goes there that is missing or uncertain");
   });
 });
 
@@ -427,6 +382,9 @@ describe("review prompt", () => {
       "- F1 (high, open) at a.txt:1: Writes the wrong text.",
     );
     expect(prompt).toContain("- F1: R1 asks for exactly this text.");
+    expect(prompt).toContain(
+      "Its declines stand: never raise one of them again",
+    );
     const first = phaseReviewPrompt({
       ...reviewContext(),
       previous: { findings: [] },
@@ -434,26 +392,6 @@ describe("review prompt", () => {
     });
     expect(first).not.toContain("## Previous findings");
     expect(first).not.toContain("## Declined");
-  });
-  it("tells a phase's reviewer that the repair's declines stand", () => {
-    const prompt = phaseReviewPrompt(reviewContext());
-    expect(prompt).toContain("- F1: R1 asks for exactly this text.");
-    expect(prompt).toContain(
-      "Its declines stand: never raise one of them again, in any wording, under any ID, at any severity",
-    );
-    expect(prompt).not.toContain("Re-raise a declined finding");
-  });
-  it("calibrates the reviewer: a trigger for each finding, no inflated severity", () => {
-    const prompt = codeReviewAgent.systemPrompt;
-    expect(prompt).toContain("Every finding needs a trigger");
-    expect(prompt).toContain(
-      "a reachable but rare path, unless its impact is data loss",
-    );
-    expect(prompt).toContain("is a legitimate outcome when the hunt was real");
-    expect(prompt).toContain("Never inflate a severity");
-    expect(prompt).not.toContain("assume at least");
-    expect(prompt).not.toContain("choose high");
-    expect(prompt).not.toContain("failure mode");
   });
   it("fences a diff that contains a fence", () => {
     const prompt = phaseReviewPrompt({

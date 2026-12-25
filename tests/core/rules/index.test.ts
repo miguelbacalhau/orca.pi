@@ -43,7 +43,7 @@ afterEach(async () => {
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
 /** The extension wired onto a recording `pi`, with its handlers exposed. */
-function wired(initial: SessionEntry[] = []) {
+function wired(initial: SessionEntry[] = [], gitTop: string | null = repo) {
   const handlers = new Map<string, Handler>();
   let entries = initial;
   const appendEntry = vi.fn();
@@ -51,7 +51,10 @@ function wired(initial: SessionEntry[] = []) {
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
     },
-    exec: async () => ({ stdout: `${repo}\n`, stderr: "", code: 0 }),
+    exec: async () =>
+      gitTop === null
+        ? { stdout: "", stderr: "fatal", code: 128 }
+        : { stdout: `${gitTop}\n`, stderr: "", code: 0 },
     registerEntryRenderer: () => {},
     appendEntry,
   } as unknown as ExtensionAPI;
@@ -105,6 +108,10 @@ function tsSentinel(): string {
   );
 }
 
+const withTsRule = () => ({
+  content: [{}, { text: expect.stringContaining("TypeScript rule.") }],
+});
+
 let seq = 0;
 function message(id: string, parentId: string | null, text: string) {
   return {
@@ -142,16 +149,10 @@ function compaction(
 }
 
 describe("rules wiring", () => {
-  it("loads the rules at session start without a notice", async () => {
+  it("silently appends only the unconditional rules to the system prompt, if any", async () => {
     const { start, notify, prompt } = wired();
     await start();
     expect(notify).not.toHaveBeenCalled();
-    expect(prompt("base")?.systemPrompt).not.toBe("base");
-  });
-
-  it("appends only the unconditional rules to the system prompt, if any", async () => {
-    const { start, prompt } = wired();
-    await start();
     // The exact rendering is render.test.ts's; here, what reaches the prompt.
     const appended = prompt("BASE")?.systemPrompt ?? "";
     expect(appended.startsWith("BASE\n\n<project_rules>")).toBe(true);
@@ -217,7 +218,7 @@ describe("rules wiring", () => {
     expect(await result("read", "README.md")).toBeUndefined();
     expect(await result("read", join(dir, "src", "a.ts"))).toBeUndefined();
     expect(await result("grep", "src/a.ts")).toBeUndefined();
-    expect(await result("read", "src/a.ts")).toBeDefined();
+    expect(await result("read", "src/a.ts")).toMatchObject(withTsRule());
   });
 
   it("attaches a scoped rule to a bash command that names a matching file", async () => {
@@ -237,7 +238,7 @@ describe("rules wiring", () => {
     await failed.start();
     expect(
       await failed.bash("cd src && sed -i 's/x/y/' a.ts && false", true),
-    ).toBeDefined();
+    ).toMatchObject(withTsRule());
   });
 
   it("attaches every rule a bash command's files match, each once", async () => {
@@ -264,7 +265,7 @@ describe("rules wiring", () => {
       compaction("3", "2", "2"),
     ]);
     await start();
-    expect(await result("read", "src/a.ts")).toBeDefined();
+    expect(await result("read", "src/a.ts")).toMatchObject(withTsRule());
   });
 
   it("counts the entries a compaction kept and its retained tail", async () => {
@@ -299,42 +300,24 @@ describe("rules wiring", () => {
     setEntries([...before, compaction("3", "2", "2")]);
     await emit("session_compact", { reason: "manual" });
 
-    expect(await result("read", "src/a.ts")).toBeDefined();
+    expect(await result("read", "src/a.ts")).toMatchObject(withTsRule());
   });
 
   it("re-enables a rule on a branch the model never saw it on", async () => {
     const { start, result, setEntries, emit } = wired();
     await start();
-    expect(await result("read", "src/a.ts")).toBeDefined();
+    expect(await result("read", "src/a.ts")).toMatchObject(withTsRule());
 
     setEntries([message("1", null, "another branch")]);
     await emit("session_tree");
 
-    expect(await result("read", "src/a.ts")).toBeDefined();
+    expect(await result("read", "src/a.ts")).toMatchObject(withTsRule());
   });
 
   it("falls back to cwd outside git", async () => {
-    const handlers = new Map<string, Handler>();
-    const pi = {
-      on: (event: string, handler: Handler) => handlers.set(event, handler),
-      exec: async () => ({ stdout: "", stderr: "fatal", code: 128 }),
-      registerEntryRenderer: () => {},
-    } as unknown as ExtensionAPI;
-    rulesExtension(pi);
-    const notify = vi.fn();
-    await handlers.get("session_start")?.(
-      { type: "session_start", reason: "startup" },
-      {
-        cwd: repo,
-        ui: { notify },
-        sessionManager: { buildContextEntries: () => [] },
-      },
-    );
+    const { start, prompt, notify } = wired([], null);
+    await start();
     expect(notify).not.toHaveBeenCalled();
-    const started = handlers.get("before_agent_start")?.(
-      { type: "before_agent_start", prompt: "", systemPrompt: "base" },
-      {},
-    ) as BeforeAgentStartEventResult | undefined;
-    expect(started?.systemPrompt).not.toBe("base");
+    expect(prompt("base")?.systemPrompt).toContain("Always rule.");
   });
 });

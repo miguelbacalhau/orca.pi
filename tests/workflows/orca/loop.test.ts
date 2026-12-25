@@ -431,6 +431,47 @@ const run = async (s: Setup, options = {}) => {
   return { loop, outcome: await loop.done };
 };
 
+/** Stop one build at its first request of this kind. Earlier and resumed runs pass through. */
+function interruptAt(stage: "verify" | "code-review") {
+  let active: ActiveLoop | undefined;
+  const script = scripted({
+    hook(request) {
+      if (!active || request.stage !== stage) return;
+      active.stop("now");
+      active = undefined;
+      throw new Error("killed");
+    },
+  });
+  return {
+    ...script,
+    async interrupt(start: Promise<ActiveLoop>) {
+      active = await start;
+      const outcome = await active.done;
+      expect(active, `Build ended before reaching ${stage}`).toBeUndefined();
+      return outcome;
+    },
+  };
+}
+
+async function interruptedVerification(
+  options: Parameters<typeof setup>[1] = {},
+) {
+  const { agent, calls, interrupt } = interruptAt("verify");
+  const s = await setup(agent, options);
+  const outcome = await interrupt(s.executor.start(s.ctx, s.repo, s.key));
+  expect(outcome.reason).toMatch(/^Stopped during final acceptance/);
+  return { s, agent, calls };
+}
+
+const notesPhase = (title = "Add notes", id = "N1") => ({
+  title,
+  goal: "notes.txt exists",
+  design: [],
+  acceptance: [
+    { id, command: "test", args: ["-f", "notes.txt"], timeout: 10000 },
+  ],
+});
+
 /** The message that the last build ended with, a line each. */
 const lastWords = (s: Setup) =>
   (s.notices().findLast((text) => text.includes(" · Two files\n")) ?? "").split(
@@ -2211,25 +2252,9 @@ describe("LoopExecutor", () => {
   });
 
   it("sends the verifier long check output cut, and the same prompt again when resumed", async () => {
-    let loop: ActiveLoop | undefined;
-    let interrupt = true;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "verify" && interrupt) {
-          interrupt = false;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
-    const s = await setup(agent, {
+    const { s, calls } = await interruptedVerification({
       e2e: "yes 'passed a case' | head -n 80000; echo $RANDOM$RANDOM",
     });
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    expect((await loop.done).reason).toMatch(
-      /^Stopped during final acceptance/,
-    );
     const resumed = await s.executor.start(s.ctx, s.repo, s.key);
     expect((await resumed.done).reason).toBe(
       "Every phase is done and final acceptance passed",
@@ -2253,23 +2278,7 @@ describe("LoopExecutor", () => {
   });
 
   it("checks an ad-hoc phase's own rows, not an interrupted final acceptance's, before it is written", async () => {
-    let loop: ActiveLoop | undefined;
-    let interrupt = true;
-    const { agent } = scripted({
-      hook: (request) => {
-        if (request.stage === "verify" && interrupt) {
-          interrupt = false;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
-    const s = await setup(agent);
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    expect((await loop.done).reason).toMatch(
-      /^Stopped during final acceptance/,
-    );
+    const { s, agent } = await interruptedVerification();
     const rows: string[][] = [];
     const executor = new LoopExecutor(s.pi, {
       agent: scriptRunner(agent),
@@ -2280,19 +2289,7 @@ describe("LoopExecutor", () => {
     });
     await expect(
       executor.start(s.ctx, s.repo, s.key, {
-        adHoc: {
-          title: "Add notes",
-          goal: "notes.txt exists",
-          design: [],
-          acceptance: [
-            {
-              id: "N1",
-              command: "test",
-              args: ["-f", "notes.txt"],
-              timeout: 10000,
-            },
-          ],
-        },
+        adHoc: notesPhase(),
       }),
     ).rejects.toThrow("no implementer");
     expect(rows).toEqual([["code-review", "implement", "verify"]]);
@@ -2300,21 +2297,9 @@ describe("LoopExecutor", () => {
   });
 
   it("stops now at the next checkpoint and resumes the phase from its last completed step", async () => {
-    let loop: ActiveLoop | undefined;
-    let stopped = false;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "code-review" && !stopped) {
-          stopped = true;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
+    const { agent, calls, interrupt } = interruptAt("code-review");
     const s = await setup(agent);
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    const outcome = await loop.done;
+    const outcome = await interrupt(s.executor.start(s.ctx, s.repo, s.key));
     expect(outcome.reason).toBe(
       "Stopped now; P1 stays active and the next /obj start resumes it",
     );
@@ -2801,32 +2786,7 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
   });
 
-  it("has no round cap below the fifth review: new blocking findings, no more than before, move on unasked", async () => {
-    const { agent, calls } = scripted({
-      // A new finding in each of the first four reviews.
-      review: (key, round) =>
-        key === "P1" && round < 4 ? [high(`F${round + 1}`)] : [],
-      repair: (_key, round) => `repair ${round}\n`,
-    });
-    const s = await setup(agent);
-    s.judge.choose = vi.fn(async () => undefined);
-    const { outcome } = await run(s, { until: "P1" });
-    expect(outcome.done).toEqual(["P1"]);
-    expect(s.judge.choose).not.toHaveBeenCalled();
-    expect(calls("repair", "P1")).toHaveLength(4);
-    const reviews = calls("code-review", "P1");
-    expect(reviews).toHaveLength(5);
-    // A later reviewer is told which IDs are taken: IDs match the rounds.
-    expect(reviews[3].prompt).toContain(
-      "Give a new finding an ID none of these used: F1, F2, F3.",
-    );
-    expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({
-      rounds: 5,
-      repairs: 4,
-    });
-  });
-
-  it("commits what the fifth review passes with a low finding, for which no round is left", async () => {
+  it("repairs four new blocking findings unasked and commits with a low finding on the fifth review", async () => {
     const { agent, calls } = scripted({
       review: (_key, n) =>
         n < 4 ? [high(`F${n + 1}`)] : [{ ...high("F5"), severity: "low" }],
@@ -2838,6 +2798,11 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual(["P1"]);
     expect(s.judge.choose).not.toHaveBeenCalled();
     expect(calls("repair", "P1")).toHaveLength(4);
+    const reviews = calls("code-review", "P1");
+    expect(reviews).toHaveLength(5);
+    expect(reviews[3].prompt).toContain(
+      "Give a new finding an ID none of these used: F1, F2, F3.",
+    );
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry).toMatchObject({ rounds: 5, repairs: 4 });
     expect(entry.unresolved.map((f) => f.id)).toEqual(["F5"]);
@@ -5003,17 +4968,7 @@ describe("LoopExecutor", () => {
       /P1 is blocked on D2: [^\n]*\nP2 is blocked on D3: [^\n]*\nDecide D2, D3 /,
     );
     // A phase of its own is built beside them.
-    const adHoc = {
-      ...{ title: "Add notes", goal: "notes.txt exists", design: [] },
-      acceptance: [
-        {
-          id: "N1",
-          command: "test",
-          args: ["-f", "notes.txt"],
-          timeout: 10000,
-        },
-      ],
-    };
+    const adHoc = notesPhase();
     expect((await run(s, { adHoc })).outcome.done).toEqual(["P3"]);
     settle(s);
     stubborn = 2;
@@ -5387,7 +5342,7 @@ describe("LoopExecutor", () => {
   ])(
     "is done with a phase whose %s commit a hook left edits beside, which the next gate names",
     async (_which, round) => {
-      const { agent } = scripted({
+      const { agent, calls } = scripted({
         review: (key, n) => (key === "P1" && n < round ? [high(`F${n}`)] : []),
         repair: (_key, n) => `try ${n}\n`,
       });
@@ -5408,6 +5363,8 @@ describe("LoopExecutor", () => {
       }
       const { outcome } = await run(s, { resume: true });
       expect(outcome.done).toEqual(["P1"]);
+      // The clean review commits even in the last round, with no repeat on recovery.
+      expect(calls("code-review", "P1")).toHaveLength(round + 1);
       expect(outcome.reason).toBe(
         "The objective worktree has uncommitted changes (a.txt): commit or discard them before P2 starts",
       );
@@ -5476,19 +5433,7 @@ describe("LoopExecutor", () => {
   it("adds an ad-hoc phase, validated but not confirmed, and runs it first without the planner", async () => {
     const { agent, calls } = scripted();
     const s = await setup(agent);
-    const fields = {
-      title: "Add notes",
-      goal: "notes.txt exists",
-      design: [],
-      acceptance: [
-        {
-          id: "N1",
-          command: "test",
-          args: ["-f", "notes.txt"],
-          timeout: 10000,
-        },
-      ],
-    };
+    const fields = notesPhase();
     await expect(
       s.executor.start(s.ctx, s.repo, s.key, {
         adHoc: { ...fields, requirements: ["R9"] },
@@ -6156,19 +6101,7 @@ describe("LoopExecutor", () => {
     ).toContain("  G7 changed under P1: replan");
     // An ad-hoc phase, planned now, runs; then P1's turn comes.
     const { outcome } = await run(s, {
-      adHoc: {
-        title: "Add notes",
-        goal: "notes.txt exists",
-        design: ["G7"],
-        acceptance: [
-          {
-            id: "N1",
-            command: "test",
-            args: ["-f", "notes.txt"],
-            timeout: 10000,
-          },
-        ],
-      },
+      adHoc: { ...notesPhase(), design: ["G7"] },
       until: "P1",
     });
     expect(outcome).toMatchObject({
@@ -6183,14 +6116,6 @@ describe("LoopExecutor", () => {
   it("stops at the ad-hoc phase as it was numbered, needs no verifier for it, and lets no stop extend it", async () => {
     const { agent } = scripted();
     const s = await setup(agent);
-    const fields = (title: string, id: string) => ({
-      title,
-      goal: "notes.txt exists",
-      design: [],
-      acceptance: [
-        { id, command: "test", args: ["-f", "notes.txt"], timeout: 10000 },
-      ],
-    });
     const rows: string[][] = [];
     let checked = 0;
     const executor = new LoopExecutor(s.pi, {
@@ -6199,10 +6124,11 @@ describe("LoopExecutor", () => {
         rows.push(Object.keys(manifest.options.models).sort());
         checked += 1;
         // Another writer takes P3 while this loop's rows are checked.
-        if (checked === 1) addAdHocPhase(s.repo, s.key, fields("Theirs", "T1"));
+        if (checked === 1)
+          addAdHocPhase(s.repo, s.key, notesPhase("Theirs", "T1"));
       },
     });
-    const adHoc = fields("Add notes", "N1");
+    const adHoc = notesPhase();
     await expect(
       executor.start(s.ctx, s.repo, s.key, { adHoc }),
     ).rejects.toThrow(MEANWHILE);
@@ -6466,20 +6392,7 @@ describe("LoopExecutor", () => {
   });
 
   it("leaves an interrupted final acceptance behind once its spec is obsolete", async () => {
-    let loop: ActiveLoop | undefined;
-    let interrupt = true;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage !== "verify" || !interrupt) return undefined;
-        // Interrupted with its spec frozen.
-        interrupt = false;
-        loop?.stop("now");
-        throw new Error("killed");
-      },
-    });
-    const s = await setup(agent);
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    await loop.done;
+    const { s, calls } = await interruptedVerification();
     updateObjective(s.repo, s.key, {
       design: [
         { id: "G7", title: "Own name", text: "Each file names its path" },
@@ -7976,25 +7889,7 @@ describe("final checks that say what they read", () => {
     expect(ran()).toEqual(["e2e", "gone", "constructor"]);
   });
 
-  /** A build whose final acceptance is cut off at its verifier, once. */
-  const interrupted = async (final: object[]) => {
-    let loop: ActiveLoop | undefined;
-    let interrupt = true;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "verify" && interrupt) {
-          interrupt = false;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
-    const s = await setup(agent, { final });
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    expect((await loop.done).reason).toMatch(/^Stopped during final/);
-    return { s, calls };
-  };
+  const interrupted = (final: object[]) => interruptedVerification({ final });
   const rewrite = (s: Setup, final: object[]) =>
     fs.writeFileSync(
       checksFile(s.repo.root),
@@ -8709,18 +8604,7 @@ describe("the rows an attempt freezes", () => {
   };
 
   it("resumes an interrupted phase on the rows it saved, and starts the next on the settings as they are then", async () => {
-    let loop: ActiveLoop | undefined;
-    let stopped = false;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "code-review" && !stopped) {
-          stopped = true;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
+    const { agent, calls, interrupt } = interruptAt("code-review");
     const s = await setup(agent);
     configure(s, MIXED);
     const checked: unknown[] = [];
@@ -8730,8 +8614,7 @@ describe("the rows an attempt freezes", () => {
         checked.push(manifest.options.models);
       },
     });
-    loop = await executor.start(s.ctx, s.repo, s.key);
-    await loop.done;
+    await interrupt(executor.start(s.ctx, s.repo, s.key));
     expect(s.state("P1")?.state).toBe("active");
     // Exactly the rows a phase can use, each with its harness, and concrete.
     // No `repair` row: the fix turns continue the implementer's session.
@@ -9175,21 +9058,9 @@ describe("the rows an attempt freezes", () => {
   });
 
   it("refuses to resume an active attempt whose journal is of another version, before anything changes", async () => {
-    let loop: ActiveLoop | undefined;
-    let stopped = false;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "code-review" && !stopped) {
-          stopped = true;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
+    const { agent, calls, interrupt } = interruptAt("code-review");
     const s = await setup(agent);
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    await loop.done;
+    await interrupt(s.executor.start(s.ctx, s.repo, s.key));
     expect(s.state("P1")).toMatchObject({ state: "active" });
     const attempt = latestAttempt(s.repo, s.key, "P1") ?? "";
     fs.appendFileSync(
@@ -9198,19 +9069,7 @@ describe("the rows an attempt freezes", () => {
     );
     const journaled = journalEvents(s.repo, s.key).length;
     const reviews = calls("code-review", "P1").length;
-    const adHoc = {
-      title: "Add notes",
-      goal: "notes.txt exists",
-      design: [],
-      acceptance: [
-        {
-          id: "N1",
-          command: "test",
-          args: ["-f", "notes.txt"],
-          timeout: 10000,
-        },
-      ],
-    };
+    const adHoc = notesPhase();
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
       /events\.jsonl is a version 1 record/,
     );
@@ -9367,18 +9226,7 @@ describe("the rows an attempt freezes", () => {
    * interrupted at its verifier: nothing in the records says one is pending.
    */
   const interruptedReverification = async () => {
-    let loop: ActiveLoop | undefined;
-    let interrupt = false;
-    const { agent, calls } = scripted({
-      hook: (request) => {
-        if (request.stage === "verify" && interrupt) {
-          interrupt = false;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
+    const { agent, calls, interrupt } = interruptAt("verify");
     const s = await setup(agent);
     configure(s, MIXED);
     expect((await run(s)).outcome.reason).toBe(
@@ -9388,13 +9236,13 @@ describe("the rows an attempt freezes", () => {
     git(s.worktree, "add", "notes.txt");
     git(s.worktree, "commit", "-m", "docs: notes");
     expect(loadRecords(s.repo, s.key).verification.pending).toBe(false);
-    interrupt = true;
-    loop = await s.executor.start(s.ctx, s.repo, s.key, {
-      finalOnly: true,
-      resume: true,
-    });
     // The pass of the tip before says nothing of this one.
-    const outcome = await loop.done;
+    const outcome = await interrupt(
+      s.executor.start(s.ctx, s.repo, s.key, {
+        finalOnly: true,
+        resume: true,
+      }),
+    );
     expect(outcome.reason).toMatch(/^Stopped during final acceptance/);
     expect(outcome.ended).toEqual({
       says: "Stopped in the final acceptance",
@@ -9622,22 +9470,10 @@ describe("the rows an attempt freezes", () => {
   );
 
   it("resumes a saved attempt, and still refuses an older one, when the settings file cannot be read", async () => {
-    let loop: ActiveLoop | undefined;
-    let stopped = false;
-    const { agent } = scripted({
-      hook: (request) => {
-        if (request.stage === "code-review" && !stopped) {
-          stopped = true;
-          loop?.stop("now");
-          throw new Error("killed");
-        }
-        return undefined;
-      },
-    });
+    const { agent, interrupt } = interruptAt("code-review");
     const s = await setup(agent);
     configure(s, MIXED);
-    loop = await s.executor.start(s.ctx, s.repo, s.key);
-    await loop.done;
+    await interrupt(s.executor.start(s.ctx, s.repo, s.key));
     // A directory where the settings file was: every read of it throws.
     const settings = path.join(s.repo.root, ".orca", "configs", "orca.json");
     fs.rmSync(settings);

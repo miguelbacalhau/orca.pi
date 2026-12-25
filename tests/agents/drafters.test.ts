@@ -4,10 +4,16 @@ import { prDrafterAgent } from "../../src/agents/pr-drafter.ts";
 
 describe("the drafting agents", () => {
   it.each([commitDrafter, prDrafterAgent])(
-    "$name runs without extensions and with tools that cannot edit",
+    "$name disables extensions and grants only the inspection tools",
     (agent) => {
       expect(agent.noExtensions).toBe(true);
-      expect(agent.tools).toEqual(["read", "grep", "find", "ls", "bash"]);
+      expect(agent.tools?.toSorted()).toEqual([
+        "bash",
+        "find",
+        "grep",
+        "ls",
+        "read",
+      ]);
     },
   );
 });
