@@ -78,6 +78,24 @@ export const SETUP_PROBES = [
   ".github/workflows",
 ] as const;
 
+/**
+ * What every check with paths reads beside them (`checkInputs`, and the run
+ * on its inputs alone): the setup probes, and the root lockfiles and
+ * toolchain pins those lack. A list of its own, since `SETUP_PROBES` is the
+ * plugin's too and may not grow here.
+ */
+export const CHECK_PROBES: readonly string[] = [
+  ...SETUP_PROBES,
+  "bun.lock",
+  "deno.lock",
+  "pdm.lock",
+  "go.work",
+  "go.work.sum",
+  ".node-version",
+  "rust-toolchain",
+  "rust-toolchain.toml",
+];
+
 /** `<root>/.orca/setup`: the machine-local provisioning script. */
 export function setupFile(root: string): string {
   return path.join(root, ".orca", "setup");
@@ -455,7 +473,7 @@ export async function probeManifest(
 /**
  * What a check that reads only `paths` depends on at `rev`, as one digest:
  * the mode, type and object id that commit's tree holds at each of `paths`
- * and at each of `SETUP_PROBES`. A directory counts as its tree object, so a
+ * and at each of `CHECK_PROBES`. A directory counts as its tree object, so a
  * change of content, mode or type anywhere under it moves the digest, and so
  * does a probe that appears or goes away.
  *
@@ -475,7 +493,7 @@ export async function checkInputs(
   // Given a path and one inside it (`art` and `art/tests`), ls-tree prints
   // what the outer one holds in place of its own entry. So each round asks
   // only for paths none of which lies inside another of the round.
-  let rest = [...new Set([...SETUP_PROBES, ...paths])];
+  let rest = [...new Set([...CHECK_PROBES, ...paths])];
   while (rest.length > 0) {
     const round = rest.filter(
       (file) => !rest.some((other) => file.startsWith(`${other}/`)),

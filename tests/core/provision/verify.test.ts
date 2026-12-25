@@ -305,6 +305,8 @@ describe("verifySetup", () => {
       "Makefile",
       "node_modules/dep",
       ".env",
+      // Bun's text lockfile, which the setup probes lack.
+      "bun.lock",
     ]);
     expect(pathsProven(byId.art)).toBe(true);
     // Green in the whole tree, red without a file outside its paths.
@@ -378,6 +380,16 @@ describe("verifySetup", () => {
 
   it("gives no proof when the list of tracked files cannot be trusted", async () => {
     const bare = withInputs();
+    // A hook that lets a worktree be made and would run at every later
+    // checkout: putting the tree back never starts it.
+    const hooked = path.join(bare.root, "hooked");
+    const hook = path.join(bare.commonDir, "hooks", "post-checkout");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(
+      hook,
+      `#!/bin/sh\ncase "$1" in 0000*) ;; *) echo ran >> '${hooked}' ;; esac\n`,
+      { mode: 0o755 },
+    );
     const flaws = [
       { stdout: "" },
       { truncated: true },
@@ -410,6 +422,7 @@ describe("verifySetup", () => {
     expect(result.checks.slice(0, -1).map((c) => c.inputs)).toEqual(
       flaws.map(() => undefined),
     );
+    expect(fs.existsSync(hooked)).toBe(false);
   });
 
   it("does not count a second run that hit its cap, nor one of a check that left the tree dirty", () => {

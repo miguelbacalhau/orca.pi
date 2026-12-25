@@ -10,10 +10,10 @@ import {
 import { integrationGit, scratchName } from "../worktree/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
+  CHECK_PROBES,
   type EnvelopeOptions,
   resolveTrunk,
   runEnvelope,
-  SETUP_PROBES,
   SETUP_TIMEOUT_MS,
   TAIL_BYTES,
 } from "./setup.ts";
@@ -51,7 +51,7 @@ export interface CheckProbe {
   timeoutMs: number;
   /**
    * The repository paths it says it reads. Once it is proven it runs a
-   * second time, on those and the `SETUP_PROBES` alone (`CheckProof.inputs`).
+   * second time, on those and the `CHECK_PROBES` alone (`CheckProof.inputs`).
    */
   paths?: readonly string[];
 }
@@ -211,7 +211,20 @@ export async function verifySetup(
        */
       const atCommit = async (): Promise<boolean> => {
         try {
-          await git.run(["checkout", "-q", "--detach", "-f", commit], worktree);
+          // Without the repository's hooks: a `post-checkout` may wait for
+          // anything, and nothing caps this git.
+          await git.run(
+            [
+              "-c",
+              "core.hooksPath=/dev/null",
+              "checkout",
+              "-q",
+              "--detach",
+              "-f",
+              commit,
+            ],
+            worktree,
+          );
           await git.run(["clean", "-fdq"], worktree);
           return (
             (await git.run(["rev-parse", "HEAD"], worktree)) === commit &&
@@ -309,7 +322,7 @@ export async function verifySetup(
 
 /**
  * Removes from `worktree`, which is at its commit, every tracked file outside
- * the inputs of a check that reads `paths`: those and the `SETUP_PROBES`,
+ * the inputs of a check that reads `paths`: those and the `CHECK_PROBES`,
  * files or directories with all they hold. What git does not track stays:
  * installed dependencies, build outputs, the secrets' symlinks.
  *
@@ -356,7 +369,7 @@ async function setAside(
   if (!paths.every((input) => tracked.some((file) => under(file, input))))
     return false;
   const outside = tracked.filter(
-    (file) => ![...SETUP_PROBES, ...paths].some((input) => under(file, input)),
+    (file) => ![...CHECK_PROBES, ...paths].some((input) => under(file, input)),
   );
   try {
     // Never through a link that leads out of the worktree: all are looked

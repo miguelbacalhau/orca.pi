@@ -38,6 +38,7 @@ export type {
   SetupStatus,
 } from "./setup.ts";
 export {
+  CHECK_PROBES,
   checkInputs,
   installSetup,
   isStamped,

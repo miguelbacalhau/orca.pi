@@ -454,6 +454,10 @@ describe("checkInputs", () => {
     expect(await inputs(typed, "odd/aXb")).not.toBe(
       await inputs(gone, "odd/aXb"),
     );
+
+    // A lockfile that the setup probes do not name.
+    const lock = commit({ "bun.lock": "v1" });
+    expect(await inputs(lock, "art")).not.toBe(await inputs(typed, "art"));
   });
 
   it("throws instead of answering when it cannot be sure", async () => {
