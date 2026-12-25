@@ -1109,6 +1109,7 @@ describe("Orca commands and conversation tools", () => {
       bold: (text: string) => text,
       inverse: (text: string) => `[${text}]`,
       style: (text: string) => text,
+      bg: (_color: string, text: string) => text,
     } as unknown as Theme;
     try {
       await h.begin("--base main Add retry backoff");
@@ -1139,9 +1140,15 @@ describe("Orca commands and conversation tools", () => {
         expect(
           h.tools
             .get(name)
-            ?.renderCall?.({} as never, theme, {} as never)
-            .render(80),
-        ).toEqual([`[ OBJECTIVE ] ${title}`]);
+            ?.renderCall?.({} as never, theme, {
+              state: {},
+              args: { write: {} },
+              outputPad: 0,
+              isPartial: true,
+            } as never)
+            .render(80)
+            .map((line) => line.trimEnd()),
+        ).toEqual(["", `[ OBJECTIVE ] ${title}`, ""]);
       // Notices: the objective's type wears OBJECTIVE, the repository's
       // (and every entry an older session wrote) ORCA.
       const entry = (type: string, data: unknown) => {
@@ -1176,13 +1183,14 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("names the models that did a tool's work on its title row: its agents', else the session's", async () => {
+  it("names on a tool's title row the models of the agents it ran, and none for the session's own work", async () => {
     const h = await harness();
     const theme = {
       fg: (_color: string, text: string) => text,
       bold: (text: string) => text,
       inverse: (text: string) => `[${text}]`,
       style: (text: string) => text,
+      bg: (_color: string, text: string) => text,
     } as unknown as Theme;
     try {
       await h.orca("config", "research fake/other");
@@ -1207,21 +1215,38 @@ describe("Orca commands and conversation tools", () => {
         content: [],
         details: { models: ["fake/other"] },
       });
-      // Update spawns nothing: the session's model did its work.
-      const updated = await call("obj_update", { objective: key });
-      expect(updated?.details).toMatchObject({ models: ["fake/model"] });
-      // The title row reads the models the result stored in the row's state.
-      const tool = h.tools.get("obj_update");
-      const context = { state: {} } as never;
-      const title = tool?.renderCall?.({} as never, theme, context);
-      expect(title?.render(80)).toEqual(["[ OBJECTIVE ] Update"]);
-      tool?.renderResult?.(
-        updated as never,
-        { expanded: false, isPartial: false },
-        theme,
-        context,
+      // A write spawns nothing: the session's model did its work, and goes unnamed.
+      const updated = await call("obj_update", {
+        objective: key,
+        write: { title: "Backoff" },
+      });
+      expect(updated?.details).toEqual({ summary: "Spec · title changed" });
+      // The row reads what the result's renderer stored in its state.
+      const titled = (name: string, args: unknown, result: unknown) => {
+        const tool = h.tools.get(name);
+        const context = {
+          state: {},
+          args,
+          outputPad: 0,
+          isPartial: false,
+          isError: false,
+          expanded: false,
+        } as never;
+        const row = tool?.renderCall?.(args as never, theme, context);
+        tool?.renderResult?.(
+          result as never,
+          { expanded: false, isPartial: false },
+          theme,
+          context,
+        );
+        return row?.render(80).map((line) => line.trimEnd())[1];
+      };
+      expect(titled("obj_update", { write: {} }, updated)).toBe(
+        "[ OBJECTIVE ] Update",
       );
-      expect(title?.render(80)).toEqual(["[ OBJECTIVE ] Update · model"]);
+      expect(titled("obj_research", {}, researched)).toBe(
+        "[ OBJECTIVE ] Research · other",
+      );
     } finally {
       await h.stop();
     }

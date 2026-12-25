@@ -108,6 +108,11 @@ export type ToolRenderers = Pick<
    * their single row shows; undefined keeps a row for each.
    */
   join?(results: readonly ToolResult[]): ToolResult | undefined;
+  /**
+   * Whether a call with these arguments draws nothing unless it failed. Such
+   * a call neither joins the calls around it nor parts them.
+   */
+  hidden?(args: unknown): boolean;
 };
 
 /**
@@ -819,7 +824,16 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         out.push(entry);
         continue;
       }
-      const join = options.tool?.(entry.name)?.join;
+      const renderers = options.tool?.(entry.name);
+      if (
+        renderers?.hidden?.(entry.args) &&
+        !entry.result?.isError &&
+        entry.interrupted === undefined
+      ) {
+        out.push(entry);
+        continue;
+      }
+      const join = renderers?.join;
       if (!join || !succeeded(entry)) {
         run = undefined;
         out.push(entry);
@@ -835,7 +849,11 @@ export function createTranscriptView<Own extends OwnEntry = never>(
             ? known.entry.result
             : join(calls.flatMap(({ result }) => result ?? []));
         if (result) {
-          const joined = known?.of === of ? known.entry : { ...first, result };
+          // Its arguments by name: a source's entry may compute them.
+          const joined =
+            known?.of === of
+              ? known.entry
+              : { ...first, args: first.args, result };
           out[run.at] = joined;
           nextRuns.set(first.id, { of, entry: joined });
           nextDrawnBy.set(entry.id, joined);

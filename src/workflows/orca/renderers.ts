@@ -1,5 +1,5 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { type Component, Text } from "@earendil-works/pi-tui";
+import { Box, type Component, Text } from "@earendil-works/pi-tui";
 import {
   type ConversationRenderers,
   collectRenderers,
@@ -53,7 +53,7 @@ export type ObjectiveTool = keyof typeof TOOL_LABELS;
 /** What an objective tool's result carries for its rows. */
 export interface ToolDetails {
   summary?: string;
-  /** The models that did the call's work, `provider/id`. */
+  /** The models of the agents the call ran, `provider/id`: none when it ran none. */
   models?: string[];
 }
 
@@ -67,61 +67,168 @@ export const toolResult = (value: unknown, summary: string) => ({
 const modelNames = (models: readonly string[]) =>
   models.map((model) => model.slice(model.indexOf("/") + 1)).join(", ");
 
+/** How a tool's rows differ from the usual: a title, an empty row, what came of it. */
+export interface RowOptions {
+  /**
+   * Whether a call with these arguments leaves nothing on screen while it
+   * runs and once it ended well: it only read, or what it did is told
+   * elsewhere. Asked of arguments that still stream in too, so a row never
+   * shows before it is known to stay.
+   */
+  hidden?(args: unknown): boolean;
+  /**
+   * A failure is one dim line, and the error only when expanded: it is
+   * written for the model, which goes on by itself.
+   */
+  brief?: boolean;
+}
+
+/** What differs for which conversation tool. */
+const ROWS: Partial<Record<ObjectiveTool, RowOptions>> = {
+  // A read alone leaves nothing; a write says what it changed.
+  obj_update: {
+    hidden: (args) => (args as { write?: unknown } | null)?.write == null,
+    brief: true,
+  },
+  obj_decide: { brief: true },
+  obj_context: { hidden: () => true, brief: true },
+  obj_interview: { hidden: () => true, brief: true },
+  // What was decided is a notice of its own.
+  obj_settle: { hidden: () => true, brief: true },
+};
+
+/** The most of an error its one line says. */
+const REFUSAL_CHARS = 100;
+
+/** An error's first sentence, on one line. */
+function firstSentence(error: string): string {
+  const flat = error.replace(/\s+/g, " ").trim();
+  const [sentence = ""] = flat.split(/(?<=[.!?])\s/);
+  const short = sentence.replace(/[.:]$/, "");
+  return short.length > REFUSAL_CHARS
+    ? `${short.slice(0, REFUSAL_CHARS - 1).trimEnd()}…`
+    : short;
+}
+
+/** What the result's renderer leaves for the row, which Pi draws before it. */
+interface RowState {
+  /** The models that did the call's work. */
+  models?: string[];
+  result?: { content: { type: string; text?: string }[]; details?: unknown };
+}
+
+type RowContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+
+const NOTHING: Component = { render: () => [], invalidate: () => {} };
+
 /**
- * The title row: the chip, the tool's label, then the models that did its
- * work. pi draws the call before the result, so the models the result
- * renderer stores in the row's state are read when the row is drawn.
+ * A tool's whole row, drawn by itself (`renderShell: "self"`), since the box
+ * Pi puts around a tool's renderers leaves an empty row where they draw
+ * nothing. It is the same box otherwise: the chip, the tool's label and the
+ * models that did its work, an empty row, what came of it.
  */
-class ToolTitle implements Component {
+class ToolRow implements Component {
+  private drawn: { width: number; lines: string[] } | undefined;
+
   constructor(
     private readonly theme: Theme,
     private readonly label: string,
-    private readonly state: { models?: string[] } | undefined,
+    private readonly options: RowOptions,
+    private readonly context: RowContext,
   ) {}
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.drawn = undefined;
+  }
 
+  /** Read as the row is drawn: the result's renderer ran since this was made. */
   render(width: number): string[] {
-    const models = this.state?.models ?? [];
-    return new ChipLines(
-      `${chip(this.theme, OBJECTIVE)} `,
-      this.theme.fg("toolTitle", this.theme.bold(this.label)) +
-        (models.length ? this.theme.fg("dim", ` · ${modelNames(models)}`) : ""),
-    ).render(width);
+    if (this.drawn?.width !== width)
+      this.drawn = { width, lines: this.lines(width) };
+    return this.drawn.lines;
+  }
+
+  private lines(width: number): string[] {
+    const theme = this.theme;
+    const context = this.context;
+    const state = context.state as RowState | undefined;
+    const result = state?.result;
+    const failed = context.isError && result !== undefined;
+    const content = () =>
+      (result?.content ?? [])
+        .flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []))
+        .join("\n");
+    if (failed && this.options.brief) {
+      const error = content().trim();
+      const why = firstSentence(error);
+      const line = `${this.label} failed${why ? ` · ${why}` : ""}`;
+      return new Text(
+        theme.fg("dim", line) +
+          (context.expanded && error ? `\n${theme.fg("error", error)}` : ""),
+        context.outputPad,
+        0,
+      )
+        .render(width)
+        .slice();
+    }
+    if (!failed && this.options.hidden?.(context.args)) return [];
+    const details = result?.details as ToolDetails | undefined;
+    const models = state?.models ?? [];
+    const text = (
+      result === undefined
+        ? ""
+        : failed
+          ? content()
+          : context.isPartial
+            ? "Working…"
+            : typeof details?.summary === "string"
+              ? details.summary
+              : content()
+    ).replace(/^(?:[ \t]*\n)+|^\s+$/, "");
+    const tone = context.isPartial
+      ? "toolPendingBg"
+      : failed
+        ? "toolErrorBg"
+        : "toolSuccessBg";
+    const box = new Box(context.outputPad, 1, (row) => theme.bg(tone, row));
+    box.addChild(
+      new ChipLines(
+        `${chip(theme, OBJECTIVE)} `,
+        theme.fg("toolTitle", theme.bold(this.label)) +
+          (models.length ? theme.fg("dim", ` · ${modelNames(models)}`) : ""),
+      ),
+    );
+    if (text)
+      box.addChild(
+        new Text(`\n${theme.fg(failed ? "error" : "muted", text)}`, 0, 0),
+      );
+    return box.render(width).slice();
   }
 }
 
-/** How the rows of an objective tool draw: its title, an empty row, what came of it. */
+/** How the rows of an objective or hub tool draw. */
 export function toolPresentation(
   label: string,
-): Pick<ToolDefinition, "renderCall" | "renderResult"> {
+  options: RowOptions = {},
+): Pick<ToolDefinition, "renderShell" | "renderCall" | "renderResult"> {
   return {
+    renderShell: "self",
     renderCall: (_args, theme, context) =>
-      new ToolTitle(theme, label, context?.state),
-    renderResult: (output, { isPartial }, theme, context) => {
+      new ToolRow(theme, label, options, context),
+    renderResult: (output, _options, _theme, context) => {
+      const state = context.state as RowState;
       const details = output.details as ToolDetails | undefined;
-      if (details?.models?.length && context?.state)
-        context.state.models = details.models;
-      const content = () =>
-        output.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n");
-      const text = (
-        context.isError
-          ? content()
-          : isPartial
-            ? "Working…"
-            : (details?.summary ?? content())
-      ).replace(/^(?:[ \t]*\n)+|^\s+$/, "");
-      return new Text(
-        text && `\n${theme.fg(context.isError ? "error" : "muted", text)}`,
-        0,
-        0,
-      );
+      if (Array.isArray(details?.models) && details.models.length)
+        state.models = details.models;
+      state.result = output;
+      return NOTHING;
     },
   };
 }
+
+/** How the rows of the conversation tool `name` draw. */
+export const objectivePresentation = (name: ObjectiveTool) =>
+  toolPresentation(TOOL_LABELS[name], ROWS[name]);
 
 /** Tools the discussion often calls several times in a row: such calls share one row. */
 const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>([
@@ -138,7 +245,7 @@ const joinResults: NonNullable<ToolRenderers["join"]> = (results) => {
   if (
     all.some(
       (details) =>
-        details?.summary === undefined ||
+        typeof details?.summary !== "string" ||
         (details.models ?? []).join() !== models.join(),
     )
   )
@@ -197,10 +304,11 @@ export function objectiveRenderers(): ConversationRenderers {
     },
     {
       ...Object.fromEntries(
-        Object.entries(TOOL_LABELS).map(([name, label]) => [
+        (Object.keys(TOOL_LABELS) as ObjectiveTool[]).map((name) => [
           name,
           {
-            ...toolPresentation(label),
+            ...objectivePresentation(name),
+            ...(ROWS[name]?.hidden ? { hidden: ROWS[name].hidden } : {}),
             ...(JOINED.has(name) ? { join: joinResults } : {}),
           },
         ]),

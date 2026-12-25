@@ -124,6 +124,7 @@ import {
 import {
   decide,
   decideParameters,
+  decisionRow,
   listRevisions,
   objectiveChanges,
   objectiveParameters,
@@ -145,10 +146,10 @@ import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
   type ObjectiveTool,
+  objectivePresentation,
   registerRenderers,
   TOOL_LABELS,
   type ToolDetails,
-  toolPresentation,
   toolResult,
 } from "./renderers.ts";
 import {
@@ -415,8 +416,8 @@ export default function orcaExtension(
   const workers = new Map<string, (model: string) => void>();
   /**
    * An objective tool: its rows wear the OBJECTIVE chip, and its result
-   * names the models that did the work, the agents' it spawned or else the
-   * session's own, streamed to the row as each agent starts. `execute` gets
+   * names the models of the agents it ran, streamed to the row as each
+   * starts, and none when the session did the work itself. `execute` gets
    * the repository, looked up here so that no tool goes on when it was
    * cancelled during the lookup. Every call runs as the owner of the loaded
    * objective, which it must name, or not at all, but one that is `free`: it
@@ -437,7 +438,7 @@ export default function orcaExtension(
   }): ToolDefinition<P> => ({
     ...tool,
     label: TOOL_LABELS[tool.name],
-    ...toolPresentation(TOOL_LABELS[tool.name]),
+    ...objectivePresentation(tool.name),
     execute: async (id, params, signal, update, ctx) => {
       const models: string[] = [];
       workers.set(id, (model) => {
@@ -459,12 +460,11 @@ export default function orcaExtension(
               tool.name,
               run,
             );
-        const session = sessionModel(ctx);
         return {
           ...output,
           details: {
             ...(output.details as ToolDetails | undefined),
-            models: models.length ? models : session ? [session] : [],
+            ...(models.length ? { models } : {}),
           },
         };
       } finally {
@@ -1557,10 +1557,7 @@ export default function orcaExtension(
         const { objective, ...input } = params;
         const key = requireObjective(repo, objective);
         const decision = decide(repo, key, input);
-        return toolResult(
-          { objective: key, decision },
-          `${decision.id} ${decision.state} · ${decision.question}`,
-        );
+        return toolResult({ objective: key, decision }, decisionRow(decision));
       },
     }),
   );

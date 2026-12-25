@@ -118,7 +118,9 @@ describe("an objective's conversation", () => {
     const shown = screen(read);
     expect(shown).toMatch(/ HUB +Are you\n +done\?/);
     expect(shown).not.toContain("Message from the hub");
-    expect(shown).toContain("Context");
+    // A call that only read left no row.
+    expect(rows.join()).toContain("obj_context");
+    expect(shown).not.toMatch(/OBJECTIVE +Context/);
     expect(shown).toContain("second");
     expect(read.facts).toMatchObject({
       model: "scripted",
