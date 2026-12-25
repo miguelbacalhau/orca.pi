@@ -1352,8 +1352,9 @@ applies. What they are depends on the item, and `enter` shows them:
   mark it done. An old lock: the doctor says what to remove, and it goes from the list with
   that.
 
-The doctor never starts by itself, and nothing of health asks you something or takes the
-input unless you ran the doctor. Inside an objective, `d`, `x` and `u` work as in the hub. A fix is the hub's to
+The doctor never starts by itself, and nothing of health takes the input. What the doctor asks
+(what it could not work out, or whether to install what it proved) waits in the chat, and an
+ordinary message of yours answers it. Inside an objective, `d`, `x` and `u` work as in the hub. A fix is the hub's to
 run: `esc` goes there.
 
 ### Worktree provisioning and checks

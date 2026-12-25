@@ -7,7 +7,13 @@ import {
   renderNotice,
   shownNotice,
 } from "../../../src/core/notice/api.ts";
-import type { SetupStatus } from "../../../src/core/provision/api.ts";
+import {
+  provisionSays,
+  type SetupStatus,
+  secretSays,
+} from "../../../src/core/provision/api.ts";
+import { postDraft } from "../../../src/session/github/draft.ts";
+import { GIT } from "../../../src/session/worktrees/api.ts";
 import type { ChecksStatus } from "../../../src/workflows/orca/checks.ts";
 import {
   describeItem,
@@ -32,7 +38,12 @@ import type {
   HealthItem,
   HealthListing,
 } from "../../../src/workflows/orca/health-view.ts";
-import { ORCA } from "../../../src/workflows/orca/notice.ts";
+import { OBJECTIVE, ORCA } from "../../../src/workflows/orca/notice.ts";
+import {
+  spikeLeft,
+  spikesOwed,
+} from "../../../src/workflows/orca/objective-spike.ts";
+import { sayRefusals } from "../../../src/workflows/orca/plan-validation.ts";
 
 /**
  * The words a person reads, drawn as the chat draws them from one realistic
@@ -164,6 +175,36 @@ const nine = {
 const said = (pill: { level: Said["level"]; text: string; closed?: string }) =>
   pill satisfies NoticeData;
 
+const SCRATCH = `${ROOT}/orca..spike-20261225-ab12cd34`;
+/** The draft of a pull request, as `/pr create` puts it in the chat. */
+const draft = (): NoticeData => {
+  let posted: NoticeData | undefined;
+  postDraft(
+    {
+      appendEntry: (_type: string, data: NoticeData) => {
+        posted = data;
+      },
+    } as never,
+    {
+      cwd: `${ROOT}/orca-checkout-retries`,
+      repo: "a-rather-long-company-name/checkout-and-payments",
+      branch: "feature/checkout-retries",
+      base: "main",
+      head: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+      commits: 9,
+      ready: false,
+      title: "feat(checkout): retry a declined payment with backoff",
+      body: `## Why\n\n${CAUSE}\n\n## What\n\n- Retries back off`,
+      delivery: {
+        tip: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        verdict:
+          "needs to run again, since the branch changed after it last passed on 9f8e7d6",
+      },
+    },
+  );
+  return posted as NoticeData;
+};
+
 /** Every main notice of the fixture, by the chip it wears. */
 const notices: [string, NoticeSource, NoticeData][] = [
   [
@@ -265,11 +306,68 @@ const notices: [string, NoticeSource, NoticeData][] = [
     ),
   ],
   ["a signal lost", HEALTH, said(lostPill(CAUSE, "ENOSPC: no space left"))],
+  ["the draft of a pull request", GIT, draft()],
+  [
+    "a setup script that failed",
+    GIT,
+    {
+      level: "warning",
+      text: [
+        provisionSays(
+          {
+            setup: {
+              outcome: "failed",
+              rc: 127,
+              seconds: 3,
+              tail: "installing the workspace\nline 12: pnpm: command not found",
+            },
+          } as never,
+          "checkout-retries",
+        ),
+        "Not linked from the secrets folder:",
+        secretSays({ path: ".env", outcome: "unignored" } as never),
+        secretSays({ path: ".npmrc", outcome: "skipped-exists" } as never),
+      ].join("\n"),
+    },
+  ],
+  [
+    "a spike whose processes still run",
+    OBJECTIVE,
+    {
+      level: "warning",
+      text: spikeLeft(
+        { id: "S2", state: "waiting", worktree: SCRATCH },
+        { stopped: false, problem: "EPERM", undrained: true },
+      ),
+    },
+  ],
+  [
+    "an archive that a spike holds up",
+    OBJECTIVE,
+    { level: "warning", text: `Not archived: ${spikesOwed(["S2"])}` },
+  ],
+  [
+    "a plan that was refused twice",
+    OBJECTIVE,
+    {
+      level: "error",
+      text: `Planning failed: the planner's plan broke the rules of a plan twice, so there is none. /obj start tries again.\n${sayRefusals(
+        [
+          {
+            rule: "schema",
+            message:
+              "The plan does not match its schema: /phases/2/acceptance must be array",
+          },
+          { rule: "cycle", message: "P3 depends on itself through P4" },
+        ] as never,
+      )}`,
+    },
+  ],
 ];
 
 /** What names a state of the code, a field or a tag: never in what a person reads. */
 const INTERNAL =
-  /\b(drifted|derived|unstamped|unignored|rc|check_rc|generation|baseline unproven|fingerprint|live)\b|\b\w+=\S|\[[a-z-]+\]/;
+  /\b(drifted|derived|unstamped|unignored|skipped-exists|skipped-error|rc|check_rc|generation|baseline unproven|fingerprint|live|FAILED|TIMED OUT|undrained|pr-drafter)\b|\b\w+=\S|\[[a-z-]+\]/;
 
 const rowsOf = (
   source: NoticeSource,

@@ -233,7 +233,7 @@ the loaded objective and are named `obj_*`. Where things live:
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
   build is `buildLabel` in the footer too. A new surface or state goes through it.
 - A question an objective puts to the user is an entry in its chat, and waits while the input stays
-  theirs (`objective-questions.ts`): the plan's is the only one that is asked, and it shows the
+  theirs (`objective-questions.ts`): the plan's is the only one an objective asks, and it shows the
   phases alone (`approvalSummary`, with no hint of the key: `renderDocument`), the whole document
   being its `details`. An ordinary message
   answers it. The model reads the message and calls `obj_start` when it is a clear yes, but its word
@@ -283,7 +283,7 @@ the loaded objective and are named `obj_*`. Where things live:
   is recorded (`StillWaits`), by the rules a loop starts by (`untilRefusal`, of `loopRefusal`'s own
   parts): only one that still holds, since one that is out of date is retired first
   (`plan-outdated`), and `/obj start` plans again. The
-  plan's row, `Building plan N`, says an approval: the `obj_start` that made it leaves no row
+  plan's row, `Building plan N`, says an approval once its build began (`begun`): the `obj_start` that made it leaves no row
   (`told` in its `details`), and one that approved nothing or failed keeps its own.
   `plan-answered` still reads with the `option` that a numbered answer wrote, which nothing looks at.
   What is shown and what is installed is checked to be the very proposal that was presented
@@ -305,8 +305,10 @@ the loaded objective and are named `obj_*`. Where things live:
   its turn is heard to end, and a result counts as running until the turn that tells it began
   (`HeldResults.pending`): otherwise the user is called for a moment, and told, for nothing.
 - Whatever would end a build asks `runningBuild`: a live process holds the executor lock, whether or
-  not it beats. A question about ending something names it by identity (the lock's token, the `Work`
-  of a session), and a Yes covers that alone: when anything else runs by then, ask anew. What else a
+  not it beats. A command that would end something asks nothing: without its flag it refuses, names
+  what runs and prints the line that goes ahead (`/obj close <slug> --stop`), and with the flag it
+  ends what runs when it is given. A stop the hub's model asks for names its build by identity (the
+  lock's token), and covers that alone. What else a
   session runs beside its conversation is `beside` in `index.ts`, which a hosted one announces to its
   hub: whatever new runs there is added to it.
 - `:obj` and the `o` mode's keys call the `/obj` handler (`SlashAlias.run`), never through Pi's queue,
@@ -396,7 +398,8 @@ the loaded objective and are named `obj_*`. Where things live:
   message can become; it makes every check, and says whether it plans or builds. It cannot know who
   is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
   lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
-  publishing, archiving. What a session says reaches the model as bounded JSON fields only.
+  publishing, archiving. A tool that passes the user's reply on (`obj_start`, `orca_doctor`,
+  `pr_open`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
   `newsOf` adds to it, and `lose` what failed after a tool returned. The user is told up to `told`,
   and the model, with the user's next message and never by a turn of its own, up to `heard`: from
@@ -423,7 +426,8 @@ the loaded objective and are named `obj_*`. Where things live:
   A spike the user judges (`judge`) is `waiting` once its agent answered: no process, no lock, not
   in `spikes.active` and so no part of `beside`, its worktree kept. Only `SpikeRunner.continue`
   (another turn there, or in a worktree made again from its ref) and `SpikeRunner.end` take it from
-  there, and `sweepSpikes` leaves it but in an archive. A later turn that comes to nothing leaves
+  there. `sweepSpikes` leaves it, and an archive refuses while one waits (`spikesOwed`): the user
+  judges it or ends it unjudged with `/obj spike stop`. A later turn that comes to nothing leaves
   the earlier findings and waits again (`endSpike` with an `error`). The judgement is the user's:
   `obj_spike` takes one only while `userBehind`. `planningRefusal` refuses until it is judged
   (`spikeOwed`). Everything that ends a turn or a spike goes through `settleScratch`: a worktree
@@ -576,8 +580,15 @@ the loaded objective and are named `obj_*`. Where things live:
   none links what an earlier run of it wrote. What a check reads beside its paths is
   `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
-  say it with `verdict`, and recheck the previewed tip through the session GitHub provider before
-  ready publication.
+  say it with `verdict`, and check the tip that was shown again through the session GitHub provider
+  right before anything is published (`recheck`).
+- `/pr create` publishes nothing: its draft is an entry in the chat that asks (`session/github`'s
+  `draft.ts`, the entry being its only record, found again by `restoreDraft` wherever a plan is
+  asked again), and `pr_open` passes a reply on. Its word opens nothing: `answerDraft` opens only
+  while `userBehind`, only when the message was sent with that very draft before the user
+  (`userSaw`), and only what the draft showed, at the commit it was shown for, after every check a
+  publication had before. A changed draft is a new question. Final acceptance runs for a pull
+  request only where it is to be ready, said before it starts; a draft says that it is unverified.
 - Health (`README.md`, Health) is `health-store.ts` (signals and entries, pure over a directory),
   `health-runner.ts` (the one validator of a directory, and the words of its pills),
   `health-evidence.ts` (the throwaway folder of copies), `health.ts` (the `health_signal` tool and
@@ -597,6 +608,17 @@ the loaded objective and are named `obj_*`. Where things live:
   or an issue tracker. `HEALTH_VERSION` is the records' one version: a file of another is
   neither read nor touched, only counted (`Unread`), and so is a record under any name but
   the one its id gives it.
+- What the doctor and health say is in `doctor-words.ts`, from facts that somebody else read: the
+  finding and what to do first, the rest for whoever opens the row. What the doctor asks (what it
+  could not work out, or the setup and checks it proved and would install) is a record of the
+  repository (`doctor-question.ts`) and an entry in the user's own chat, never in a hosted
+  session's: `core/answers` shows it beside an objective's question (`ask`, `withdraw`; the one
+  put last is before the user, and two at once are none), it is asked again from the record
+  (`askDoctorAgain`), and `orca_doctor` passes a reply on under the rules of `obj_start`
+  (`userBehind`, `userSaw` of that very id). An install takes the script and the checks from the
+  record alone, so what is installed is what was shown, and refuses a proposal that is out of date
+  (`proposalOutdated`). A refusal that a tool throws for the model has other words for the user's
+  row (`refusals.ts`): add both.
 - Health says what is wrong, and the doctor is how it is fixed. The list is `listHealth`
   (`health-view.ts`, pure) over the records and the live issues (`health-live.ts`): what is
   true of the repository now, such as no usable checks, is computed on each read and never
@@ -641,6 +663,29 @@ the loaded objective and are named `obj_*`. Where things live:
   and the approval says that the check always runs. The first entry of an id (`distinct`) is
   the one that is validated, run and proven.
 
+## Words on screen
+
+Every text a person reads keeps these rules: a notice, a row, a refusal, a status, a draft.
+`tests/workflows/orca/words.test.ts` renders the main ones from a realistic state and fails on a
+breach, and `tests/prompts.test.ts` on a question that takes the input.
+
+1. The first line is the finding and what to do about it, never a version, a path or an id.
+2. Plain words. No name of a state or an enum of the code, no `key=value`, no fingerprint, no
+   `[rule]` tag. Commands are spelled as typed: `/orca …`, `/obj …`, `/worktree …`, `/pr …`.
+3. A fact is said once per message. A list of more than three is a count with an example, and the
+   whole list is in the opened text (`closed` beside `text`). Nothing is cut in the middle of a word.
+4. A model's long text is never a headline: it goes under a line of ours, through `plainText`.
+5. What is said to a model is never shown to the user as such. A failure has a text for each
+   (`refusals.ts`, a tool's `details`).
+6. Success is said only of what happened, and after it happened.
+7. Orca never takes the input to ask. A command that says enough is done. Where something would
+   be lost it refuses, says what, and prints the exact command that goes ahead (`--stop`,
+   `--discard`, `--convert`, `now`). A real question (a plan, the doctor's, a pull request's
+   draft) is an entry in the chat that an ordinary message answers, and what it leads to is done
+   only for a message sent with that very question before the user. A list from `core/picker`
+   that a typed command opens is the one exception (`/obj open`, `/obj archive --undo`,
+   `/worktree`).
+
 ## Rules
 
 - Adding a core module, session module, workflow, or mode takes no edit to `package.json`,
@@ -675,9 +720,11 @@ the loaded objective and are named `obj_*`. Where things live:
   every screen, in `core/modal/scroll.ts`.
 - A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
-- Every question of ours that takes the input goes through `pick`, `confirm` or `input` of
-  `core/modal` (one that waits in an objective's chat does not take it), never `ctx.ui` directly
-  (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the one
+- Nothing of ours takes the input to ask (Words on screen, rule 7). `pick`, `confirm` and `input`
+  of `core/modal` are for the relay alone: a hub that shows what a hosted session's Pi asks
+  (`objective-visits.ts`), with its `kind` and `objective`. `ctx.ui.select`, `confirm`, `input`
+  and `editor` are called nowhere but in `core/modal`, that relay and the git mode's `a`;
+  `tests/prompts.test.ts` reads the sources for both. They are the one
   place where the terminal and a client over RPC (`ctx.mode` is `rpc`) part: there the question
   goes out as Pi's own request, with a `core/questions` record right before it, and waits in the
   pick queue, so `pickPending` counts it. Nothing may be written between the two, and whatever ends
