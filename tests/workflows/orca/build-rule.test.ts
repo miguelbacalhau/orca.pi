@@ -77,6 +77,7 @@ beforeEach(async () => {
             tried: [],
             learned: [],
             limits: [],
+            faked: [],
           };
         }) as never),
       });

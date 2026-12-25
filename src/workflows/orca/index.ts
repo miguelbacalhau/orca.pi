@@ -284,15 +284,17 @@ export default function orcaExtension(
         tell(
           ctx,
           outcome.undrained
-            ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept: remove it once they are gone`
-            : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive tries again, or remove it yourself`,
+            ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept. Its code is on no ref yet: once they are gone, the next spike or /obj archive saves it. Remove the worktree after that, or before to give the code up`
+            : outcome.unsaved
+              ? `Spike ${spike.id}'s scratch worktree ${spike.worktree} is kept (${outcome.problem}); the next spike or /obj archive tries to save it again, or remove it yourself to give the code up`
+              : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive tries again, or remove it yourself`,
           "warning",
         );
       if (ended || outcome.stopped || loadedObjective(repo) !== key) return;
       tellResult(
         ctx,
         repo,
-        `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes. Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
+        `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes${spike.ref ? `, and its code is kept on ${spike.ref}, for reference only (git show ${spike.ref})` : ""}${spike.unsaved && spike.worktree ? `. Its code could not be saved (${spike.unsaved}), so its scratch worktree ${spike.worktree} is kept: say so` : ""}. Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
         `Spike ${spikeMark(spike)}`,
         // The spike is recorded; only telling the conversation failed.
         (error) =>
@@ -303,6 +305,7 @@ export default function orcaExtension(
           ),
       );
     },
+    onKept: (ctx, _repo, _key, kept) => tell(ctx, kept.join("; "), "warning"),
     // Also while the session shuts down: a lost end is never silent.
     onLost: (ctx, _repo, _key, spike, error) =>
       tell(
@@ -1427,7 +1430,7 @@ export default function orcaExtension(
     objTool({
       name: "obj_spike",
       description:
-        "Start a spike for the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). The worktree is removed when it ends and no code is kept; the findings are saved with the objective as S<n>. Returns at launch; the findings arrive when it ends.",
+        "Start a spike for the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). The worktree is removed when it ends; the findings are saved with the objective as S<n>, and the code it wrote on a ref of its own, for reference only. Returns at launch; the findings arrive when it ends.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,

@@ -134,6 +134,7 @@ const start = async (cwd: string) => {
             tried: [],
             learned: [],
             limits: [],
+            faked: [],
           };
         }) as never),
       });

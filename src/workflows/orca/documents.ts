@@ -132,18 +132,27 @@ export function renderSpike(spike: Spike): string {
     ...(spike.state !== "running" && spike.worktree
       ? [
           spike.undrained
-            ? `Its scratch worktree is kept, because its processes could not be ended (${spike.undrained}): remove ${spike.worktree} once they are gone\n`
-            : `Its scratch worktree is not removed yet: ${spike.worktree}\n`,
+            ? `Its scratch worktree is kept, because its processes could not be ended (${spike.undrained}): remove ${spike.worktree} once they are gone${spike.unsaved ? `. Its code could not be saved (${spike.unsaved}): removing it gives the code up` : spike.ref ? "" : ", and once its code is saved, which the next spike or an archive does then"}\n`
+            : spike.unsaved
+              ? `Its scratch worktree is kept, because its code could not be saved (${spike.unsaved}): ${spike.worktree}\n`
+              : `Its scratch worktree is not removed yet: ${spike.worktree}\n`,
+        ]
+      : []),
+    ...(spike.ref
+      ? [
+          `Its code is kept on ${spike.ref}, for reference only: git show ${spike.ref}\n`,
         ]
       : []),
     section("Question", spike.question),
     ...(spike.answer ? [section("Answer", spike.answer)] : []),
+    ...(spike.look ? [section("Look", spike.look)] : []),
     ...(spike.state === "running"
       ? []
       : [
           section("Tried", list(spike.tried)),
           section("Learned", list(spike.learned)),
           section("Limits", list(spike.limits)),
+          ...(spike.faked?.length ? [section("Faked", list(spike.faked))] : []),
         ]),
   ].join("\n");
 }

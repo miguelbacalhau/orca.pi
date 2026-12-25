@@ -353,7 +353,10 @@ the loaded objective and are named `obj_*`. Where things live:
   recorded; cleanup removes that directory and registration and no other. `sweepSpikes` settles what
   a dead session left, before each new spike and in an archive, which refuses while another session
   runs one (this session's are stopped first). Only the user stops one early (`/obj spike stop`); no
-  tool does. An undrained scratch worktree is never removed automatically.
+  tool does. An undrained scratch worktree is never removed automatically. Whatever removes a
+  spike's worktree saves its code first (`saveCode`: `saveWork` on a ref of the spike's own,
+  without its notes file), writes the ref into the record, and keeps the worktree when either
+  fails or something still works there. The ref is for reading: nothing merges, moves or removes it.
 - Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
   `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
   `entries`, so nothing that lists worktrees offers one; add no other marker.

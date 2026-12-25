@@ -764,11 +764,20 @@ worktree at the objective branch's tip, inside a timebox (20 minutes unless aske
 the spike ends, if its objective is still loaded in that session. They are saved either way:
 `/obj status` lists the spike.
 
-- Nothing it builds is kept. The scratch worktree, provisioned without secrets, is removed
-  when the spike ends; a removal that fails is tried again before the next spike and in an
-  archive. One whose processes could not be ended, or where a shell of yours works, is kept, named in a notice for you to
-  remove, and holds the archive until it is gone. What stays is `spikes/S<n>.md`: the question, a verdict (`yes`, `no`, `partial` or
-  `inconclusive`), the answer, what was tried and learned, and the limits.
+- Its code is kept, for reference only. Before the scratch worktree is removed, what the
+  spike wrote there goes to a ref of its own (`refs/orca/<key>/S<n>`, a commit on the tip it
+  started from): `git show` it, never merge it (what was only staged is beside it, on `<ref>-staged`). A spike that changed no file has none, and
+  files that git ignores are not kept. A worktree whose code could not be saved (it holds a repository of its own, or the branch has a submodule) is kept and
+  named in a notice, again at each later spike; the next spike or an archive tries again, and
+  removing it yourself gives the code up.
+- The scratch worktree, provisioned without secrets, is removed when the spike ends; a
+  removal that fails is tried again before the next spike and in an archive. One whose
+  processes could not be ended, or where a shell of yours works, is kept, named in a notice
+  for you to remove, and holds the archive until it is gone; its code is saved by the next
+  spike or archive that finds nothing working there. `spikes/S<n>.md` has the
+  question, a verdict (`yes`, `no`, `partial` or `inconclusive`), the answer, what was tried
+  and learned, the limits, what the code only fakes (hardcoded data, skipped errors, missing
+  parts), how to look at it, and the ref.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
   as inconclusive when they held nothing. `/obj spike stop S1` ends one early, as abandoned.
   A spike whose session died is recorded as abandoned.

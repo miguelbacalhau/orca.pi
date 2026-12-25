@@ -802,15 +802,17 @@ export function createObjCommand(
     ctx.ui.notify(`Spike ${id} stopping`, "info");
     // The runner tells the user of an end that could not be recorded; the
     // conversation still has to know that no findings come.
-    const recorded = await running.done.then(
-      () => true,
-      () => false,
-    );
+    const recorded = await running.done.catch(() => undefined);
     if (loadedObjective(repo) !== key) return;
+    const code = recorded?.ref
+      ? ` What it had written is kept on ${recorded.ref}, for reference only.`
+      : recorded?.unsaved && recorded.worktree
+        ? ` What it had written could not be saved (${recorded.unsaved}), so its scratch worktree ${recorded.worktree} is kept.`
+        : "";
     await loadContext(
       ctx,
       repo,
-      `The user stopped spike ${id} before it had an answer: its question is still open.${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
+      `The user stopped spike ${id} before it had an answer: its question is still open.${code}${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
       false,
       `Spike ${id} stopped`,
     );

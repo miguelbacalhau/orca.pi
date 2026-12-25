@@ -3,7 +3,7 @@ import nodeFs, * as fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   acquireOwnership,
   currentExecutionScope,
@@ -44,6 +44,7 @@ import {
   stageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 
 const uuid = vi.hoisted(() => ({ fixed: undefined as string | undefined }));
@@ -67,6 +68,8 @@ const findings = {
   tried: ["ran `node probe.js`: 3 chunks"],
   learned: ["It streams by default (probe.js)"],
   limits: ["Only tried small bodies"],
+  faked: ["The body is a fixture, not a real upload"],
+  look: "node probe.js",
 };
 const hanging = () => vi.fn<StageRunner>(() => new Promise<never>(() => {}));
 async function setup(agent: StageRunner, options: SpikeRunnerOptions = {}) {
@@ -88,9 +91,11 @@ async function setup(agent: StageRunner, options: SpikeRunnerOptions = {}) {
     fs.readdirSync(f.repo.root).filter((name) => name.includes("spike"));
   const ended: Array<{ spike: Spike; outcome: SpikeOutcome }> = [];
   const lost: unknown[] = [];
+  const kept: string[][] = [];
   const spikes = new SpikeRunner({
     retry: 10,
     ...options,
+    onKept: (_ctx, _repo, _key, why) => kept.push(why),
     onEnd: (_ctx, _repo, _key, spike, outcome) =>
       ended.push({ spike, outcome }),
     onLost: (_ctx, _repo, _key, _spike, error) => lost.push(error),
@@ -105,6 +110,7 @@ async function setup(agent: StageRunner, options: SpikeRunnerOptions = {}) {
     spikes,
     ended,
     lost,
+    kept,
     registered,
   };
 }
@@ -190,6 +196,8 @@ describe("a spike", () => {
     expect(spike.endedAt).toBeDefined();
     // Verified gone, so the record no longer names it.
     expect(spike.worktree).toBeUndefined();
+    // What it wrote is on a ref of its own.
+    expect(spike.ref).toBe(`refs/orca/${s.key}/S1`);
     expect(loadSpikes(s.repo, s.key)).toEqual([spike]);
     const request = agent.mock.calls[0][0];
     expect(request.stage).toBe("spike");
@@ -229,6 +237,213 @@ describe("a spike", () => {
     const next = await s.spikes.start(s.run, s.key, { question: "And big?" });
     expect(next.spike).toMatchObject({ id: "S2", minutes: 20 });
     await next.done;
+  });
+
+  it("keeps the code it wrote on a ref of its own, without its notes, however it ends", async () => {
+    const write = (cwd: string, body: string) => {
+      fs.writeFileSync(path.join(cwd, "probe.js"), body);
+      fs.writeFileSync(path.join(cwd, "README.md"), "changed by the spike\n");
+      fs.writeFileSync(
+        spikeNotes(cwd),
+        JSON.stringify({ faked: ["no auth"], look: "node probe.js" }),
+      );
+    };
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(async ({ options }) => {
+        write(options.cwd as string, "answered\n");
+        // Staged, its notes would be kept beside the work.
+        git(options.cwd as string, "add", "-A");
+        return findings as never;
+      })
+      .mockImplementationOnce(({ options }) => {
+        write(options.cwd as string, "out of time\n");
+        return new Promise<never>(() => {});
+      })
+      .mockImplementationOnce(async ({ options }) => {
+        write(options.cwd as string, "failed\n");
+        throw new Error("agent crashed");
+      })
+      .mockImplementationOnce(({ options }) => {
+        write(options.cwd as string, "stopped\n");
+        return new Promise<never>(() => {});
+      });
+    const s = await setup(agent as StageRunner, { minute: 20 });
+    commitFile(s.objective.worktree, "README.md", "as the branch has it\n");
+    const tip = git(s.objective.worktree, "rev-parse", "HEAD");
+    const ended: Spike[] = [];
+    for (const question of ["Answers?", "Times out?", "Fails?"])
+      ended.push(
+        await (await s.spikes.start(s.run, s.key, { question, minutes: 1 }))
+          .done,
+      );
+    const stopped = await s.spikes.start(s.run, s.key, { question: "Stops?" });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(4));
+    stopped.stop("Stopped by the user");
+    ended.push(await stopped.done);
+    expect(ended.map(({ state, ref }) => [state, ref])).toEqual([
+      ["done", `refs/orca/${s.key}/S1`],
+      ["done", `refs/orca/${s.key}/S2`],
+      ["abandoned", `refs/orca/${s.key}/S3`],
+      ["abandoned", `refs/orca/${s.key}/S4`],
+    ]);
+    // One ref each, and none beside it for what was staged.
+    expect(
+      git(s.bare.main, "for-each-ref", "--format=%(refname)", "refs/orca"),
+    ).toBe([1, 2, 3, 4].map((n) => `refs/orca/${s.key}/S${n}`).join("\n"));
+    // What the notes said of the code is in the findings of one out of time.
+    expect(ended[1]).toMatchObject({
+      faked: ["no auth"],
+      look: "node probe.js",
+    });
+    expect(ended[0]).toMatchObject({
+      faked: findings.faked,
+      look: findings.look,
+    });
+    for (const [n, body] of [
+      "answered",
+      "out of time",
+      "failed",
+      "stopped",
+    ].entries()) {
+      const { ref, refCommit } = ended[n];
+      expect(git(s.bare.main, "rev-parse", ref as string)).toBe(refCommit);
+      // A commit on the tip the spike started from, and on no branch.
+      expect(git(s.bare.main, "rev-parse", `${ref}^`)).toBe(tip);
+      expect(git(s.bare.main, "show", `${ref}:probe.js`)).toBe(body);
+      expect(git(s.bare.main, "show", `${ref}:README.md`)).toBe(
+        "changed by the spike",
+      );
+      expect(
+        git(s.bare.main, "ls-tree", "-r", "--name-only", ref as string),
+      ).not.toContain("notes");
+    }
+    expect(git(s.objective.worktree, "rev-parse", "HEAD")).toBe(tip);
+    expect(git(s.objective.worktree, "status", "--porcelain")).toBe("");
+    expect(s.scratch()).toEqual([]);
+    const document = fs.readFileSync(
+      path.join(objectiveDir(s.repo, s.key), "spikes", "S1.md"),
+      "utf8",
+    );
+    expect(document).toContain(
+      `Its code is kept on refs/orca/${s.key}/S1, for reference only`,
+    );
+    expect(document).toContain("## Look\n\nnode probe.js");
+    expect(document).toContain(
+      "## Faked\n\n- The body is a fixture, not a real upload",
+    );
+  });
+
+  it("keeps the worktree whose code cannot be saved, until a sweep can save it", async () => {
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(async ({ options }) => {
+        // A repository of its own: git would keep its commit and none of its files.
+        const nested = path.join(options.cwd as string, "nested");
+        fs.mkdirSync(nested);
+        git(nested, "init", "-q");
+        commitFile(nested, "inner.txt", "inner\n");
+        fs.writeFileSync(path.join(options.cwd as string, "probe.js"), "x\n");
+        return findings as never;
+      })
+      .mockImplementationOnce(async ({ options }) => {
+        // No checkout any more: nothing says what its files are a change of.
+        fs.rmSync(path.join(options.cwd as string, ".git"));
+        return findings as never;
+      })
+      .mockResolvedValue(findings as never);
+    const s = await setup(agent as StageRunner);
+    const spike = await (
+      await s.spikes.start(s.run, s.key, { question: "Nested?" })
+    ).done;
+    // Its findings are recorded, and nothing of its code is thrown away.
+    expect(spike).toMatchObject({ state: "done", verdict: "yes" });
+    expect(spike.unsaved).toMatch(/nested: a repository of its own/);
+    expect(spike.ref).toBeUndefined();
+    const cwd = spike.worktree as string;
+    expect(fs.existsSync(path.join(cwd, "probe.js"))).toBe(true);
+    expect(s.ended[0].outcome).toMatchObject({ stopped: false, unsaved: true });
+    expect(s.ended[0].outcome.problem).toMatch(/could not be saved/);
+    // Neither the next spike's sweep nor an archive's removes it unsaved,
+    // and the next spike says that it is still there.
+    const broken = await (
+      await s.spikes.start(s.run, s.key, { question: "Broken?" })
+    ).done;
+    expect(s.kept).toHaveLength(1);
+    expect(s.kept[0][0]).toMatch(/Spike S1's code could not be saved/);
+    expect(fs.existsSync(cwd)).toBe(true);
+    // Nor one that is no checkout any more, whose files nothing could save.
+    expect(broken.unsaved).toMatch(/no checkout of the objective's repository/);
+    expect(fs.existsSync(broken.worktree as string)).toBe(true);
+    fs.rmSync(broken.worktree as string, { recursive: true });
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      /Spike S1's code could not be saved .* remove it yourself to give the code up/,
+    );
+    expect(fs.existsSync(cwd)).toBe(true);
+    // Once it can be saved, it is, and only then removed.
+    fs.rmSync(path.join(cwd, "nested"), { recursive: true });
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    const [saved, gone] = loadSpikes(s.repo, s.key);
+    // The one the user removed has nothing left to save.
+    expect(gone.unsaved).toBeUndefined();
+    expect(gone.worktree).toBeUndefined();
+    expect(saved).toMatchObject({
+      state: "done",
+      ref: `refs/orca/${s.key}/S1`,
+    });
+    expect(saved.unsaved).toBeUndefined();
+    expect(saved.worktree).toBeUndefined();
+    expect(git(s.bare.main, "show", `${saved.ref}:probe.js`)).toBe("x");
+    expect(s.scratch()).toEqual([]);
+  });
+
+  it("keeps the worktree when files changed inside a submodule, which no commit would hold", async () => {
+    const allow = ["-c", "protocol.file.allow=always"];
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(async ({ options }) => {
+        const cwd = options.cwd as string;
+        git(cwd, ...allow, "submodule", "update", "--init", "-q");
+        fs.writeFileSync(path.join(cwd, "sub", "inner.txt"), "changed\n");
+        // A directory where its notes go is no notes file: it is left alone.
+        fs.mkdirSync(spikeNotes(cwd));
+        fs.writeFileSync(path.join(spikeNotes(cwd), "code.js"), "code\n");
+        return findings as never;
+      })
+      .mockImplementationOnce(async ({ options }) => {
+        // Where the submodule is not checked out, git looks at nothing.
+        const sub = path.join(options.cwd as string, "sub");
+        fs.mkdirSync(sub, { recursive: true });
+        fs.writeFileSync(path.join(sub, "probe.js"), "probe\n");
+        return findings as never;
+      });
+    const s = await setup(agent as StageRunner);
+    const library = path.join(s.repo.root, "library");
+    fs.mkdirSync(library);
+    git(library, "init", "-q");
+    commitFile(library, "inner.txt", "inner\n");
+    git(
+      s.objective.worktree,
+      ...allow,
+      ...["submodule", "add", "-q", library, "sub"],
+    );
+    git(s.objective.worktree, "commit", "-q", "-m", "add a submodule");
+    const spike = await (
+      await s.spikes.start(s.run, s.key, { question: "Inside?" })
+    ).done;
+    expect(spike.unsaved).toMatch(/sub: a repository of its own/);
+    const cwd = spike.worktree as string;
+    expect(fs.readFileSync(path.join(cwd, "sub", "inner.txt"), "utf8")).toBe(
+      "changed\n",
+    );
+    expect(fs.existsSync(path.join(spikeNotes(cwd), "code.js"))).toBe(true);
+    const beside = await (
+      await s.spikes.start(s.run, s.key, { question: "Beside?" })
+    ).done;
+    expect(beside.unsaved).toMatch(/sub: a repository of its own/);
+    expect(
+      fs.existsSync(path.join(beside.worktree as string, "sub", "probe.js")),
+    ).toBe(true);
   });
 
   it("ends every process of the agent when the timebox runs out, and only then reads its notes", async () => {
@@ -318,6 +533,9 @@ describe("a spike", () => {
       error: "agent crashed",
     });
     expect(first.verdict).toBeUndefined();
+    // It changed no file: there is no code to keep.
+    expect(first.ref).toBeUndefined();
+    expect(git(s.bare.main, "for-each-ref", "refs/orca")).toBe("");
     const second = await (
       await s.spikes.start(s.run, s.key, { question: "Streams?" })
     ).done;
@@ -539,11 +757,12 @@ wait
   });
 
   it("never removes the worktree under processes it could not end, until somebody saw them gone", async () => {
-    const agent = vi.fn<StageRunner>(async () => {
+    const agent = vi.fn<StageRunner>(async (request) => {
       currentExecutionScope()?.registerChild({
         kill: () => {},
         drain: () => Promise.reject(new Error("pid 7 would not die")),
       });
+      fs.writeFileSync(path.join(request.options.cwd as string, "p.js"), "p\n");
       return findings as never;
     });
     const s = await setup(agent as StageRunner);
@@ -571,13 +790,20 @@ wait
     // Its lock is free, and still no sweep takes the tree: not the next
     // spike's, not an archive's.
     expect(lockOf(s, "S1")).toBe("free");
+    // Nothing saved its code while its processes might still write.
+    expect(stuck.ref).toBeUndefined();
     await sweepSpikes(exec, s.repo, s.key);
     expect(fs.existsSync(cwd)).toBe(true);
     await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
       `remove ${cwd} yourself once they are gone`,
     );
     expect(fs.existsSync(cwd)).toBe(true);
-    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ worktree: cwd });
+    // The sweep found nothing working there any more, and saved it.
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({
+      worktree: cwd,
+      ref: `refs/orca/${s.key}/S1`,
+    });
+    expect(git(s.bare.main, "show", `refs/orca/${s.key}/S1:p.js`)).toBe("p");
     // Nor when an older Orca recorded its identity in another form.
     const record = path.join(objectiveDir(s.repo, s.key), "spikes", "S1.json");
     const older = { ...stuck, worktreeIdentity: "1:1" };
@@ -935,6 +1161,7 @@ describe("sweeping spikes", () => {
     const s = await setup(vi.fn<StageRunner>() as StageRunner);
     const dead = stranded(s, false);
     const live = stranded(s, true);
+    fs.writeFileSync(path.join(dead.cwd, "half.js"), "half done\n");
     // Refused before anything is written or removed.
     await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
       "Spike S2 is still running",
@@ -953,6 +1180,9 @@ describe("sweeping spikes", () => {
       error: "Its session ended before it did",
     });
     expect(first.worktree).toBeUndefined();
+    // What its session left in the worktree is saved before that goes.
+    expect(first.ref).toBe(`refs/orca/${s.key}/S1`);
+    expect(git(s.bare.main, "show", `${first.ref}:half.js`)).toBe("half done");
     expect(second).toMatchObject({ id: "S2", state: "running" });
     expect(fs.existsSync(dead.cwd)).toBe(false);
     expect(fs.existsSync(live.cwd)).toBe(true);

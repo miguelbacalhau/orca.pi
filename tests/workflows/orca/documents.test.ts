@@ -361,6 +361,33 @@ describe("objective documents", () => {
         "## Limits\n\n- no big bodies\n",
       ].join("\n"),
     );
+    const kept = renderSpike({
+      ...spike,
+      ref: "refs/orca/k/S1",
+      refCommit: SHA,
+      faked: ["the user list is hardcoded"],
+      look: "open mock.html",
+    });
+    expect(kept).toContain(
+      "Its code is kept on refs/orca/k/S1, for reference only: git show refs/orca/k/S1\n",
+    );
+    expect(kept).toContain("## Look\n\nopen mock.html\n");
+    expect(kept).toContain("## Faked\n\n- the user list is hardcoded\n");
+    expect(
+      renderSpike({ ...spike, worktree: "/w/s", unsaved: "nested repo" }),
+    ).toContain(
+      "Its scratch worktree is kept, because its code could not be saved (nested repo): /w/s",
+    );
+    expect(
+      renderSpike({
+        ...spike,
+        worktree: "/w/s",
+        undrained: "pid 7",
+        unsaved: "nested repo",
+      }),
+    ).toContain(
+      "remove /w/s once they are gone. Its code could not be saved (nested repo): removing it gives the code up",
+    );
     expect(
       renderSpike({
         ...spike,

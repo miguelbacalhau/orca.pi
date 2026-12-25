@@ -1169,9 +1169,23 @@ export type SpikeEnd =
  */
 export type SpikeScratch = "removed" | "kept" | { undrained: string };
 /**
- * Ends spike `id`, and says what became of its scratch worktree. A spike
- * that has ended stays as it ended; ending it again only completes what an
- * interrupted write left out (its document, its journal entry).
+ * Where the code in a spike's worktree was saved, or why it could not be
+ * (`unsaved`): the worktree is kept then.
+ */
+export type SpikeCode = { ref: string; commit: string } | { unsaved: string };
+const codeFields = (
+  code: SpikeCode | undefined,
+): Partial<Pick<Spike, "ref" | "refCommit" | "unsaved">> =>
+  code === undefined
+    ? {}
+    : "ref" in code
+      ? { ref: code.ref, refCommit: code.commit, unsaved: undefined }
+      : { unsaved: code.unsaved };
+/**
+ * Ends spike `id`, and says what became of its scratch worktree and of the
+ * code in it (`code`; left out when it wrote none, or nobody could look). A
+ * spike that has ended stays as it ended; ending it again only completes
+ * what an interrupted write left out (its document, its journal entry).
  */
 export function endSpike(
   repo: Repository,
@@ -1179,6 +1193,7 @@ export function endSpike(
   id: string,
   end: SpikeEnd,
   scratch: SpikeScratch = "removed",
+  code?: SpikeCode,
 ): Spike {
   return withRecords(repo, key, () => {
     readableRecords(repo, key);
@@ -1191,8 +1206,14 @@ export function endSpike(
     const record = writeSpike(repo, key, {
       ...prior,
       ...end,
+      ...codeFields(code),
       ...(scratch === "removed"
-        ? { worktree: undefined, worktreeIdentity: undefined }
+        ? // With the worktree, whatever was left to save is gone.
+          {
+            worktree: undefined,
+            worktreeIdentity: undefined,
+            unsaved: undefined,
+          }
         : scratch === "kept"
           ? {}
           : { undrained: scratch.undrained }),
@@ -1201,6 +1222,26 @@ export function endSpike(
     completeSpike(repo, key, record, journalEvents(repo, key));
     if (scratch === "removed") clearUndrained(repo, key, id);
     return record;
+  });
+}
+/**
+ * Says of a spike where the code its worktree holds was saved, or why it
+ * could not be, before anything of that worktree is removed. Without `code`
+ * nothing is left to save, which ends an earlier failure.
+ */
+export function recordSpikeCode(
+  repo: Repository,
+  key: string,
+  id: string,
+  code: SpikeCode | undefined,
+): void {
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (!prior) throw new Error(`Unknown spike ${id}`);
+    writeSpike(repo, key, {
+      ...prior,
+      ...(code ? codeFields(code) : { unsaved: undefined }),
+    });
   });
 }
 /** What an ended spike's record implies and an interrupted write may lack. */
@@ -1281,6 +1322,8 @@ export function forgetSpikeWorktree(
       worktree: undefined,
       worktreeIdentity: undefined,
       undrained: undefined,
+      // Nothing is left to save.
+      unsaved: undefined,
     });
   });
 }

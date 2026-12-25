@@ -53,11 +53,12 @@ session has ended, the next change made here takes it over: read the records aga
   experiment. A writing agent works in a scratch worktree at the objective branch's
   tip, running and editing whatever the experiment needs, inside a timebox of
   `minutes` (default 20, at most 120); when the timebox runs out it is stopped and
-  what its notes held is recorded. The worktree is removed when the spike ends: no
-  code is kept, only the findings `S<n>` (a verdict `yes`, `no`, `partial` or
-  `inconclusive`, a one-line answer, what was tried, what was learned, and the
-  limits). The tool returns at launch; the findings arrive in a later context
-  message. Investigate when reading the code can answer; spike only when the answer
+  what its notes held is recorded. The worktree is removed when the spike ends. What
+  stays is the findings `S<n>` (a verdict `yes`, `no`, `partial` or `inconclusive`, a
+  one-line answer, what was tried, what was learned, the limits, what its code only
+  fakes, and how to look at it), and the code it wrote, on the ref the findings name:
+  reference only, never merged. The tool returns at launch; the findings arrive in a
+  later context message. Investigate when reading the code can answer; spike only when the answer
   needs something built or run to be observed (does this library do X here, is this
   approach fast enough, does this migration apply), and say what would count as a
   yes in the question. A spike costs a writing agent's time: ask the user before

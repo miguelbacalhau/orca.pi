@@ -52,6 +52,7 @@ function spiked(repo: Repository) {
     tried: [],
     learned: [],
     limits: [],
+    faked: [],
   });
 }
 function created(): Repository {
@@ -362,6 +363,7 @@ describe("readSection", () => {
       tried: [],
       learned: [],
       limits: [],
+      faked: [],
     };
     // The retry keeps the end as recorded and writes what was missing.
     expect(endSpike(repo, KEY, "S1", end)).toEqual(ended);

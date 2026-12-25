@@ -188,11 +188,11 @@ export const spikeVerdictSchema = Type.Union([
 ]);
 /**
  * `spikes/S<n>.json`: one question answered by experiment, in a scratch
- * worktree detached at `commit` that is removed when the spike ends. No
- * code is kept, only this. `running` while its agent works; `done` once it
- * answered or its timebox of `minutes` ran out, with a verdict either way
- * (`inconclusive` is one); `abandoned` when it was stopped or failed, with
- * why in `error`.
+ * worktree detached at `commit` that is removed when the spike ends. Its
+ * code is kept on `ref`, for reference only: nothing merges it. `running`
+ * while its agent works; `done` once it answered or its timebox of `minutes`
+ * ran out, with a verdict either way (`inconclusive` is one); `abandoned`
+ * when it was stopped or failed, with why in `error`.
  */
 export const spikeSchema = Type.Object(
   {
@@ -219,6 +219,18 @@ export const spikeSchema = Type.Object(
      * this is set nothing removes it automatically.
      */
     undrained: Type.Optional(text),
+    /**
+     * Where the code the spike wrote is kept, as its worktree last held it:
+     * a commit `refCommit` on `commit`, on a ref of its own. None when it
+     * changed no file.
+     */
+    ref: Type.Optional(text),
+    refCommit: Type.Optional(sha),
+    /**
+     * Why that code could not be saved, while it could not: the worktree is
+     * kept then, and nothing removes it before its code is on a ref.
+     */
+    unsaved: Type.Optional(text),
     startedAt: text,
     endedAt: Type.Optional(text),
     verdict: Type.Optional(spikeVerdictSchema),
@@ -230,6 +242,13 @@ export const spikeSchema = Type.Object(
     learned: strings,
     /** What was not tested, and what would change the answer. */
     limits: strings,
+    /**
+     * What the spike's code only pretends: hardcoded data, skipped errors,
+     * missing parts. None of it belongs in what is built.
+     */
+    faked: Type.Optional(strings),
+    /** How to see it: the command to run or the file to open. */
+    look: Type.Optional(text),
     error: Type.Optional(text),
   },
   { additionalProperties: false },
@@ -243,6 +262,8 @@ export const spikeFindingsSchema = Type.Object(
     tried: strings,
     learned: strings,
     limits: strings,
+    faked: strings,
+    look: Type.Optional(text),
   },
   { additionalProperties: false },
 );

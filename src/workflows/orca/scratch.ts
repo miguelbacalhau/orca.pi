@@ -23,7 +23,7 @@ export function scratchIdentity(directory: string): string {
 const identityOf = ({ dev, ino, birthtimeNs }: fs.BigIntStats): string =>
   `${dev}:${ino}${process.platform === "linux" ? `:${birthtimeNs}` : ""}`;
 /** Whether the directory of that `identity` is at `target`; undefined when nothing is. */
-function isScratch(
+export function isScratch(
   target: string,
   identity: string | undefined,
 ): boolean | undefined {

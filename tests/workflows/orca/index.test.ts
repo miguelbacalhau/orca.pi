@@ -847,6 +847,7 @@ describe("Orca commands and conversation tools", () => {
         tried: ["ran it"],
         learned: ["streams"],
         limits: [],
+        faked: [],
       });
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
       const [message, options] = h.sendMessage.mock.calls.at(-1) ?? [];
@@ -917,6 +918,7 @@ describe("Orca commands and conversation tools", () => {
         tried: [],
         learned: [],
         limits: [],
+        faked: [],
       });
       await vi.waitFor(() =>
         expect(notified().join("\n")).toContain(
@@ -961,6 +963,7 @@ describe("Orca commands and conversation tools", () => {
           tried: [],
           learned: [],
           limits: [],
+          faked: [],
         } as never;
       }
       return await new Promise<never>(() => {});
