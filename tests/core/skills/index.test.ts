@@ -7,6 +7,7 @@ import {
   initTheme,
   SkillInvocationMessageComponent,
   type Theme,
+  ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
@@ -80,38 +81,135 @@ describe("Claude Code's skills", () => {
 });
 
 describe("the SKILL chip", () => {
-  const draw = (args: { path: string }, expanded = false, isError = false) => {
-    const read = skillReadRenderers(createReadToolDefinition("/r"));
-    const context = {
+  /** A read's row as Pi's chat draws it. */
+  const row = (
+    definition: unknown,
+    args: { path: string },
+    { result = true, expanded = false, isError = false, partial = false } = {},
+  ) => {
+    const component = new ToolExecutionComponent(
+      "read",
+      "1",
       args,
-      cwd: "/r",
-      state: {},
-      isError,
-      expanded,
-      showImages: false,
-    } as never;
-    return plain([
-      ...(read.renderCall?.(args, theme, context).render(60) ?? []),
-      ...(read
-        .renderResult?.(
-          { content: [{ type: "text", text: "the body" }], details: undefined },
-          { expanded, isPartial: false },
-          theme,
-          context,
-        )
-        .render(60) ?? []),
-    ])
-      .join("\n")
-      .replace(/ +$/gm, "");
+      {},
+      definition as never,
+      { requestRender: () => {} } as never,
+      "/r",
+    );
+    component.setExpanded(expanded);
+    if (result)
+      component.updateResult(
+        { content: [{ type: "text", text: "the body" }], isError },
+        partial,
+      );
+    return component;
   };
+  const read = () => skillReadRenderers(createReadToolDefinition("/r"));
+  const draw = (
+    ...args: Parameters<typeof row> extends [unknown, ...infer R] ? R : never
+  ) => plain(row(read(), ...args).render(60)).map((line) => line.trimEnd());
 
-  it("leads a read that loads a skill, and no other", () => {
+  it("leads a read that loads a skill, on one line and no other", () => {
     const args = { path: ".claude/skills/trk/SKILL.md" };
-    expect(draw(args)).toBe(" SKILL  trk\n\nLoaded");
-    // Pi's own result starts with that empty row.
-    expect(draw(args, true)).toBe(" SKILL  trk\n\nthe body");
-    expect(draw(args, false, true)).toBe(" SKILL  trk\n\nthe body");
-    expect(draw({ path: "notes.md" })).toContain("read notes.md");
+    const line = ["", "  SKILL  trk"];
+    expect(draw(args)).toEqual(line);
+    expect(draw(args, { result: false })).toEqual(line);
+    expect(draw(args, { partial: true })).toEqual(line);
+    // Opened or failed, in a box with what Pi shows of the result.
+    const open = ["", "", "  SKILL  trk", "", " the body", ""];
+    expect(draw(args, { expanded: true })).toEqual(open);
+    expect(draw(args, { isError: true })).toEqual(open);
+    expect(draw(args, { expanded: true, result: false })).toEqual([
+      "",
+      "",
+      "  SKILL  trk",
+      "",
+    ]);
+    expect(draw({ path: "notes.md" }).join("\n")).toContain("read notes.md");
+    for (const width of [1, 2, 5, 9])
+      for (const drawn of row(read(), args).render(width))
+        expect(visibleWidth(drawn)).toBeLessThanOrEqual(width);
+    // A long name is cut, not wrapped: the row stays one.
+    const long = { path: ".claude/skills/review-pull-request/SKILL.md" };
+    expect(draw(long)).toEqual(["", "  SKILL  review-pull-request"]);
+    for (const width of [9, 16, 24]) {
+      const rows = row(read(), long).render(width);
+      expect(rows).toHaveLength(2);
+      expect(visibleWidth(rows[1] ?? "")).toBeLessThanOrEqual(width);
+    }
+    expect(plain(row(read(), long).render(24))[1]).toMatch(
+      /SKILL {2}review-pu.*…/,
+    );
+  });
+
+  it("leaves another extension's read rows to it, clicks included", () => {
+    const clicks: number[] = [];
+    const theirs = (self: boolean) => ({
+      ...createReadToolDefinition("/r"),
+      ...(self ? { renderShell: "self" as const } : {}),
+      renderCall: () => ({ render: () => ["their call"], invalidate() {} }),
+      renderResult: () => ({
+        render: () => ["their result", "second"],
+        invalidate() {},
+        handleMouse: (event: { y: number }) => {
+          clicks.push(event.y);
+          return { handled: true };
+        },
+      }),
+    });
+    const click = (component: ToolExecutionComponent, y: number) =>
+      component.handleMouse({
+        type: "click",
+        button: "left",
+        x: 3,
+        y,
+        screenX: 3,
+        screenY: y,
+        width: 60,
+        height: 9,
+        shift: false,
+        alt: false,
+        ctrl: false,
+      });
+    // One that draws itself keeps its rows as they are.
+    const self = row(skillReadRenderers(theirs(true)), { path: "notes.md" });
+    expect(plain(self.render(60))).toEqual([
+      "",
+      "their call",
+      "their result",
+      "second",
+    ]);
+    click(self, 3);
+    expect(clicks).toEqual([1]);
+    // In our box its result is found where it was drawn.
+    const boxed = row(skillReadRenderers(theirs(false)), { path: "notes.md" });
+    const rows = plain(boxed.render(60)).map((line) => line.trimEnd());
+    click(boxed, rows.indexOf(" second"));
+    expect(clicks).toEqual([1, 1]);
+  });
+
+  it("draws any other read as the box Pi puts around its own renderers", () => {
+    const states = (definition: unknown) =>
+      ["notes.md", "src/a.ts", "AGENTS.md"].flatMap((file) =>
+        [undefined, true, false].flatMap((partial) =>
+          [false, true].flatMap((isError) =>
+            [false, true].flatMap((expanded) => {
+              const component = row(
+                definition,
+                { path: file },
+                {
+                  result: partial !== undefined,
+                  partial: partial === true,
+                  isError,
+                  expanded,
+                },
+              );
+              return [component.render(60), component.render(9)];
+            }),
+          ),
+        ),
+      );
+    expect(states(read())).toEqual(states(createReadToolDefinition("/r")));
   });
 
   it("takes the place of pi's label on a /skill:name block, however often it loads", () => {

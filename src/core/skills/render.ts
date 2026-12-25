@@ -4,8 +4,22 @@ import {
   type Theme,
   type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text } from "@earendil-works/pi-tui";
-import { ChipLines, chip, type NoticeSource } from "../notice/api.ts";
+import {
+  type Component,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+  truncateToWidth,
+} from "@earendil-works/pi-tui";
+import {
+  BOX_PADDING,
+  type BoxState,
+  boxRows,
+  ChipLines,
+  chip,
+  chipFit,
+  clipRows,
+  type NoticeSource,
+} from "../notice/api.ts";
 import { GUIDANCE_COLOR } from "../theme/api.ts";
 
 /** A skill's voice: its rows wear this chip. */
@@ -13,6 +27,7 @@ const SKILL: NoticeSource = { name: "skill", color: GUIDANCE_COLOR };
 
 /** How a tool draws, whatever its arguments, details and state are. */
 interface Renderers {
+  renderShell?: "default" | "self";
   // biome-ignore lint/suspicious/noExplicitAny: a caller's tool has its own types.
   renderCall?(args: any, theme: Theme, context: any): Component;
   renderResult?(
@@ -34,36 +49,147 @@ function skillRead(args: unknown): string | undefined {
   return path.basename(path.dirname(file)) || undefined;
 }
 
+/** What both parts of a read's row know of it, as Pi last told them. */
+interface Row extends BoxState {
+  theme: Theme;
+  /** The skill it loads, if it loads one. */
+  skill: string | undefined;
+  /** Whether `base` draws its rows itself, box and all. */
+  self: boolean;
+  expanded: boolean;
+  /** Pi's state of the row, where the result's part says that it is there. */
+  state: { readResult?: boolean } | undefined;
+}
+
 /**
- * How `read` draws: a call that loads a skill as the chip and the skill's
- * name, an empty row and one line of outcome, the shape of an objective
- * tool's rows, and any other call as `base` does. An error or an expanded row
- * shows what `base` shows of the result, which starts with its own empty row.
+ * One of the two parts of a read's row, which draws itself: a skill's is one
+ * line without a box, which Pi's own shell cannot be. `inner` is what `base`
+ * draws for the part.
+ */
+class ReadPart implements Component {
+  constructor(
+    private readonly row: Row,
+    private readonly part: "call" | "result",
+    private readonly inner: Component | undefined,
+  ) {}
+
+  private kept: { key: string; lines: string[] } | undefined;
+
+  invalidate(): void {
+    this.kept = undefined;
+    this.inner?.invalidate();
+  }
+
+  /** A click on what `base` drew goes on to it, at its own place in the box. */
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const row = this.row;
+    const inner = this.inner;
+    if (row.skill !== undefined || !inner?.handleMouse) return undefined;
+    if (row.self) return inner.handleMouse(event);
+    const y = event.y - (this.part === "call" ? 1 : 0);
+    const x = event.x - row.pad;
+    const width = Math.max(1, event.width - 2 * row.pad);
+    if (y < 0 || x < 0 || x >= width) return undefined;
+    return inner.handleMouse({ ...event, x, y, width });
+  }
+
+  /** A long file is laid out once per width, not once per frame. */
+  render(width: number): string[] {
+    const key = `${width} ${this.row.state?.readResult === true}`;
+    if (this.kept?.key !== key) this.kept = { key, lines: this.draw(width) };
+    return this.kept.lines;
+  }
+
+  private draw(width: number): string[] {
+    const row = this.row;
+    const part = this.part;
+    const inner = this.inner;
+    const { theme, skill } = row;
+    const name = theme.fg("toolTitle", theme.bold(skill ?? "read"));
+    // A skill that loaded is its name alone; opened or failed, all of it.
+    if (skill !== undefined && !row.expanded && !row.failed) {
+      if (part === "result") return [];
+      // On one row, however long the name is.
+      const { lead, margin, room } = chipFit(
+        `${chip(theme, SKILL)} `,
+        row.pad,
+        width,
+      );
+      return clipRows(
+        [margin + lead + truncateToWidth(name, room, "…")],
+        width,
+      );
+    }
+    // Another extension's rows that draw themselves need no box of ours.
+    if (skill === undefined && row.self)
+      return [...(inner?.render(width) ?? [])];
+    const shown =
+      part === "call" && skill !== undefined
+        ? new ChipLines(`${chip(theme, SKILL)} `, name)
+        : inner;
+    return boxRows(
+      theme,
+      row,
+      part === "call"
+        ? [
+            BOX_PADDING,
+            ...(shown ? [shown] : []),
+            ...(row.state?.readResult ? [] : [BOX_PADDING]),
+          ]
+        : [...(shown ? [shown] : []), BOX_PADDING],
+      width,
+    );
+  }
+}
+
+/**
+ * How `read` draws. A call that loads a skill is the chip and the skill's
+ * name on one line, with no box and nothing of the outcome; expanded or
+ * failed, that title and what `base` shows of the result, in Pi's box. Any
+ * other call is what `base` draws, in the same box: the row draws itself
+ * (`renderShell: "self"`) only because the one line cannot be had otherwise,
+ * and a test holds it equal to Pi's own. `base` gets no component back to
+ * reuse, as the last one was not its own, and no `context` is kept.
  */
 export function skillReadRenderers<R extends Renderers>(base: R): R {
+  // biome-ignore lint/suspicious/noExplicitAny: Pi's context, whatever the tool's types.
+  const rowOf = (theme: Theme, context: any): Row => ({
+    theme,
+    skill: skillRead(context.args),
+    self: base.renderShell === "self",
+    expanded: context.expanded === true,
+    state: context.state,
+    pad: typeof context.outputPad === "number" ? context.outputPad : 0,
+    partial: context.isPartial === true,
+    failed: context.isError === true,
+  });
   const drawn: Renderers = {
     renderCall: (args, theme, context) => {
-      const name = skillRead(args);
-      return name === undefined && base.renderCall
-        ? base.renderCall(args, theme, context)
-        : new ChipLines(
-            `${chip(theme, SKILL)} `,
-            theme.fg("toolTitle", theme.bold(name ?? "read")),
-          );
+      const row = rowOf(theme, { ...context, args });
+      return new ReadPart(
+        row,
+        "call",
+        row.skill === undefined
+          ? base.renderCall?.(args, theme, {
+              ...context,
+              lastComponent: undefined,
+            })
+          : undefined,
+      );
     },
-    renderResult: (result, options, theme, context) =>
-      base.renderResult &&
-      (skillRead(context.args) === undefined ||
-        options.expanded ||
-        context.isError)
-        ? base.renderResult(result, options, theme, context)
-        : new Text(
-            `\n${theme.fg("muted", options.isPartial ? "Loading…" : "Loaded")}`,
-            0,
-            0,
-          ),
+    renderResult: (result, options, theme, context) => {
+      if (context.state) context.state.readResult = true;
+      return new ReadPart(
+        rowOf(theme, context),
+        "result",
+        base.renderResult?.(result, options, theme, {
+          ...context,
+          lastComponent: undefined,
+        }),
+      );
+    },
   };
-  return { ...base, ...drawn };
+  return { ...base, ...drawn, renderShell: "self" };
 }
 
 /** The label pi starts a `/skill:name` block with, as wide as the chip. */

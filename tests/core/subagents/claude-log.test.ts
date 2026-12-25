@@ -244,7 +244,7 @@ describe("Claude's calls in an agent's log", () => {
     expect(folded).not.toContain("row 11");
     expect(expanded).toContain("row 11");
     expect(drawn("Skill", { skill: "orca:run" }, "Launching").folded).toBe(
-      "SKILL  orca:run\nLoaded",
+      "SKILL  orca:run",
     );
   });
 
