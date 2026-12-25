@@ -1,8 +1,9 @@
 /**
  * The session's view of GitHub: the read-only `github` cache and the
  * operations that fill it, the pull request the session's worktree is on,
- * the providers `/pr create` drafts from, and the display helpers `/pr` and
- * the git mode share.
+ * the providers `/pr create` drafts from, the draft it puts in the chat as a
+ * question (whoever shows questions asks it again with `restoreDraft`), and
+ * the display helpers `/pr` and the git mode share.
  */
 export {
   type PullRequestAnswer,
@@ -12,6 +13,12 @@ export {
   registerPullRequestContext,
 } from "./context.ts";
 export { checkGlyph, hiddenThreadCount } from "./display.ts";
+export {
+  draftAsked,
+  draftQuestion,
+  onDraft,
+  restoreDraft,
+} from "./draft.ts";
 export { GITHUB_NOTICE } from "./notice.ts";
 export {
   currentPullRequest,
@@ -21,3 +28,4 @@ export {
   github,
   refreshIndex,
 } from "./store.ts";
+export { PR_TOOL, prPresentation } from "./tool.ts";

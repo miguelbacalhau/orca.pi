@@ -129,6 +129,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["registerCommand", "pr"],
       ["registerEntryRenderer", "github:notice"],
+      ["registerTool", "pr_open"],
       ["registerEntryRenderer", "agents:notice"],
       ["on", "session_start"],
       ["on", "message_end"],

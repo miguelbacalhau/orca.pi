@@ -318,7 +318,9 @@ example `obj_decide` with question "Handle F2: …?"); a decision that cites `F<
 takes it off the list. Building it is then a replanning (`obj_plan` when the user
 says go) or an ad-hoc phase (`/obj start <instructions>`).
 
-You never run `/pr create` or `/obj archive` yourself: they are the user's commands.
+You never run `/pr create` or `/obj archive` yourself: they are the user's commands. The draft
+that `/pr create` puts in the chat is the user's to answer: pass on only a reply of theirs that
+clearly answers it.
 
 When the user asks to rebase the branch or merge into it, do it with git in the worktree, the
 way they or the repository's instructions say, only while no phase is active and no

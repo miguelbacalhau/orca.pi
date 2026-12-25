@@ -40,7 +40,12 @@ import {
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
 import { followCalls, followEntries } from "../../core/shell/api.ts";
-import { registerPullRequestContext } from "../../session/github/api.ts";
+import {
+  draftAsked,
+  onDraft,
+  registerPullRequestContext,
+  restoreDraft,
+} from "../../session/github/api.ts";
 import {
   fromUser,
   type Seen,
@@ -797,7 +802,7 @@ export default function orcaExtension(
     sayAsked(currentCtx);
     currentCtx.ui.setStatus(
       "question",
-      askedHere() ? QUESTION_INDICATOR : undefined,
+      askedHere() || draftAsked() ? QUESTION_INDICATOR : undefined,
     );
   });
   const loadedKey = () =>
@@ -807,12 +812,25 @@ export default function orcaExtension(
     const key = loadedKey();
     return key ? questions.of(key) : undefined;
   };
-  /** Has the hub know what waits for the user here. */
+  /** Has the hub know what waits for the user here: the objective's question, and a pull request's draft. */
   const sayAsked = (ctx: ExtensionContext) => {
     const asked = askedHere();
+    const draft = draftAsked();
     if (hostedObjective(pi) !== undefined)
-      announceAsked(ctx, asked ? [asked] : []);
+      announceAsked(ctx, [
+        ...(asked ? [asked] : []),
+        ...(draft ? [draft] : []),
+      ]);
   };
+  // The draft of a pull request waits in this chat as the plan does.
+  const unhearDrafts = onDraft(() => {
+    if (ended || !currentCtx) return;
+    sayAsked(currentCtx);
+    currentCtx.ui.setStatus(
+      "question",
+      askedHere() || draftAsked() ? QUESTION_INDICATOR : undefined,
+    );
+  });
   /**
    * The approvals that are taken, by objective: each is work of this session
    * until all that it leads to has begun or come to nothing.
@@ -2219,6 +2237,8 @@ export default function orcaExtension(
       // What the repository asks is asked in the user's own chat alone.
       hosted === undefined,
     );
+    // The draft of a pull request that this chat still shows waits again.
+    restoreDraft(ctx);
     if (ctx.mode === "tui") {
       // The plan and the spec of the objective loaded here, beside this chat.
       presentInHub(
@@ -2377,6 +2397,7 @@ export default function orcaExtension(
   };
   const stopNow = async () => {
     ended = true;
+    unhearDrafts();
     showQuestion(undefined);
     presentInHub(undefined);
     results.clear();
@@ -2462,6 +2483,8 @@ export default function orcaExtension(
   // session's to write, nothing asks, and the next such event tries again.
   for (const event of ["session_tree", "session_compact"] as const)
     pi.on(event as "session_tree", (_event, ctx) => {
+      // A pull request's draft waits only while the chat still has its entry.
+      restoreDraft(ctx);
       if (!currentRepo) return;
       // The doctor's goes by its record: posted again where the chat lost it.
       const repo = currentRepo;

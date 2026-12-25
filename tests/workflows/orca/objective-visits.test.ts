@@ -812,6 +812,52 @@ describe("the questions of the objectives", () => {
     // Nor is one sent with it that was sent before it came.
     expect(await to("go", "prompt", "p1")).toEqual(["steer: go"]);
     expect(await to("go")).toEqual(["steer with p2: go"]);
+    // The draft of a pull request, which /pr create put in its chat, is asked the same way.
+    const session = h.session(a);
+    const draft = {
+      id: "pr-1",
+      cwd: "/r/x",
+      repo: "o/r",
+      branch: "feature/x",
+      base: "main",
+      head: "c".repeat(40),
+      commits: 2,
+      ready: false,
+      title: "feat: x",
+      body: "why",
+    };
+    session.asked = [
+      { id: "pr-1", title: "Open the pull request for feature/x?" },
+    ];
+    session.said.push({
+      type: "custom",
+      id: "e-pr-1",
+      parentId: session.said.at(-1)?.id ?? null,
+      timestamp: new Date().toISOString(),
+      customType: "github:notice",
+      data: {
+        level: "info",
+        text: "Pull request drafted",
+        question: "pr-1",
+        draft,
+      },
+    });
+    h.say(a, { type: "entry_appended" });
+    h.ask(a);
+    await vi.waitFor(() => expect(room().asking?.()).toBe("pr-1"));
+    expect(await to("open it")).toEqual(["steer with pr-1: open it"]);
+    // A notice that asks nothing is no question.
+    session.said.push({
+      type: "custom",
+      id: "e-pr-2",
+      parentId: "e-pr-1",
+      timestamp: new Date().toISOString(),
+      customType: "github:notice",
+      data: { level: "success", text: "Opened draft", settles: "pr-1" },
+    });
+    h.say(a, { type: "entry_appended" });
+    await settled();
+    expect(room().asking?.()).toBe("pr-1");
     // Nothing waits: a message like any.
     h.session(a).asked = [];
     expect(await to("go")).toEqual(["steer: go"]);

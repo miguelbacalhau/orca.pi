@@ -9,11 +9,13 @@ import {
   runPrCommand,
 } from "./commands.ts";
 import { GITHUB_NOTICE } from "./notice.ts";
+import { registerPrTool } from "./tool.ts";
 
 /**
  * Session module of the orca.pi extension: the active worktree's pull request,
- * through `gh`. Registers `/pr`, the modal `:pr` alias, and the git-voiced
- * notices `/pr` leaves in the transcript, and deliberately
+ * through `gh`. Registers `/pr`, the modal `:pr` alias, the git-voiced
+ * notices `/pr` leaves in the transcript, and `pr_open`, by which a reply to
+ * the draft `/pr create` put in the chat opens it, and deliberately
  * registers no `session_start` handler — every session replacement, a
  * worktree switch included, re-imports this module, and paying a `gh` round
  * trip per switch for a surface that may never be opened is the wrong
@@ -39,4 +41,5 @@ export default function githubExtension(pi: ExtensionAPI): void {
     },
   });
   registerNotices(pi, GITHUB_NOTICE, GIT);
+  registerPrTool(pi);
 }

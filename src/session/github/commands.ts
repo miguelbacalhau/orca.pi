@@ -1,6 +1,7 @@
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
+  ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -24,7 +25,6 @@ import {
   type RepoRef,
   unresolvedThreads,
 } from "../../core/github/api.ts";
-import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
@@ -42,6 +42,7 @@ import {
   pullRequestContext,
 } from "./context.ts";
 import { checkGlyph, hiddenThreadCount } from "./display.ts";
+import { draftBody, postDraft, settleDraft, waitingDraft } from "./draft.ts";
 import { githubNotice } from "./notice.ts";
 import {
   currentPullRequest,
@@ -421,7 +422,8 @@ const command = defineCommand<PrInvocation>({
     }),
     create: {
       usage: "[--ready] [--base <ref>]",
-      description: "push, draft, and open one (draft unless --ready)",
+      description:
+        "draft one and ask in the chat before anything is pushed or opened (a draft unless --ready)",
       complete: (done, word) =>
         done.at(-1) === "--base"
           ? []
@@ -442,7 +444,8 @@ const command = defineCommand<PrInvocation>({
     },
     ready: noArgs({
       usage: "",
-      description: "take it out of draft",
+      description:
+        "take it out of draft, once final acceptance passed where an objective owns the branch",
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
@@ -496,12 +499,15 @@ export async function prArgumentCompletions(
   return items.map((item) => ({ ...item, value: `${number} ${item.value}` }));
 }
 
-/**
- * `/pr ready`: revalidates the one pull request before acting, refuses while
- * the branch has commits GitHub has not seen, and names what it resolved to
- * in the confirm rather than asking about "the current PR".
- */
 type Delivery = NonNullable<PullRequestContext["delivery"]>;
+
+/**
+ * What the workflow that owns `branch` says of its delivery, or a throw
+ * when it refuses the branch. A pull request that is to be ready needs a
+ * final acceptance that passed for this commit: where one is due it runs
+ * here, said before it starts, and without a pass it is refused. A draft
+ * runs none, and says that it is unverified.
+ */
 async function deliveryFor(
   ctx: ExtensionCommandContext,
   branch: string,
@@ -513,15 +519,11 @@ async function deliveryFor(
   let delivery = answers.find(
     (a): a is PullRequestContext => !isRefusal(a) && !!a.delivery,
   )?.delivery;
-  if (
-    delivery?.verify &&
-    (await confirm(
-      ctx,
-      "Run final acceptance first?",
-      `${branch} · ${delivery.tip} · ${delivery.verdict}`,
-      { objective: delivery.objective },
-    ))
-  ) {
+  if (ready && delivery?.verify) {
+    ctx.ui.notify(
+      `Running final acceptance of ${branch} first: a pull request is marked ready only once it passed for this commit (it is ${delivery.verdict} now). If it fails, the build may add a fix phase.`,
+      "info",
+    );
     await delivery.verify();
     answers.splice(
       0,
@@ -537,19 +539,21 @@ async function deliveryFor(
     )?.delivery;
     if (!delivery)
       throw new Error(
-        "Objective changed during acceptance. Review /obj status.",
+        "The objective changed while its final acceptance ran. /obj status says where it stands.",
       );
   }
   if (ready && delivery && delivery.verdict !== "verified")
     throw new Error(
-      `Ready publication needs a current pass. ${branch} is ${delivery.verdict}. Check /obj status.`,
+      `Not marked ready: final acceptance has not passed for the tip of ${branch} (${delivery.verdict}). /obj status says why.`,
     );
   return delivery;
 }
+
+/** Throws unless the delivery of `branch` is still what `shown` said: the same tip, the same verdict. */
 async function recheck(
-  ctx: ExtensionCommandContext,
+  ctx: ExtensionContext,
   branch: string,
-  preview: Delivery,
+  shown: Pick<Delivery, "tip" | "verdict">,
 ) {
   const answers = await pullRequestContext(ctx, branch, (error) => {
     throw error;
@@ -559,15 +563,22 @@ async function recheck(
     !answers.some(
       (a) =>
         !isRefusal(a) &&
-        a.delivery?.tip === preview.tip &&
-        a.delivery.verdict === preview.verdict,
+        a.delivery?.tip === shown.tip &&
+        a.delivery.verdict === shown.verdict,
     )
   )
     throw new Error(
-      "Objective changed since preview. Review the current tip before publishing.",
+      `The objective on ${branch} changed since this was looked at, so nothing was published. /obj status says where it stands.`,
     );
 }
 
+/**
+ * `/pr ready`: revalidates the one pull request before acting and refuses
+ * while the branch has commits GitHub has not seen. It asks nothing: where
+ * a workflow owns the branch it marks the pull request ready only when its
+ * final acceptance passed for the very commit the pull request points at,
+ * running it first where it is due, and says what it did.
+ */
 async function runReady(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -595,8 +606,10 @@ async function runReady(
       throw error;
     }),
   );
-  let preview = `Ready ${headline(pr)}?`;
-  const readRemote = async () => {
+  if (delivery) {
+    // Right before it is published: the objective as it was verified, and
+    // the pull request on GitHub at that very commit.
+    await recheck(ctx, pr.branch, delivery);
     const result = await pi.exec(
       "gh",
       [
@@ -606,53 +619,46 @@ async function runReady(
         "--repo",
         requireRepo().slug,
         "--json",
-        "title,body,headRefOid",
+        "headRefOid",
       ],
       { cwd: ctx.cwd },
     );
     if (result.code !== 0) throw new Error(result.stderr);
-    const remote = JSON.parse(result.stdout);
-    if (remote.headRefOid !== delivery?.tip)
-      throw new Error("The PR does not point at the verified commit.");
-    return [
-      remote.title,
-      remote.body,
-      delivery?.verdict,
-      remote.headRefOid,
-    ].join("\n");
-  };
-  if (delivery) preview = await readRemote();
-  const go = await confirm(ctx, "Mark ready for review", preview, {
-    objective: delivery?.objective,
-  });
-  if (!go) {
-    ctx.ui.notify(`#${pr.number} left as a draft`, "info");
-    return;
-  }
-  if (delivery) {
-    await recheck(ctx, pr.branch, delivery);
-    if ((await readRemote()) !== preview)
-      throw new Error("PR changed since confirmation.");
+    if (JSON.parse(result.stdout).headRefOid !== delivery.tip)
+      throw new Error(
+        `Not marked ready: #${pr.number} on GitHub does not point at the verified commit ${delivery.tip.slice(0, 7)}. Push it first.`,
+      );
   }
   await markReady(pi, requireRepo(), pr.number);
   await refreshIndex(pi, snapshot.commonDir, { force: true });
-  githubNotice(pi, `#${pr.number} is ready for review`, "success");
+  githubNotice(
+    pi,
+    delivery
+      ? `#${pr.number} is ready for review: final acceptance passed for ${delivery.tip.slice(0, 7)}`
+      : `#${pr.number} is ready for review`,
+    "success",
+  );
+}
+
+/** The commit the checkout at `cwd` is on. */
+async function headOf(pi: ExtensionAPI, cwd: string): Promise<string> {
+  const result = await pi.exec("git", ["rev-parse", "HEAD"], { cwd });
+  if (result.code !== 0)
+    throw new Error(`git cannot read HEAD: ${result.stderr.trim()}`);
+  return result.stdout.trim();
 }
 
 /**
- * `/pr create`: drafts a title and body with `pr-drafter`, confirms base,
- * branch, commit count, and title — saying that confirming will push — and
- * only then pushes and opens the pull request. It opens a draft unless
- * `--ready`, which is the safer default for a pull request nobody has read
- * yet. A context provider that refuses the branch (a workflow whose work on
- * it is unfinished) stops it before the drafter runs.
+ * `/pr create`: drafts a title and body with `pr-drafter` and puts the
+ * draft in the chat as a question that waits (`postDraft`). It pushes
+ * nothing and opens nothing: a reply the user sent with that draft before
+ * them does (`answerDraft`). It drafts a draft pull request unless
+ * `--ready`, which is the safer default for one nobody has read yet. A
+ * context provider that refuses the branch (a workflow whose work on it is
+ * unfinished) stops it before the drafter runs.
  *
- * The order matters more than it looks. Pushing first would mean that
- * declining the confirm still published the branch, which is not what
- * "cancel" means to anyone; and the commit count is the same either side of
- * a push, so nothing is gained by doing it early. The index is force-
- * refreshed first for the same class of reason: a stale `none` is what
- * would send `gh pr create` at a branch that already has a pull request.
+ * The index is force-refreshed first: a stale `none` is what would send
+ * `gh pr create` at a branch that already has a pull request.
  */
 async function runCreate(
   pi: ExtensionAPI,
@@ -707,6 +713,8 @@ async function runCreate(
   const context = answers.filter(
     (answer): answer is PullRequestContext => !isRefusal(answer),
   );
+  // What the draft is of: the commit that is there before the drafter reads it.
+  const head = delivery?.tip ?? (await headOf(pi, ctx.cwd));
   ctx.ui.notify(
     context.length === 0
       ? "Drafting the pull request…"
@@ -729,45 +737,197 @@ async function runCreate(
       `pr-drafter ${result.status}${result.errorMessage === undefined ? "" : `: ${result.errorMessage}`}\n${TRANSCRIPT_HINT}`,
     );
   }
-  const title = result.value.title.trim();
-  const body = [
-    result.value.body.trim(),
-    ...(delivery
-      ? [`Verification: ${delivery.verdict} at ${delivery.tip}`]
-      : []),
-  ].join("\n\n");
-
-  const go = await confirm(
-    ctx,
-    ready ? "Open pull request" : "Open draft pull request",
-    [
-      `${branch} → ${base} in ${repo.slug}`,
-      `${commits < 0 ? "?" : commits} commit${commits === 1 ? "" : "s"}`,
-      "",
-      title,
-      body,
-      "",
-      `This pushes ${branch} to origin and opens the pull request.`,
-    ].join("\n"),
-    { objective: delivery?.objective },
-  );
-  if (!go) {
-    ctx.ui.notify(`Nothing pushed, no pull request opened`, "info");
-    return;
-  }
-
-  ctx.ui.notify(`Pushing ${branch} to origin…`, "info");
-  if (delivery) await recheck(ctx, branch, delivery);
-  await pushBranch(pi, ctx.cwd, branch, delivery?.tip);
-  const url = await createPullRequest(pi, repo, {
-    head: branch,
+  postDraft(pi, {
+    cwd: ctx.cwd,
+    repo: repo.slug,
+    branch,
     base,
-    title,
-    body,
-    draft: !ready,
+    head,
+    commits,
+    ready,
+    title: result.value.title.trim(),
+    body: result.value.body.trim(),
+    ...(delivery
+      ? {
+          delivery: {
+            tip: delivery.tip,
+            verdict: delivery.verdict,
+            ...(delivery.objective ? { objective: delivery.objective } : {}),
+          },
+        }
+      : {}),
   });
-  if (commonDir !== undefined) {
-    await refreshIndex(pi, commonDir, { force: true });
+}
+
+/** What the user's reply to a draft comes to, as the model passes it on. */
+export const DRAFT_REPLIES = ["open", "change", "decline"] as const;
+export type DraftReply = (typeof DRAFT_REPLIES)[number];
+
+/** What came of a reply: for the model, and in other words for the user's row. */
+export interface DraftOutcome {
+  model: string;
+  user: string;
+  level: "info" | "success" | "warning" | "error";
+  /** A notice in the chat says it already: the row has nothing to add. */
+  told?: boolean;
+}
+
+const refused = (model: string, user: string): DraftOutcome => ({
+  model,
+  user,
+  level: "warning",
+});
+
+/**
+ * Acts on the user's reply to the draft that waits, and on nothing else:
+ * only while they are behind the run (`behind`), and only when the message
+ * the model answers was sent with that very draft in the chat before them
+ * (`saw`). `open` pushes the commit the draft was shown for and opens what
+ * it showed, after every check a publication had before: the branch still
+ * has no pull request, it has not moved, and its delivery is what was
+ * shown. `change` asks anew with another title or text, which opens
+ * nothing. `decline` drops the draft.
+ */
+export async function answerDraft(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  reply: DraftReply,
+  change: { title?: string; body?: string },
+  behind: boolean,
+  saw: { question: string } | undefined,
+): Promise<DraftOutcome> {
+  if (!behind)
+    return refused(
+      "Nothing opened: a pull request is opened only on the user's own reply, and this turn did not come from them. Do not try again now. Say in a line what waits, and wait for their message.",
+      "Nothing opened: only a reply of yours opens a pull request, and this turn was not started by one.",
+    );
+  const draft = waitingDraft();
+  if (!draft)
+    return refused(
+      "Nothing opened: no pull request draft waits in this chat. Tell the user that /pr create drafts one.",
+      "Nothing opened: no pull request draft waits here. /pr create drafts one.",
+    );
+  if (saw?.question !== draft.id)
+    return refused(
+      "Nothing opened, and nothing changed: the draft waits in the chat, and the message this turn answers was not sent with it before the user. It came before the draft, or with another question in the chat. Do not call this again for that message. Ask the user to reply now that the draft is before them.",
+      "Nothing opened: that message was sent before this draft was on screen. Reply again now that it is, and it is opened.",
+    );
+  if (reply === "decline") {
+    settleDraft(
+      pi,
+      draft.id,
+      `Pull request draft for ${draft.branch} dropped. Nothing was pushed or opened; /pr create drafts a new one.`,
+      "quiet",
+    );
+    return {
+      model: "The draft was dropped. Nothing was pushed or opened.",
+      user: "",
+      level: "info",
+      told: true,
+    };
   }
-  githubNotice(pi, `Opened ${ready ? "" : "draft "}${url}`, "success");
+  if (reply === "change") {
+    const title = change.title?.trim();
+    const body = change.body?.trim();
+    if (!title && !body)
+      return refused(
+        "Nothing changed: `change` needs the new `title`, the new `body`, or both, whole, as the user asked for them.",
+        "Nothing changed: the new title or text was not passed on. Say again what to change.",
+      );
+    const { id: _id, ...rest } = draft;
+    postDraft(pi, {
+      ...rest,
+      ...(title ? { title } : {}),
+      ...(body ? { body } : {}),
+    });
+    return {
+      model:
+        "The changed draft is in the chat as a new question, and nothing was opened. Stop here: the user replies to it once they have read it.",
+      user: "",
+      level: "info",
+      told: true,
+    };
+  }
+  // From here on it opens: every check of a publication, right before it.
+  const stale = (why: string): DraftOutcome => {
+    settleDraft(
+      pi,
+      draft.id,
+      `Pull request not opened, and nothing pushed: ${why}. /pr create drafts it again.`,
+      "warning",
+    );
+    return {
+      model: `Nothing opened and nothing pushed: ${why}. The draft is dropped; the user runs /pr create for a new one.`,
+      user: "",
+      level: "warning",
+      told: true,
+    };
+  };
+  if (ctx.cwd !== draft.cwd)
+    return stale(`this session is no longer in ${draft.cwd}`);
+  const snapshot = await refreshWorktrees(pi, ctx.cwd);
+  if (snapshot?.commonDir !== undefined)
+    await refreshIndex(pi, snapshot.commonDir, { force: true });
+  const resolution = await currentPullRequest(pi, snapshot);
+  if (resolution.kind === "unknown")
+    return refused(
+      `Nothing opened: ${resolution.reason}. The draft still waits.`,
+      `Nothing opened: ${resolution.reason}. The draft still waits; reply again once that is settled.`,
+    );
+  if (resolution.kind === "pr")
+    return stale(
+      `${resolution.branch} already has #${resolution.pr.number} ${resolution.pr.title}`,
+    );
+  if (resolution.branch !== draft.branch)
+    return stale(
+      `the checkout is on ${resolution.branch} now, not on ${draft.branch}`,
+    );
+  const repo = requireRepo();
+  if (repo.slug !== draft.repo)
+    return stale(`the repository is ${repo.slug} now, not ${draft.repo}`);
+  const head = await headOf(pi, ctx.cwd);
+  if (head !== draft.head)
+    return stale(
+      `${draft.branch} moved from ${draft.head.slice(0, 7)} to ${head.slice(0, 7)} since the draft was shown`,
+    );
+  if (draft.delivery) {
+    try {
+      await recheck(ctx, draft.branch, draft.delivery);
+    } catch (error) {
+      return stale(errorMessage(error).replace(/\.$/, ""));
+    }
+  }
+  ctx.ui.notify(`Pushing ${draft.branch} to origin…`, "info");
+  try {
+    // With a delivery, the verified commit and no other.
+    await pushBranch(pi, ctx.cwd, draft.branch, draft.delivery?.tip);
+    const url = await createPullRequest(pi, repo, {
+      head: draft.branch,
+      base: draft.base,
+      title: draft.title,
+      body: draftBody(draft),
+      draft: !draft.ready,
+    });
+    if (snapshot?.commonDir !== undefined)
+      await refreshIndex(pi, snapshot.commonDir, { force: true });
+    settleDraft(
+      pi,
+      draft.id,
+      `Opened ${draft.ready ? "" : "draft "}${url}`,
+      "success",
+    );
+    return {
+      model: `Opened ${draft.ready ? "the pull request" : "the draft pull request"} ${url}, as the draft showed it.`,
+      user: "",
+      level: "success",
+      told: true,
+    };
+  } catch (error) {
+    const why = errorMessage(error);
+    return {
+      model: `The pull request was not opened: ${why}. The draft still waits; the user may reply again.`,
+      user: `The pull request was not opened: ${why}\nThe draft still waits: reply again once that is settled.`,
+      level: "error",
+    };
+  }
 }

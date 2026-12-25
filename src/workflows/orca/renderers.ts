@@ -30,7 +30,11 @@ import { registerRulesRenderer } from "../../core/rules/api.ts";
 import type { CallGroups, CallKind } from "../../core/shell/api.ts";
 import type { ToolRenderers } from "../../core/subagents/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
-import { GITHUB_NOTICE } from "../../session/github/api.ts";
+import {
+  GITHUB_NOTICE,
+  PR_TOOL,
+  prPresentation,
+} from "../../session/github/api.ts";
 import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
@@ -613,6 +617,7 @@ export function objectiveRenderers(): ConversationRenderers {
       // In a room it draws nothing either, by the view's own rule.
       [HEALTH_TOOL]: { ...healthPresentation(), hidden: () => true },
       [DOCTOR_TOOL]: doctorPresentation(),
+      [PR_TOOL]: prPresentation(),
     },
     new Map([[OBJ_NOTICE, PHASE_JOIN]]),
   );

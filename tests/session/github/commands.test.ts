@@ -3,16 +3,25 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { askedNow, showQuestion } from "../../../src/core/answers/api.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import {
+  answerDraft,
   createOptions,
   leadingNumber,
   prArgumentCompletions,
   runPrCommand,
 } from "../../../src/session/github/commands.ts";
 import { registerPullRequestContext } from "../../../src/session/github/context.ts";
+import {
+  type PullRequestDraft,
+  resetDrafts,
+  restoreDraft,
+  waitingDraft,
+} from "../../../src/session/github/draft.ts";
 import { refreshIndex } from "../../../src/session/github/store.ts";
+import { prPresentation } from "../../../src/session/github/tool.ts";
 import {
   detailPayload,
   prRow,
@@ -218,12 +227,16 @@ beforeEach(async () => {
     "/r/feature",
   );
   layout = snapshot;
+  // A session's chat, which shows what the repository asks.
+  resetDrafts();
+  showQuestion(() => undefined);
   drafts.prompts.length = 0;
   drafts.options.length = 0;
 });
 
 afterEach(() => {
   for (const unregister of unregisters.splice(0)) unregister();
+  showQuestion(undefined);
 });
 
 describe("runPrCommand", () => {
@@ -423,7 +436,7 @@ describe("runPrCommand", () => {
     expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
   });
 
-  it("names the pull request in the confirm before publishing it", async () => {
+  it("marks a draft ready without asking, and says so", async () => {
     const exec = pi((command, args) => {
       if (command === "gh" && args[1] === "list") {
         return { stdout: JSON.stringify([prRow({ isDraft: true })]) };
@@ -433,14 +446,58 @@ describe("runPrCommand", () => {
     });
     const { ctx, confirm } = fakeCtx();
     await runPrCommand(exec, ctx, "ready");
-    expect(confirm).toHaveBeenCalledWith(
-      "Mark ready for review",
-      expect.stringContaining("#128 feat: add auth"),
-      { signal: expect.any(AbortSignal) },
-    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(true);
     expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
       level: "success",
       text: "#128 is ready for review",
+    });
+  });
+
+  it("marks ready only the pull request that points at the commit final acceptance passed for, running it first where it is due", async () => {
+    const tip = "a".repeat(40);
+    let verdict = "pending";
+    const verify = vi.fn(async () => {
+      verdict = "verified";
+    });
+    unregisters.push(
+      registerPullRequestContext(async () => ({
+        label: "Objective",
+        markdown: "Reviewed",
+        delivery: {
+          tip,
+          verdict,
+          ...(verdict === "verified" ? {} : { verify }),
+        },
+      })),
+    );
+    let remote = "b".repeat(40);
+    const exec = pi((command, args) => {
+      if (command === "gh" && args[1] === "list") {
+        return { stdout: JSON.stringify([prRow({ isDraft: true })]) };
+      }
+      if (command === "gh" && args[1] === "view")
+        return { stdout: JSON.stringify({ headRefOid: remote }) };
+      if (command === "gh" && args[1] === "ready") return { stdout: "" };
+      return undefined;
+    });
+    const { ctx, notify, confirm } = fakeCtx();
+    await expect(runPrCommand(exec, ctx, "ready")).rejects.toThrow(
+      "Not marked ready: #128 on GitHub does not point at the verified commit aaaaaaa. Push it first.",
+    );
+    // Said before it ran, with what a failure may lead to.
+    expect(verify).toHaveBeenCalledOnce();
+    expect(said(notify)).toBe(
+      "Running final acceptance of feature/x first: a pull request is marked ready only once it passed for this commit (it is pending now). If it fails, the build may add a fix phase.",
+    );
+    expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
+    remote = tip;
+    await runPrCommand(exec, ctx, "ready");
+    expect(verify).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
+      level: "success",
+      text: "#128 is ready for review: final acceptance passed for aaaaaaa",
     });
   });
 
@@ -520,44 +577,215 @@ describe("runPrCommand", () => {
     expect(drafts.prompts).toEqual([]);
   });
 
-  it("pushes nothing when the create confirm is declined", async () => {
-    const exec = pi((command, args) => {
-      if (command === "gh" && args[1] === "list") return { stdout: "[]" };
-      if (command === "gh" && args[0] === "repo") {
-        return {
-          stdout: JSON.stringify({ defaultBranchRef: { name: "main" } }),
-        };
-      }
-      if (command === "git" && args[0] === "rev-list") return { stdout: "4" };
-      return undefined;
-    });
-    const { ctx, notify, confirm } = fakeCtx();
-    confirm.mockResolvedValue(false);
-    await runPrCommand(exec, ctx, "create");
-
-    // Declining must leave the branch exactly as unpublished as it was.
-    expect(exec.calls.some((call) => call.args[0] === "push")).toBe(false);
-    expect(exec.calls.some((call) => call.args[1] === "create")).toBe(false);
-    expect(said(notify)).toContain("Nothing pushed");
-    // And the confirm must have said that agreeing would push.
-    expect(String(confirm.mock.calls[0]?.[1])).toContain("pushes feature/x");
-    expect(String(confirm.mock.calls[0]?.[1])).toContain("4 commits");
-  });
-
-  /** A repo with no pull request yet, so `create` reaches the drafter. */
+  /** A repo with no pull request yet, so `create` reaches the drafter; `state.head` is the branch's commit. */
+  const state = { head: "c".repeat(40), opened: false };
   const creatable = () =>
     pi((command, args) => {
-      if (command === "gh" && args[1] === "list") return { stdout: "[]" };
+      if (command === "gh" && args[1] === "list")
+        return { stdout: state.opened ? JSON.stringify([prRow()]) : "[]" };
       if (command === "gh" && args[0] === "repo") {
         return {
           stdout: JSON.stringify({ defaultBranchRef: { name: "main" } }),
         };
       }
+      if (command === "gh" && args[1] === "create") {
+        state.opened = true;
+        return { stdout: "https://github.com/o/r/pull/129\n" };
+      }
       if (command === "git" && args[0] === "rev-list") return { stdout: "2" };
+      if (command === "git" && args[0] === "rev-parse" && args[1] === "HEAD")
+        return { stdout: `${state.head}\n` };
+      if (command === "git" && args[0] === "push") return {};
       return undefined;
     });
+  beforeEach(() => {
+    state.head = "c".repeat(40);
+    state.opened = false;
+  });
+  /** The entries a `/pr` left in the chat, as a session would hand them back. */
+  const entries = (exec: ReturnType<typeof creatable>) =>
+    exec.appendEntry.mock.calls.map(([customType, data]) => ({
+      type: "custom",
+      customType,
+      data,
+      timestamp: "2026-12-25T10:00:00.000Z",
+    }));
+  const draftOf = (exec: ReturnType<typeof creatable>) =>
+    exec.appendEntry.mock.calls
+      .map(([, data]) => data as { draft?: PullRequestDraft })
+      .findLast((data) => data.draft !== undefined)?.draft as PullRequestDraft;
+  const published = (exec: ReturnType<typeof creatable>) =>
+    exec.calls.filter(
+      (call) => call.args[0] === "push" || call.args[1] === "create",
+    );
 
-  it("refuses a moved objective tip after the ready create preview", async () => {
+  it("drafts a pull request into the chat as a question, and pushes and opens nothing", async () => {
+    const exec = creatable();
+    const { ctx, confirm } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(published(exec)).toEqual([]);
+    const draft = draftOf(exec);
+    const closed = [
+      "Pull request drafted for feature/x → main (2 commits). Nothing is pushed yet: reply to open it, or say what to change.",
+      "Title: feat: add auth",
+      "A reply that says to open it pushes feature/x to origin and opens this in o/r, as a draft.",
+    ].join("\n");
+    expect(exec.appendEntry.mock.calls).toEqual([
+      [
+        "github:notice",
+        {
+          level: "info",
+          closed,
+          text: `${closed}\n\nwhy it changed`,
+          question: draft.id,
+          draft: {
+            id: draft.id,
+            cwd: "/r/feature-x",
+            repo: "o/r",
+            branch: "feature/x",
+            base: "main",
+            head: "c".repeat(40),
+            commits: 2,
+            ready: false,
+            title: "feat: add auth",
+            body: "why it changed",
+          },
+        },
+      ],
+    ]);
+    // It is what the chat asks now, and what a message is sent with.
+    expect(waitingDraft()).toEqual(draft);
+    expect(askedNow()).toBe(draft.id);
+  });
+
+  it("opens nothing on the model's word: only a reply sent with that very draft before the user", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const draft = draftOf(exec);
+    for (const [behind, saw, says] of [
+      [false, { question: draft.id }, /this turn was not started by one/],
+      [true, undefined, /sent before this draft was on screen/],
+      [true, { question: "plan-1" }, /sent before this draft was on screen/],
+    ] as const) {
+      const outcome = await answerDraft(exec, ctx, "open", {}, behind, saw);
+      expect(outcome).toMatchObject({ level: "warning" });
+      expect(outcome.user).toMatch(says);
+      expect(outcome.told).toBeUndefined();
+    }
+    expect(published(exec)).toEqual([]);
+    expect(waitingDraft()).toEqual(draft);
+  });
+
+  it("pushes the branch and opens exactly what the draft showed on such a reply, once", async () => {
+    const exec = creatable();
+    const { ctx, notify } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const draft = draftOf(exec);
+    const saw = { question: draft.id };
+    const outcome = await answerDraft(exec, ctx, "open", {}, true, saw);
+    expect(outcome).toMatchObject({ level: "success", told: true });
+    expect(published(exec).map((call) => call.args)).toEqual([
+      ["push", "-u", "origin", "feature/x"],
+      [
+        "pr",
+        "create",
+        "--repo",
+        "o/r",
+        "--head",
+        "feature/x",
+        "--base",
+        "main",
+        "--title",
+        "feat: add auth",
+        "--body",
+        "why it changed",
+        "--draft",
+      ],
+    ]);
+    expect(said(notify)).toContain("Pushing feature/x to origin…");
+    expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
+      level: "success",
+      text: "Opened draft https://github.com/o/r/pull/129",
+      settles: draft.id,
+    });
+    expect(waitingDraft()).toBeUndefined();
+    expect(askedNow()).toBeUndefined();
+    // The same message opens nothing a second time.
+    const again = await answerDraft(exec, ctx, "open", {}, true, saw);
+    expect(again.user).toBe(
+      "Nothing opened: no pull request draft waits here. /pr create drafts one.",
+    );
+    expect(published(exec)).toHaveLength(2);
+  });
+
+  it("shows a changed draft as a new question, which the reply to the old one does not open", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const first = draftOf(exec);
+    const saw = { question: first.id };
+    expect(await answerDraft(exec, ctx, "change", {}, true, saw)).toMatchObject(
+      { level: "warning" },
+    );
+    const outcome = await answerDraft(
+      exec,
+      ctx,
+      "change",
+      { title: "feat: add login" },
+      true,
+      saw,
+    );
+    expect(outcome).toMatchObject({ told: true });
+    const second = draftOf(exec);
+    expect(second).toEqual({
+      ...first,
+      id: second.id,
+      title: "feat: add login",
+    });
+    expect(second.id).not.toBe(first.id);
+    expect(askedNow()).toBe(second.id);
+    expect(published(exec)).toEqual([]);
+    // What they sent with the first draft before them says nothing of the second.
+    expect((await answerDraft(exec, ctx, "open", {}, true, saw)).level).toBe(
+      "warning",
+    );
+    expect(published(exec)).toEqual([]);
+    await answerDraft(exec, ctx, "open", {}, true, { question: second.id });
+    expect(published(exec).at(-1)?.args).toContain("feat: add login");
+  });
+
+  it("drops a draft the user declines, and one whose branch moved since it was shown", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    let draft = draftOf(exec);
+    await answerDraft(exec, ctx, "decline", {}, true, { question: draft.id });
+    expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
+      level: "quiet",
+      text: "Pull request draft for feature/x dropped. Nothing was pushed or opened; /pr create drafts a new one.",
+      settles: draft.id,
+    });
+    expect(waitingDraft()).toBeUndefined();
+
+    await runPrCommand(exec, ctx, "create");
+    draft = draftOf(exec);
+    state.head = "d".repeat(40);
+    const outcome = await answerDraft(exec, ctx, "open", {}, true, {
+      question: draft.id,
+    });
+    expect(outcome).toMatchObject({ level: "warning", told: true });
+    expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
+      level: "warning",
+      text: "Pull request not opened, and nothing pushed: feature/x moved from ccccccc to ddddddd since the draft was shown. /pr create drafts it again.",
+      settles: draft.id,
+    });
+    expect(published(exec)).toEqual([]);
+    expect(waitingDraft()).toBeUndefined();
+  });
+
+  it("opens nothing when the objective moved since the draft was shown", async () => {
     let tip = "a".repeat(40);
     unregisters.push(
       registerPullRequestContext(async () => ({
@@ -567,16 +795,123 @@ describe("runPrCommand", () => {
       })),
     );
     const exec = creatable();
-    const { ctx, confirm } = fakeCtx();
-    confirm.mockImplementation(async () => {
-      tip = "b".repeat(40);
-      return true;
+    state.head = tip;
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create --ready");
+    const draft = draftOf(exec);
+    expect(draft).toMatchObject({
+      ready: true,
+      head: tip,
+      delivery: { tip, verdict: "verified" },
     });
-    await expect(runPrCommand(exec, ctx, "create --ready")).rejects.toThrow(
-      /changed since preview/,
+    const shown = exec.appendEntry.mock.calls.at(-1)?.[1] as { text: string };
+    expect(shown.text).toContain(`Final acceptance: passed at ${tip}`);
+    expect(shown.text).toContain("in o/r, ready for review.");
+    // The records say another tip by the time they reply.
+    tip = "b".repeat(40);
+    const outcome = await answerDraft(exec, ctx, "open", {}, true, {
+      question: draft.id,
+    });
+    expect(outcome).toMatchObject({ level: "warning", told: true });
+    expect(published(exec)).toEqual([]);
+    const [, last] = exec.appendEntry.mock.calls.at(-1) ?? [];
+    expect((last as { text: string }).text).toMatch(
+      /^Pull request not opened, and nothing pushed: The objective on feature\/x changed since this was looked at/,
     );
-    expect(String(confirm.mock.calls[0]?.[1])).toContain("a".repeat(40));
-    expect(exec.calls.some((c) => c.args[0] === "push")).toBe(false);
+  });
+
+  it("pushes the verified commit and no other, and runs no final acceptance for a draft, which says that it is unverified", async () => {
+    const tip = "a".repeat(40);
+    const verify = vi.fn(async () => {});
+    unregisters.push(
+      registerPullRequestContext(async () => ({
+        label: "Objective",
+        markdown: "Reviewed",
+        delivery: { tip, verdict: "stale", verify },
+      })),
+    );
+    const exec = creatable();
+    state.head = tip;
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    expect(verify).not.toHaveBeenCalled();
+    const shown = exec.appendEntry.mock.calls.at(-1)?.[1] as {
+      closed: string;
+      text: string;
+    };
+    expect(shown.closed.split("\n")[2]).toBe(
+      "Unverified: final acceptance has not passed for this commit (stale), and the text says so. /pr ready runs it before it marks the pull request ready.",
+    );
+    expect(shown.text).toContain(
+      `Final acceptance: not passed at ${tip} (stale)`,
+    );
+    await answerDraft(exec, ctx, "open", {}, true, {
+      question: draftOf(exec).id,
+    });
+    expect(published(exec).map((call) => call.args)).toMatchObject([
+      ["push", "origin", `${tip}:refs/heads/feature/x`],
+      {
+        11: `why it changed\n\nFinal acceptance: not passed at ${tip} (stale)`,
+      },
+    ]);
+  });
+
+  it("finds the draft that still waits in the chat again, and none that was settled or is of another checkout", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const draft = draftOf(exec);
+    const session = (cwd = "/r/feature-x") =>
+      ({
+        cwd,
+        sessionManager: { buildContextEntries: () => entries(exec) },
+      }) as unknown as ExtensionCommandContext;
+    // A new session: nothing waits until its entries are read.
+    resetDrafts();
+    showQuestion(() => undefined);
+    expect(askedNow()).toBeUndefined();
+    restoreDraft(session("/r/main"));
+    expect(waitingDraft()).toBeUndefined();
+    restoreDraft(session());
+    expect(waitingDraft()).toEqual(draft);
+    expect(askedNow()).toBe(draft.id);
+    expect(exec.appendEntry).toHaveBeenCalledOnce();
+    await answerDraft(exec, ctx, "decline", {}, true, { question: draft.id });
+    resetDrafts();
+    showQuestion(() => undefined);
+    restoreDraft(session());
+    expect(waitingDraft()).toBeUndefined();
+    expect(askedNow()).toBeUndefined();
+  });
+
+  it("draws what the user is to know of a reply, and never what the model was told", () => {
+    const theme = {
+      fg: (_color: string, text: string) => text,
+      bg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      style: (text: string) => text,
+      inverse: (text: string) => text,
+    } as never;
+    const { renderCall, renderResult } = prPresentation();
+    const row = (details: object, isError = false) =>
+      renderResult?.(
+        { content: [{ type: "text", text: "For the model" }], details },
+        { isPartial: false, expanded: false },
+        theme,
+        { isError } as never,
+      )
+        ?.render(100)
+        .join("\n") ?? "";
+    expect(renderCall?.({}, theme, {} as never)?.render(100)).toEqual([]);
+    // A notice in the chat said it: the row adds nothing.
+    expect(row({ user: "", level: "success", told: true })).toBe("");
+    const refusal = row({
+      user: "Nothing opened: reply again.",
+      level: "warning",
+    });
+    expect(refusal).toContain("Nothing opened: reply again.");
+    expect(refusal).toContain("GIT");
+    expect(refusal).not.toContain("For the model");
   });
 
   it.each(["ready", "create --ready"])(
@@ -603,9 +938,10 @@ describe("runPrCommand", () => {
           : creatable();
       const { ctx, confirm } = fakeCtx();
       await expect(runPrCommand(exec, ctx, action)).rejects.toThrow(
-        /current pass/,
+        "Not marked ready: final acceptance has not passed for the tip of feature/x (unverified — P3 (aaaaaaa) final acceptance failed: R2 unmet). /obj status says why.",
       );
       expect(confirm).not.toHaveBeenCalled();
+      expect(exec.appendEntry).not.toHaveBeenCalled();
       expect(
         exec.calls.some((c) => c.args[0] === "push" || c.args[1] === "ready"),
       ).toBe(false);
@@ -621,8 +957,7 @@ describe("runPrCommand", () => {
       }),
       registerPullRequestContext(async () => undefined),
     );
-    const { ctx, notify, confirm } = fakeCtx();
-    confirm.mockResolvedValue(false);
+    const { ctx, notify } = fakeCtx();
     await runPrCommand(creatable(), ctx, "create");
     expect(asked).toEqual(["feature/x"]);
     const prompt = drafts.prompts[0] ?? "";
@@ -662,11 +997,10 @@ describe("runPrCommand", () => {
         throw new Error("no orca storage");
       }),
     );
-    const { ctx, notify, confirm } = fakeCtx();
-    confirm.mockResolvedValue(false);
+    const { ctx, notify } = fakeCtx();
     await runPrCommand(creatable(), ctx, "create");
     expect(drafts.prompts).toHaveLength(1);
     expect(said(notify)).toContain("Drafting without context: no orca storage");
-    expect(confirm).toHaveBeenCalled();
+    expect(waitingDraft()).toBeDefined();
   });
 });

@@ -22,6 +22,7 @@ import {
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { targetOf } from "../../../src/core/modal/room.ts";
 import { setupFile } from "../../../src/core/provision/api.ts";
+import { postDraft, settleDraft } from "../../../src/session/github/draft.ts";
 import * as origin from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
@@ -2862,6 +2863,25 @@ describe("Orca objectives", () => {
       expect(announced()).toEqual([]);
       ends();
       h.over();
+      expect(announced()).toMatchObject([{ id: plan.question }]);
+      // The draft of a pull request waits beside it, until it is settled.
+      const pi = { appendEntry: h.appendEntry } as unknown as ExtensionAPI;
+      const draft = postDraft(pi, {
+        cwd: h.ctx.cwd,
+        repo: "o/r",
+        branch: "feature/two-files",
+        base: "main",
+        head: "c".repeat(40),
+        commits: 2,
+        ready: false,
+        title: "feat: two files",
+        body: "why",
+      });
+      expect(announced()).toEqual([
+        expect.objectContaining({ id: plan.question }),
+        { id: draft.id, title: "Open the pull request for feature/two-files?" },
+      ]);
+      settleDraft(pi, draft.id, "Dropped", "quiet");
       expect(announced()).toMatchObject([{ id: plan.question }]);
     } finally {
       h.flag.objective = undefined;

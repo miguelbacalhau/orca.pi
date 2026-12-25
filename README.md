@@ -23,7 +23,7 @@ changes and gets an independent review.
 /obj open [<slug>]                # go into an objective's session; :hub goes back out
 /obj start                        # plan it for your approval, then build it, one commit per phase
 /obj stop | status | archive      # stop the build, inspect, or retire an objective
-/pr create                        # open a pull request drafted from the objective's report
+/pr create                        # draft a pull request from the objective's report; a reply opens it
 ```
 
 From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives; `d` types a
@@ -79,8 +79,8 @@ TypeScript directly.
    you say so there, in your own words.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
    progress, open decisions and agent transcripts.
-7. **Deliver.** From the objective's worktree, `/pr create` opens a pull request drafted from
-   its report. Merge it yourself, then `/obj archive`.
+7. **Deliver.** From the objective's worktree, `/pr create` drafts a pull request from its
+   report and shows it in the chat; reply to open it. Merge it yourself, then `/obj archive`.
 
 ## What you get
 
@@ -143,9 +143,13 @@ Outside the layout, every verb, and `/orca` and `/obj`, point at `/worktree init
 ### Pull requests through `gh`
 
 `/pr show`, `comments`, `checks`, `web`, `refresh`, `create`, and `ready` act on the active
-worktree's pull request; `:pr` is the alias. Only `/pr create` opens one, drafting its title and
-body with a subagent. Everything degrades to silence when `gh`, auth, or a GitHub `origin` is
-missing.
+worktree's pull request; `:pr` is the alias. Only `/pr create` leads to a new one. It drafts the
+title and body with a subagent and puts the draft in the chat as a question that waits, like a
+plan: nothing is pushed or opened by the command. A reply of yours, sent with that draft before
+you, opens it exactly as shown, or changes the title or the text, which shows the changed draft
+again, or drops it. Before it opens anything it checks again that the branch has no pull request
+and has not moved since the draft was shown. `/pr ready` asks nothing and says what it did.
+Everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing.
 
 ### Only discussing
 
@@ -1064,13 +1068,15 @@ after a phase, and an acceptance that `/pr` started, leave a fix phase pending f
 deliverable that a final acceptance left unverified is verified again once a later one passes. Read
 the report in `.orca/pi/objectives/<key>/report.md` before delivery.
 
-On an objective branch, `/pr create` and `/pr ready` preview the title, body, verdict and
-commit. An unverified deliverable can go out as a draft, whose preview and body say so: that stays
-your decision. Ready publication requires a pass at that tip. A final acceptance passes the spec it
+On an objective branch, the draft that `/pr create` shows says how the deliverable was verified,
+and so does the pull request's text. An unverified deliverable can go out as a draft, which says
+so: that stays your decision, and no final acceptance is run for it. Ready publication
+(`/pr create --ready`, `/pr ready`) requires a pass at that tip: where one is due it runs first,
+which is said before it starts, and a failure may add a fix phase. A final acceptance passes the spec it
 judged: after an edit to the outcome, requirements, non-goals, constraints or design, or a
 change in which decisions are decided or what one decides (what Orca decided at a final acceptance
-aside, until you change it), verification is pending again. When verification is pending or
-stale, you can start final acceptance first. Check the preview again if the branch moves.
+aside, until you change it), verification is pending again. A draft whose branch or objective
+moved since it was shown opens nothing: `/pr create` drafts it again.
 
 ### Checks of parallel builds
 

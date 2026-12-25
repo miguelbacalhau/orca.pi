@@ -28,6 +28,9 @@ function fakePi() {
     registerEntryRenderer: (type: string) => {
       calls.push(["registerEntryRenderer", type]);
     },
+    registerTool: ({ name }: { name: string }) => {
+      calls.push(["registerTool", name]);
+    },
     sendUserMessage,
   } as unknown as ExtensionAPI;
   githubExtension(pi);
@@ -54,11 +57,12 @@ beforeEach(() => {
 });
 
 describe("github wiring", () => {
-  it("registers /pr, :pr, and the notices, and no session_start handler at all", () => {
+  it("registers /pr, :pr, the notices and the tool for a reply to a draft, and no session_start handler at all", () => {
     const { calls } = fakePi();
     expect(calls).toEqual([
       ["registerCommand", "pr"],
       ["registerEntryRenderer", "github:notice"],
+      ["registerTool", "pr_open"],
     ]);
     expect(() => registerCommand({ name: "pr", execute: () => {} })).toThrow(
       /already registered/,

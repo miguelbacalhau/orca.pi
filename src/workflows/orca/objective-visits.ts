@@ -42,6 +42,7 @@ import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
+import { draftQuestion, GITHUB_NOTICE } from "../../session/github/api.ts";
 import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
 import { isDoctorMark } from "./doctor-fix.ts";
 import { HEALTH_STATUS } from "./health-runner.ts";
@@ -151,7 +152,9 @@ const lastQuestion = ({ items }: Conversation) => {
     const id =
       customType === ORCA_DOCUMENT
         ? (data as DocumentData | undefined)?.question
-        : undefined;
+        : customType === GITHUB_NOTICE
+          ? draftQuestion(data)
+          : undefined;
     if (id !== undefined) return { item, id };
   }
   return undefined;
