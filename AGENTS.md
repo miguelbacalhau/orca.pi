@@ -580,7 +580,8 @@ the loaded objective and are named `obj_*`. Where things live:
   `obj_*` row's renderers with no sign that it is the export.
 - Hidden thinking is the working line, never a row (`core/thinking`, and the working row of a
   room): whether it is hidden is the user's setting, read through `pi.getSettings()` (a room goes by
-  what it was when its session began, and by its own `ctrl+t`) and never written, and while it is shown in the chat the working line stays Pi's own.
+  what it was when its session began, and by its own `ctrl+t`) and never written, and while it is shown in the chat the working line stays Pi's own. An
+  agent's log goes by its mode's `t` and has the thought on its last row while a reply streams.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
   chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
   every screen, in `core/modal/scroll.ts`.

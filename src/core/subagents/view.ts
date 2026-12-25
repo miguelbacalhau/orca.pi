@@ -27,6 +27,7 @@ import {
   shellRenderers,
 } from "../shell/api.ts";
 import { readsFile, skillReadRenderers } from "../skills/api.ts";
+import { currentThought, fitThought } from "../thinking/api.ts";
 import { CLAUDE_CALLS, type ClaudeCall } from "./claude-calls.ts";
 import type {
   AssistantReply,
@@ -675,9 +676,9 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       undefined,
       hideThinking,
       markdownTheme(),
-      // In a chat hidden thinking draws nothing, its spacing included: what
-      // the model thinks shows while it works, below. A log keeps Pi's label.
-      options.chat ? "" : undefined,
+      // Hidden thinking draws nothing, its spacing included: what the model
+      // thinks shows only while it does, below.
+      "",
       outputPad,
     );
     component.updateContent(drawn(message, streaming), streaming);
@@ -1078,7 +1079,31 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     return total;
   }
 
+  /**
+   * What the agent of a log thinks right now, while its reply streams and
+   * thinking is hidden. A chat has a working line of its own for it.
+   */
+  function thought(): string | undefined {
+    if (options.chat || !hideThinking) return undefined;
+    const reply = agent.transcript.entries.findLast(
+      (entry) => entry.kind === "assistant",
+    );
+    return reply?.kind === "assistant" && reply.streaming
+      ? currentThought(reply.message.content)
+      : undefined;
+  }
+
+  /** The log, and on its last row the current thought, where both have room. */
   function render(width: number, height: number, frameTheme: Theme): string[] {
+    const now = height > 1 && width > 1 ? thought() : undefined;
+    if (disposed || now === undefined) return body(width, height, frameTheme);
+    return [
+      ...body(width, height - 1, frameTheme),
+      frameTheme.fg("thinkingText", ` ${fitThought(now, width - 1)}`),
+    ];
+  }
+
+  function body(width: number, height: number, frameTheme: Theme): string[] {
     if (disposed || width <= 0 || height <= 0) return [];
     const drawnWith = inks(frameTheme);
     const changed = theme !== undefined && themeInks !== drawnWith;

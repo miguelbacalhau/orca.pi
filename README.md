@@ -189,7 +189,7 @@ name, with the work item or the directory each runs in beside it where there is 
 | `ctrl-u` / `ctrl-d`, `pgup` / `pgdn`, `g` / `G` | Scroll the focused pane by half a page or a page, to the top, or to the end, where it follows again |
 | wheel | Scroll the pane under the pointer |
 | `ctrl-o` | Expand tool output and prompts |
-| `t` | Show thinking |
+| `t` | Show thinking in the log; hidden, only the current thought shows, on the last row |
 | `r` | Toggle the roster |
 | `x` | Dismiss a finished agent |
 
@@ -324,7 +324,7 @@ remembers, it leaves nothing in the chat, and the model's current thought is the
 above the input: one row, replaced by the next thought and gone when the reply ends. Orca cannot
 hide thinking for you, since that is your setting: press `ctrl+t` once. While thinking is shown
 in the chat, the working line stays Pi's own, so nothing is said twice. An objective's room does
-the same on its working row.
+the same on its working row, and an agent's log on its last row, by its own `t`.
 
 An objective's tool calls stay out of the way of the conversation:
 

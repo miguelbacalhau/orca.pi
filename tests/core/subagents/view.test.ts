@@ -300,6 +300,36 @@ describe("transcript view presentation", () => {
     expect(out).not.toContain("\x1b]133;");
   });
 
+  it("leaves nothing of hidden thinking in a log, but the current thought on its last row", () => {
+    const reducer = piReducer();
+    replies(reducer, ["before"]);
+    const thinking = (text: string, stopReason: string) => ({
+      ...assistantMessage(""),
+      content: [{ type: "thinking", thinking: text }],
+      stopReason,
+    });
+    reducer.apply({
+      type: "message_start",
+      message: thinking("**First**\n\nThen the second", "pending"),
+    });
+    const view = createTranscriptView(liveAgent(reducer), {
+      requestRender: () => {},
+    });
+    const drawn = () => plain(view.render(40, 10, theme)).filter(Boolean);
+    expect(drawn()).toEqual([" before", " Then the second"]);
+    // Shown in the log, it is not said twice.
+    view.setHideThinking(false);
+    expect(drawn()).toEqual([" before", " First", " Then the second"]);
+    view.setHideThinking(true);
+    // Never more rows than the pane has.
+    expect(view.render(40, 2, theme)).toHaveLength(2);
+    reducer.apply({
+      type: "message_end",
+      message: thinking("**First**\n\nThen the second", "stop"),
+    });
+    expect(drawn()).toEqual([" before"]);
+  });
+
   it("collapses thinking by default and shows it on demand", () => {
     const reducer = piReducer();
     for (const event of events("tools")) reducer.apply(event);
