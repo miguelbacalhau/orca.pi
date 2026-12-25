@@ -4,6 +4,7 @@ import type {
   ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import {
+  Box,
   type Component,
   truncateToWidth,
   visibleWidth,
@@ -124,6 +125,39 @@ export class ChipLines implements Component {
       for (const row of wrapTextWithAnsi(line, room)) rows.push(hang + row);
     return clipRows(rows, width);
   }
+}
+
+/** An empty row, as the padding of Pi's tool box. */
+export const BOX_PADDING: Component = { render: () => [""], invalidate() {} };
+
+/** The state Pi's tool box shows by its background. */
+export interface BoxState {
+  /** Pi's `outputPad` setting. */
+  pad: number;
+  partial: boolean;
+  failed: boolean;
+}
+
+/**
+ * The rows of the box Pi puts around a tool's renderers, around `parts`: for
+ * a row that draws itself (`renderShell: "self"`), since Pi's box keeps an
+ * empty row where its renderers draw nothing. The box has no padding above
+ * and below: a part that wants a row of it names `BOX_PADDING`.
+ */
+export function boxRows(
+  theme: Theme,
+  { pad, partial, failed }: BoxState,
+  parts: readonly Component[],
+  width: number,
+): string[] {
+  const tone = partial
+    ? "toolPendingBg"
+    : failed
+      ? "toolErrorBg"
+      : "toolSuccessBg";
+  const box = new Box(pad, 0, (row) => theme.bg(tone, row));
+  for (const part of parts) box.addChild(part);
+  return box.render(width).slice();
 }
 
 /** One notice drawn: the chip, the level's glyph, the headline, then the detail dimmed. */

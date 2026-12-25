@@ -1,5 +1,5 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Box, type Component, Text } from "@earendil-works/pi-tui";
+import { type Component, Text } from "@earendil-works/pi-tui";
 import {
   type ConversationRenderers,
   collectRenderers,
@@ -7,7 +7,13 @@ import {
 } from "../../core/conversation/api.ts";
 import { registerMentionsRenderer } from "../../core/mentions/api.ts";
 import { markMessages } from "../../core/modal/api.ts";
-import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
+import {
+  boxRows,
+  ChipLines,
+  chip,
+  BOX_PADDING as PADDING,
+  registerNotices,
+} from "../../core/notice/api.ts";
 import { registerRulesRenderer } from "../../core/rules/api.ts";
 import type { ToolRenderers } from "../../core/subagents/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
@@ -125,9 +131,6 @@ interface RowState {
 type RowContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
 type Output = Parameters<NonNullable<ToolDefinition["renderResult"]>>[0];
 
-/** A row of the box's padding. */
-const PADDING: Component = { render: () => [""], invalidate: () => {} };
-
 /**
  * One of the two parts of a tool's row, which draws itself
  * (`renderShell: "self"`): the box Pi puts around a tool's renderers keeps an
@@ -173,14 +176,12 @@ class RowPart implements Component {
   }
 
   private box(width: number, parts: Component[]): string[] {
-    const tone = this.partial
-      ? "toolPendingBg"
-      : this.failed
-        ? "toolErrorBg"
-        : "toolSuccessBg";
-    const box = new Box(this.pad, 0, (row) => this.theme.bg(tone, row));
-    for (const part of parts) box.addChild(part);
-    return box.render(width).slice();
+    return boxRows(
+      this.theme,
+      { pad: this.pad, partial: this.partial, failed: this.failed },
+      parts,
+      width,
+    );
   }
 
   private lines(width: number): string[] {
