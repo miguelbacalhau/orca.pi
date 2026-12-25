@@ -74,6 +74,10 @@ export interface RowOptions {
    * runs and once it ended well: it only read, or what it did is told
    * elsewhere. Asked of arguments that still stream in too, so a row never
    * shows before it is known to stay.
+   * Pi's HTML export asks the same renderers and gives them no sign of it,
+   * so there such a call falls back to Pi's own record of a tool: its
+   * arguments and what the model received. That is accepted: guessing at an
+   * export from the context could show the row in the chat.
    */
   hidden?(args: unknown): boolean;
   /**
