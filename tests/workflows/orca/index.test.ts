@@ -84,6 +84,9 @@ const research: StageRunner = async () =>
 async function harness(agent: StageScript | StageRunner = research) {
   const f = await fixture();
   cleanups.push(f.bare.cleanup);
+  // Health keeps what is about Orca under the home: never the machine's own.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "orca-index-home-"));
+  cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }));
   const tools = new Map<string, ToolDefinition>();
   const commands = new Map<
     string,
@@ -167,7 +170,7 @@ async function harness(agent: StageScript | StageRunner = research) {
   const rewire = () => {
     inputs.length = 0;
     wireAnswers(pi);
-    wireOrca(pi, { agent: scriptRunner(agent) });
+    wireOrca(pi, { agent: scriptRunner(agent), home });
   };
   rewire();
   const call = async (name: string, params: unknown) => {
@@ -613,12 +616,18 @@ describe("Orca commands and conversation tools", () => {
         h.ctx,
         targetOf(undefined, () => {}),
       );
-      expect(h.sendUserMessage.mock.calls).toEqual([
-        ["/orca doctor", { expandPromptTemplates: true }],
-      ]);
-      // That one is called, with the key that gave it.
+      // Both are called, with the key that gave them: neither goes through Pi's queue.
+      expect(h.sendUserMessage).not.toHaveBeenCalled();
       await vi.waitFor(() =>
         expect(h.ctx.ui.notify).toHaveBeenCalledWith(NO_OBJECTIVE, "info"),
+      );
+      await vi.waitFor(() =>
+        expect(h.appendEntry).toHaveBeenCalledWith(
+          "orca:notice",
+          expect.objectContaining({
+            text: expect.stringContaining("each with /orca doctor <id>"),
+          }),
+        ),
       );
     } finally {
       await h.stop();

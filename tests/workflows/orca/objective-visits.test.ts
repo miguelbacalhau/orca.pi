@@ -398,11 +398,19 @@ describe("an objective the user is in", () => {
     detachRoomHost(editor);
     // The settings are the repository's: the hub has them, asked from here.
     expect(await to("/orca config research fake/model")).toEqual([]);
-    expect(h.orca.mock.calls).toEqual([["config research fake/model"]]);
-    // Neither.
+    // So is what the user decides about a health item, which says nothing in the hub's chat.
+    expect(await to("/orca doctor dismiss setup")).toEqual([]);
+    expect(h.orca.mock.calls).toEqual([
+      ["config research fake/model"],
+      ["doctor dismiss setup"],
+    ]);
+    h.orca.mockClear();
+    // Neither, a fix least of all: its proposal and approval are in the hub.
     for (const line of [
       "/orca",
       "/orca doctor",
+      "/orca doctor setup",
+      "/orca doctor H-20261225100000-ab12cd34",
       "/worktree switch main",
       "/new",
       "/settings",
@@ -417,7 +425,7 @@ describe("an objective the user is in", () => {
       "/Users/me/notes",
     ])
       expect(await to(line), line).toEqual({ refused: expect.any(String) });
-    expect([calls, h.obj.mock.calls]).toEqual([[], []]);
+    expect([calls, h.obj.mock.calls, h.orca.mock.calls]).toEqual([[], [], []]);
   });
 
   it("interrupts it, and takes back what was queued", async () => {

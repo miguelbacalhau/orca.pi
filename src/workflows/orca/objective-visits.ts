@@ -43,6 +43,7 @@ import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
+import { isDoctorMark } from "./doctor-fix.ts";
 import { HEALTH_STATUS } from "./health-runner.ts";
 import { OBJECTIVE } from "./notice.ts";
 import type { JournalPayload, Objective } from "./objective.ts";
@@ -683,11 +684,14 @@ export class Visits {
       return refused === undefined ? undefined : { refused };
     }
     if (name === "orca") {
-      // The settings are the repository's, and nobody has to go out for them.
-      if (words(args)[0] !== "config")
+      // The settings are the repository's, and nobody has to go out for
+      // them, nor for what they decide about a health item: neither says
+      // anything in the hub's chat. A fix does, and its approval is there.
+      const [verb, mark] = words(args);
+      if (verb !== "config" && !(verb === "doctor" && isDoctorMark(mark)))
         return {
           refused:
-            "Only /orca config works here: esc goes to the hub, which runs the rest",
+            "Only /orca config and marking a health item work here: esc goes to the hub, which runs the rest",
         };
       this.deps.orca(args);
       return undefined;

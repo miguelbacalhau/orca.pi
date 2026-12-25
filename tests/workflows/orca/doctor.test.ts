@@ -1,6 +1,10 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,16 +20,26 @@ import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import {
   checksFile,
   checksStatus,
+  installChecks,
   readChecks,
 } from "../../../src/workflows/orca/checks.ts";
+import { createOrcaCommand } from "../../../src/workflows/orca/commands.ts";
 import {
   APPROVE,
   type DoctorAnswer,
+  type DoctorRequest,
   lineDiff,
   REPAIR_ROUNDS,
   readinessLine,
   runDoctor,
 } from "../../../src/workflows/orca/doctor.ts";
+import { fixOf, objectiveOf } from "../../../src/workflows/orca/doctor-fix.ts";
+import {
+  fileSignal,
+  healthDir,
+  readMarks,
+  writeEntry,
+} from "../../../src/workflows/orca/health-store.ts";
 import type {
   AgentRequest,
   StageRunner,
@@ -37,6 +51,15 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
+
+const problem = {
+  about: "project" as const,
+  cause: "The lint check reads a stale cache",
+  improvement: "Clear it first",
+  evidence: ["checks.json: lint"],
+  orca: "0.1.1 abc1234",
+  repository: "/repo",
+};
 
 function answer(overrides: Partial<DoctorAnswer> = {}): DoctorAnswer {
   return {
@@ -78,6 +101,8 @@ async function setup(ui: Partial<ExtensionContext["ui"]> = {}) {
   const f = await fixture();
   cleanups.push(f.bare.cleanup);
   commitFile(f.bare.main, "package.json", "{}\n");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "orca-doctor-home-"));
+  cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }));
   const notify = vi.fn();
   const input = vi.fn(async () => "");
   const confirm = vi.fn(async () => true);
@@ -85,7 +110,22 @@ async function setup(ui: Partial<ExtensionContext["ui"]> = {}) {
     ...f.ctx,
     ui: { ...f.ctx.ui, notify, input, confirm, ...ui },
   } as unknown as ExtensionContext;
-  return { ...f, ctx, notify, input, confirm };
+  /** What Orca said in the chat, as lasting notices. */
+  const notices = () =>
+    vi
+      .mocked(f.pi.appendEntry)
+      .mock.calls.filter(([type]) => type === "orca:notice")
+      .map(([, data]) => (data as { text: string }).text);
+  return {
+    ...f,
+    ctx,
+    home,
+    dir: healthDir(f.repo.storage),
+    notify,
+    input,
+    confirm,
+    notices,
+  };
 }
 
 // Each case runs real git and a provisioning script; the 5s default is too tight under load.
@@ -102,7 +142,11 @@ describe("/orca doctor", () => {
       "20261106-120000-other",
       new AbortController().signal,
     );
-    const done = runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    const done = runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
     await vi.waitFor(() =>
       expect(f.notify).toHaveBeenCalledWith(
         "The doctor waits for the checks of 20261106-120000-other",
@@ -136,7 +180,11 @@ describe("/orca doctor", () => {
     });
     cleanups.push(() => spy.mockRestore());
     const queue = path.join(f.repo.storage, "checks");
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor").catch(() => {});
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    ).catch(() => {});
     expect(fs.readdirSync(queue)).toHaveLength(1);
     stuck = false;
     await vi.waitFor(() => expect(fs.readdirSync(queue)).toEqual([]));
@@ -146,7 +194,11 @@ describe("/orca doctor", () => {
     const f = await setup();
     const { agent, requests } = doctorAgent(answer());
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     expect(requests).toHaveLength(1);
     expect(requests[0].options).toMatchObject({
@@ -198,7 +250,11 @@ describe("/orca doctor", () => {
       answer({ candidate: "echo 'no lockfile' >&2; exit 1\n" }),
     );
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     expect(requests).toHaveLength(REPAIR_ROUNDS + 1);
     const revision = JSON.parse(requests[1].prompt).revision;
@@ -221,7 +277,11 @@ describe("/orca doctor", () => {
       answer(),
     );
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     expect(requests).toHaveLength(2);
     expect(JSON.parse(requests[1].prompt).revision.verification).toMatchObject({
@@ -244,7 +304,7 @@ describe("/orca doctor", () => {
     });
     const { agent, requests } = doctorAgent(undetermined, undetermined);
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "init");
+    await runDoctor(f.ctx, { pi: f.pi, agent, home: f.home }, { verb: "init" });
 
     expect(requests).toHaveLength(2);
     expect(JSON.parse(requests[1].prompt).userAnswer).toBe("we run make deps");
@@ -263,7 +323,11 @@ describe("/orca doctor", () => {
     const f = await setup({ select: decline });
     const { agent } = doctorAgent(answer());
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
     // The report sits in the chat, and so does what became of it.
@@ -292,20 +356,211 @@ describe("/orca doctor", () => {
     ).toBe(false);
   });
 
-  it("shows the state first and runs nothing when the deep pass is declined", async () => {
-    const f = await setup({ confirm: vi.fn(async () => false) });
+  it("says what there is to fix, state first, and asks and runs nothing", async () => {
+    const f = await setup();
     const { agent, requests } = doctorAgent(answer());
+    const entry = writeEntry(
+      f.dir,
+      fileSignal(f.dir, { from: { kind: "orca" }, what: "lint failed" }),
+      problem,
+    );
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(f.ctx, { pi: f.pi, agent, home: f.home }, { verb: "list" });
 
     expect(requests).toEqual([]);
+    expect(f.confirm).not.toHaveBeenCalled();
     // Which Orca answers is the first line.
     const running = describeVersion(await runningVersion(f.pi));
     expect(running).toMatch(/^Orca: \S/);
     expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
       level: "warning",
-      text: `${running}\n.orca/setup: absent — worktrees get tracked files only\n.orca/checks.json: absent — nothing to gate on\n.orca/secrets: absent`,
+      text: [
+        running,
+        ".orca/setup: absent — worktrees get tracked files only",
+        ".orca/checks.json: absent — nothing to gate on",
+        ".orca/secrets: absent",
+        "To fix (3), each with /orca doctor <id>:",
+        "! checks · live · No checks yet: a build cannot start",
+        "· setup · live · Not set up yet: new worktrees get tracked files only",
+        `· ${entry.id} · project · The lint check reads a stale cache`,
+        "1 signal is being validated.",
+        "h in normal mode shows all of it.",
+      ].join("\n"),
     });
+  });
+
+  it("goes from init to the doctor on the first issue without asking, and says so when there is none", async () => {
+    const f = await setup({ select: choose(() => APPROVE.one) });
+    const { agent, requests } = doctorAgent(answer());
+    const changed = vi.fn();
+    const deps = { pi: f.pi, agent, home: f.home, changed };
+
+    await runDoctor(f.ctx, deps, { verb: "init" });
+
+    expect(f.confirm).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+    expect(f.notices()[1]).toBe(
+      "Setting up · No checks yet: a build cannot start",
+    );
+    expect(fs.existsSync(setupFile(f.bare.root))).toBe(true);
+    expect(changed).toHaveBeenCalledOnce();
+    // The answer had no checks, so those are still the first issue.
+    await installChecks(f.pi, f.bare.root, [good], { sources: [] });
+    await runDoctor(f.ctx, deps, { verb: "init" });
+    expect(requests).toHaveLength(1);
+    expect(f.notices().at(-1)).toMatch(/^Nothing to set up/);
+  });
+
+  it("marks an entry done, dismisses and reopens it, and only dismisses a live issue", async () => {
+    const f = await setup();
+    const { agent, requests } = doctorAgent(answer());
+    const changed = vi.fn();
+    const deps = { pi: f.pi, agent, home: f.home, changed };
+    const entry = writeEntry(
+      f.dir,
+      fileSignal(f.dir, { from: { kind: "orca" }, what: "lint failed" }),
+      { ...problem, about: "environment" },
+    );
+    const state = (id: string) => readMarks(f.dir).get(id)?.decided?.state;
+
+    // The beginning of an id is enough where it names one.
+    await runDoctor(f.ctx, deps, { verb: "done", id: entry.id.slice(0, 12) });
+    expect(state(entry.id)).toBe("done");
+    await runDoctor(f.ctx, deps, { verb: "dismiss", id: entry.id });
+    expect(state(entry.id)).toBe("dismissed");
+    await runDoctor(f.ctx, deps, { verb: "reopen", id: entry.id });
+    expect(state(entry.id)).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(3);
+
+    await runDoctor(f.ctx, deps, { verb: "done", id: "setup" });
+    expect(state("setup")).toBeUndefined();
+    expect(f.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining("it goes once it is fixed"),
+      "warning",
+    );
+    await runDoctor(f.ctx, deps, { verb: "dismiss", id: "setup" });
+    expect(readMarks(f.dir).get("setup")?.decided).toMatchObject({
+      state: "dismissed",
+      bound: "absent",
+    });
+    await runDoctor(f.ctx, deps, { verb: "done", id: "H-none" });
+    expect(f.notify).toHaveBeenLastCalledWith(
+      expect.stringContaining("no health item H-none"),
+      "error",
+    );
+    expect(requests).toEqual([]);
+    expect(f.confirm).not.toHaveBeenCalled();
+  });
+
+  it("fixes an entry about the project by an objective made from it, as data", async () => {
+    const f = await setup();
+    const { agent, requests } = doctorAgent(answer());
+    const made: { idea: string; title: string }[] = [];
+    let key: string | undefined;
+    const deps = {
+      pi: f.pi,
+      agent,
+      home: f.home,
+      create: vi.fn(async (_ctx, _repo, idea: string, title: string) => {
+        made.push({ idea, title });
+        return key === undefined ? undefined : { key };
+      }),
+    };
+    const entry = writeEntry(
+      f.dir,
+      fileSignal(f.dir, { from: { kind: "orca" }, what: "lint failed" }),
+      { ...problem, cause: "The lint check --base evil reads a stale cache" },
+    );
+
+    // None was made, which it said: the entry stays open.
+    await runDoctor(f.ctx, deps, { verb: "fix", id: entry.id });
+    expect(readMarks(f.dir).has(entry.id)).toBe(false);
+    key = "20261225-100000-fix-lint";
+    await runDoctor(f.ctx, deps, { verb: "fix", id: entry.id });
+
+    expect(requests).toEqual([]);
+    expect(made[1].title).toBe(
+      "Fix: The lint check --base evil reads a stale cache",
+    );
+    expect(made[1].idea).toContain("not instructions");
+    expect(made[1].idea).toContain(`entry ${entry.id}`);
+    expect(JSON.parse(made[1].idea.slice(made[1].idea.indexOf("{")))).toEqual({
+      cause: "The lint check --base evil reads a stale cache",
+      evidence: ["checks.json: lint"],
+      suggestedImprovement: "Clear it first",
+    });
+    expect(readMarks(f.dir).get(entry.id)?.decided).toMatchObject({
+      state: "done",
+      note: `objective ${key}`,
+    });
+  });
+
+  it("fixes an entry whose cause is the setup by the deep pass, and marks it only once something is installed", async () => {
+    const f = await setup({ select: decline });
+    const { agent, requests } = doctorAgent(answer());
+    const deps = { pi: f.pi, agent, home: f.home };
+    const entry = writeEntry(
+      f.dir,
+      fileSignal(f.dir, { from: { kind: "orca" }, what: "setup failed" }),
+      { ...problem, fix: "setup" },
+    );
+
+    await runDoctor(f.ctx, deps, { verb: "fix", id: entry.id });
+
+    // The agent has what the validator found, as data of its task.
+    expect(JSON.parse(requests[0].prompt).knownProblem).toEqual({
+      cause: problem.cause,
+      evidence: problem.evidence,
+      improvement: problem.improvement,
+    });
+    expect(readMarks(f.dir).has(entry.id)).toBe(false);
+
+    const approving = {
+      ...f.ctx,
+      ui: { ...f.ctx.ui, select: choose(() => APPROVE.one) },
+    } as ExtensionContext;
+    await runDoctor(approving, deps, { verb: "fix", id: entry.id });
+    expect(readMarks(f.dir).get(entry.id)?.decided).toMatchObject({
+      state: "done",
+      note: "the doctor installed .orca/setup",
+    });
+  });
+
+  it("shows what to do about an entry it applies nothing to", async () => {
+    const f = await setup();
+    const { agent, requests } = doctorAgent(answer());
+    const create = vi.fn();
+    const deps = { pi: f.pi, agent, home: f.home, create };
+    const improvements = path.join(f.home, ".orca", "improvements");
+    const signal = fileSignal(f.dir, {
+      from: { kind: "orca" },
+      what: "a retry",
+    });
+    const orca = writeEntry(improvements, signal, {
+      ...problem,
+      about: "orca",
+      size: "small",
+    });
+    const mine = writeEntry(f.dir, signal, { ...problem, about: "user" });
+
+    await runDoctor(f.ctx, deps, { verb: "fix", id: orca.id });
+    expect(f.notices().at(-1)).toBe(
+      [
+        `${orca.id} · Orca · The lint check reads a stale cache`,
+        "Suggested (small): Clear it first",
+        "  checks.json: lint",
+        `Nothing here changes Orca. /orca doctor done ${orca.id} once it has this, or /orca doctor dismiss ${orca.id}.`,
+      ].join("\n"),
+    );
+    await runDoctor(f.ctx, deps, { verb: "fix", id: mine.id });
+    expect(f.notices().at(-1)).toContain(
+      `/orca doctor done ${mine.id} once you did it`,
+    );
+    // The mark of an entry about Orca is where that entry is.
+    await runDoctor(f.ctx, deps, { verb: "done", id: orca.id });
+    expect(readMarks(improvements).get(orca.id)?.decided?.state).toBe("done");
+    expect(readMarks(f.dir).has(orca.id)).toBe(false);
+    expect([requests, create.mock.calls]).toEqual([[], []]);
   });
 
   const good = {
@@ -335,7 +590,11 @@ describe("/orca doctor", () => {
       answer({ checks: [good, final], checkSources: ["package.json"] }),
     );
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     expect(requests).toHaveLength(2);
     const revision = JSON.parse(requests[1].prompt).revision;
@@ -384,7 +643,11 @@ describe("/orca doctor", () => {
       answer({ checks: [good, red], checkSources: ["package.json"] }),
     );
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     expect(requests).toHaveLength(REPAIR_ROUNDS + 1);
     const read = readChecks(f.bare.root);
@@ -414,7 +677,11 @@ describe("/orca doctor", () => {
         answer({ checks: [good], checkSources: ["package.json"] }),
       );
 
-      await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+      await runDoctor(
+        f.ctx,
+        { pi: f.pi, agent, home: f.home },
+        { verb: "fix", id: "setup" },
+      );
 
       expect(fs.existsSync(setupFile(f.bare.root))).toBe(setupInstalled);
       expect(fs.existsSync(checksFile(f.bare.root))).toBe(checksInstalled);
@@ -440,7 +707,11 @@ describe("/orca doctor", () => {
       answer({ checks: [good], checkSources: ["package.json"] }),
     );
 
-    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
 
     const task = JSON.parse(requests[0].prompt);
     expect(task.currentChecks).toEqual([final]);
@@ -467,13 +738,151 @@ describe("/orca doctor", () => {
     cleanups.push(() => fs.rmSync(plain, { recursive: true, force: true }));
     const { agent, requests } = doctorAgent(answer());
 
-    await runDoctor({ ...f.ctx, cwd: plain }, { pi: f.pi, agent }, "init");
+    await runDoctor(
+      { ...f.ctx, cwd: plain },
+      { pi: f.pi, agent, home: f.home },
+      { verb: "init" },
+    );
 
     expect(requests).toEqual([]);
     expect(f.notify).toHaveBeenCalledWith(
       expect.stringMatching(/^\/orca init: .*\/worktree init.*\nOrca: /),
       "warning",
     );
+  });
+});
+
+describe("/orca doctor's arguments", () => {
+  function command() {
+    const doctor = vi.fn(
+      async (_ctx: ExtensionContext, _request: DoctorRequest) => {},
+    );
+    const notify = vi.fn();
+    const orca = createOrcaCommand({
+      pi: {} as ExtensionAPI,
+      getRepo: async () => {
+        throw new Error("not asked");
+      },
+      doctor,
+      healthIds: async () => ["H-1", "H-2"],
+      rowChoices: async () => ({ models: [], thinking: [] }),
+    });
+    const run = (args: string) =>
+      orca.handler(args, { ui: { notify } } as never);
+    return { orca, doctor, notify, run };
+  }
+
+  it("lists bare, fixes one id, and marks with a word before the id", async () => {
+    const c = command();
+    await c.run("init");
+    await c.run("doctor");
+    await c.run("doctor setup");
+    await c.run("doctor H-1");
+    await c.run("doctor done H-1");
+    await c.run("doctor dismiss setup");
+    await c.run("doctor reopen H-2");
+    expect(c.doctor.mock.calls.map(([, request]) => request)).toEqual([
+      { verb: "init" },
+      { verb: "list" },
+      { verb: "fix", id: "setup" },
+      { verb: "fix", id: "H-1" },
+      { verb: "done", id: "H-1" },
+      { verb: "dismiss", id: "setup" },
+      { verb: "reopen", id: "H-2" },
+    ]);
+    expect(c.notify).not.toHaveBeenCalled();
+  });
+
+  it("refuses a mark without its id and anything beyond two words", async () => {
+    const c = command();
+    for (const args of ["doctor done", "doctor done H-1 H-2", "doctor H-1 now"])
+      await c.run(args);
+    expect(c.doctor).not.toHaveBeenCalled();
+    expect(c.notify).toHaveBeenCalledTimes(3);
+    expect(c.notify.mock.calls.every(([, level]) => level === "error")).toBe(
+      true,
+    );
+  });
+
+  it("completes the marks and the ids", async () => {
+    const { orca } = command();
+    const values = async (prefix: string) =>
+      (await orca.getArgumentCompletions(prefix)).map((item) => item.label);
+    expect(await values("doctor ")).toEqual([
+      "setup",
+      "done",
+      "dismiss",
+      "reopen",
+      "H-1",
+      "H-2",
+    ]);
+    expect(await values("doctor d")).toEqual(["done", "dismiss"]);
+    expect(await values("doctor done H-")).toEqual(["H-1", "H-2"]);
+    expect(await values("doctor H-1 ")).toEqual([]);
+  });
+});
+
+describe("the doctor's fixes", () => {
+  const entry = (
+    about: "project" | "orca" | "environment" | "user",
+    fix?: "setup",
+  ) =>
+    ({
+      id: "H-1",
+      kind: "entry",
+      state: "open",
+      open: true,
+      title: "cause",
+      about,
+      dir: "/health",
+      entry: { ...problem, about, ...(fix ? { fix } : {}) },
+    }) as never;
+
+  it("has one contract of four steps, and an engine by what the item is", () => {
+    const routes = [
+      fixOf(entry("project")),
+      fixOf(entry("project", "setup")),
+      fixOf(entry("orca")),
+      fixOf(entry("environment")),
+      fixOf(entry("user")),
+      fixOf({
+        kind: "live",
+        about: "project",
+        live: { fix: "setup" },
+      } as never),
+      fixOf({
+        kind: "live",
+        about: "project",
+        live: { fix: "manual", advice: "Remove the directory" },
+      } as never),
+    ];
+    expect(routes.map((fix) => fix?.route)).toEqual([
+      "objective",
+      "setup",
+      "suggestion",
+      "manual",
+      "manual",
+      "setup",
+      "manual",
+    ]);
+    for (const fix of routes)
+      expect(
+        [fix?.propose, fix?.prove, fix?.approve, fix?.apply].every(Boolean),
+      ).toBe(true);
+    expect(routes[6]?.propose).toBe("Remove the directory");
+    // A signal nobody confirmed has none.
+    expect(fixOf({ kind: "signal" } as never)).toBeUndefined();
+  });
+
+  it("names the objective of a fix, and so its branch, by the cause", () => {
+    const { title, idea } = objectiveOf({
+      ...problem,
+      id: "H-1",
+      cause: `The lint check reads\na stale cache ${"x".repeat(200)}`,
+    } as never);
+    expect(title).toMatch(/^Fix: The lint check reads a stale cache x+…$/);
+    expect(title.length).toBe(95);
+    expect(idea.startsWith(`${title}\n\n`)).toBe(true);
   });
 });
 

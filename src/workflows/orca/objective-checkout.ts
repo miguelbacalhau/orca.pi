@@ -14,7 +14,8 @@ import type { Repository } from "./store.ts";
 
 /**
  * Creates objective `idea` with its branch and worktree, for `/obj new` and the
- * hub's `hub_new`; `base` is the default worktree's branch unless named.
+ * hub's `hub_new`; `base` is the default worktree's branch unless named, and
+ * `title` what it and its branch are called where the idea does not say.
  * `created` tells the host, for whenever its session starts.
  */
 export async function newObjective(
@@ -26,9 +27,11 @@ export async function newObjective(
   repo: Repository,
   idea: string,
   base: string | undefined,
+  title?: string,
 ): Promise<Objective> {
   const objective = await createObjectiveWorktree(pi, repo, {
     idea,
+    ...(title === undefined ? {} : { title }),
     base: base ?? defaultBase(worktrees.get()),
     cwd: ctx.cwd,
   });

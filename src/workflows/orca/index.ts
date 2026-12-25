@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -38,6 +39,7 @@ import { canonicalModel, commandSchema } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHealth } from "./health.ts";
+import { healthPlace, readBoard } from "./health-board.ts";
 import { registerHub, tellStaleHost } from "./hub.ts";
 import {
   type ActiveLoop,
@@ -1263,16 +1265,34 @@ export default function orcaExtension(
   const orca = createOrcaCommand({
     pi,
     getRepo,
-    doctor: (ctx, mode) =>
+    doctor: (ctx, request) =>
       runDoctor(
         ctx,
         {
           pi,
           agent: deps.agent ?? stageRunner(ctx),
           scopes: researchScopes,
+          ...(deps.home ? { home: deps.home } : {}),
+          // `/obj new`'s own path: the same checks, and into its session.
+          create: (ctx, repo, idea, title) =>
+            obj.create(asObjContext(ctx), repo, idea, undefined, title),
         },
-        mode,
+        request,
       ),
+    healthIds: async () => {
+      const ctx = currentCtx;
+      if (!ctx) return [];
+      try {
+        // The records alone: completion asks git nothing.
+        const place = await healthPlace(pi, ctx.cwd, deps.home ?? os.homedir());
+        const { listing } = await readBoard(pi, { ...place, repo: undefined });
+        return listing.items
+          .filter((item) => item.kind === "entry")
+          .map((item) => item.id);
+      } catch {
+        return [];
+      }
+    },
     rowChoices: async (rows, harness) => {
       const ctx = currentCtx;
       if (!ctx) return { models: [], thinking: [] };
@@ -1337,6 +1357,8 @@ export default function orcaExtension(
     name: "orca",
     description: "Orca: :orca [init|doctor|config] …",
     verbs: { names: orca.verbs },
+    // As `:obj`: a fix that goes into an objective knows the key that asked.
+    run: (args) => void run(orca, args),
   });
   registerSlashAlias(pi, {
     name: "obj",

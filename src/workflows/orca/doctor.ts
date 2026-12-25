@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -12,7 +13,7 @@ import {
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
-import { confirm, input } from "../../core/modal/api.ts";
+import { input } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
   type CheckProof,
@@ -49,6 +50,10 @@ import {
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
+import { describeFix, doctorList, fixOf, objectiveOf } from "./doctor-fix.ts";
+import { healthPlace, readBoard } from "./health-board.ts";
+import { decide, reopen } from "./health-store.ts";
+import type { HealthItem, HealthListing } from "./health-view.ts";
 import { orcaNotice } from "./notice.ts";
 import { readTools, type StageRunner } from "./stage-runner.ts";
 import { atomicText, type Repository, repository } from "./store.ts";
@@ -168,6 +173,8 @@ export interface DeriveOptions {
   exec: Exec;
   /** The user's answer to a previous pass's open questions. */
   answer?: string;
+  /** What a health validator confirmed to be wrong with what is installed. */
+  problem?: KnownProblem;
   /** Live scopes the session stops and drains on switch or shutdown. */
   scopes?: Set<ExecutionScope>;
   signal?: AbortSignal;
@@ -242,6 +249,8 @@ export async function deriveSetup(
             : null,
       secrets: describeSecrets(countSecrets(repo.root)),
       ...(options.answer ? { userAnswer: options.answer } : {}),
+      // A model wrote it: data for the agent to check, like every source.
+      ...(options.problem ? { knownProblem: options.problem } : {}),
     };
     let revision: unknown;
     let verification: Verification | undefined;
@@ -567,11 +576,43 @@ function verifiedRecord(diagnosis: Diagnosis): string {
   return `rc=${v.rc} check_rc=${v.checkRc ?? "-"} seconds=${v.seconds}${check ? ` check=${JSON.stringify(check.replace(/\s+/g, " "))}` : ""}`;
 }
 
+/** A problem a health validator confirmed of the installed setup or checks. */
+export interface KnownProblem {
+  cause: string;
+  evidence: string[];
+  improvement: string;
+}
+
 export interface DoctorCommandDeps {
   pi: ExtensionAPI;
   agent: StageRunner;
   scopes?: Set<ExecutionScope>;
+  /** The user's home, where health keeps what is about Orca; the system's by default. */
+  home?: string;
+  /**
+   * Creates the objective that fixes an entry, through `/obj new`'s own
+   * path, and goes into it. Undefined when none was made, which it said.
+   */
+  create?(
+    ctx: ExtensionContext,
+    repo: Repository,
+    idea: string,
+    title: string,
+  ): Promise<{ key: string } | undefined>;
+  /** Called when a mark or an install changed what the health list shows. */
+  changed?(): void;
 }
+
+/** What `/orca init` and `/orca doctor` are asked for. */
+export type DoctorRequest =
+  /** Check the layout, show the state, and fix the first issue of the setup. */
+  | { verb: "init" }
+  /** Say what there is to fix. */
+  | { verb: "list" }
+  /** The fix of one item: `setup` and `checks` are the deep pass. */
+  | { verb: "fix"; id: string }
+  /** What the user decides about one. */
+  | { verb: "done" | "dismiss" | "reopen"; id: string };
 
 /** The approval's accept labels, by what the pass can offer. */
 export const APPROVE = {
@@ -581,49 +622,21 @@ export const APPROVE = {
   one: "Approve",
 } as const;
 
+/** Which of the two files a deep pass installed. */
+type Installed = "setup" | "checks";
+
 /**
- * `/orca init` and `/orca doctor`: one implementation, two wordings. Shows
- * the provisioning and checks state and the secrets count, offers the deep
- * pass with its cost, and installs a verified candidate and its proven
- * checks only after the user approves them: one dialog, each file
- * approvable on its own. An undetermined pass shows its open questions and
- * runs again with the user's answer.
+ * The deep pass: derives, proves, shows and, only on the user's approval,
+ * installs `.orca/setup` and `.orca/checks.json`, each approvable on its
+ * own. An undetermined pass shows its open questions and runs again with
+ * the user's answer. Returns what it installed.
  */
-export async function runDoctor(
+async function deepPass(
   ctx: ExtensionContext,
   deps: DoctorCommandDeps,
-  mode: "init" | "doctor",
-): Promise<void> {
-  // Which Orca answers comes first, and wherever the verb is run.
-  const running = describeVersion(await runningVersion(deps.pi));
-  const location = await locateRepo(deps.pi, ctx.cwd);
-  if (location.kind === "none") {
-    ctx.ui.notify(
-      `/orca ${mode}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a repository or clones a url"}\n${running}`,
-      "warning",
-    );
-    return;
-  }
-  const repo = await repository(deps.pi, ctx.cwd);
-  const status = await setupStatus(deps.pi, repo.root);
-  const checks = await checksStatus(deps.pi, repo.root);
-  orcaNotice(
-    deps.pi,
-    `${running}\n${describeStatus(status, countSecrets(repo.root), checks)}`,
-    status.state === "current" && checks.state === "current"
-      ? "info"
-      : "warning",
-  );
-  const offer =
-    mode === "init"
-      ? "Set up worktree provisioning and checks now? The doctor derives .orca/setup and .orca/checks.json from this repository's own evidence."
-      : "Run the doctor's deep pass? It re-derives .orca/setup and .orca/checks.json from this repository's own evidence.";
-  const go = await confirm(
-    ctx,
-    mode === "init" ? "Worktree provisioning" : "Orca doctor",
-    `${offer}\nIt creates a throwaway worktree, runs a candidate install and each check in it, removes it, and takes a few minutes. Nothing is installed without your approval.`,
-  );
-  if (!go) return;
+  repo: Repository,
+  problem?: KnownProblem,
+): Promise<Installed[]> {
   let answer: string | undefined;
   for (;;) {
     ctx.ui.notify("Doctor deriving worktree provisioning and checks…", "info");
@@ -631,6 +644,7 @@ export async function runDoctor(
       agent: deps.agent,
       exec: deps.pi,
       answer,
+      ...(problem ? { problem } : {}),
       scopes: deps.scopes,
     });
     const file = setupFile(repo.root);
@@ -656,7 +670,7 @@ export async function runDoctor(
       );
       if (!reply?.trim()) {
         orcaNotice(deps.pi, `Nothing installed. Report: ${reportFile}`);
-        return;
+        return [];
       }
       answer = reply.trim();
       continue;
@@ -668,7 +682,7 @@ export async function runDoctor(
         `The candidate still fails verification after ${REPAIR_ROUNDS} repair rounds; nothing installed.\n${verification ? renderVerification(verification) : ""}\nReport: ${reportFile}`,
         "warning",
       );
-      return;
+      return [];
     }
     const withChecks = diagnosis.proven.length > 0;
     const accepts = withChecks
@@ -687,8 +701,9 @@ export async function runDoctor(
         details: "Full report",
       },
     });
-    if (choice === undefined) return;
+    if (choice === undefined) return [];
     const lines: string[] = [];
+    const wrote: Installed[] = [];
     if (choice !== APPROVE.checks) {
       const fingerprint = await installSetup(
         deps.pi,
@@ -700,6 +715,7 @@ export async function runDoctor(
           trunk: diagnosis.trunk,
         },
       );
+      wrote.push("setup");
       lines.push(
         `Installed ${file} (fingerprint ${fingerprint.slice(0, 12)}). New worktrees are provisioned with it.${diagnosis.answer.report.secretsExpected.trim() ? `\nSecrets it expects, to add under ${path.join(repo.root, ".orca", "secrets")}:\n${diagnosis.answer.report.secretsExpected.trim()}` : ""}`,
       );
@@ -709,11 +725,182 @@ export async function runDoctor(
         sources: diagnosis.answer.checkSources,
         trunk: diagnosis.trunk,
       });
+      wrote.push("checks");
       lines.push(
         `Installed ${checksFile(repo.root)} (${countChecks(diagnosis.proven)}${diagnosis.leftOut.length ? `; left out: ${diagnosis.leftOut.map((l) => l.check.id).join(", ")}` : ""}).`,
       );
     }
     orcaNotice(deps.pi, lines.join("\n"), "success");
+    return wrote;
+  }
+}
+
+/** The item `id` names: itself, or the one entry or signal it begins. */
+function find(listing: HealthListing, id: string): HealthItem | undefined {
+  const exact = listing.items.find((item) => item.id === id);
+  if (exact) return exact;
+  const begun = listing.items.filter(
+    (item) => item.kind !== "live" && item.id.startsWith(id),
+  );
+  return begun.length === 1 ? begun[0] : undefined;
+}
+
+/**
+ * `/orca init` and `/orca doctor`. Health says what is wrong; this is how
+ * it is fixed, and only ever because the user asked: it lists what there
+ * is, runs the fix of one item (`fixOf` says which), or records what the
+ * user decided about one. Whatever gets installed is approved first.
+ */
+export async function runDoctor(
+  ctx: ExtensionContext,
+  deps: DoctorCommandDeps,
+  request: DoctorRequest,
+): Promise<void> {
+  const said = request.verb === "init" ? "/orca init" : "/orca doctor";
+  // Which Orca answers comes first, and wherever the verb is run.
+  const running = describeVersion(await runningVersion(deps.pi));
+  const location = await locateRepo(deps.pi, ctx.cwd);
+  const outside =
+    location.kind === "none"
+      ? `${said}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a repository or clones a url"}\n${running}`
+      : undefined;
+  const repo =
+    outside === undefined ? await repository(deps.pi, ctx.cwd) : undefined;
+  const place = await healthPlace(deps.pi, ctx.cwd, deps.home ?? os.homedir());
+  const wantsSetup =
+    request.verb === "init" ||
+    (request.verb === "fix" &&
+      (request.id === "setup" || request.id === "checks"));
+  if (!repo && wantsSetup) {
+    ctx.ui.notify(outside ?? said, "warning");
     return;
   }
+  // One read of the facts serves the state's lines and the list.
+  const board = await readBoard(deps.pi, place);
+  const { listing } = board;
+  const state = (): string => {
+    if (!repo) return running;
+    if (!board.facts)
+      return `${running}\nThe setup and the checks could not be read: ${board.failed ?? "unknown"}`;
+    return `${running}\n${describeStatus(board.facts.setup, countSecrets(repo.root), board.facts.checks)}`;
+  };
+
+  if (request.verb === "init" || request.verb === "list") {
+    const first = listing.items.find(
+      (item) => item.kind === "live" && item.live?.fix === "setup",
+    );
+    orcaNotice(
+      deps.pi,
+      `${state()}${request.verb === "list" ? `\n${doctorList(listing)}` : ""}`,
+      listing.open > 0 ? "warning" : "info",
+    );
+    if (request.verb === "list" || !repo) return;
+    if (!first) {
+      orcaNotice(
+        deps.pi,
+        "Nothing to set up: .orca/setup and .orca/checks.json are current. /orca doctor setup derives them anew.",
+      );
+      return;
+    }
+    orcaNotice(deps.pi, `Setting up · ${first.title}`);
+    if ((await deepPass(ctx, deps, repo)).length) deps.changed?.();
+    return;
+  }
+
+  const item = find(listing, request.id);
+  if (request.verb === "fix" && repo && wantsSetup) {
+    // The direct route to the deep pass, also when nothing is wrong with either.
+    orcaNotice(deps.pi, state(), item?.open ? "warning" : "info");
+    if ((await deepPass(ctx, deps, repo)).length) deps.changed?.();
+    return;
+  }
+  if (!item) {
+    ctx.ui.notify(
+      `${said}: no health item ${request.id}. /orca doctor lists what there is.`,
+      "error",
+    );
+    return;
+  }
+  if (request.verb === "reopen") {
+    ctx.ui.notify(
+      reopen(item.dir, item.id)
+        ? `Open again · ${item.id}`
+        : `${item.id} was neither done nor dismissed`,
+      "info",
+    );
+    deps.changed?.();
+    return;
+  }
+  if (item.kind === "signal") {
+    ctx.ui.notify(
+      `${item.id} is a signal no validator confirmed: there is nothing to fix or to mark`,
+      "warning",
+    );
+    return;
+  }
+  if (request.verb === "done") {
+    if (item.live) {
+      ctx.ui.notify(
+        `${item.id} is worked out from the repository as it is: it goes once it is fixed. /orca doctor dismiss ${item.id} hides it as it is now.`,
+        "warning",
+      );
+      return;
+    }
+    decide(item.dir, item.id, { state: "done" });
+    ctx.ui.notify(
+      `Done · ${item.id}. It shows again when the same cause is seen again.`,
+      "info",
+    );
+    deps.changed?.();
+    return;
+  }
+  if (request.verb === "dismiss") {
+    decide(item.dir, item.id, {
+      state: "dismissed",
+      ...(item.live ? { bound: item.live.state } : {}),
+    });
+    ctx.ui.notify(
+      item.live
+        ? `Dismissed · ${item.id}, as it is now: it shows again when that changes.`
+        : `Dismissed · ${item.id}. /orca doctor reopen ${item.id} takes that back.`,
+      "info",
+    );
+    deps.changed?.();
+    return;
+  }
+
+  // The fix of an entry, or of a live issue that is fixed by hand.
+  const fix = fixOf(item);
+  if (!fix) return;
+  const entry = item.entry;
+  if (fix.route === "setup" && entry) {
+    if (!repo) {
+      ctx.ui.notify(outside ?? said, "warning");
+      return;
+    }
+    orcaNotice(deps.pi, `${state()}\nFixing ${item.id} · ${item.title}`);
+    const installed = await deepPass(ctx, deps, repo, {
+      cause: entry.cause,
+      evidence: entry.evidence,
+      improvement: entry.improvement,
+    });
+    // Only what was installed can have fixed it; it shows again if it did not.
+    if (installed.length) {
+      decide(item.dir, item.id, {
+        state: "done",
+        note: `the doctor installed ${installed.map((one) => (one === "setup" ? ".orca/setup" : ".orca/checks.json")).join(" and ")}`,
+      });
+      deps.changed?.();
+    }
+    return;
+  }
+  if (fix.route === "objective" && entry && repo && deps.create) {
+    const { idea, title } = objectiveOf(entry);
+    const made = await deps.create(ctx, repo, idea, title);
+    if (!made) return;
+    decide(item.dir, item.id, { state: "done", note: `objective ${made.key}` });
+    deps.changed?.();
+    return;
+  }
+  orcaNotice(deps.pi, describeFix(item, fix));
 }

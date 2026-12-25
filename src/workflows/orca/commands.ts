@@ -49,6 +49,8 @@ import {
   toolRows,
 } from "./config.ts";
 import { canonicalModel, stages } from "./contracts.ts";
+import type { DoctorRequest } from "./doctor.ts";
+import { DOCTOR_MARKS, isDoctorMark } from "./doctor-fix.ts";
 import {
   type ActiveLoop,
   ALREADY_RUNNING,
@@ -171,8 +173,10 @@ export interface OrcaCommandDeps {
   ): Pick<ObjectiveSession, "stop" | "work" | "beside"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
-  /** Diagnose worktree provisioning and offer the doctor's deep pass. */
-  doctor(ctx: ExtensionContext, mode: "init" | "doctor"): Promise<void>;
+  /** `/orca init` and `/orca doctor`: what health has to fix, and the fix of one. */
+  doctor(ctx: ExtensionContext, request: DoctorRequest): Promise<void>;
+  /** The ids `/orca doctor` takes, for completion, which has no context. */
+  healthIds(): Promise<string[]>;
   /**
    * The model and thinking values all of `rows` accept, each on `harness`
    * or else the harness it is stored on, for argument completion, which
@@ -183,6 +187,15 @@ export interface OrcaCommandDeps {
     harness?: Harness,
   ): Promise<{ models: string[]; thinking: string[] }>;
 }
+
+/** `/obj new`'s own way to an objective, for whatever else starts one for the user. */
+export type CreateObjective = (
+  ctx: ObjContext,
+  repo: Repository,
+  idea: string,
+  base: string | undefined,
+  title?: string,
+) => Promise<Objective | undefined>;
 
 export const NO_OBJECTIVE =
   "No objective in this conversation. Go into one with /obj open, or start one with /obj new <idea>.";
@@ -227,8 +240,8 @@ function configRows(target: ConfigTarget): Array<{
 }
 
 export function createObjCommand(
-  deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices">,
-): DefinedCommand<ObjContext> {
+  deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices" | "healthIds">,
+): DefinedCommand<ObjContext> & { create: CreateObjective } {
   const {
     pi,
     getRepo,
@@ -475,36 +488,34 @@ export function createObjCommand(
 
   /**
    * Creates objective `idea` and goes into its session, which starts with its
-   * research. Nothing of it enters this conversation.
+   * research. Nothing of it enters this conversation. Returns the objective,
+   * or undefined when none was made, which it said. `title` names it, and its
+   * branch, where the idea's own first words should not.
    */
-  const create = async (
-    ctx: ObjContext,
-    repo: Repository,
-    idea: string,
-    base: string | undefined,
-  ): Promise<void> => {
+  const create: CreateObjective = async (ctx, repo, idea, base, title) => {
     if (hosted() !== undefined) {
       ctx.ui.notify(HOSTED_REFUSAL, "warning");
-      return;
+      return undefined;
     }
     const from = whenGiven();
     let objective: Objective;
     try {
-      objective = await newObjective(deps, ctx, repo, idea, base);
+      objective = await newObjective(deps, ctx, repo, idea, base, title);
     } catch (error) {
       ctx.ui.notify(
         `Orca could not create the objective: ${errorMessage(error)}`,
         "error",
       );
-      return;
+      return undefined;
     }
     const why = await goIn(ctx, repo, objective, from, {
       told: `Objective created · ${objective.branch}`,
     });
-    if (why === undefined) return;
+    if (why === undefined) return objective;
     // Whoever opens it finds its worktree set up.
     provision(repo, objective);
     ctx.ui.notify(`Objective created · ${objective.branch}\n${why}`, "warning");
+    return objective;
   };
 
   /**
@@ -1078,7 +1089,7 @@ export function createObjCommand(
       },
     },
   });
-  return command;
+  return Object.assign(command, { create });
 }
 
 /**
@@ -1089,9 +1100,12 @@ export function createObjCommand(
  * one objective is `/obj`'s.
  */
 export function createOrcaCommand(
-  deps: Pick<OrcaCommandDeps, "pi" | "getRepo" | "doctor" | "rowChoices">,
+  deps: Pick<
+    OrcaCommandDeps,
+    "pi" | "getRepo" | "doctor" | "rowChoices" | "healthIds"
+  >,
 ): DefinedCommand<ObjContext> {
-  const { pi, getRepo, doctor, rowChoices } = deps;
+  const { pi, getRepo, doctor, rowChoices, healthIds } = deps;
   return defineCommand<ObjContext>({
     name: "orca",
     description:
@@ -1103,17 +1117,38 @@ export function createOrcaCommand(
       init: noArgs({
         usage: "",
         description:
-          "set up this repository for Orca: check the layout and derive worktree provisioning",
-        run: (_rest, ctx) => doctor(ctx, "init"),
+          "set up this repository for Orca: check the layout, then the doctor on what the setup lacks",
+        run: (_rest, ctx) => doctor(ctx, { verb: "init" }),
       }),
-      doctor: noArgs({
-        usage: "",
+      doctor: {
+        usage: `[setup | <id> | ${DOCTOR_MARKS.join("|")} <id>]`,
         description:
-          "diagnose worktree provisioning and checks, offer to re-derive .orca/setup and .orca/checks.json",
-        run: async (_rest, ctx) => {
-          await doctor(ctx, "doctor");
+          "say what health has to fix (bare), or fix one: setup derives .orca/setup and .orca/checks.json anew, an id is from the list or the h view; done, dismiss and reopen mark one",
+        run: async (rest, ctx) => {
+          const [first, second, ...extra] = rest;
+          if (first === undefined) return doctor(ctx, { verb: "list" });
+          if (isDoctorMark(first)) {
+            if (second === undefined || extra.length)
+              throw new UsageError(`${first} takes the id of one item`);
+            return doctor(ctx, { verb: first, id: second });
+          }
+          if (second !== undefined)
+            throw new UsageError("takes one id, or a mark and an id");
+          return doctor(ctx, { verb: "fix", id: first });
         },
-      }),
+        complete: async (done, word) => {
+          const ids = done.length < 2 ? await healthIds() : [];
+          const candidates =
+            done.length === 0
+              ? ["setup", ...DOCTOR_MARKS, ...ids]
+              : done.length === 1 && isDoctorMark(done[0])
+                ? ids
+                : [];
+          return [...new Set(candidates)]
+            .filter((candidate) => candidate.startsWith(word))
+            .map((candidate) => ({ value: candidate, label: candidate }));
+        },
+      },
       config: {
         usage: `[${CONFIG_USAGE}]`,
         description:

@@ -117,6 +117,8 @@ export function objectiveWorktree(repo: Repository, slug: string): string {
 
 export interface NewObjective {
   idea: string;
+  /** What names it and its branch, where the idea's first words should not. */
+  title?: string;
   /** The base the user named, else the default worktree's branch. */
   base: string | null;
   /** Where the session is: names the base when nothing else does. */
@@ -135,7 +137,7 @@ export async function createObjectiveWorktree(
   init: NewObjective,
 ): Promise<Objective> {
   const git = integrationGit(exec, repo.commonDir);
-  const slug = slugFromIdea(init.idea);
+  const slug = slugFromIdea(init.title ?? init.idea);
   const branch = `feature/${slug}`;
   const ref = `refs/heads/${branch}`;
   const worktree = objectiveWorktree(repo, slug);
@@ -169,7 +171,7 @@ export async function createObjectiveWorktree(
   return createObjective(repo, {
     slug,
     // The title is one line; the idea stays as it was given.
-    title: init.idea.trim().split(/\s+/).join(" "),
+    title: (init.title ?? init.idea).trim().split(/\s+/).join(" "),
     idea: init.idea,
     base: { ref: base, commit },
     worktree,

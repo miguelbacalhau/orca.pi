@@ -153,6 +153,18 @@ describe("createObjectiveWorktree", () => {
       idea: "Tidy  the\tlogs\n\n- rotate daily\n- keep  seven",
       title: "Tidy the logs - rotate daily - keep seven",
     });
+    // A title that is given names it and its branch; the idea stays whole.
+    const titled = await createObjectiveWorktree(exec, f.repo, {
+      idea: "Fix the problem that was confirmed.\n{}",
+      title: "Fix: the lint\ncache is stale",
+      base: "main",
+      cwd: f.bare.feature,
+    });
+    expect(titled).toMatchObject({
+      slug: "fix-lint-cache-is-stale",
+      title: "Fix: the lint cache is stale",
+      idea: "Fix the problem that was confirmed.\n{}",
+    });
   });
   it("takes the session's branch when no base is named", async () => {
     const f = await setup();

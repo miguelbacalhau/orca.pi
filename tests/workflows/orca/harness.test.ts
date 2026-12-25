@@ -268,6 +268,7 @@ describe("/orca config across harnesses", () => {
       pi: {} as ExtensionAPI,
       getRepo: async () => r,
       doctor: async () => {},
+      healthIds: async () => [],
       rowChoices: async (rows, harness) =>
         rowChoices(ctx(r.root).context, r, rows, harness),
     });
