@@ -20,6 +20,7 @@ import {
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
+import { followCalls } from "../../core/shell/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
 import { fromUser, userAsked, userBehind } from "../../session/origin/api.ts";
 import {
@@ -153,6 +154,7 @@ import {
   TOOL_LABELS,
   type ToolDetails,
   toolResult,
+  WRITES,
 } from "./renderers.ts";
 import {
   clearSelection,
@@ -428,6 +430,8 @@ export default function orcaExtension(
    * objective, which it must name, or not at all, but one that is `free`: it
    * only reads, or stops what runs here.
    */
+  /** The writes of the objective, by reply: those of one share a row. */
+  const writes = followCalls(pi, WRITES);
   const objTool = <P extends TSchema>({
     free = () => false,
     ...tool
@@ -443,7 +447,7 @@ export default function orcaExtension(
   }): ToolDefinition<P> => ({
     ...tool,
     label: TOOL_LABELS[tool.name],
-    ...objectivePresentation(tool.name),
+    ...objectivePresentation(tool.name, writes),
     execute: async (id, params, signal, update, ctx) => {
       const models: string[] = [];
       workers.set(id, (model) => {

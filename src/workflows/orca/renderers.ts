@@ -3,7 +3,7 @@ import type {
   Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text } from "@earendil-works/pi-tui";
+import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import {
   type ConversationRenderers,
   collectRenderers,
@@ -15,10 +15,13 @@ import {
   boxRows,
   ChipLines,
   chip,
+  chipFit,
+  clipRows,
   BOX_PADDING as PADDING,
   registerNotices,
 } from "../../core/notice/api.ts";
 import { registerRulesRenderer } from "../../core/rules/api.ts";
+import type { CallGroups, CallKind } from "../../core/shell/api.ts";
 import type { ToolRenderers } from "../../core/subagents/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
 import { GITHUB_NOTICE } from "../../session/github/api.ts";
@@ -113,6 +116,74 @@ const ROWS: Partial<Record<ObjectiveTool | HubTool, RowOptions>> = {
   obj_settle: { hidden: () => true, brief: true },
 };
 
+/**
+ * The calls that write the objective's spec or its decisions: those of one
+ * reply share a row, which says by id what they came to (`writesLine`).
+ */
+export const WRITES: CallKind & { kind: string } = {
+  kind: "objective writes",
+  counts: (name, args) =>
+    name === "obj_decide" ||
+    (name === "obj_update" &&
+      (args as { write?: unknown } | null)?.write != null),
+  note: (details) => {
+    const summary = (details as ToolDetails | undefined)?.summary;
+    return typeof summary === "string" ? summary : undefined;
+  },
+};
+
+const IDS = /^([A-Z]+\d+(?:, [A-Z]+\d+)*) (added|changed|removed)$/;
+
+/**
+ * What several writes of one reply came to, in one line, from the line each
+ * has for its own row (`decisionRow`, `objectiveChanges`): the decisions by
+ * state and the spec's entries by what became of them, all by id
+ * (`D2, D3 decided · D6 open · R1 added`), then whatever else changed, and
+ * how many failed. A single write keeps its own line, which says more.
+ */
+export function writesLine(
+  notes: readonly (string | undefined)[],
+  failed = 0,
+): string {
+  const said = notes.filter((note) => note !== undefined);
+  const refused = failed ? [`${failed} failed`] : [];
+  const [only] = said;
+  if (said.length === 1 && only !== undefined)
+    return [only.split("\n")[0], ...refused].join(" · ");
+  /** A decision's last state, in the order they were first written. */
+  const decisions = new Map<string, string>();
+  const entries = new Map<string, string[]>();
+  const other: string[] = [];
+  for (const note of said) {
+    const [line = ""] = note.split("\n");
+    const decision = /^(D\d+) (\w+)(?: · |$)/.exec(line);
+    if (decision?.[1] && decision[2]) decisions.set(decision[1], decision[2]);
+    else if (line.startsWith("Spec · "))
+      for (const part of line.slice("Spec · ".length).split(" · ")) {
+        const ids = IDS.exec(part);
+        if (ids?.[1] && ids[2]) {
+          const of = entries.get(ids[2]) ?? [];
+          entries.set(ids[2], of);
+          for (const id of ids[1].split(", "))
+            if (!of.includes(id)) of.push(id);
+        } else if (part !== "nothing changed" && !other.includes(part))
+          other.push(part);
+      }
+    else if (line && !other.includes(line)) other.push(line);
+  }
+  const states = new Map<string, string[]>();
+  for (const [id, state] of decisions)
+    states.set(state, [...(states.get(state) ?? []), id]);
+  const told = (of: Map<string, string[]>) =>
+    [...of].map(([what, ids]) => `${ids.join(", ")} ${what}`);
+  const spec = [...told(entries), ...other];
+  const parts = [...told(states), ...spec];
+  if (parts.length === 0 && !failed) return "Spec · nothing changed";
+  // Without a decision before it, an id alone does not say what it is of.
+  const lead = states.size === 0 && spec.length > 0 ? "Spec · " : "";
+  return lead + [...parts, ...refused].join(" · ");
+}
+
 /** The most of an error its one line says. */
 const REFUSAL_CHARS = 100;
 
@@ -145,7 +216,8 @@ type Output = Parameters<NonNullable<ToolDefinition["renderResult"]>>[0];
  * and what came of it. Each is whole by itself too, as an export draws them.
  */
 class RowPart implements Component {
-  private drawn: { width: number; lines: string[] } | undefined;
+  private drawn: { key: string; lines: string[] } | undefined;
+  private readonly callId: string;
   private readonly state: RowState | undefined;
   private readonly args: unknown;
   private readonly failed: boolean;
@@ -161,7 +233,10 @@ class RowPart implements Component {
     context: RowContext,
     /** The result, in the part that draws it. */
     private readonly output?: Output,
+    /** Who says which calls are one reply's and share a row. */
+    private readonly groups?: CallGroups,
   ) {
+    this.callId = context.toolCallId;
     this.state = context.state as RowState | undefined;
     this.args = context.args;
     this.failed = context.isError;
@@ -176,9 +251,47 @@ class RowPart implements Component {
 
   /** Read as the row is drawn: the result's renderer ran since the title was made. */
   render(width: number): string[] {
-    if (this.drawn?.width !== width)
-      this.drawn = { width, lines: this.lines(width) };
+    const group = this.groups?.of(this.callId);
+    if (!group && this.groups?.dropped?.(this.callId)) return [];
+    const key = `${width} ${this.state?.result === true} ${JSON.stringify(group)}`;
+    if (this.drawn?.key !== key)
+      this.drawn = {
+        key,
+        lines: this.shared(width, group) ?? this.lines(width),
+      };
     return this.drawn.lines;
+  }
+
+  /**
+   * The row a reply's writes share, drawn by the last of them: the chip and
+   * one line, without a box. Undefined for a call that draws itself: one
+   * that is in no group or open, and one that failed alone, whose one line
+   * says why.
+   */
+  private shared(
+    width: number,
+    group: ReturnType<CallGroups["of"]>,
+  ): string[] | undefined {
+    if (!group || this.expanded || group.open) return undefined;
+    if (group.count === 1 && group.failed) return undefined;
+    if (this.output !== undefined || !group.last) return [];
+    const theme = this.theme;
+    const notes = group.notes ?? [];
+    const settled =
+      notes.filter((note) => note !== undefined).length + group.failed;
+    const { lead, margin, room } = chipFit(
+      `${chip(theme, OBJECTIVE)} `,
+      this.pad,
+      width,
+    );
+    const line =
+      settled === 0
+        ? theme.fg("dim", truncateToWidth(`${this.label}…`, room, "…"))
+        : theme.fg(
+            "muted",
+            truncateToWidth(writesLine(notes, group.failed), room, "…"),
+          );
+    return clipRows([margin + lead + line], width);
   }
 
   private box(width: number, parts: Component[]): string[] {
@@ -255,12 +368,25 @@ class RowPart implements Component {
 export function toolPresentation(
   label: string,
   options: RowOptions = {},
+  /** For a tool whose calls of one reply share a row: which of them do. */
+  shared?: { groups: CallGroups; counts(args: unknown): boolean },
 ): Pick<ToolDefinition, "renderShell" | "renderCall" | "renderResult"> {
+  const groupsOf = (args: unknown) =>
+    shared?.counts(args) ? shared.groups : undefined;
   return {
     renderShell: "self",
-    renderCall: (_args, theme, context) =>
-      new RowPart(theme, label, options, context),
+    renderCall: (args, theme, context) => {
+      const groups = groupsOf(args);
+      groups?.drawn?.(context.toolCallId, {
+        expanded: context.expanded,
+        waiting: context.isPartial,
+      });
+      return new RowPart(theme, label, options, context, undefined, groups);
+    },
     renderResult: (output, _options, theme, context) => {
+      const groups = groupsOf(context.args);
+      if (!context.isPartial && !context.isError)
+        groups?.noted?.(context.toolCallId, output.details);
       const state = context.state as RowState | undefined;
       const details = output.details as ToolDetails | undefined;
       if (state) {
@@ -268,14 +394,25 @@ export function toolPresentation(
           state.models = details.models;
         state.result = true;
       }
-      return new RowPart(theme, label, options, context, output);
+      return new RowPart(theme, label, options, context, output, groups);
     },
   };
 }
 
-/** How the rows of the conversation tool `name` draw. */
-export const objectivePresentation = (name: ObjectiveTool) =>
-  toolPresentation(TOOL_LABELS[name], ROWS[name]);
+/**
+ * How the rows of the conversation tool `name` draw. `writes` says which of
+ * the calls that write the objective are one reply's (`WRITES`): without it
+ * each has a row.
+ */
+export const objectivePresentation = (
+  name: ObjectiveTool,
+  writes?: CallGroups,
+) =>
+  toolPresentation(
+    TOOL_LABELS[name],
+    ROWS[name],
+    writes && { groups: writes, counts: (args) => WRITES.counts(name, args) },
+  );
 
 /** How the rows of the hub's tool `name` draw. */
 export const hubPresentation = (name: HubTool) =>
@@ -299,12 +436,12 @@ export function registerHubRows(
   );
 }
 
-/** Tools the discussion often calls several times in a row: such calls share one row. */
-const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>([
-  "obj_update",
-  "obj_decide",
-  "obj_investigate",
-]);
+/**
+ * Tools the discussion often calls several times in a row: such calls share
+ * one row, a line each. Those that write the objective share one per reply
+ * instead (`WRITES`).
+ */
+const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>(["obj_investigate"]);
 
 /** The results of calls in a row as one, a line each, when the same models made them. */
 const joinResults: NonNullable<ToolRenderers["join"]> = (results) => {
@@ -379,6 +516,17 @@ export function objectiveRenderers(): ConversationRenderers {
             ...objectivePresentation(name),
             ...(ROWS[name]?.hidden ? { hidden: ROWS[name].hidden } : {}),
             ...(JOINED.has(name) ? { join: joinResults } : {}),
+            ...(WRITES.counts(name, { write: {} })
+              ? {
+                  grouped: {
+                    kind: WRITES.kind,
+                    counts: (args: unknown) => WRITES.counts(name, args),
+                    ...(WRITES.note ? { note: WRITES.note } : {}),
+                    renderers: (groups: CallGroups) =>
+                      objectivePresentation(name, groups),
+                  },
+                }
+              : {}),
           },
         ]),
       ),

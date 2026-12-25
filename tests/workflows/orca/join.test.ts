@@ -7,12 +7,15 @@ import { Text } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createConversationView } from "../../../src/core/conversation/api.ts";
 import { ChipLines, chip } from "../../../src/core/notice/api.ts";
+import { type CallGroups, ReplyCalls } from "../../../src/core/shell/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
 import { OBJECTIVE } from "../../../src/workflows/orca/notice.ts";
 import {
   hubPresentation,
+  objectivePresentation,
   registerHubRows,
   toolPresentation,
+  writesLine,
 } from "../../../src/workflows/orca/renderers.ts";
 import {
   FakeSession,
@@ -328,22 +331,30 @@ describe("objective calls in a row", () => {
   });
 
   it("join as one row with a line each", () => {
-    for (const name of ["obj_decide", "obj_update", "obj_investigate"])
-      expect(tools[name]?.join?.([result("One"), result("Two")])).toMatchObject(
-        { details: { summary: "One\nTwo", models: ["a/opus"] } },
-      );
+    expect(
+      tools.obj_investigate?.join?.([result("One"), result("Two")]),
+    ).toMatchObject({ details: { summary: "One\nTwo", models: ["a/opus"] } });
     expect(tools.obj_context?.join).toBeUndefined();
+    // What writes the objective shares a row per reply instead.
+    for (const name of ["obj_decide", "obj_update"]) {
+      expect(tools[name]?.join).toBeUndefined();
+      expect(tools[name]?.grouped?.kind).toBe("objective writes");
+    }
+    expect(tools.obj_update?.grouped?.counts({ read: "objective" })).toBe(
+      false,
+    );
+    expect(tools.obj_update?.grouped?.counts({ write: {} })).toBe(true);
   });
 
   it("stay apart when another model made one", () => {
     expect(
-      tools.obj_decide?.join?.([result("One"), result("Two", "a/fable")]),
+      tools.obj_investigate?.join?.([result("One"), result("Two", "a/fable")]),
     ).toBeUndefined();
   });
 
   it("keep a reader in place, under one title and one empty row", async () => {
     // From each row of the second call, which is about to join the first:
-    // until its result is there, it is the one line of a call that was cut off.
+    // until its result is there, it is the row of a call that was cut off.
     for (const down of [0, 1]) {
       const session = new FakeSession();
       const c = follow(session);
@@ -358,12 +369,12 @@ describe("objective calls in a row", () => {
         session.message({
           role: "toolResult",
           toolCallId,
-          toolName: "obj_decide",
+          toolName: "obj_investigate",
           ...result(summary),
         });
-      session.reply("", ["c1", "obj_decide", {}]);
+      session.reply("", ["c1", "obj_investigate", {}]);
       decided("c1", "One");
-      session.reply("", ["c2", "obj_decide", {}]);
+      session.reply("", ["c2", "obj_investigate", {}]);
       session.emit("message_start", {
         message: { role: "assistant", content: [] },
       });
@@ -375,13 +386,13 @@ describe("objective calls in a row", () => {
       // Past the first call: its spacing, paddings, title, empty row and line.
       view.scrollBy(6 + down);
       const at = seen().indexOf("a0");
-      expect(at).toBe(3 - down);
+      expect(at).toBe(7 - down);
       decided("c2", "Two");
       expect(seen().indexOf("a0")).toBe(at);
       expect(view.following).toBe(false);
       view.toStart();
       expect(seen().slice(2, 7)).toEqual([
-        "OBJECTIVE  Decision · opus",
+        "OBJECTIVE  Investigate · opus",
         "",
         "One",
         "Two",
@@ -455,27 +466,181 @@ describe("objective calls in a row", () => {
     ]);
     // Row for row what the two writes alone leave.
     expect(quiet).toEqual(await shown([first, second]));
-    const at = quiet.indexOf("OBJECTIVE  Update");
-    expect(quiet.slice(at, at + 7)).toEqual([
-      "OBJECTIVE  Update",
+    // One line for both, with no box around it.
+    const at = quiet.indexOf("OBJECTIVE  Spec · R1 added · G1 changed");
+    expect(quiet.slice(at - 1, at + 3)).toEqual([
       "",
-      "Spec · R1 added",
-      "Spec · G1 changed",
-      "",
+      "OBJECTIVE  Spec · R1 added · G1 changed",
       "",
       "Done",
     ]);
+    expect(quiet.filter((row) => row.includes("OBJECTIVE"))).toHaveLength(1);
     expect(await shown([])).toEqual(
       await shown([["c0", "obj_interview", {}, "Interview · the whole spec"]]),
     );
     const failed = await shown([first], true);
     const line = failed.indexOf("Update failed · Objective two is archived");
     expect(failed.slice(line - 2, line + 3)).toEqual([
-      "",
+      "OBJECTIVE  Spec · R1 added",
       "",
       "Update failed · Objective two is archived",
       "",
       "Done",
     ]);
+  });
+
+  it("say what a reply decided and changed in one row, by id", async () => {
+    const session = new FakeSession();
+    const c = follow(session);
+    await c.attach(session);
+    const view = createConversationView(c, {
+      requestRender: () => {},
+      renderers: objectiveRenderers(),
+    });
+    const rows = () =>
+      plain(view.render(100, 60, theme))
+        .map((line) => line.trim())
+        .filter(
+          (line) => line.includes("OBJECTIVE") || line.includes("failed"),
+        );
+    const wrote = (
+      id: string,
+      name: string,
+      summary: string,
+      isError = false,
+    ) => {
+      session.reply("", [id, name, name === "obj_update" ? { write: {} } : {}]);
+      session.message({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: name,
+        content: [
+          { type: "text" as const, text: isError ? "Refused. No." : "{}" },
+        ],
+        ...(isError ? {} : { details: { summary } }),
+        isError,
+      });
+    };
+    session.user("Go");
+    // One alone keeps saying what was decided.
+    wrote("c1", "obj_decide", "D2 decided · Keep the old flag");
+    expect(rows()).toEqual(["OBJECTIVE  D2 decided · Keep the old flag"]);
+    session.reply("Then the others.");
+    wrote("c2", "obj_decide", "D3 decided · No");
+    wrote("c3", "obj_update", "Spec · R4 added · G1 changed");
+    wrote("c4", "obj_decide", "D6 open · Which port?");
+    wrote("c5", "obj_decide", "D4 decided · Yes");
+    wrote("c6", "obj_update", "Spec · R5 added · title changed");
+    wrote("c7", "obj_decide", "", true);
+    expect(rows()).toEqual([
+      "OBJECTIVE  D2, D3, D4 decided · D6 open · R4, R5 added · G1 changed · title changed · 1 failed",
+    ]);
+    // The next reply has its own row; one that failed alone says why.
+    session.user("And");
+    wrote("c8", "obj_decide", "", true);
+    expect(rows()).toEqual([
+      "OBJECTIVE  D2, D3, D4 decided · D6 open · R4, R5 added · G1 changed · title changed · 1 failed",
+      "Decision failed · Refused",
+    ]);
+    // Opened, every one is there in full.
+    view.setToolsExpanded(true);
+    const open = plain(view.render(100, 200, theme)).join("\n");
+    for (const said of [
+      "D2 decided · Keep the old flag",
+      "D3 decided · No",
+      "D6 open · Which port?",
+      "Spec · R5 added · title changed",
+      "Refused. No.",
+    ])
+      expect(open).toContain(said);
+    view.dispose();
+  });
+});
+
+describe("what several writes of a reply came to", () => {
+  it("names decisions by state and the spec's entries by what became of them", () => {
+    expect(writesLine(["D2 decided · Yes"])).toBe("D2 decided · Yes");
+    expect(writesLine(["D2 decided · Yes"], 1)).toBe(
+      "D2 decided · Yes · 1 failed",
+    );
+    expect(
+      writesLine([
+        "D2 decided · Yes",
+        "D6 open · Which?",
+        undefined,
+        "D3 decided · No",
+        // Written again, its last state counts.
+        "D6 deferred · Which?",
+      ]),
+    ).toBe("D2, D3 decided · D6 deferred");
+    expect(
+      writesLine([
+        "Spec · R1, R2 added · C1 removed · requirements reordered",
+        "Spec · nothing changed",
+        "Spec · R3 added · 2 non-goals added · R1 changed",
+      ]),
+    ).toBe(
+      "Spec · R1, R2, R3 added · C1 removed · R1 changed · requirements reordered · 2 non-goals added",
+    );
+    expect(
+      writesLine(["Spec · nothing changed", "Spec · nothing changed"]),
+    ).toBe("Spec · nothing changed");
+    expect(writesLine([undefined, undefined], 2)).toBe("2 failed");
+    // A line of another shape is kept as it is.
+    expect(writesLine(["Something else", "D1 decided · Yes"])).toBe(
+      "D1 decided · Something else",
+    );
+  });
+});
+
+describe("the writes of a reply in Pi's own chat", () => {
+  it("share the row of the last, and hear each result as its row gets it", () => {
+    const replies = new ReplyCalls();
+    const groups: CallGroups = {
+      of: (id) => replies.of(id, false),
+      drawn: (id, row) => {
+        replies.expand(id, row.expanded);
+        replies.call(id);
+      },
+      noted: (id, details) =>
+        replies.note(id, (details as { summary: string }).summary),
+    };
+    const made = (id: string, summary: string, waiting: string) => {
+      const component = new ToolExecutionComponent(
+        "obj_decide",
+        id,
+        {},
+        {},
+        objectivePresentation("obj_decide", groups) as never,
+        { requestRender: () => {} } as never,
+        "/r",
+      );
+      const drawn = () => plain(component.render(60)).map((row) => row.trim());
+      expect(drawn().at(-1)).toBe(waiting);
+      component.updateResult({
+        content: [{ type: "text", text: "{}" }],
+        details: { summary },
+        isError: false,
+      });
+      return { component, drawn };
+    };
+    const first = made("1", "D1 decided · Yes", "OBJECTIVE  Decision…");
+    expect(first.drawn()).toEqual(["", "OBJECTIVE  D1 decided · Yes"]);
+    // While the next one runs, the row says what the reply wrote so far.
+    const second = made("2", "D2 open · Which?", "OBJECTIVE  D1 decided · Yes");
+    expect(first.drawn()).toEqual([]);
+    expect(second.drawn()).toEqual(["", "OBJECTIVE  D1 decided · D2 open"]);
+    // A click on the row opens them all.
+    second.component.setExpanded(true);
+    expect(first.drawn().join("\n")).toContain("D1 decided · Yes");
+    expect(second.drawn().join("\n")).toContain("D2 open · Which?");
+    // Without anybody who groups them, each is the row it was.
+    expect(
+      chatRow(
+        objectivePresentation("obj_decide"),
+        {},
+        { details: { summary: "D1 decided · Yes" } },
+      ).slice(2, 5),
+    ).toEqual(["OBJECTIVE  Decision", "", "D1 decided · Yes"]);
   });
 });
