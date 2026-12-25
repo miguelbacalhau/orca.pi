@@ -248,7 +248,8 @@ function failed(step: string, error: unknown, reversal: string[]): Error {
  * `core.bare` is set, a `.git` pointer file is written, the branch is
  * checked out as `<root>/<slug>`, every untracked entry moves to the same
  * relative path under it, and the slug becomes the default worktree. The
- * old checkout's tracked files stay at the root for `cleanupConversion`.
+ * old checkout's tracked files stay at the root, for the user to delete
+ * (`leftovers` says which).
  * A failed step throws with the reversal commands in its message.
  */
 export async function convertToBare(
@@ -339,8 +340,8 @@ export async function convertToBare(
  * The top-level entries that remain beside `.bare`, `.git`, `.orca`, and
  * the worktree after a conversion, each classified: a top-level name of
  * tracked content at HEAD or the top-level parent of a moved entry is
- * deletable; anything else is refused, and one refused entry is enough to
- * block the cleanup.
+ * deletable; anything else is refused. Nothing here deletes: the user does,
+ * and is told to only where nothing is refused.
  */
 export function leftovers(report: CheckoutReport): Leftovers {
   const keep = new Set([BARE_DIR, ".git", ORCA_DIR, report.slug]);
@@ -355,25 +356,6 @@ export function leftovers(report: CheckoutReport): Leftovers {
     (known.has(name) ? deletable : refused).push(name);
   }
   return { deletable, refused };
-}
-
-/**
- * Deletes the deletable leftovers of a conversion. Refuses outright, with
- * nothing deleted, when any entry is unknown to the report. Registered
- * worktrees are never among the candidates: the default worktree is kept
- * by name and the inspection admitted no other.
- */
-export function cleanupConversion(report: CheckoutReport): string[] {
-  const { deletable, refused } = leftovers(report);
-  if (refused.length > 0) {
-    throw new Error(
-      `cleanup refused: ${refused.join(", ")} at ${report.root} ${refused.length === 1 ? "is" : "are"} neither tracked content nor a moved entry; nothing was deleted`,
-    );
-  }
-  for (const name of deletable) {
-    fs.rmSync(path.join(report.root, name), { recursive: true, force: true });
-  }
-  return deletable;
 }
 
 /** The repository name a clone URL implies: its last path segment without `.git`. */

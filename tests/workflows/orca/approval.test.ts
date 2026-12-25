@@ -1,20 +1,12 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  Theme,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import { endQuestions } from "../../../src/core/modal/api.ts";
 import {
-  approveDocument,
-  decideDocument,
   ORCA_DOCUMENT,
   registerDocuments,
   renderDocument,
 } from "../../../src/workflows/orca/approval.ts";
 import { approvalSummary } from "../../../src/workflows/orca/objective-planning.ts";
-import { answer, decline } from "./fixture.ts";
 
 const plain = (text: string) => text;
 const theme = {
@@ -30,22 +22,6 @@ const details = Array.from(
   { length: 50 },
   (_, i) => `- Requirement ${i + 1}`,
 ).join("\n");
-
-function harness(select = answer()) {
-  const appendEntry = vi.fn();
-  const pi = { appendEntry } as unknown as ExtensionAPI;
-  let expanded = false;
-  const ui = {
-    select: vi.fn(select),
-    setStatus: vi.fn(),
-    getToolsExpanded: () => expanded,
-    setToolsExpanded: vi.fn((value: boolean) => {
-      expanded = value;
-    }),
-  };
-  const ctx = { mode: "tui", ui } as unknown as ExtensionContext;
-  return { pi, ctx, ui, appendEntry };
-}
 
 describe("document entry", () => {
   it("hangs the Markdown under an Orca-chip title and fits the width", () => {
@@ -193,160 +169,5 @@ describe("document entry", () => {
         theme,
       ),
     ).toBeDefined();
-  });
-});
-
-describe("approveDocument", () => {
-  it("puts the document in the chat, then asks with decline selected first", async () => {
-    const h = harness();
-    await expect(
-      approveDocument(h.pi, h.ctx, "Spec", "Summary", {
-        details,
-        labels: { accept: "Install", decline: "Decline", details: "Report" },
-      }),
-    ).resolves.toBe(true);
-    expect(h.appendEntry).toHaveBeenNthCalledWith(1, ORCA_DOCUMENT, {
-      title: "Spec",
-      summary: "Summary",
-      details,
-    });
-    expect(h.ui.select).toHaveBeenCalledWith(
-      "Spec",
-      ["Install", "Report", "Decline"],
-      { signal: expect.any(AbortSignal) },
-    );
-    // The caller says what came of it; the document is the only record.
-    expect(h.appendEntry).toHaveBeenCalledOnce();
-  });
-
-  it("asks its question in place of the title, which the document keeps", async () => {
-    const h = harness();
-    await approveDocument(h.pi, h.ctx, "Launch Orca run", "Summary", {
-      question: "Launch this Orca run?",
-    });
-    expect(h.appendEntry).toHaveBeenCalledWith(ORCA_DOCUMENT, {
-      title: "Launch Orca run",
-      summary: "Summary",
-    });
-    expect(h.ui.select).toHaveBeenCalledWith(
-      "Launch this Orca run?",
-      ["Approve", "Decline"],
-      { signal: expect.any(AbortSignal) },
-    );
-  });
-
-  it("expands the entry for the full document and asks again", async () => {
-    const choices = ["Full document", "Full document", "Decline"];
-    const h = harness(answer(() => choices.shift()));
-    await expect(
-      approveDocument(h.pi, h.ctx, "Spec", "Summary", { details }),
-    ).resolves.toBe(false);
-    expect(h.ui.select).toHaveBeenCalledTimes(3);
-    expect(h.ui.setToolsExpanded.mock.calls).toEqual([[true], [false]]);
-    expect(h.appendEntry.mock.calls.map(([type]) => type)).toEqual([
-      ORCA_DOCUMENT,
-    ]);
-  });
-
-  it("leaves one quiet line for a decline only when asked to", async () => {
-    const h = harness(decline);
-    await approveDocument(h.pi, h.ctx, "Spec", "Summary", {
-      recordDecline: true,
-    });
-    expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
-      level: "quiet",
-      text: "Declined: Spec",
-    });
-    const approving = harness();
-    await approveDocument(approving.pi, approving.ctx, "Spec", "Summary", {
-      recordDecline: true,
-    });
-    expect(approving.appendEntry).toHaveBeenCalledOnce();
-  });
-
-  it("offers no full document without details", async () => {
-    const h = harness(decline);
-    await approveDocument(
-      h.pi,
-      h.ctx,
-      "Dismiss broken Orca run",
-      "Dismiss it?",
-    );
-    expect(h.ui.select).toHaveBeenCalledWith(
-      "Dismiss broken Orca run",
-      ["Approve", "Decline"],
-      { signal: expect.any(AbortSignal) },
-    );
-  });
-
-  it("keeps the document in the chat over RPC too, and sends it with the question", async () => {
-    const h = harness(answer(() => "Decline"));
-    const ctx = { ...h.ctx, mode: "rpc" } as unknown as ExtensionContext;
-    await expect(
-      approveDocument(h.pi, ctx, "Spec", "Summary", {
-        details,
-        recordDecline: true,
-      }),
-    ).resolves.toBe(false);
-    expect(h.appendEntry.mock.calls).toEqual([
-      [ORCA_DOCUMENT, { title: "Spec", summary: "Summary", details }],
-      ["orca:notice", { level: "quiet", text: "Declined: Spec" }],
-    ]);
-    expect(JSON.parse(h.ui.setStatus.mock.calls[0][1])).toMatchObject({
-      kind: "approval",
-      message: "Summary",
-      document: { title: "Spec", text: details },
-      choices: [{ label: "Approve" }, { label: "Decline" }],
-      default: "Decline",
-    });
-  });
-
-  it("records no decline when the session ends under a question over RPC", async () => {
-    const h = harness(answer(() => new Promise(() => {})));
-    const ctx = {
-      ...h.ctx,
-      mode: "rpc",
-      hasUI: true,
-    } as unknown as ExtensionContext;
-    const pending = approveDocument(h.pi, ctx, "Spec", "Summary", {
-      recordDecline: true,
-    });
-    endQuestions(ctx);
-    await expect(pending).resolves.toBe(false);
-    // Nor is a document put up that nobody can decide on.
-    await expect(approveDocument(h.pi, ctx, "Spec", "Summary")).resolves.toBe(
-      false,
-    );
-    expect(h.appendEntry).toHaveBeenCalledOnce();
-  });
-
-  it("offers several accepts first and resolves to the one chosen", async () => {
-    const h = harness(answer((_title, labels) => labels[1]));
-    const options = { accepts: ["Both", "Only A"], details };
-    await expect(
-      decideDocument(h.pi, h.ctx, "Files", "Summary", options),
-    ).resolves.toBe("Only A");
-    expect(h.ui.select.mock.calls[0][1]).toEqual([
-      "Both",
-      "Only A",
-      "Full document",
-      "Decline",
-    ]);
-    const declined = harness(decline);
-    await expect(
-      decideDocument(declined.pi, declined.ctx, "Files", "Summary", options),
-    ).resolves.toBeUndefined();
-    // Over RPC pi's selector asks, the full document in its title and the
-    // choice that is safe first.
-    const rpc = harness(answer(() => "Both"));
-    const ctx = { ...rpc.ctx, mode: "rpc" } as unknown as ExtensionContext;
-    await expect(
-      decideDocument(rpc.pi, ctx, "Files", "Summary", options),
-    ).resolves.toBe("Both");
-    expect(rpc.ui.select).toHaveBeenCalledWith(
-      `Files\n\n${details}`,
-      ["Decline", "Both", "Only A"],
-      { signal: expect.any(AbortSignal) },
-    );
   });
 });

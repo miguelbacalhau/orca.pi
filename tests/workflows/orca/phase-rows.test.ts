@@ -276,15 +276,10 @@ describe("a build's decisions in Pi's chat", () => {
 describe("a notice that says less until it is opened", () => {
   it("is its first line for a plan, with the phases when opened, and whole in an older session", () => {
     const c = chat();
-    const plan = objectiveLines.planInstalled(
-      "Two files",
-      2,
-      [
-        { id: "P1", title: "Create a" },
-        { id: "P2", title: "Create b" },
-      ],
-      true,
-    );
+    const plan = objectiveLines.planBuilding("Two files", 2, [
+      { id: "P1", title: "Create a" },
+      { id: "P2", title: "Create b" },
+    ]);
     c.notice(plan, "success", OBJ_NOTICE, headlineOnly(plan));
     expect(c.drawn()).toEqual([
       "",
@@ -295,10 +290,8 @@ describe("a notice that says less until it is opened", () => {
       "  OBJECTIVE  ✓ Building plan 2 · 2 phases · Two files",
       "               P1 Create a · P2 Create b",
     ]);
-    // One that was only saved, written before rows closed.
-    const saved = objectiveLines.planInstalled("Two files", 1, [
-      { id: "P1", title: "Create a" },
-    ]);
+    // One of a session from before rows closed, which has no `closed`.
+    const saved = "Plan 1 installed · 1 phase · Two files\nP1 Create a";
     expect(headlineOnly("One line")).toEqual({});
     c.notice(saved);
     expect(c.drawn().slice(2)).toEqual([

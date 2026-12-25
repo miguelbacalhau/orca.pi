@@ -6,12 +6,11 @@ import {
   addWorktree,
   autoSwitchEnabled,
   commit,
-  deleteBranch,
   getSharedConfig,
-  isDirty,
   listWorktrees,
   locateRepo,
   merge,
+  pendingChanges,
   readSnapshot,
   removeWorktree,
   setDefaultWorktree,
@@ -252,19 +251,23 @@ describe("addWorktree", () => {
     const added = await addWorktree(exec, repo, "existing");
     expect(added.branch).toBe("existing");
     await removeWorktree(exec, repo.commonDir, added.path);
-    await deleteBranch(exec, repo.commonDir, "existing");
+    git(repo.commonDir, "branch", "-d", "existing");
   });
 });
 
-describe("isDirty, removeWorktree, and deleteBranch", () => {
-  it("creates a branch from `from`, sees it dirty, keeps a dirty checkout unless forced, and refuses an unmerged branch", async () => {
+describe("pendingChanges and removeWorktree", () => {
+  it("creates a branch from `from`, names what is changed there, and keeps a dirty checkout unless forced", async () => {
     const added = await addWorktree(exec, repo, "topic/one", "main");
     expect(added.path).toBe(path.join(repo.root, "topic-one"));
     expect(added.branch).toBe("topic/one");
 
-    expect(await isDirty(exec, added.path)).toBe(false);
+    expect(await pendingChanges(exec, added.path)).toEqual([]);
     fs.writeFileSync(path.join(added.path, "scratch.txt"), "x\n");
-    expect(await isDirty(exec, added.path)).toBe(true);
+    fs.appendFileSync(path.join(added.path, "README.md"), "more\n");
+    expect(await pendingChanges(exec, added.path)).toEqual([
+      "README.md",
+      "scratch.txt",
+    ]);
 
     await expect(
       removeWorktree(exec, repo.commonDir, added.path),
@@ -272,12 +275,7 @@ describe("isDirty, removeWorktree, and deleteBranch", () => {
     expect(fs.existsSync(added.path)).toBe(true);
     await removeWorktree(exec, repo.commonDir, added.path, { force: true });
     expect(fs.existsSync(added.path)).toBe(false);
-
-    await deleteBranch(exec, repo.commonDir, "topic/one");
-    expect(git(repo.commonDir, "branch", "--list", "topic/one")).toBe("");
-    await expect(
-      deleteBranch(exec, repo.commonDir, "topic/one"),
-    ).rejects.toThrow(/git branch -d/);
+    git(repo.commonDir, "branch", "-d", "topic/one");
   });
 });
 
@@ -323,7 +321,7 @@ describe("commit", () => {
     expect(git(repo.feature, "log", "-1", "--pretty=%s")).toBe(
       "feat: new file",
     );
-    expect(await isDirty(exec, repo.feature)).toBe(false);
+    expect(await pendingChanges(exec, repo.feature)).toEqual([]);
   });
 
   it("commits only what is staged without `all`", async () => {
@@ -335,7 +333,7 @@ describe("commit", () => {
     expect(git(repo.feature, "show", "--pretty=", "--name-only", "HEAD")).toBe(
       "staged.txt",
     );
-    expect(await isDirty(exec, repo.feature)).toBe(true);
+    expect(await pendingChanges(exec, repo.feature)).toEqual(["unstaged.txt"]);
     fs.rmSync(path.join(repo.feature, "unstaged.txt"));
   });
 

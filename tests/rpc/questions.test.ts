@@ -198,17 +198,14 @@ describe("a question over RPC", () => {
       (await pi.entries())
         .filter((entry) => entry.customType === "obj:notice")
         .map(({ data }) => (data as { text: string }).text);
-    await vi.waitFor(async () =>
-      expect(await said()).toEqual([
-        expect.stringContaining("Building plan 1"),
-      ]),
-    );
     // This repository has no checks: installed, and its build refused.
     await vi.waitFor(async () =>
       expect((await results()).at(-1)).toContain(
-        "The plan is installed, but its build did not start",
+        "Plan 1 is installed, but its build did not start",
       ),
     );
+    // Nothing says that a plan is built whose build did not start.
+    expect((await said()).join("\n")).not.toContain("Building plan");
     const journal = fs
       .readFileSync(
         path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
@@ -232,7 +229,7 @@ describe("a question over RPC", () => {
 
   it("withdraws what is open when the session is replaced, and when it ends", async () => {
     await move();
-    void pi.prompt("/obj archive two-files").catch(() => {});
+    void pi.prompt(`/ask ${key}`).catch(() => {});
     const [archive] = await pi.questions(1);
     expect(archive).toMatchObject({
       method: "confirm",
@@ -244,7 +241,7 @@ describe("a question over RPC", () => {
     ]);
     pi.answer(archive.request, { confirmed: true });
 
-    void pi.prompt("/obj archive two-files").catch(() => {});
+    void pi.prompt(`/ask ${key}`).catch(() => {});
     const [, again] = await pi.questions(2);
     expect(await pi.stop()).toBe(0);
     expect(pi.withdrawn().at(-1)).toEqual({
@@ -252,8 +249,8 @@ describe("a question over RPC", () => {
       id: again.question?.id,
       reason: "session-ended",
     });
-    // The answer that came late archived nothing.
-    expect(fs.existsSync(path.join(repo.root, "orca-two-files"))).toBe(true);
+    // The answer that came late did nothing.
+    expect(pi.said()).not.toContain("Went on");
   });
 
   it("ends a command whose planning went with its session without an error", async () => {
@@ -308,10 +305,10 @@ describe("a question over RPC", () => {
       expect(said, line).toEqual([expect.stringContaining(reply as string)]);
       expect(said[0]).not.toContain("\n");
     }
-    const archiving = pi.prompt("/obj archive two-files");
-    const [question] = await pi.questions(1);
-    pi.answer(question.request, { confirmed: true });
-    await archiving;
+    // An archive asks nothing, and says what it did.
+    await pi.prompt("/obj archive two-files");
+    expect(pi.events).toEqual([]);
+    expect(fs.existsSync(path.join(repo.root, "orca-two-files"))).toBe(false);
     await pi.prompt("/obj archive --undo");
     expect(pi.said().at(-1)).toBe(
       "Name the one to restore: /obj archive --undo <slug>, one of two-files.",

@@ -223,7 +223,7 @@ describe("orca.pi extension root entry", () => {
     expect(modeByName("health")?.entryKey).toBe("h");
   });
 
-  it("keeps the session's children recording when /worktree init moves the log root and the switch is declined", async () => {
+  it("keeps the session's children recording when /worktree init --convert moves the log root", async () => {
     type Handler = (event: object, ctx: ExtensionContext) => unknown;
     const handlers: Array<[string, Handler]> = [];
     const commands = new Map<
@@ -268,8 +268,8 @@ describe("orca.pi extension root entry", () => {
 
     const repo = createConventionalRepo();
     try {
-      // Convert, keep the old files, and stay where the session is.
-      const answers = [true, false, false];
+      // Convert: the old files are kept, and the session stays where it is.
+      const confirm = vi.fn(async () => false);
       const switchSession = vi.fn();
       const ctx = {
         cwd: repo.root,
@@ -277,7 +277,7 @@ describe("orca.pi extension root entry", () => {
         hasUI: true,
         ui: {
           notify: () => {},
-          confirm: async () => answers.shift() ?? false,
+          confirm,
           setWidget: () => {},
         },
         sessionManager: {
@@ -310,8 +310,8 @@ describe("orca.pi extension root entry", () => {
       );
       expect(running.sessionFile.startsWith(before.logRoot)).toBe(true);
 
-      await commands.get("worktree")?.("init", ctx);
-      expect(answers).toEqual([]);
+      await commands.get("worktree")?.("init --convert", ctx);
+      expect(confirm).not.toHaveBeenCalled();
       expect(switchSession).not.toHaveBeenCalled();
 
       // The session stayed where it was, and so did the log root: the name

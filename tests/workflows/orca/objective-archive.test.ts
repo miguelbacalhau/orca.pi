@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import {
   archivedObjectives,
+  archivedSays,
   archiveObjectiveWorktree,
-  archiveQuestion,
   inspectArchive,
   namedArchive,
   reattachWorktree,
@@ -83,19 +83,17 @@ describe("archiving an objective", () => {
       worktree: true,
       unfinished: [],
     });
-    expect(archiveQuestion(inspection)).toEqual({
-      title: "Archive Ship it? It landed",
-      body: "feature/ship-it is merged into the trunk. Removes worktree orca-ship-it and branch feature/ship-it.",
+    const archived = await archiveObjectiveWorktree(exec, f.repo, inspection, {
+      now: new Date("2026-11-07T00:00:00Z"),
     });
-    // What else it ends is said too.
-    expect(archiveQuestion({ ...inspection, waiting: ["S2"] }).body).toBe(
-      "feature/ship-it is merged into the trunk. Removes worktree orca-ship-it and branch feature/ship-it. Ends spike S2, which waits for your judgement, without one: its code is saved and its worktree removed.",
-    );
-    const { archive, wip } = await archiveObjectiveWorktree(
-      exec,
-      f.repo,
-      inspection,
-      { now: new Date("2026-11-07T00:00:00Z") },
+    const { archive, wip } = archived;
+    // Said once it happened: what went, and how to take it back.
+    expect(archivedSays(inspection, archived)).toBe(
+      [
+        "Archived Ship it: it is merged into the trunk.",
+        "Removed the worktree orca-ship-it and the branch feature/ship-it.",
+        "/obj archive --undo ship-it brings it back.",
+      ].join("\n"),
     );
     expect(wip).toBeUndefined();
     expect(archive).toEqual({
@@ -124,7 +122,9 @@ describe("archiving an objective", () => {
     fs.writeFileSync(late, "late");
     await expect(
       archiveObjectiveWorktree(exec, f.repo, landed),
-    ).rejects.toThrow("uncommitted changes since the question; archive again");
+    ).rejects.toThrow(
+      "got uncommitted changes while it was looked at, and nothing was removed; archive again",
+    );
     expect(fs.readFileSync(late, "utf8")).toBe("late");
     expect(branchExists(f, "feature/ship-it")).toBe(true);
     expect(loadObjective(f.repo, f.key).archive).toBeUndefined();
@@ -164,19 +164,15 @@ describe("archiving an objective", () => {
       worktree: true,
     });
     expect(inspection.dirty).toHaveLength(2);
-    const question = archiveQuestion(inspection);
-    expect(question.title).toBe("Set Ship it aside? It has not landed");
-    expect(question.body).toBe(
+    const archived = await archiveObjectiveWorktree(exec, f.repo, inspection);
+    const { archive, wip } = archived;
+    expect(archivedSays(inspection, archived)).toBe(
       [
-        '2 uncommitted changes in orca-ship-it become one "wip: Ship it" commit.',
-        "The tip is kept at refs/orca/archive/ship-it; /obj archive --undo ship-it restores the branch.",
-        "Removes worktree orca-ship-it and branch feature/ship-it.",
+        "Set Ship it aside: it has not landed.",
+        `Its uncommitted changes were committed as "wip: Ship it" (${wip?.slice(0, 7)}).`,
+        "Removed the worktree orca-ship-it and the branch feature/ship-it.",
+        "Its commits are kept at refs/orca/archive/ship-it. /obj archive --undo ship-it brings it back.",
       ].join("\n"),
-    );
-    const { archive, wip } = await archiveObjectiveWorktree(
-      exec,
-      f.repo,
-      inspection,
     );
     expect(wip).toBeDefined();
     expect(archive).toMatchObject({
@@ -373,6 +369,8 @@ describe("archiving an objective", () => {
     commitFile(f.objective.worktree, "moved.txt", "m\n");
     await expect(
       archiveObjectiveWorktree(exec, f.repo, inspection),
-    ).rejects.toThrow("feature/ship-it moved since the question");
+    ).rejects.toThrow(
+      "feature/ship-it moved while it was looked at, and nothing was removed; archive again",
+    );
   });
 });

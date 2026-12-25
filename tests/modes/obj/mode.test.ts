@@ -744,26 +744,18 @@ describe("actions", () => {
     expect(own.mode.switchTo).toHaveBeenLastCalledWith("normal");
   });
 
-  it("stops a session with x from the list, which is back as it was after a question", async () => {
+  it("closes a session with x from the list, and leaves the view for what the command says", async () => {
     const t = setup(objectiveList());
     await t.enter();
     t.send("j");
     t.send("x");
     expect(t.dispatch).toHaveBeenLastCalledWith(`/obj close ${OBJECTIVE_KEY}`);
-    expect(t.mode.switchTo).not.toHaveBeenCalled();
-    // The question takes the screen; meanwhile the order would be another.
-    t.def.onExit?.(t.mode);
-    const [first, second, third] = rowsOf(objectiveList());
-    t.readPanel.mockResolvedValue(objectiveList([third, second, first]));
-    await t.enter();
-    expect(titles(t.render())).toEqual(["  Retry", "› Two files", "  Idle"]);
-    // Where nothing runs the command says so, in the chat.
-    t.send("j");
-    t.send("x");
+    // It asks nothing: what it did, or why not, is said in the chat.
     expect(t.mode.switchTo).toHaveBeenLastCalledWith("normal");
-    // A new visit starts anew.
+    // A new visit starts anew, at the top.
+    t.def.onExit?.(t.mode);
     await t.enter();
-    expect(titles(t.render())).toEqual(["› Idle", "  Two files", "  Retry"]);
+    expect(titles(t.render())).toEqual(["› Retry", "  Two files", "  Idle"]);
   });
 
   it("calls the command in the hub with the key that asked for it, not through Pi", async () => {
@@ -1496,17 +1488,6 @@ describe("the status of the objective under the cursor", () => {
     await wait();
     expect(t.asked()).toEqual([RETRY_KEY, RETRY_KEY]);
     expect(t.shown()?.detail).toBe(RETRY_KEY);
-  });
-
-  it("is of the same row after the question that stopping one asks", async () => {
-    const t = await opened();
-    t.press("j");
-    t.send("x");
-    t.def.onExit?.(t.mode);
-    await t.enter();
-    expect(t.render()).toContain("› Two files");
-    expect(t.render()).toContain(`feature/${OBJECTIVE_KEY}`);
-    expect(t.asked()).toEqual([RETRY_KEY, OBJECTIVE_KEY]);
   });
 
   it("goes on with its clock at every look, and reads nothing for it", async () => {

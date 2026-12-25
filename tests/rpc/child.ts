@@ -13,13 +13,12 @@ import {
   scopedExec,
 } from "../../src/core/execution/api.ts";
 import wireMentions from "../../src/core/mentions/index.ts";
-import { input, pick, runCommand } from "../../src/core/modal/api.ts";
+import { confirm, input, pick, runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
 import { ensureLogRoot } from "../../src/session/agents/api.ts";
 import wireAgents from "../../src/session/agents/index.ts";
 import wireOrigin from "../../src/session/origin/index.ts";
 import wireWorktrees from "../../src/session/worktrees/index.ts";
-import { approveDocument } from "../../src/workflows/orca/approval.ts";
 import wireOrca from "../../src/workflows/orca/index.ts";
 import { objectiveHost } from "../../src/workflows/orca/objective-host.ts";
 import { repository } from "../../src/workflows/orca/store.ts";
@@ -36,7 +35,7 @@ const entry = fileURLToPath(import.meta.url);
  * `ok`; a pair named `fail` has that very reply fail. An implementer never answers: its build goes on until it is stopped.
  * Nor does a planner whose objective says "Plan for good".
  * `/owned <file>` starts an owned child that heeds no TERM and writes its pid
- * to the file.
+ * to the file. `/ask [objective]` is a command that asks a yes or no.
  * Not a test file.
  */
 export default function child(pi: ExtensionAPI): void {
@@ -159,7 +158,17 @@ export default function child(pi: ExtensionAPI): void {
         ctx.ui.notify("Working…");
         late = true;
         await closing;
-        await approveDocument(pi, ctx, "Late", "Too late");
+        await confirm(ctx, "Late", "Too late");
+      }),
+  });
+  // A command that asks the user, as none of Orca's own does, and says what came of it.
+  pi.registerCommand("ask", {
+    handler: (objective, ctx) =>
+      runCommand(ctx, async (ctx) => {
+        const yes = await confirm(ctx, "Go on?", "A command asks", {
+          ...(objective ? { objective } : {}),
+        });
+        ctx.ui.notify(yes ? "Went on" : "Stayed");
       }),
   });
   pi.registerCommand("boom", {

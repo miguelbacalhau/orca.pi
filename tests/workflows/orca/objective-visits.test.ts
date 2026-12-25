@@ -1358,23 +1358,19 @@ describe("/obj in a hub", () => {
       await pi.say(`/obj open ${slug}`);
       expect(room().id).toBe(id);
       expect(f.pid(key)).toBe(pid);
-      // A build that starts while it asks is not stopped, however slow it is.
-      let build: { release(): void } | undefined;
-      pi.ui.confirm.mockImplementationOnce(async () => {
-        build = acquireOwnership(executorLock(f.repo, key));
-        f.expire(executorLock(f.repo, key));
-        return true;
-      });
+      // A build is not stopped by an archive, however slow it is.
+      const build = acquireOwnership(executorLock(f.repo, key));
+      f.expire(executorLock(f.repo, key));
       expect(room().send("/obj archive", "prompt")).toBeUndefined();
       await vi.waitFor(() =>
         expect(pi.said().at(-1)).toContain("A build holds Cache the answers"),
       );
       expect([room().id, alive(pid)]).toEqual([id, true]);
       expect(loadObjective(f.repo, key).archive).toBeUndefined();
-      build?.release();
+      build.release();
       // Archiving ends the session, which owns it, and leaves the room.
-      pi.ui.confirm.mockResolvedValueOnce(true);
       await pi.say(`/obj archive ${slug}`);
+      expect(pi.ui.confirm).not.toHaveBeenCalled();
       expect(currentRoom()).toBeUndefined();
       expect(loadObjective(f.repo, key).archive).toBeDefined();
       expect(alive(pid)).toBe(false);
@@ -1442,7 +1438,7 @@ describe("/obj in a hub", () => {
     }
   });
 
-  it("stops a session only once the user knows what stops with it, and goes into none that another Pi has", async () => {
+  it("closes no session while something runs there unless told to stop it, and goes into none that another Pi has", async () => {
     const key = await f.objective("Build two files", true);
     const pi = await hub(ENTRY);
     try {
@@ -1460,17 +1456,16 @@ describe("/obj in a hub", () => {
       });
       const pid = f.pid(key);
       leaveRoom();
-      pi.ui.confirm.mockResolvedValueOnce(false);
       await pi.say(`/obj close ${key}`);
-      expect(
-        String((pi.ui.confirm.mock.calls as unknown[][]).at(-1)?.[1]),
-      ).toMatch(/^This stops its build \(P1\/2.*\)\. .*\/obj start goes on/);
+      expect(pi.said().at(-1)).toMatch(
+        /^Not closed: the session of Build two files is running its build \(P1\/2.*\)\.\n\/obj close build-two-files --stop stops that and closes it\. The conversation and what is done are kept, and \/obj start goes on with the build\.$/,
+      );
       expect(alive(pid)).toBe(true);
-      pi.ui.confirm.mockResolvedValueOnce(true);
-      await pi.say(`/obj close ${key}`);
+      await pi.say(`/obj close --stop ${key}`);
+      expect(pi.ui.confirm).not.toHaveBeenCalled();
       expect(alive(pid)).toBe(false);
-      expect(pi.said().at(-1)).toBe(
-        "The session of Build two files is stopped",
+      expect(pi.said().at(-1)).toMatch(
+        /^Closed the session of Build two files, which stopped its build \(P1\/2.*\)$/,
       );
       expect(f.journal(key).at(-1)).toBe("executor-stopped");
       await pi.say(`/obj close ${key}`);
@@ -1493,7 +1488,7 @@ describe("/obj in a hub", () => {
     }
   });
 
-  it("asks about the planning that closing would stop", async () => {
+  it("names the planning that closing would stop, and stops it only with --stop", async () => {
     const key = await f.objective("Plan for good", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     const pi = await hub(ENTRY);
@@ -1514,21 +1509,18 @@ describe("/obj in a hub", () => {
       expect(session.beside).toEqual([
         { id: expect.any(String), what: "the planning" },
       ]);
-      // Another pass is another thing: a Yes to the first does not cover it.
+      // Another pass is another thing.
       await session.fromUser("/obj stop");
       await vi.waitFor(() => expect(session.beside).toEqual([]));
       await plans(2);
       expect(session.beside[0].id).not.toBe(first.id);
-      pi.ui.confirm.mockResolvedValueOnce(false);
       await pi.say(`/obj close ${key}`);
-      expect(
-        String((pi.ui.confirm.mock.calls as unknown[][]).at(-1)?.[1]),
-      ).toBe(
-        "This stops the planning. The conversation and what is done are kept.",
+      expect(pi.said().at(-1)).toBe(
+        "Not closed: the session of Plan for good is running the planning.\n/obj close plan-good --stop stops that and closes it. The conversation and what is done are kept.",
       );
       expect(session.over).toBe(false);
-      pi.ui.confirm.mockResolvedValueOnce(true);
-      await pi.say(`/obj close ${key}`);
+      await pi.say(`/obj close ${key} --stop`);
+      expect(pi.ui.confirm).not.toHaveBeenCalled();
       expect(session.over).toBe(true);
     } finally {
       leaveRoom();
@@ -1537,50 +1529,37 @@ describe("/obj in a hub", () => {
     }
   });
 
-  it("asks about each build and turn that closing would stop, by which one it is, whether or not its lock beats", async () => {
+  it("names each build and command that closing would stop, whether or not its lock beats", async () => {
     const pi = await hub(ENTRY);
     const lock = executorLock(f.repo, a);
-    let build = acquireOwnership(lock);
+    const build = acquireOwnership(lock);
     // Its process lives and is only slow.
     f.expire(lock);
-    const messages = () =>
-      (pi.ui.confirm.mock.calls as unknown[][]).map(([, text]) => String(text));
     try {
       await pi.say(`/obj open ${a}`);
       const session = objectiveHost().get(f.repo, a) as ObjectiveSession;
       await session.ready;
       leaveRoom();
-      pi.ui.confirm
-        .mockImplementationOnce(async () => {
-          build.release();
-          build = acquireOwnership(lock);
-          return true;
-        })
-        .mockResolvedValueOnce(false);
       await pi.say(`/obj close ${a}`);
-      expect(messages()).toHaveLength(2);
-      for (const message of messages())
-        expect(message).toContain("This stops its build");
+      expect(pi.said().at(-1)).toMatch(
+        /^Not closed: the session of .* is running its build\b/,
+      );
       expect(session.over).toBe(false);
-      // So for one command after another of the same name.
       build.release();
-      const sleep = () => {
-        const command = session.control("bash", { command: "sleep 300" });
-        command.catch(() => {});
-        return command;
-      };
-      const first = sleep();
-      pi.ui.confirm
-        .mockImplementationOnce(async () => {
-          await session.control("abort_bash");
-          await first;
-          void sleep();
-          return true;
-        })
-        .mockResolvedValueOnce(true);
-      await pi.say(`/obj close ${a}`);
-      expect(messages()).toHaveLength(4);
-      expect(messages().at(-1)).toContain("This stops !sleep 300.");
+      const command = session.control("bash", { command: "sleep 300" });
+      command.catch(() => {});
+      await vi.waitFor(async () => {
+        await pi.say(`/obj close ${a}`);
+        expect(pi.said().at(-1)).toMatch(
+          /^Not closed: the session of .* is running !sleep 300\.\n\/obj close \S+ --stop stops that and closes it\. The conversation and what is done are kept\.$/,
+        );
+      });
+      expect(session.over).toBe(false);
+      await pi.say(`/obj close ${a} --stop`);
+      expect(pi.said().at(-1)).toMatch(
+        /^Closed the session of .*, which stopped !sleep 300$/,
+      );
+      expect(pi.ui.confirm).not.toHaveBeenCalled();
       expect(session.over).toBe(true);
     } finally {
       build.release();
@@ -1647,7 +1626,7 @@ describe("/obj in a hub", () => {
       // The hub that took over works on.
       give(`/obj close ${c}`);
       await vi.waitFor(() =>
-        expect(pi.said().at(-1)).toBe("The session of Go on is stopped"),
+        expect(pi.said().at(-1)).toBe("Closed the session of Go on"),
       );
       // By itself, and not killed for taking too long.
       expect(other.state).toEqual({ name: "exited", reason: "Stopped" });

@@ -1,16 +1,11 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  Theme,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   Markdown,
   type MarkdownTheme,
 } from "@earendil-works/pi-tui";
-import { pick, questionsEnded } from "../../core/modal/api.ts";
 import { ChipLines, chip, chipFit, clipRows } from "../../core/notice/api.ts";
-import { OBJECTIVE, ORCA, orcaNotice } from "./notice.ts";
+import { OBJECTIVE, ORCA } from "./notice.ts";
 
 /** The entry type of a document the user decides on. */
 export const ORCA_DOCUMENT = "orca:document";
@@ -135,104 +130,4 @@ export function postDocument(
   data: DocumentData,
 ): void {
   pi.appendEntry<DocumentData>(ORCA_DOCUMENT, data);
-}
-
-/** How a document decision is worded and recorded. */
-export interface DocumentOptions {
-  details?: string;
-  question?: string;
-  recordDecline?: boolean;
-  labels?: { accept: string; decline: string; details?: string };
-}
-
-/**
- * Decide on a Markdown document. In the TUI the document lands in the chat
- * as a lasting entry, the durable record of what was asked, and the decision
- * is a pick in the input: accept, the full document when there is one — it
- * expands the entry in place and asks again — or decline, which is selected
- * first. The pick asks `question`, else the title. What came of the decision
- * is the caller's to say, once; a caller with nothing to say after a decline
- * passes `recordDecline`, which leaves one quiet `Declined: <title>` line,
- * unless the session ended under it. A client over
- * RPC gets the entry too, and the full document with the question, so it is
- * not offered as a choice. A one-sentence question needs no document: ask it
- * with `core/modal`'s `confirm` instead.
- */
-export async function approveDocument(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  title: string,
-  document: string,
-  options: DocumentOptions = {},
-): Promise<boolean> {
-  const accept = options.labels?.accept ?? "Approve";
-  return (
-    (await decideDocument(pi, ctx, title, document, {
-      ...options,
-      accepts: [accept],
-    })) === accept
-  );
-}
-
-/**
- * `approveDocument` with several ways to accept, listed first in order:
- * resolves to the accept label chosen, or undefined on decline.
- * `labels.accept` is unused here.
- */
-export async function decideDocument(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  title: string,
-  document: string,
-  options: DocumentOptions & { accepts: readonly string[] },
-): Promise<string | undefined> {
-  const { details, accepts } = options;
-  const question = options.question ?? title;
-  const decline = options.labels?.decline ?? "Decline";
-  if (questionsEnded(ctx)) return undefined;
-  postDocument(pi, {
-    title,
-    summary: document,
-    ...(details === undefined ? {} : { details }),
-  });
-  const full = options.labels?.details ?? "Full document";
-  const remote = ctx.mode === "rpc";
-  let withdrawn = false;
-  for (;;) {
-    const expanded = ctx.ui.getToolsExpanded();
-    const choices = [
-      ...accepts.map((label) => ({ label })),
-      ...(details === undefined || remote
-        ? []
-        : [
-            {
-              label: full,
-              description: expanded
-                ? "collapse the document in the chat back to its summary"
-                : "expand the document in the chat",
-            },
-          ]),
-      { label: decline },
-    ];
-    const choice = await pick(ctx, {
-      kind: "approval",
-      title: question,
-      // The terminal has both in the chat, right above the question.
-      ...(remote && details !== undefined ? { message: document } : {}),
-      document: { title, text: details ?? document },
-      choices,
-      initial: choices.length - 1,
-      onWithdraw: () => {
-        withdrawn = true;
-      },
-    });
-    if (details !== undefined && !remote && choice === full) {
-      ctx.ui.setToolsExpanded(!expanded);
-      continue;
-    }
-    if (choice !== undefined && accepts.includes(choice)) return choice;
-    if (options.recordDecline && !withdrawn)
-      orcaNotice(pi, `Declined: ${title}`, "quiet");
-    return undefined;
-  }
 }

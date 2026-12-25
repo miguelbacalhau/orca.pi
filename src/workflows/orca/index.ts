@@ -956,30 +956,40 @@ export default function orcaExtension(
             "Nothing was installed or built: the objective, its decisions, a spike they rest on, its branch, the installed plan or the repository's checks changed since that plan was made. /obj start plans again, once no spike waits to be judged.",
           );
         const { plan, approval, problem } = outcome;
-        // "Building" only where a build was granted and is started next: what
-        // keeps it from starting is said right after.
-        const installed = objectiveLines.planInstalled(
-          loadObjective(repo, key).title,
-          plan.proposal,
-          plan.phases,
-          approval !== undefined,
-        );
-        objNotice(pi, installed, "success", undefined, headlineOnly(installed));
-        if (approval === undefined)
-          throw new Error(
-            `The plan is installed, but nothing is built: Orca failed right after: ${problem}. /obj start goes on with it.`,
+        const { title } = loadObjective(repo, key);
+        // Until a build of it has started, the plan is only installed, and
+        // one message says so with what keeps the build: no line of success
+        // stands beside it.
+        const unbuilt = (why: string) =>
+          new Error(
+            `Plan ${plan.proposal} is installed, but its build did not start: ${why.replace(/\.$/, "")}. Once that is settled, /obj start builds it.`,
           );
+        if (approval === undefined)
+          throw unbuilt(`Orca failed right after installing it (${problem})`);
         try {
           assertLive();
           return await loops.start(ctx, repo, key, {
             approval,
             asked: build ?? own,
             ...(until === undefined ? {} : { until }),
+            // "Building" is said once the build has started, and not before.
+            begun: () => {
+              const building = objectiveLines.planBuilding(
+                title,
+                plan.proposal,
+                plan.phases,
+              );
+              objNotice(
+                pi,
+                building,
+                "success",
+                undefined,
+                headlineOnly(building),
+              );
+            },
           });
         } catch (error) {
-          throw new Error(
-            `The plan is installed, but its build did not start: ${errorMessage(error)}. /obj start goes on with it.`,
-          );
+          throw unbuilt(errorMessage(error));
         }
       });
     } finally {

@@ -114,7 +114,7 @@ export function objShown(ctx: ExtensionContext, id: string): boolean {
 /**
  * The objective's lasting chat lines, one shape whichever executor wrote
  * them: a phase done or blocked, the branch fast-forwarded by a run, and a
- * plan installed, whose phases are its detail (`headlineOnly`).
+ * plan that is built, whose phases are its detail (`headlineOnly`).
  */
 export const objectiveLines = {
   phaseDone: (phase: { id: string; title: string }, commit: string) =>
@@ -125,12 +125,11 @@ export const objectiveLines = {
     question?: string,
   ) =>
     `${phase.id} blocked on ${decision} · ${phase.title}${question ? `\n${question}` : ""}`,
-  /** `building`: its build was asked for with it, and starts now. */
-  planInstalled: (
+  /** A plan the user approved, once its build has started: its phases are the detail. */
+  planBuilding: (
     title: string,
     proposal: number,
     phases: readonly { id: string; title: string }[],
-    building = false,
   ) =>
-    `${building ? `Building plan ${proposal}` : `Plan ${proposal} installed`} · ${phases.length} phase${phases.length === 1 ? "" : "s"} · ${title}${phases.length ? `\n${phases.map((p) => `${p.id} ${p.title}`).join(" · ")}` : ""}`,
+    `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"} · ${title}${phases.length ? `\n${phases.map((p) => `${p.id} ${p.title}`).join(" · ")}` : ""}`,
 };

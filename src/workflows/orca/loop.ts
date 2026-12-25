@@ -13,7 +13,6 @@ import {
   OwnershipUnavailable,
   probeOwnership,
 } from "../../core/execution/api.ts";
-import { pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { checkInputs } from "../../core/provision/api.ts";
 import { sumUsage } from "../../core/subagents/api.ts";
@@ -148,7 +147,7 @@ import {
   type StopPoint,
   settleStage,
 } from "./pipeline.ts";
-import { describeRefusals, validatePlan } from "./plan-validation.ts";
+import { sayRefusals, validatePlan } from "./plan-validation.ts";
 import {
   type CheckResult,
   phaseImplementPrompt,
@@ -567,7 +566,7 @@ export function adHocRefusal(
     residue,
     adHoc: id,
   });
-  return verdict.ok ? undefined : describeRefusals(verdict.refusals);
+  return verdict.ok ? undefined : sayRefusals(verdict.refusals);
 }
 
 /** A decision's `source` when a ruling at `stop` of `phase` recorded it. */
@@ -3210,6 +3209,8 @@ export interface LoopStartOptions {
    * a phase is active: that one would be resumed first.
    */
   adHoc?: AdHocPhase;
+  /** Hears that the build has started: nothing refuses it from here on. */
+  begun?(): void;
 }
 export interface LoopOutcome {
   reason: string;
@@ -3432,11 +3433,11 @@ export class LoopExecutor {
     const read = readChecks(repo.root);
     if (read.state === "absent")
       throw new Error(
-        "No .orca/checks.json: a build has no checks to gate phases on. Run /orca doctor setup to derive them.",
+        "This repository has no checks yet, and a build needs them: /orca doctor setup works them out",
       );
     if (read.state === "invalid")
       throw new Error(
-        `.orca/checks.json is invalid (${read.reason}). Run /orca doctor setup.`,
+        `The checks file .orca/checks.json cannot be read (${read.reason}): /orca doctor setup makes it again`,
       );
     const checks = read.file.checks;
     // A plan in progress, and what of one is done, are carried into the next.
@@ -3468,7 +3469,7 @@ export class LoopExecutor {
     }
     if (!checks.some((c) => c.gate === "phase"))
       throw new Error(
-        ".orca/checks.json has no phase check to gate phases on. Run /orca doctor setup.",
+        "No check runs after each phase, and a build needs one: /orca doctor setup makes the checks again",
       );
     const { objective } = records;
     const cwd = objective.worktree;
@@ -3488,7 +3489,9 @@ export class LoopExecutor {
       );
       const refusal = adHocRefusal(records, options.adHoc, residue);
       if (refusal)
-        throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
+        throw new Error(
+          `The ad-hoc phase breaks the rules of a plan:\n${refusal}`,
+        );
     }
     // Final acceptance follows only a loop that leaves no phase to build:
     // one that stops at its ad-hoc phase leaves every planned one.
@@ -3721,7 +3724,9 @@ export class LoopExecutor {
           records = loadRecords(repo, key);
           const refusal = adHocRefusal(records, fields, new Set());
           if (refusal)
-            throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
+            throw new Error(
+              `The ad-hoc phase breaks the rules of a plan:\n${refusal}`,
+            );
           const added = addAdHocPhase(repo, key, fields);
           records = loadRecords(repo, key);
           return added;
@@ -3758,6 +3763,12 @@ export class LoopExecutor {
     } catch (error) {
       lock.release();
       throw error;
+    }
+    // Before anything of the build is said: what says that it began comes first.
+    try {
+      options.begun?.();
+    } catch {
+      // A chat that does not take the line holds up no build.
     }
     const rest = this.deps.awake.hold();
 
@@ -4685,42 +4696,6 @@ export class LoopExecutor {
     for (const loop of loops) loop.stop("now");
     await Promise.all(loops.map((loop) => loop.done.catch(() => undefined)));
   }
-}
-
-/**
- * Asks how to stop `loop`: after its current phase commits, or now. The
- * answer names the phase it was shown, and is refused once the loop is past
- * it. The question goes when the loop ends.
- */
-export async function askStopMode(
-  ctx: ExtensionContext,
-  loop: Pick<ActiveLoop, "key" | "title" | "current" | "done">,
-): Promise<{ mode: StopMode; after?: string } | undefined> {
-  const shown = loop.current();
-  const phase = shown ?? "the current phase";
-  const after = `After ${phase}`;
-  const now = "Now";
-  const choice = await pick(ctx, {
-    kind: "stop",
-    objective: loop.key,
-    title: `Stop the build of ${loop.title}?`,
-    choices: [
-      { label: after, description: `${phase} commits, then the build stops` },
-      {
-        label: now,
-        description: `stops at the next checkpoint; ${phase} stays active and the next /obj start resumes it`,
-      },
-    ],
-    until: loop.done,
-  });
-  if (choice === now) return { mode: "now" };
-  if (choice !== after) return undefined;
-  if (shown === undefined) return { mode: "after" };
-  if (loop.current() !== shown)
-    throw new Error(
-      `The build is past ${shown} already${loop.current() ? ` and works on ${loop.current()}` : ""}; it was not stopped`,
-    );
-  return { mode: "after", after: shown };
 }
 
 /** What `/obj stop` says when no loop runs here for the objective. */

@@ -246,7 +246,7 @@ describe("objective storage", () => {
       options: [],
     });
     expect(() => installPlan(r, KEY, 3)).toThrow(
-      "Proposal 3 no longer validates:\n- [open-decision] Decision D2 is open: Tabs?",
+      "Proposal 3 no longer keeps the rules of a plan:\n- Decision D2 is open: Tabs?",
     );
   });
   it("moves phases through an executor and journals each change", () => {

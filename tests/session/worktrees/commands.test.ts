@@ -244,10 +244,15 @@ describe("runWorktreeCommand", () => {
       ["add", "add: needs a branch name"],
       ["add x to y", "add: usage: add <branch> [from <ref>]"],
       ["add x from", "add: usage: add <branch> [from <ref>]"],
-      ["remove a b", "remove: takes at most one worktree name"],
+      ["remove a b", "remove: takes at most one worktree name, and --discard"],
+      [
+        "remove a --force",
+        "remove: takes at most one worktree name, and --discard",
+      ],
       ["merge", "merge: needs a source worktree"],
       ["merge a onto b", "merge: usage: merge <name> [into <name>]"],
-      ["init a b c", "init: usage: init [<url> [<path>]]"],
+      ["init a b c", "init: usage: init [--convert | <url> [<path>]]"],
+      ["init --convert url", "init: usage: init [--convert | <url> [<path>]]"],
     ]) {
       await runWorktreeCommand(pi, ctx, line);
       const row = WORKTREE_USAGE.split("\n").find((usage) =>
@@ -345,29 +350,25 @@ describe("runWorktreeCommand", () => {
     }
   });
 
-  it("adds a worktree and switches only when confirmed", async () => {
-    const { ctx, confirm, switchSession } = fakeCtx(repo.main, [false]);
+  it("adds a worktree, stays where it is, and says how to go there", async () => {
+    const { ctx, notify, confirm, switchSession } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "add topic/a from main");
-    expect(confirm).toHaveBeenCalledWith(
-      "Worktree added",
-      expect.stringContaining("topic-a"),
-      { signal: expect.any(AbortSignal) },
-    );
+    expect(confirm).not.toHaveBeenCalled();
     expect(switchSession).not.toHaveBeenCalled();
     expect(appendEntry).toHaveBeenLastCalledWith(
       ...notice("Added topic-a on topic/a", "success"),
+    );
+    expect(notify).toHaveBeenLastCalledWith(
+      "To work there: /worktree switch topic-a",
+      "info",
     );
     expect(fs.existsSync(path.join(repo.root, "topic-a", "README.md"))).toBe(
       true,
     );
     expect(worktrees.get()?.entries.map((e) => e.name)).toContain("topic-a");
 
-    const again = fakeCtx(repo.main, [true]);
-    await runWorktreeCommand(pi, again.ctx, "add topic/b");
-    expect(again.switchSession).toHaveBeenCalledOnce();
-    expect(headerCwd(again.switchSession.mock.calls[0]?.[0] as string)).toBe(
-      path.join(repo.root, "topic-b"),
-    );
+    await runWorktreeCommand(pi, fakeCtx(repo.main).ctx, "add topic/b");
+    expect(fs.existsSync(path.join(repo.root, "topic-b"))).toBe(true);
   });
 
   it("provisions an added worktree, and still adds it when the script fails", async () => {
@@ -389,20 +390,27 @@ describe("runWorktreeCommand", () => {
       "T=1\n",
     );
     expect(notify).toHaveBeenCalledWith(
-      expect.stringMatching(/^Provisioned topic-p in \d+s \(unstamped/),
+      expect.stringMatching(
+        /^Set up topic-p in \d+ s, with a setup script that was edited by hand: \/orca doctor says more$/,
+      ),
       "info",
     );
 
     fs.writeFileSync(setup, "echo broken >&2; exit 3\n");
     await runWorktreeCommand(pi, ctx, "add topic/q from main");
     expect(notify).toHaveBeenCalledWith(
-      "topic-q: Provisioning: FAILED (rc 3) — broken",
+      [
+        "The setup script failed in topic-q (exit code 3).",
+        "Its last output:",
+        "  broken",
+        "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+      ].join("\n"),
       "warning",
     );
     expect(fs.existsSync(path.join(repo.root, "topic-q", "README.md"))).toBe(
       true,
     );
-    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("merges a worktree's branch into the default", async () => {
@@ -438,7 +446,10 @@ describe("runWorktreeCommand", () => {
     expect(head).not.toBe(before);
     expect(storedHead("feature")).toBe(head);
     expect(appendEntry).toHaveBeenLastCalledWith(
-      ...notice(`Committed ${head.slice(0, 7)}: chore: refresh`, "success"),
+      ...notice(
+        `Committed ${head.slice(0, 7)} (every pending change): chore: refresh`,
+        "success",
+      ),
     );
   });
 
@@ -575,49 +586,92 @@ describe("runWorktreeCommand", () => {
     expect(fs.existsSync(repo.main)).toBe(true);
   });
 
-  it("removes a worktree, its sessions, and on request its branch", async () => {
+  it("removes a worktree and its sessions, keeps its branch, and says so", async () => {
     const topicA = path.join(repo.root, "topic-a");
     const sessionDir = sessionDirFor(topicA, agent.dir);
     fs.mkdirSync(sessionDir, { recursive: true });
     fs.writeFileSync(path.join(sessionDir, "s.jsonl"), "{}\n");
 
-    const { ctx } = fakeCtx(repo.main, [true]);
+    const { ctx, confirm } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "remove topic-a");
+    expect(confirm).not.toHaveBeenCalled();
     expect(fs.existsSync(topicA)).toBe(false);
     expect(fs.existsSync(sessionDir)).toBe(false);
-    expect(git(repo.commonDir, "branch", "--list", "topic/a")).toBe("");
+    expect(git(repo.commonDir, "branch", "--list", "topic/a")).toContain(
+      "topic/a",
+    );
     expect(appendEntry).toHaveBeenLastCalledWith(
-      ...notice("Removed topic-a and branch topic/a", "success"),
+      ...notice(
+        "Removed topic-a and Pi's saved sessions of it\nBranch topic/a is kept. To delete it: git branch -d topic/a",
+        "success",
+      ),
     );
     expect(worktrees.get()?.entries.map((e) => e.name)).not.toContain(
       "topic-a",
     );
+    expect(WORKTREE_USAGE).toMatch(
+      /\/worktree remove \[<name>\] \[--discard\] +remove a worktree and Pi's saved sessions of it/,
+    );
   });
 
-  it("keeps a dirty worktree unless the discard is confirmed", async () => {
+  it("keeps a worktree with uncommitted changes, names them, and removes it only with --discard", async () => {
     const topicB = path.join(repo.root, "topic-b");
     fs.writeFileSync(path.join(topicB, "wip.txt"), "wip\n");
+    const sessionDir = sessionDirFor(topicB, agent.dir);
+    fs.mkdirSync(sessionDir, { recursive: true });
 
-    const kept = fakeCtx(repo.main, [false]);
+    const kept = fakeCtx(repo.main);
     await runWorktreeCommand(pi, kept.ctx, "remove topic-b");
-    expect(kept.confirm).toHaveBeenCalledWith(
-      "Uncommitted changes",
-      expect.stringContaining("topic-b"),
-      { signal: expect.any(AbortSignal) },
+    expect(kept.confirm).not.toHaveBeenCalled();
+    expect(kept.notify).toHaveBeenLastCalledWith(
+      [
+        "Not removed: topic-b has 1 uncommitted change, which removing it would discard (wip.txt).",
+        "/worktree remove topic-b --discard removes it all the same, with Pi's saved sessions of this worktree.",
+      ].join("\n"),
+      "warning",
     );
-    expect(kept.notify).toHaveBeenLastCalledWith("Kept topic-b", "info");
     expect(fs.existsSync(topicB)).toBe(true);
+    expect(fs.existsSync(sessionDir)).toBe(true);
+    expect(appendEntry).not.toHaveBeenCalled();
 
-    // Discard yes, delete branch no.
-    const removed = fakeCtx(repo.main, [true, false]);
-    await runWorktreeCommand(pi, removed.ctx, "remove topic-b");
+    const removed = fakeCtx(repo.main);
+    await runWorktreeCommand(pi, removed.ctx, "remove --discard topic-b");
     expect(fs.existsSync(topicB)).toBe(false);
     expect(git(repo.commonDir, "branch", "--list", "topic/b")).toContain(
       "topic/b",
     );
     expect(appendEntry).toHaveBeenLastCalledWith(
-      ...notice("Removed topic-b", "success"),
+      ...notice(
+        "Removed topic-b and Pi's saved sessions of it, and discarded its uncommitted changes\nBranch topic/b is kept. To delete it: git branch -d topic/b",
+        "success",
+      ),
     );
+  });
+
+  it("stays in an active worktree with uncommitted changes, and carries --discard to the removal after it left", async () => {
+    fs.writeFileSync(path.join(repo.feature, "wip.txt"), "wip\n");
+    const kept = fakeCtx(repo.feature);
+    await runWorktreeCommand(pi, kept.ctx, "remove");
+    // Asked before it is left: the session stays with the changes.
+    expect(kept.switchSession).not.toHaveBeenCalled();
+    expect(kept.notify).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^Not removed: feature has 1 uncommitted change[\s\S]*\n\/worktree remove feature --discard removes it all the same/,
+      ),
+      "warning",
+    );
+
+    const { ctx, switchSession, nextSend } = fakeCtx(repo.feature);
+    await runWorktreeCommand(pi, ctx, "remove --discard");
+    expect(switchSession).toHaveBeenCalledOnce();
+    expect(nextSend).toHaveBeenCalledWith(
+      "/worktree remove feature --discard",
+      {
+        expandPromptTemplates: true,
+      },
+    );
+    expect(fs.existsSync(repo.feature)).toBe(true);
+    fs.rmSync(path.join(repo.feature, "wip.txt"));
   });
 
   it("leaves the active worktree for the default and re-dispatches the removal", async () => {
@@ -694,78 +748,91 @@ describe("runWorktreeCommand", () => {
       );
     });
 
-    it("leaves the checkout untouched when the conversion is declined", async () => {
+    it("says what a conversion does and changes nothing without --convert", async () => {
       const plainRepo = plain();
       const before = fs.readdirSync(plainRepo.root).sort();
-      const { ctx, notify, confirm, switchSession } = fakeCtx(plainRepo.root, [
-        false,
-      ]);
+      const { ctx, notify, confirm, switchSession } = fakeCtx(plainRepo.root);
       await runWorktreeCommand(pi, ctx, "init");
-      expect(confirm).toHaveBeenCalledExactlyOnceWith(
-        "Convert to bare layout",
-        expect.stringContaining(
-          `${plainRepo.root} is a conventional repository on main with 3 untracked files.`,
-        ),
-        { signal: expect.any(AbortSignal) },
-      );
-      expect(confirm.mock.calls[0]?.[1]).toContain(`${plainRepo.root}/main`);
-      expect(notify).toHaveBeenLastCalledWith(
-        "Conversion cancelled; nothing changed",
-        "info",
-      );
+      expect(confirm).not.toHaveBeenCalled();
+      expect(notify.mock.calls).toEqual([
+        [
+          [
+            `${plainRepo.root} is an ordinary repository on main with 3 untracked files. Nothing was changed.`,
+            "/worktree init --convert turns it into a layout with a folder per branch:",
+            `  ${plainRepo.root}/.bare   the repository (today's .git)`,
+            `  ${plainRepo.root}/.git    a file that points to .bare`,
+            `  ${plainRepo.root}/main   the worktree of main, with the 3 untracked files moved in`,
+            "The files of today stay where they are; once it is done it says how to delete them.",
+          ].join("\n"),
+          "info",
+        ],
+      ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual(before);
+      expect(fs.statSync(path.join(plainRepo.root, ".git")).isDirectory()).toBe(
+        true,
+      );
       expect(switchSession).not.toHaveBeenCalled();
       expect(worktrees.get()).toBeUndefined();
     });
 
-    it("converts, keeps the old checkout when the cleanup is declined, and stays put", async () => {
+    it("converts with --convert, deletes nothing, and prints the command that deletes the old files", async () => {
       const plainRepo = plain();
-      const { ctx, notify, confirm, switchSession } = fakeCtx(plainRepo.root, [
-        true,
-        false,
-        false,
-      ]);
-      await runWorktreeCommand(pi, ctx, "init");
-      expect(confirm.mock.calls.map((call) => call[0])).toEqual([
-        "Convert to bare layout",
-        "Delete the old files",
-        "Switch worktree",
-      ]);
-      expect(confirm.mock.calls[1]?.[1]).toContain("  README.md");
+      // A name a shell would split.
+      fs.writeFileSync(path.join(plainRepo.root, "it's here.txt"), "x\n");
+      git(plainRepo.root, "add", "it's here.txt");
+      git(plainRepo.root, "commit", "-q", "-m", "odd name");
+      const { ctx, notify, confirm, switchSession } = fakeCtx(plainRepo.root);
+      await runWorktreeCommand(pi, ctx, "init --convert");
+      expect(confirm).not.toHaveBeenCalled();
       expect(appendEntry.mock.calls).toEqual([
         notice(
           "Converted: main is a clean worktree of main with 3 untracked files moved in",
           "success",
         ),
       ]);
-      expect(notify.mock.calls.map((call) => call[0])).toEqual([
-        "Old files kept at the root",
-        "Run /orca init to set up worktree provisioning",
+      const at = (name: string) => path.join(plainRepo.root, name);
+      expect(notify.mock.calls).toEqual([
+        [
+          [
+            `The old files are still at ${plainRepo.root}. Everything in them is in main too. To delete them:`,
+            `  rm -rf -- ${at(".gitignore")} ${at("README.md")} '${plainRepo.root}/it'\\''s here.txt' ${at("scratch")} ${at("src")}`,
+          ].join("\n"),
+          "info",
+        ],
+        [
+          "New worktrees get no setup yet: /orca init works out a setup script",
+          "info",
+        ],
+        ["To work there: /worktree switch main", "info"],
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
         ".bare",
         ".git",
         ".gitignore",
         "README.md",
+        "it's here.txt",
         "main",
         "scratch",
         "src",
       ]);
       expect(switchSession).not.toHaveBeenCalled();
       expect(worktrees.get()?.default).toBe(path.join(plainRepo.root, "main"));
+      expect(
+        fs.existsSync(path.join(plainRepo.root, "main", "scratch", "my notes")),
+      ).toBe(true);
     });
 
-    it("keeps the session's log root over the conversion, and follows the repository's own place, when the switch is declined", async () => {
+    it("keeps the session's log root over the conversion, and follows the repository's own place", async () => {
       // The children that record across it run in the entry's suite, where
       // the agents module is wired beside this one.
       const plainRepo = plain();
-      const { ctx } = fakeCtx(plainRepo.root, [true, false, false]);
+      const { ctx } = fakeCtx(plainRepo.root);
       const before = await refreshLogRoot(pi, plainRepo.root);
       expect(before).toBe(logRootOf(path.join(plainRepo.root, ".git")));
       expect(repositoryKey()).toBe(
         path.join(plainRepo.root, ".git", "orca", "logs"),
       );
-      await runWorktreeCommand(pi, ctx, "init");
+      await runWorktreeCommand(pi, ctx, "init --convert");
       expect(spawnOptions(ctx).logRoot).toBe(before);
       expect(repositoryKey()).toBe(
         path.join(plainRepo.root, ".bare", "orca", "logs"),
@@ -776,106 +843,61 @@ describe("runWorktreeCommand", () => {
       );
     });
 
-    it("converts, cleans up, and switches when everything is accepted", async () => {
+    it("prints no command to delete with when something is there that neither git nor the conversion knows", async () => {
       const plainRepo = plain();
-      const { ctx, notify, switchSession } = fakeCtx(plainRepo.root, [
-        true,
-        true,
-        true,
-      ]);
-      await runWorktreeCommand(pi, ctx, "init");
-      expect(appendEntry.mock.calls).toEqual([
-        notice(
-          "Converted: main is a clean worktree of main with 3 untracked files moved in",
-          "success",
-        ),
-        notice("Deleted .gitignore, README.md, scratch, src"),
-      ]);
-      expect(notify.mock.calls.map((call) => call[0])).toEqual([
-        "Run /orca init to set up worktree provisioning",
-      ]);
-      expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
-        ".bare",
-        ".git",
-        "main",
-      ]);
-      expect(switchSession).toHaveBeenCalledOnce();
-      expect(headerCwd(switchSession.mock.calls[0]?.[0] as string)).toBe(
-        path.join(plainRepo.root, "main"),
+      // It appears after the checkout was looked at: the setup script leaves it.
+      fs.mkdirSync(path.join(plainRepo.root, ".orca"));
+      fs.writeFileSync(
+        path.join(plainRepo.root, ".orca", "setup"),
+        'touch "$ORCA_REPO_ROOT/stray.txt"\n',
       );
-      expect(
-        fs.existsSync(path.join(plainRepo.root, "main", "scratch", "my notes")),
-      ).toBe(true);
-    });
-
-    it("skips the cleanup when a stray entry appeared", async () => {
-      const plainRepo = plain();
-      const { ctx, notify, confirm } = fakeCtx(plainRepo.root, [true, false]);
-      confirm.mockImplementationOnce(async () => {
-        fs.writeFileSync(path.join(plainRepo.root, "stray.txt"), "");
-        return true;
-      });
-      await runWorktreeCommand(pi, ctx, "init");
-      expect(confirm.mock.calls.map((call) => call[0])).toEqual([
-        "Convert to bare layout",
-        "Switch worktree",
-      ]);
-      expect(notify).toHaveBeenCalledWith(
-        expect.stringMatching(/^Cleanup skipped: stray\.txt/),
-        "warning",
+      const { ctx, notify } = fakeCtx(plainRepo.root);
+      await runWorktreeCommand(pi, ctx, "init --convert");
+      const said = notify.mock.calls.map((call) => String(call[0]));
+      expect(said).toContain(
+        [
+          `The old files are still at ${plainRepo.root}, and nothing was deleted. Check before you delete any of them:`,
+          "  stray.txt is neither a file git tracked nor one that was moved",
+        ].join("\n"),
       );
+      expect(said.join("\n")).not.toContain("rm -rf");
+      expect(said.join("\n")).not.toContain("Everything in them is in");
       expect(fs.existsSync(path.join(plainRepo.root, "README.md"))).toBe(true);
     });
 
-    it("needs a url outside a repository and clones when confirmed", async () => {
+    it("needs a url outside a repository, and clones one that is given", async () => {
       const dir = tempDir();
-      const declined = fakeCtx(dir, [false]);
-      await runWorktreeCommand(pi, declined.ctx, "init");
-      expect(declined.notify).toHaveBeenLastCalledWith(
+      const none = fakeCtx(dir);
+      await runWorktreeCommand(pi, none.ctx, "init");
+      expect(none.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(
           /^init: not inside a repository: init needs a url/,
         ),
         "error",
       );
-      await runWorktreeCommand(
-        pi,
-        declined.ctx,
-        `init ${repo.commonDir} declined`,
-      );
-      expect(declined.confirm).toHaveBeenCalledExactlyOnceWith(
-        "Clone into bare layout",
-        `Clone ${repo.commonDir} into ${path.join(dir, "declined")}/.bare with a worktree for its default branch?`,
-        { signal: expect.any(AbortSignal) },
-      );
-      expect(declined.notify).toHaveBeenLastCalledWith(
-        "Clone cancelled; nothing changed",
-        "info",
-      );
       expect(fs.readdirSync(dir)).toEqual([]);
 
-      const accepted = fakeCtx(dir, [true, true]);
+      const accepted = fakeCtx(dir);
       await runWorktreeCommand(
         pi,
         accepted.ctx,
         `init ${repo.commonDir} cloned`,
       );
       const root = path.join(dir, "cloned");
-      expect(accepted.confirm.mock.calls.map((call) => call[0])).toEqual([
-        "Clone into bare layout",
-        "Switch worktree",
-      ]);
+      expect(accepted.confirm).not.toHaveBeenCalled();
       expect(appendEntry).toHaveBeenCalledWith(
         ...notice(
           `Cloned into ${root}: main checks out main, the default`,
           "success",
         ),
       );
+      expect(accepted.notify).toHaveBeenLastCalledWith(
+        "To work there: /worktree switch main",
+        "info",
+      );
       expect(fs.existsSync(path.join(root, "main", "README.md"))).toBe(true);
       expect(worktrees.get()?.root).toBe(root);
-      expect(accepted.switchSession).toHaveBeenCalledOnce();
-      expect(
-        headerCwd(accepted.switchSession.mock.calls[0]?.[0] as string),
-      ).toBe(path.join(root, "main"));
+      expect(accepted.switchSession).not.toHaveBeenCalled();
     });
   });
 });

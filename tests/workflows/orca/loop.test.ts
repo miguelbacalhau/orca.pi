@@ -22,7 +22,6 @@ import {
 import {
   type ActiveLoop,
   adHocRefusal,
-  askStopMode,
   buildOf,
   disputedItems,
   executorLock,
@@ -512,43 +511,6 @@ const MEANWHILE =
 /** What `loopRefusal` says. */
 const loopRefusal = (...args: Parameters<typeof refusalOf>) =>
   refusalOf(...args)?.message;
-
-describe("askStopMode", () => {
-  it("withdraws its question when the loop ends, and binds the answer to the phase it showed", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    let current: string | undefined = "P1";
-    let end = () => {};
-    const done = new Promise<never>((_resolve, reject) => {
-      end = () => reject(new Error("over"));
-    });
-    const loop = { key: "k", title: "Two files", current: () => current, done };
-    f.ctx.ui.select = async (title, labels) => {
-      expect(title).toContain("Stop the build of Two files?");
-      expect(labels).toEqual(["After P1", "Now"]);
-      return "After P1";
-    };
-    await expect(askStopMode(f.ctx, loop)).resolves.toEqual({
-      mode: "after",
-      after: "P1",
-    });
-    f.ctx.ui.select = async () => {
-      current = "P2";
-      return "After P1";
-    };
-    current = "P1";
-    await expect(askStopMode(f.ctx, loop)).rejects.toThrow(
-      "The build is past P1 already and works on P2; it was not stopped",
-    );
-    f.ctx.ui.select = (_title, _labels, options) =>
-      new Promise((resolve) =>
-        options?.signal?.addEventListener("abort", () => resolve(undefined)),
-      );
-    const asked = askStopMode(f.ctx, loop);
-    end();
-    await expect(asked).resolves.toBeUndefined();
-  });
-});
 
 describe("what a final acceptance found", () => {
   const requirements = [{ id: "R1" }, { id: "R2" }];
@@ -5439,7 +5401,7 @@ describe("LoopExecutor", () => {
       s.executor.start(s.ctx, s.repo, s.key, {
         adHoc: { ...fields, requirements: ["R9"] },
       }),
-    ).rejects.toThrow(/does not validate[\s\S]*R9/);
+    ).rejects.toThrow(/breaks the rules of a plan[\s\S]*R9/);
     await expect(
       s.executor.start(s.ctx, s.repo, s.key, {
         adHoc: {
@@ -5447,13 +5409,15 @@ describe("LoopExecutor", () => {
           acceptance: [{ ...fields.acceptance[0], id: "A1" }],
         },
       }),
-    ).rejects.toThrow(/does not validate/);
+    ).rejects.toThrow(/breaks the rules of a plan/);
     // It names the design points it realizes, and they must exist.
     await expect(
       s.executor.start(s.ctx, s.repo, s.key, {
         adHoc: { ...fields, design: ["G7", "G9"] },
       }),
-    ).rejects.toThrow(/does not validate[\s\S]*unknown design point G9/);
+    ).rejects.toThrow(
+      /breaks the rules of a plan[\s\S]*unknown design point G9/,
+    );
     expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
     // Nor is it added once the point was removed from the spec while the loop
     // checked its models.
@@ -7616,7 +7580,7 @@ describe("LoopExecutor", () => {
     const { agent } = scripted();
     const s = await setup(agent, { checks: false });
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      /No \.orca\/checks\.json.*\/orca doctor/,
+      /This repository has no checks yet.*\/orca doctor setup/,
     );
     fs.writeFileSync(checksFile(s.repo.root), JSON.stringify(CHECKS));
     fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");

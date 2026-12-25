@@ -724,7 +724,7 @@ describe("planObjective", () => {
     expect(proposalNumbers(s.repo, s.key)).toEqual([]);
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("discussing");
     expect(planningSummary(outcome)).toMatch(
-      /^No plan: validation refused it twice\n- \[uncited\]/,
+      /^Planning failed: the planner's plan broke the rules of a plan twice, so there is none\. \/obj start tries again\.\n- (?!\[)/,
     );
     expect(s.snapshots()).toEqual([]);
   });
@@ -782,7 +782,13 @@ describe("planObjective", () => {
     );
     expect(proposalNumbers(s.repo, s.key)).toEqual([1]);
     expect(s.shown()?.details).toContain(
-      "their revision failed validation twice, so it was discarded",
+      "the planner's revision broke the rules of a plan twice, so it was thrown away",
+    );
+    // No name of a rule, which is the planner's to go by.
+    expect(s.shown()?.details).not.toMatch(/^- \[/m);
+    // The phases alone would look ready to build: the title says they are not.
+    expect(s.shown()?.title).toBe(
+      "Plan for Two files · ! 1 unresolved serious finding",
     );
   });
   it("replans from the installed plan, numbering on", async () => {
@@ -1383,7 +1389,7 @@ describe("the answered plan", () => {
     const outcome = await planObjective(s.gate, s.key);
     expect(outcome.status).toBe("invalid");
     expect(planningSummary(outcome)).toContain(
-      "[unknown-reference] P1 cites unknown design point G9",
+      "- P1 cites unknown design point G9",
     );
     expect(s.shown()).toBeUndefined();
   });

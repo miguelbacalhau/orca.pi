@@ -143,6 +143,67 @@ export function provisionWarning(result: Provisioning): string | undefined {
   return undefined;
 }
 
+/** The last non-empty lines of a run's output, each cut to a row. */
+function lastLines(tail: string, count = 6): string[] {
+  return tail
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim() !== "")
+    .slice(-count)
+    .map((line) => (line.length > 200 ? `${line.slice(0, 199)}…` : line));
+}
+
+/**
+ * What a person is told of a provisioning that went wrong in the checkout
+ * called `name`: what failed, the script's last output a line each, and
+ * what to do. Undefined when nothing did. `provisionWarning` is the same
+ * for an agent's prompt.
+ */
+export function provisionSays(
+  result: Provisioning,
+  name: string,
+): string | undefined {
+  const { setup } = result;
+  const after = [
+    "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+  ];
+  const output = (): string[] => {
+    const lines = lastLines(setup.tail ?? "");
+    return lines.length === 0
+      ? ["It printed nothing."]
+      : ["Its last output:", ...lines.map((line) => `  ${line}`)];
+  };
+  if (setup.outcome === "failed")
+    return [
+      `The setup script failed in ${name}${setup.rc === undefined ? "" : ` (exit code ${setup.rc})`}.`,
+      ...output(),
+      ...after,
+    ].join("\n");
+  if (setup.outcome === "timeout")
+    return [
+      `The setup script was stopped in ${name}: it had not finished${setup.seconds === undefined ? "" : ` after ${setup.seconds} s`}.`,
+      ...output(),
+      ...after,
+    ].join("\n");
+  if (result.error !== undefined)
+    return `The secret files could not be linked into ${name}: ${result.error.replace(/^secrets placement failed: /, "")}`;
+  return undefined;
+}
+
+/** Why a secret file was not linked, for a person; undefined for one that was. */
+export function secretSays(secret: SecretResult): string | undefined {
+  switch (secret.outcome) {
+    case "unignored":
+      return `${secret.path}: git does not ignore this path, so it was not linked (add it to .gitignore)`;
+    case "skipped-exists":
+      return `${secret.path}: a file is already there`;
+    case "skipped-error":
+      return `${secret.path}: could not be linked`;
+    default:
+      return undefined;
+  }
+}
+
 /** Secret destinations that were refused, for a warning: unignored or blocked by an existing file. */
 export function refusedSecrets(result: Provisioning): SecretResult[] {
   return (result.secrets ?? []).filter(

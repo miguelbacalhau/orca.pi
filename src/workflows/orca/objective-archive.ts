@@ -11,7 +11,7 @@ import type { Archive, Objective } from "./objective.ts";
 import { spikeWaits } from "./objective.ts";
 import { executorRefusal } from "./objective-owner.ts";
 import { mergedIntoTrunk } from "./objective-session.ts";
-import { sweepSpikes } from "./objective-spike.ts";
+import { spikesOwed, sweepSpikes } from "./objective-spike.ts";
 import {
   archiveLock,
   archiveObjective,
@@ -44,7 +44,7 @@ export function archiveRef(slug: string): string {
   return `refs/orca/archive/${slug}`;
 }
 
-/** What archiving the objective would do, as inspected before asking. */
+/** What archiving the objective would do, as inspected right before it. */
 export interface ArchiveInspection {
   objective: Objective;
   /**
@@ -58,10 +58,8 @@ export interface ArchiveInspection {
   dirty: string[];
   /** Whether the worktree directory exists. */
   worktree: boolean;
-  /** Phases not done, as `P3 pending`, for the question. */
+  /** Phases not done, as `P3 pending`, for what is said of it. */
   unfinished: string[];
-  /** The spikes that wait for the user's judgement, which an archive ends without one. */
-  waiting?: string[];
 }
 
 const contains = (parent: string, child: string): boolean => {
@@ -129,6 +127,11 @@ export async function inspectArchive(
     throw new Error(
       `${objective.title} is being planned; stop that first (/obj stop)`,
     );
+  // Before anything is looked at: theirs to judge, and nothing here ends it.
+  const waiting = loadSpikes(repo, key)
+    .filter(spikeWaits)
+    .map((spike) => spike.id);
+  if (waiting.length) throw new Error(spikesOwed(waiting));
   const phases = loadPlan(repo, key)?.phases ?? [];
   const worktree = fs.existsSync(objective.worktree);
   if (worktree && contains(objective.worktree, cwd))
@@ -149,13 +152,9 @@ export async function inspectArchive(
     phases.every((p) => p.state === "done") &&
     dirty.length === 0 &&
     (await mergedIntoTrunk(exec, repo, objective));
-  const waiting = loadSpikes(repo, key)
-    .filter(spikeWaits)
-    .map((spike) => spike.id);
   return {
     objective,
     landed,
-    ...(waiting.length ? { waiting } : {}),
     ...(tip ? { tip } : {}),
     dirty,
     worktree,
@@ -165,47 +164,45 @@ export async function inspectArchive(
   };
 }
 
-/** The confirmation question's title and body for `inspection`. */
-export function archiveQuestion(inspection: ArchiveInspection): {
-  title: string;
-  body: string;
-} {
-  const { objective, landed, dirty, tip, unfinished } = inspection;
-  const name = path.basename(objective.worktree);
+/**
+ * What an archive did, once it did it: what was removed, what is kept and
+ * where, and the command that takes it back.
+ */
+export function archivedSays(
+  inspection: ArchiveInspection,
+  archived: Archived,
+): string {
+  const { objective, unfinished } = inspection;
+  const { archive, wip } = archived;
   const removes = [
-    ...(inspection.worktree ? [`worktree ${name}`] : []),
-    ...(tip ? [`branch ${objective.branch}`] : []),
+    ...(inspection.worktree
+      ? [`the worktree ${path.basename(objective.worktree)}`]
+      : []),
+    ...(inspection.tip ? [`the branch ${objective.branch}`] : []),
   ];
-  const waiting = inspection.waiting ?? [];
-  const removed = `${
-    removes.length
-      ? `Removes ${removes.join(" and ")}.`
-      : "Nothing left to remove."
-  }${
-    waiting.length
-      ? ` Ends ${waiting.length === 1 ? "spike" : "spikes"} ${waiting.join(", ")}, which ${waiting.length === 1 ? "waits" : "wait"} for your judgement, without one: ${waiting.length === 1 ? "its code is" : "their code is"} saved and ${waiting.length === 1 ? "its worktree" : "their worktrees"} removed.`
-      : ""
-  }`;
-  if (landed)
-    return {
-      title: `Archive ${objective.title}? It landed`,
-      body: `${objective.branch} is merged into the trunk. ${removed}`,
-    };
-  return {
-    title: `Set ${objective.title} aside? It has not landed`,
-    body: [
-      ...(unfinished.length ? [`Unfinished: ${unfinished.join(", ")}.`] : []),
-      ...(dirty.length
-        ? [
-            `${dirty.length} uncommitted change${dirty.length === 1 ? "" : "s"} in ${name} become one "wip: ${objective.title}" commit.`,
-          ]
-        : []),
-      tip
-        ? `The tip is kept at ${archiveRef(objective.slug)}; /obj archive --undo ${objective.slug} restores the branch.`
-        : "There is no branch to keep.",
+  const removed = removes.length
+    ? `Removed ${removes.join(" and ")}.`
+    : "There was no worktree or branch to remove.";
+  const undo = `/obj archive --undo ${objective.slug} brings it back.`;
+  if (archive.outcome === "landed")
+    return [
+      `Archived ${objective.title}: it is merged into the trunk.`,
       removed,
-    ].join("\n"),
-  };
+      undo,
+    ].join("\n");
+  return [
+    `Set ${objective.title} aside: it has not landed.`,
+    ...(unfinished.length ? [`Not finished: ${unfinished.join(", ")}.`] : []),
+    ...(wip
+      ? [
+          `Its uncommitted changes were committed as "wip: ${objective.title}" (${wip.slice(0, 7)}).`,
+        ]
+      : []),
+    removed,
+    archive.ref
+      ? `Its commits are kept at ${archive.ref}. ${undo}`
+      : "It had no branch, so no commit is kept.",
+  ].join("\n");
 }
 
 /** What the archive did, for the notice. */
@@ -218,7 +215,7 @@ export interface Archived {
 /**
  * Archives objective `key` as `inspection` found it. Holds the executor lock
  * throughout, so no loop runs or starts meanwhile, and re-checks that the
- * branch has not moved since the question. `within` runs under that lock and
+ * branch has not moved since it was inspected. `within` runs under that lock and
  * calls what archives: whatever else has to end first. Git first, the record last: an
  * interrupted archive leaves the objective listed, and archiving again
  * finishes it.
@@ -279,17 +276,17 @@ async function remove(
     await sweepSpikes(ownedExec, repo, objective.key, "refuse");
     if ((await branchTip(exec, repo, objective)) !== inspection.tip)
       throw new Error(
-        `${objective.branch} moved since the question; archive again`,
+        `${objective.branch} moved while it was looked at, and nothing was removed; archive again`,
       );
-    // The question said that nothing uncommitted would go: an answer to it
-    // covers nothing written since, by the session that just ended either.
+    // It was found landed with nothing uncommitted: that covers nothing
+    // written since, by the session that just ended either.
     if (
       inspection.landed &&
       inspection.worktree &&
       (await porcelain(exec, objective.worktree)).length
     )
       throw new Error(
-        `${path.basename(objective.worktree)} has uncommitted changes since the question; archive again`,
+        `${path.basename(objective.worktree)} got uncommitted changes while it was looked at, and nothing was removed; archive again, and it is set aside with them`,
       );
     let tip = inspection.tip;
     let wip: string | undefined;

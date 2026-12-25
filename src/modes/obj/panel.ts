@@ -924,7 +924,7 @@ export function renderOverview(
       [
         ...lines,
         hints(
-          "enter go in · i phases · j/k agents · x stop · a archive · esc list",
+          "enter go in · i phases · j/k agents · x close session · a archive · esc list",
           width,
           theme,
         ),
@@ -974,7 +974,7 @@ export function renderOverview(
         ? objectives.map((row, index) => `${row}${selected.lines[index] ?? ""}`)
         : [...objectives, ...(selected?.lines ?? [])]),
       hints(
-        "enter go in · d details · x stop · a archive · r sort again · esc close",
+        "enter go in · d details · x close session · a archive · r sort again · esc close",
         width,
         theme,
       ),

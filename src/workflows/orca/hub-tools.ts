@@ -588,7 +588,7 @@ export function hubTools(
           objective: key,
           status: "stopping",
           after: after ?? "what it does now",
-          next: `To cancel it at once the user goes in with ${goIn(found)} and runs /obj stop`,
+          next: `To cancel it at once the user goes in with ${goIn(found)} and runs /obj stop now`,
         },
         `${line(title, 60)} stops after ${after ?? "what it does now"}`,
       );

@@ -23,12 +23,11 @@ export {
   clearDefaultWorktree,
   commit,
   commitIndex,
-  deleteBranch,
   type GitDirectories,
   gitDirectories,
-  isDirty,
   locateRepo,
   merge,
+  pendingChanges,
   readSnapshot,
   removeWorktree,
   setDefaultWorktree,
@@ -43,7 +42,6 @@ export type {
   Leftovers,
 } from "./init.ts";
 export {
-  cleanupConversion,
   cloneBare,
   cloneTarget,
   convertToBare,

@@ -7,9 +7,11 @@ import {
   installSetup,
   isStamped,
   parseHeader,
+  provisionSays,
   provisionWarning,
   provisionWorktree,
   runSetup,
+  secretSays,
   setupFile,
   setupStatus,
 } from "../../../src/core/provision/api.ts";
@@ -225,6 +227,45 @@ describe("provisionWorktree", () => {
     expect(result.secrets).toEqual([{ path: ".npmrc", outcome: "linked" }]);
     expect(result.setup).toMatchObject({ outcome: "failed", rc: 4 });
     expect(provisionWarning(result)).toBe("Provisioning: FAILED (rc 4) — boom");
+    // A person is told the same with the output on rows of its own, and what to do.
+    expect(provisionSays(result, "main")).toBe(
+      [
+        "The setup script failed in main (exit code 4).",
+        "Its last output:",
+        "  boom",
+        "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+      ].join("\n"),
+    );
+    expect(
+      provisionSays(
+        {
+          ...result,
+          setup: {
+            ...result.setup,
+            outcome: "timeout",
+            seconds: 600,
+            tail: "",
+          },
+        },
+        "main",
+      ),
+    ).toBe(
+      [
+        "The setup script was stopped in main: it had not finished after 600 s.",
+        "It printed nothing.",
+        "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+      ].join("\n"),
+    );
+    expect(
+      (["unignored", "skipped-exists", "skipped-error", "linked"] as const).map(
+        (outcome) => secretSays({ path: ".env", outcome }),
+      ),
+    ).toEqual([
+      ".env: git does not ignore this path, so it was not linked (add it to .gitignore)",
+      ".env: a file is already there",
+      ".env: could not be linked",
+      undefined,
+    ]);
   });
 
   it("leaves secrets out when asked", async () => {
@@ -238,6 +279,7 @@ describe("provisionWorktree", () => {
     expect(fs.existsSync(path.join(worktree, ".env"))).toBe(false);
     expect(result.setup.outcome).toBe("absent");
     expect(provisionWarning(result)).toBeUndefined();
+    expect(provisionSays(result, "wt")).toBeUndefined();
   });
 });
 

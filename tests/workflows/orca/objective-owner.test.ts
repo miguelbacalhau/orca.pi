@@ -478,25 +478,19 @@ describe("/worktree remove", () => {
     expect(ownerPid()).toBeUndefined();
   });
 
-  it("lets nothing start on the objective while it asks", async () => {
+  it("keeps a worktree with uncommitted changes, asks nothing, and holds the objective no longer", async () => {
     const session = await start(f.bare.main);
     const at = worktree();
     fs.writeFileSync(path.join(at, "wip.txt"), "wip");
     await load(session, key);
-    let answer: (discard: boolean) => void = () => {};
-    session.ui.confirm.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
+    await session.say(`/worktree remove ${path.basename(at)}`);
+    expect(session.ui.confirm).not.toHaveBeenCalled();
+    expect(session.said().at(-1)).toMatch(
+      /^Not removed: .* has 1 uncommitted change, which removing it would discard \(wip\.txt\)\.\n\/worktree remove \S+ --discard removes it all the same/,
     );
-    const removal = session.say(`/worktree remove ${path.basename(at)}`);
-    await vi.waitFor(() => expect(session.ui.confirm).toHaveBeenCalled());
-    await session.say("/obj start");
-    expect(session.said().at(-1)).toContain("in use here by /worktree remove");
-    answer(false);
-    await removal;
     expect(fs.existsSync(at)).toBe(true);
+    await session.say("/obj start");
+    expect(session.said().at(-1)).not.toContain("/worktree remove");
   });
 
   it("refuses the worktree of an objective another live session owns, from inside it too", async () => {

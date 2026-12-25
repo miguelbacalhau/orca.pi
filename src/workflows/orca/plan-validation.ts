@@ -443,3 +443,7 @@ export function uncitedDesign(
 export function describeRefusals(refusals: readonly PlanRefusal[]): string {
   return refusals.map((r) => `- [${r.rule}] ${r.message}`).join("\n");
 }
+/** The same for the user: why, a line each, without the rule's name, which is the planner's to go by. */
+export function sayRefusals(refusals: readonly PlanRefusal[]): string {
+  return refusals.map((r) => `- ${r.message}`).join("\n");
+}

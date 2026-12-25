@@ -1464,10 +1464,13 @@ describe("a spike the user judges", () => {
     expect(agent).toHaveBeenCalledTimes(2);
     expect(refused).toMatchObject({ state: "waiting", turns: 2 });
     expect(refused.error).toMatch(/Its code so far could not be saved/);
-    // Nor does an archive remove it for the ref it has.
+    // An archive ends nothing that waits for them, and says how they end it.
     await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
-      /Spike S1's code could not be saved/,
+      "Spike S1 waits for your judgement, and an archive would end it without one.\nJudge it in the chat, or end it unjudged: /obj spike stop S1",
     );
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ state: "waiting" });
+    // Nor does its end remove it for the ref it has.
+    await s.spikes.end(s.run, s.key, "S1");
     expect(fs.readFileSync(path.join(cwd, "mock.html"), "utf8")).toBe("two\n");
     expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ state: "done" });
     // Once it can be saved it is, and then it goes.
@@ -1631,7 +1634,7 @@ describe("a spike the user judges", () => {
     expect(recovered.worktree).toBeUndefined();
   });
 
-  it("saves what the user changed since its last turn before anything removes it, and is archived without a worktree too", async () => {
+  it("saves what the user changed since its last turn before anything removes it, and is ended without a worktree too", async () => {
     const agent = vi.fn<StageRunner>(writes("mock\n"));
     const s = await setup(agent as StageRunner);
     for (const question of ["One?", "Two?"])
@@ -1662,6 +1665,7 @@ describe("a spike the user judges", () => {
       "removed",
     );
     expect(failed.worktree).toBeUndefined();
+    await s.spikes.end(s.run, s.key, "S2");
     await sweepSpikes(exec, s.repo, s.key, "refuse");
     const [saved, archived] = loadSpikes(s.repo, s.key);
     expect(saved).toMatchObject({
@@ -1712,7 +1716,7 @@ describe("a spike the user judges", () => {
     expect(s.scratch()).toEqual([]);
   });
 
-  it("is left to the user by a sweep, whose archive alone ends it", async () => {
+  it("is left to the user by a sweep, and refuses an archive until they end it", async () => {
     const agent = vi.fn<StageRunner>(writes("mock\n"));
     const s = await setup(agent as StageRunner);
     for (const question of ["One?", "Two?"])
@@ -1756,6 +1760,15 @@ describe("a spike the user judges", () => {
     });
     expect(git(s.bare.main, "show", `${two.ref}:mock.html`)).toBe("cut");
     expect(s.scratch()).toHaveLength(2);
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      "Spikes S1, S2 wait for your judgement, and an archive would end them without one.\nJudge them in the chat, or end each unjudged: /obj spike stop S1, /obj spike stop S2",
+    );
+    expect(s.scratch()).toHaveLength(2);
+    // Said before anything of the objective is looked at or ended.
+    await expect(
+      inspectArchive(exec, s.repo, s.key, s.bare.main),
+    ).rejects.toThrow(/^Spikes S1, S2 wait for your judgement/);
+    for (const id of ["S1", "S2"]) await s.spikes.end(s.run, s.key, id);
     await sweepSpikes(exec, s.repo, s.key, "refuse");
     for (const spike of loadSpikes(s.repo, s.key)) {
       expect(spike).toMatchObject({ state: "done", judge: true });
@@ -1997,8 +2010,8 @@ describe("sweeping spikes", () => {
     expect(swept.worktree).toBeUndefined();
     expect(git(s.bare.main, "show", `${swept.ref}:probe.js`)).toBe("probe");
     expect(s.scratch()).toEqual([]);
-    // One the user judges waits for them, with its worktree, and an
-    // archive ends it with what it found.
+    // One the user judges waits for them, with its worktree. An archive
+    // ends one that is not yet on record as waiting, with what it found.
     for (const live of ["leave", "refuse"] as const) {
       const judged = stranded(s, false);
       const id = judged.spike.id;
@@ -2014,7 +2027,7 @@ describe("sweeping spikes", () => {
         verdict: "yes",
       });
       expect(found?.worktree).toBe(live === "leave" ? judged.cwd : undefined);
-      if (live === "leave") await sweepSpikes(exec, s.repo, s.key, "refuse");
+      if (live === "leave") await s.spikes.end(s.run, s.key, id);
     }
     expect(s.scratch()).toEqual([]);
   });

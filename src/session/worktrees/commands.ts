@@ -15,31 +15,28 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
-import { confirm } from "../../core/modal/api.ts";
-import { errorMessage } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
-  provisionWarning,
+  provisionSays,
   provisionWorktree,
   refusedSecrets,
+  secretSays,
   setupFile,
 } from "../../core/provision/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import {
   addWorktree,
   type CheckoutReport,
-  cleanupConversion,
   cloneBare,
   cloneTarget,
   commit,
   convertToBare,
-  deleteBranch,
   inspectCheckout,
-  isDirty,
   leftovers,
   locateRepo,
   type MergeResult,
   merge,
+  pendingChanges,
   type RepoLocation,
   removeWorktree,
   resolveScratch,
@@ -197,21 +194,28 @@ async function provision(
   const { pi, ctx } = inv;
   const name = path.basename(worktree);
   if (fs.existsSync(setupFile(root)))
-    ctx.ui.notify(`Provisioning ${name} with .orca/setup…`, "info");
+    ctx.ui.notify(`Running the setup script in ${name}…`, "info");
   const result = await provisionWorktree(pi, root, worktree, "created", {
     secrets: true,
   });
-  const refused = refusedSecrets(result);
+  const refused = refusedSecrets(result).flatMap(
+    (secret) => secretSays(secret) ?? [],
+  );
   if (refused.length > 0)
     ctx.ui.notify(
-      `Secrets not placed in ${name}:\n${refused.map((secret) => `  ${secret.path} (${secret.outcome})`).join("\n")}`,
+      [
+        `${refused.length} secret file${refused.length === 1 ? " was" : "s were"} not linked into ${name}:`,
+        ...refused.map((line) => `  ${line}`),
+      ].join("\n"),
       "warning",
     );
-  const warning = provisionWarning(result);
-  if (warning !== undefined) ctx.ui.notify(`${name}: ${warning}`, "warning");
+  const failed = provisionSays(result, name);
+  if (failed !== undefined) ctx.ui.notify(failed, "warning");
   else if (result.setup.outcome === "ok")
     ctx.ui.notify(
-      `Provisioned ${name} in ${result.setup.seconds}s${result.setup.stamped ? "" : " (unstamped .orca/setup; run /orca doctor setup)"}`,
+      result.setup.stamped
+        ? `Set up ${name} in ${result.setup.seconds} s`
+        : `Set up ${name} in ${result.setup.seconds} s, with a setup script that was edited by hand: /orca doctor says more`,
       "info",
     );
 }
@@ -219,11 +223,24 @@ async function provision(
 /** Points at the Orca entry point that sets provisioning up; core cannot call a workflow. */
 function provisioningHint(inv: WorktreeInvocation, root: string): void {
   if (!fs.existsSync(setupFile(root)))
-    inv.ctx.ui.notify("Run /orca init to set up worktree provisioning", "info");
+    inv.ctx.ui.notify(
+      "New worktrees get no setup yet: /orca init works out a setup script",
+      "info",
+    );
 }
 
-/** Refreshes the store from the layout at `root` and offers the switch into `worktree`. */
-async function offerSwitch(
+/** `word` as a shell takes it for one argument. */
+const shellWord = (word: string): string =>
+  /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+
+/** At most three of `names`, then how many more there are. */
+function someOf(names: readonly string[]): string {
+  const shown = names.slice(0, 3).join(", ");
+  return names.length > 3 ? `${shown} and ${names.length - 3} more` : shown;
+}
+
+/** Refreshes the store from the layout at `root` and says how to go into `worktree`. */
+async function tellSwitch(
   inv: WorktreeInvocation,
   root: string,
   worktree: string,
@@ -232,40 +249,33 @@ async function offerSwitch(
   if (snapshot === undefined) {
     throw new Error(`${root} does not read as a bare-repo layout after all`);
   }
-  const go = await confirm(
-    inv.ctx,
-    "Switch worktree",
-    `Switch the session into ${path.basename(worktree)}?`,
+  inv.ctx.ui.notify(
+    `To work there: /worktree switch ${path.basename(worktree)}`,
+    "info",
   );
-  if (go) {
-    await switchTo(inv.ctx, snapshot, worktree);
-  }
 }
 
-/** Converts the checkout `report` describes, one confirm per mutating step. */
+/** What a conversion of the checkout `report` describes would do, in words. */
+function describeConversion(report: CheckoutReport): string {
+  const { root, branch, slug, untracked } = report;
+  const files = `${untracked.length} untracked ${untracked.length === 1 ? "file" : "files"}`;
+  return [
+    `${root} is an ordinary repository on ${branch} with ${files}. Nothing was changed.`,
+    "/worktree init --convert turns it into a layout with a folder per branch:",
+    `  ${root}/.bare   the repository (today's .git)`,
+    `  ${root}/.git    a file that points to .bare`,
+    `  ${root}/${slug}${" ".repeat(Math.max(1, 7 - slug.length))}the worktree of ${branch}, with the ${files} moved in`,
+    "The files of today stay where they are; once it is done it says how to delete them.",
+  ].join("\n");
+}
+
+/** Converts the checkout `report` describes. It deletes nothing: it says what may be. */
 async function convertCheckout(
   inv: WorktreeInvocation,
   report: CheckoutReport,
 ): Promise<void> {
   const { pi, ctx } = inv;
-  const { root, branch, slug, untracked } = report;
-  const files = `${untracked.length} untracked ${untracked.length === 1 ? "file" : "files"}`;
-  const go = await confirm(
-    ctx,
-    "Convert to bare layout",
-    [
-      `${root} is a conventional repository on ${branch} with ${files}.`,
-      "After conversion:",
-      `  ${root}/.bare   the repository (today's .git)`,
-      `  ${root}/.git    pointer file to .bare`,
-      `  ${root}/${slug}${" ".repeat(Math.max(1, 7 - slug.length))}worktree of ${branch}, the default, with the ${files} moved in`,
-      "The old files stay at the root until the cleanup step. Convert?",
-    ].join("\n"),
-  );
-  if (!go) {
-    ctx.ui.notify("Conversion cancelled; nothing changed", "info");
-    return;
-  }
+  const { root, branch, slug } = report;
   let result: Awaited<ReturnType<typeof convertToBare>>;
   try {
     result = await convertToBare(pi, report);
@@ -277,7 +287,9 @@ async function convertCheckout(
     await refreshLogRoot(pi, root);
   }
   const problems = [
-    ...(result.clean ? [] : [`${slug} has changes against ${branch}`]),
+    ...(result.clean
+      ? []
+      : [`${slug} differs from ${branch}: git status there shows how`]),
     ...result.missing.map((entry) => `${entry} did not arrive in ${slug}`),
   ];
   worktreeNotice(
@@ -290,26 +302,30 @@ async function convertCheckout(
 
   await provision(inv, root, result.worktree);
   const rest = leftovers(report);
-  if (rest.refused.length > 0) {
+  const unknown = rest.refused.map(
+    (name) => `${name} is neither a file git tracked nor one that was moved`,
+  );
+  if (problems.length > 0 || unknown.length > 0) {
+    // Not everything is known to be in the worktree: no command to delete with.
     ctx.ui.notify(
-      `Cleanup skipped: ${rest.refused.join(", ")} at ${root} ${rest.refused.length === 1 ? "is" : "are"} neither tracked content nor a moved entry; delete the old files by hand`,
+      [
+        `The old files are still at ${root}, and nothing was deleted. Check before you delete any of them:`,
+        ...[...problems, ...unknown].map((line) => `  ${line}`),
+      ].join("\n"),
       "warning",
     );
   } else if (rest.deletable.length > 0) {
-    const clean = await confirm(
-      ctx,
-      "Delete the old files",
-      `Delete from ${root}:\n${rest.deletable.map((name) => `  ${name}`).join("\n")}\nEverything is in ${slug} already.`,
+    // Everything arrived and nothing is unknown: the command is theirs to run.
+    ctx.ui.notify(
+      [
+        `The old files are still at ${root}. Everything in them is in ${slug} too. To delete them:`,
+        `  rm -rf -- ${rest.deletable.map((name) => shellWord(path.join(root, name))).join(" ")}`,
+      ].join("\n"),
+      "info",
     );
-    if (clean) {
-      const deleted = cleanupConversion(report);
-      worktreeNotice(pi, `Deleted ${deleted.join(", ")}`);
-    } else {
-      ctx.ui.notify("Old files kept at the root", "info");
-    }
   }
   provisioningHint(inv, root);
-  await offerSwitch(inv, root, result.worktree);
+  await tellSwitch(inv, root, result.worktree);
 }
 
 /** Clones `url` into a fresh layout at `target` (or the URL's name under the cwd). */
@@ -320,15 +336,7 @@ async function cloneCheckout(
 ): Promise<void> {
   const { pi, ctx } = inv;
   const root = cloneTarget(ctx.cwd, url, target);
-  const go = await confirm(
-    ctx,
-    "Clone into bare layout",
-    `Clone ${url} into ${root}/.bare with a worktree for its default branch?`,
-  );
-  if (!go) {
-    ctx.ui.notify("Clone cancelled; nothing changed", "info");
-    return;
-  }
+  ctx.ui.notify(`Cloning ${url} into ${root}…`, "info");
   const result = await cloneBare(pi, url, root);
   worktreeNotice(
     pi,
@@ -337,7 +345,7 @@ async function cloneCheckout(
   );
   await provision(inv, root, result.worktree);
   provisioningHint(inv, root);
-  await offerSwitch(inv, root, result.worktree);
+  await tellSwitch(inv, root, result.worktree);
 }
 
 /**
@@ -445,32 +453,37 @@ const command = defineCommand<WorktreeInvocation>({
         const { location, snapshot } = at;
         const added = await addWorktree(inv.pi, snapshot, branch, from);
         await provision(inv, snapshot.root, added.path);
-        const refreshed = await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
+        await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
         announceWorktreeAdded(inv.pi, added);
-        const go = await confirm(
-          inv.ctx,
-          "Worktree added",
-          `Added ${added.name} on ${added.branch ?? "detached HEAD"}. Switch to it?`,
+        inv.ctx.ui.notify(
+          `To work there: /worktree switch ${added.name}`,
+          "info",
         );
-        if (go) {
-          // The pre-add snapshot does not list the new checkout.
-          await switchTo(inv.ctx, refreshed ?? snapshot, added.path);
-        }
       },
     },
     remove: {
-      usage: "[<name>]",
-      description: "remove a worktree",
-      complete: oneName,
+      usage: "[<name>] [--discard]",
+      description:
+        "remove a worktree and Pi's saved sessions of it; --discard also where it has uncommitted changes",
+      complete: (done, word) =>
+        "--discard".startsWith(word) && word !== ""
+          ? [{ value: "--discard", label: "--discard" }]
+          : done.filter((one) => one !== "--discard").length === 0
+            ? nameItems(word)
+            : [],
       run: async (rest, inv) => {
-        if (rest.length > 1) {
-          throw new UsageError("takes at most one worktree name");
+        const discard = rest.includes("--discard");
+        const names = rest.filter((word) => word !== "--discard");
+        if (names.length > 1 || names.some((word) => word.startsWith("--"))) {
+          throw new UsageError(
+            "takes at most one worktree name, and --discard",
+          );
         }
         const at = await locate(inv);
         if (at === undefined) return;
         const { location, snapshot } = at;
         const { pi, ctx } = inv;
-        const targetRef = rest[0] ?? snapshot.active;
+        const targetRef = names[0] ?? snapshot.active;
         if (targetRef === undefined) {
           throw new Error("remove needs a worktree name when not inside one");
         }
@@ -480,6 +493,22 @@ const command = defineCommand<WorktreeInvocation>({
             `${entry.name} is the default worktree; set another default first`,
           );
         }
+        /**
+         * What is changed there and would be lost; none when nothing is, or
+         * the user said to discard it. Said, when it keeps the worktree.
+         */
+        const kept = async (): Promise<string[]> => {
+          const changes = await pendingChanges(pi, entry.path);
+          if (changes.length === 0 || discard) return [];
+          ctx.ui.notify(
+            [
+              `Not removed: ${entry.name} has ${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}, which removing it would discard (${someOf(changes)}).`,
+              `/worktree remove ${entry.name} --discard removes it all the same, with Pi's saved sessions of this worktree.`,
+            ].join("\n"),
+            "warning",
+          );
+          return changes;
+        };
         if (entry.path === snapshot.active) {
           if (snapshot.default === undefined) {
             throw new Error(
@@ -488,6 +517,7 @@ const command = defineCommand<WorktreeInvocation>({
           }
           // Refused before it is left, when it would be after.
           await claimRemoval(ctx, entry.path, async () => {});
+          if ((await kept()).length > 0) return;
           // Leave first; the re-dispatched command runs in the new instance,
           // where this worktree is no longer the active one.
           await ctx.waitForIdle();
@@ -496,46 +526,34 @@ const command = defineCommand<WorktreeInvocation>({
             snapshot,
             snapshot.default,
             async (next) => {
-              await next.sendUserMessage(`/worktree remove ${entry.name}`, {
-                expandPromptTemplates: true,
-              });
+              await next.sendUserMessage(
+                `/worktree remove ${entry.name}${discard ? " --discard" : ""}`,
+                { expandPromptTemplates: true },
+              );
             },
           );
           return;
         }
         await claimRemoval(ctx, entry.path, async () => {
-          let force = false;
-          if (await isDirty(pi, entry.path)) {
-            force = await confirm(
-              ctx,
-              "Uncommitted changes",
-              `${entry.name} has uncommitted changes. Remove it and discard them?`,
-            );
-            if (!force) {
-              ctx.ui.notify(`Kept ${entry.name}`, "info");
-              return;
-            }
-          }
+          // Looked at again with the claim held: what changed since is not lost.
+          if ((await kept()).length > 0) return;
+          // Forced only for changes that were seen, and that the user gave up.
+          const force = (await pendingChanges(pi, entry.path)).length > 0;
           await removeWorktree(pi, snapshot.commonDir, entry.path, { force });
           removeSessionDir(entry.path);
-          let branchNote = "";
-          if (entry.branch !== undefined) {
-            const drop = await confirm(
-              ctx,
-              "Delete branch",
-              `Also delete branch ${entry.branch}?`,
-            );
-            if (drop) {
-              try {
-                await deleteBranch(pi, snapshot.commonDir, entry.branch);
-                branchNote = ` and branch ${entry.branch}`;
-              } catch (error) {
-                branchNote = `; branch ${entry.branch} kept (${errorMessage(error)})`;
-              }
-            }
-          }
           await refreshWorktrees(pi, ctx.cwd, location);
-          worktreeNotice(pi, `Removed ${entry.name}${branchNote}`, "success");
+          worktreeNotice(
+            pi,
+            [
+              `Removed ${entry.name} and Pi's saved sessions of it${force ? ", and discarded its uncommitted changes" : ""}`,
+              ...(entry.branch === undefined
+                ? []
+                : [
+                    `Branch ${entry.branch} is kept. To delete it: git branch -d ${shellWord(entry.branch)}`,
+                  ]),
+            ].join("\n"),
+            "success",
+          );
         });
       },
     },
@@ -593,14 +611,24 @@ const command = defineCommand<WorktreeInvocation>({
       },
     },
     init: {
-      usage: "[<url> [<path>]]",
-      description: "convert this repository, or clone a url, into the layout",
-      complete: () => [],
+      usage: "[--convert | <url> [<path>]]",
+      description:
+        "say what converting this repository into the layout does; --convert does it; a url is cloned into one",
+      complete: (done, word) =>
+        done.length === 0 && word !== "" && "--convert".startsWith(word)
+          ? [{ value: "--convert", label: "--convert" }]
+          : [],
       run: async (rest, inv) => {
-        if (rest.length > 2) {
-          throw new UsageError("usage: init [<url> [<path>]]");
+        const convert = rest.includes("--convert");
+        const words = rest.filter((word) => word !== "--convert");
+        if (
+          words.length > 2 ||
+          words.some((word) => word.startsWith("--")) ||
+          (convert && words.length > 0)
+        ) {
+          throw new UsageError("usage: init [--convert | <url> [<path>]]");
         }
-        const [url, target] = rest;
+        const [url, target] = words;
         const { pi, ctx } = inv;
         if (
           withoutTerminal(
@@ -636,6 +664,11 @@ const command = defineCommand<WorktreeInvocation>({
           ctx.ui.notify(`/worktree init: ${inspection.reason}`, "warning");
           return;
         }
+        if (!convert) {
+          ctx.ui.notify(describeConversion(inspection.report), "info");
+          return;
+        }
+        // Inspected right before: what it converts is what is there now.
         await convertCheckout(inv, inspection.report);
       },
     },
@@ -665,7 +698,8 @@ export const worktreeArgumentCompletions = command.getArgumentCompletions;
 /**
  * `/commit [message]`: commits the checkout the session runs in. With a
  * message it commits at once; without one it spawns `commitDrafter` to
- * draft a Conventional Commit from the diff and confirms it first. Staged
+ * draft a Conventional Commit from the diff, commits with that, and shows
+ * the message with how to change it. Staged
  * changes alone are committed when any exist; otherwise everything pending
  * is staged, so a plain `/commit` after editing commits the edits.
  */
@@ -676,6 +710,7 @@ export async function runCommitCommand(
 ): Promise<void> {
   const staged = (await stagedFiles(pi, ctx.cwd)).length > 0;
   let message = args.trim();
+  let drafted = false;
   if (message === "") {
     ctx.ui.notify("Drafting a commit message…", "info");
     // Filled by the agents wiring's `session_start`, or here on first use
@@ -695,15 +730,7 @@ export async function runCommitCommand(
       );
     }
     message = result.value.message.trim();
-    const go = await confirm(
-      ctx,
-      staged ? "Commit staged changes" : "Commit all pending changes",
-      message,
-    );
-    if (!go) {
-      ctx.ui.notify("Commit cancelled", "info");
-      return;
-    }
+    drafted = true;
   }
   let sha: string;
   try {
@@ -712,9 +739,16 @@ export async function runCommitCommand(
     // The commit moves a branch head the panels show.
     await refreshWorktrees(pi, ctx.cwd);
   }
+  const [subject = "", ...body] = message.split("\n");
+  const headline = `Committed ${sha.slice(0, 7)} (${staged ? "what was staged" : "every pending change"}): ${subject}`;
+  // A message nobody read before it was used is shown whole, with how to change it.
   worktreeNotice(
     pi,
-    `Committed ${sha.slice(0, 7)}: ${message.split("\n")[0]}`,
+    drafted
+      ? [headline, ...body, "To change the message: git commit --amend"].join(
+          "\n",
+        )
+      : headline,
     "success",
   );
 }

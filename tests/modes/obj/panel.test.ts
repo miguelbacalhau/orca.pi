@@ -351,7 +351,7 @@ describe("objective screens", () => {
         "  Idle       · not running               ready       0/2",
         "2 archived · /obj archive --undo restores one",
       ]);
-      expect(text).toContain("enter go in · d details · x stop");
+      expect(text).toContain("enter go in · d details · x close session");
     },
   );
 

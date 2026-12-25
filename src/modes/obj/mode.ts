@@ -308,10 +308,6 @@ export function createObjMode(
   /** Counts the reads as they begin, and which one the list is of. */
   let begun = 0;
   let listedAt = 0;
-  /** Where the cursor was when a question of ours took the screen. */
-  let kept:
-    | { order: string[]; selected?: string; detail: typeof detail }
-    | undefined;
   let focus: Focus | undefined;
   let selectedItem: string | undefined;
   let selectedAgent: string | undefined;
@@ -804,8 +800,7 @@ export function createObjMode(
     // Taken at the key: what comes of it goes where that was pressed.
     const { target } = mode;
     panel = undefined;
-    order = kept?.order ?? [];
-    kept = undefined;
+    order = [];
     closeStatus();
     // Read again whatever it was read at, but on screen until that is there.
     landed = undefined;
@@ -1040,27 +1035,9 @@ export function createObjMode(
     mode.switchTo("normal");
     leaveRoom();
   };
-  const stop = (key: string, hosted: boolean, mode: ModeContext): void => {
-    const line = `/obj close ${key}`;
-    if (!hosted) {
-      act(line, mode);
-      return;
-    }
-    // It may ask first, over this view, which is back once it is answered.
-    kept = {
-      order,
-      detail,
-      ...(selectedObjective === undefined
-        ? {}
-        : { selected: selectedObjective }),
-    };
-    dispatch("obj", line, mode.target);
-  };
-
   const overview = (): Screen => ({
     onEscape(mode) {
       // From the list Escape leaves the mode.
-      kept = undefined;
       if (panel === undefined || opening() || listing()) return false;
       if (focus === undefined) {
         selectedObjective ??= panel.objective?.view.key;
@@ -1074,8 +1051,6 @@ export function createObjMode(
       return true;
     },
     handleInput(data, mode) {
-      // No question came after all.
-      kept = undefined;
       // A read that hangs can be begun anew; nothing else is there to act on.
       if (panel === undefined && data === "r") return load(mode);
       if (panel === undefined || opening()) return;
@@ -1091,7 +1066,8 @@ export function createObjMode(
       const view = panel.objective?.view;
       const on = view ?? selected();
       if (on === undefined) return;
-      if (data === "x") return stop(on.key, on.hosted, mode);
+      // It asks nothing: it closes the session, or says in the chat why not.
+      if (data === "x") return act(`/obj close ${on.key}`, mode);
       if (data === "a") return act(`/obj archive ${on.key}`, mode);
       if (view === undefined) {
         if (matchesKey(data, "enter")) goIn(on.key, on.loaded, mode);
@@ -1138,10 +1114,6 @@ export function createObjMode(
     root: overview,
     onEnter: (mode) => {
       reset();
-      // Back from the question that stopping one asks: as it was left.
-      detail = kept?.detail;
-      selectedObjective = kept?.selected;
-      pointed = kept !== undefined;
       load(mode);
     },
     onExit: reset,

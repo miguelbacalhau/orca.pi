@@ -30,6 +30,7 @@ import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
+  type ActiveLoop,
   type LoopDeps,
   LoopExecutor,
 } from "../../../src/workflows/orca/loop.ts";
@@ -270,7 +271,7 @@ async function harness(agent: StageScript | StageRunner = research) {
   /** Where an approval comes to in a repository without checks: installed, and its build refused. */
   const installs = async (key: string, words?: string) => {
     await expect(go(key, words)).rejects.toThrow(
-      "The plan is installed, but its build did not start: No .orca/checks.json",
+      /^Plan \d+ is installed, but its build did not start: This repository has no checks yet, and a build needs them: \/orca doctor setup works them out\. Once that is settled, \/obj start builds it\.$/,
     );
     settle();
   };
@@ -1956,10 +1957,8 @@ describe("Orca objectives", () => {
       expect(h.posted()[1]).toEqual(h.posted()[0]);
       // Their word, in a message like any: the model starts the build for it.
       await h.installs(key, "looks good, build it");
-      // An installed plan says so in the chat, with its phases.
-      expect(h.notices().at(-1)).toBe(
-        "Building plan 1 · 2 phases · Two files\nP1 Create a · P2 Create b",
-      );
+      // No build started, so nothing in the chat says that one did.
+      expect(h.notices().join("\n")).not.toContain("Building plan");
       // The approval is on record in their words, once.
       expect(
         objectiveStore
@@ -2244,7 +2243,7 @@ describe("Orca objectives", () => {
         what: "the build, before it began; an installed plan stays",
       });
       expect(await first()).toContain(
-        "The plan is installed, but its build did not start",
+        "is installed, but its build did not start",
       );
       expect(loadPlan(h.repo, key)).toBeDefined();
       await starting();
@@ -2318,7 +2317,8 @@ describe("Orca objectives", () => {
     const said = () =>
       String(vi.mocked(h.ctx.ui.notify).mock.calls.at(-1)?.[0]);
     /** Where it goes to build: these tests have no checks, so it stops there. */
-    const builds = "Orca could not start the build: No .orca/checks.json";
+    const builds =
+      "Orca could not start the build: This repository has no checks yet";
     try {
       const key = await h.begin("Two files");
       const write = (fields: object, revisions?: object) =>
@@ -2371,9 +2371,9 @@ describe("Orca objectives", () => {
         await h.obj("start", args);
       };
       const approved =
-        "The plan is installed, but its build did not start: No .orca/checks.json";
+        /^Plan \d+ is installed, but its build did not start: This repository has no checks yet, and a build needs them: \/orca doctor setup works them out\. Once that is settled, \/obj start builds it\.$/;
       await typed();
-      expect(said()).toContain(approved);
+      expect(said()).toMatch(approved);
       expect(planned).toBe(1);
       expect(loadPlan(h.repo, key)?.proposal).toBe(1);
       expect(
@@ -2439,7 +2439,7 @@ describe("Orca objectives", () => {
       expect(loadPlan(h.repo, key)?.proposal).not.toBe(waiting);
       // Approved and installed, whatever then becomes of its build.
       await typed("--until P1");
-      expect(said()).toContain(approved);
+      expect(said()).toMatch(approved);
       expect(loadPlan(h.repo, key)?.proposal).toBe(waiting);
       planned = 1;
 
@@ -2778,9 +2778,12 @@ describe("Orca objectives", () => {
     return {
       ...h,
       /** It runs from here on, for `/obj stop` and the like. */
-      begins: () => {
+      begins: (loop: Partial<ActiveLoop> = {}) => {
         const loops = executor as LoopExecutor;
-        loops.active.set(h.key, { asked: new AbortController() } as never);
+        loops.active.set(h.key, {
+          asked: new AbortController(),
+          ...loop,
+        } as never);
         deps.onStarting?.();
         return () => loops.active.delete(h.key);
       },
@@ -2915,16 +2918,47 @@ describe("Orca objectives", () => {
     release();
     await stopped;
     expect(await going()).toContain(
-      "The plan is installed, but its build did not",
+      "Plan 1 is installed, but its build did not",
     );
-    // The plan's row says what the approval did; what kept the build from
-    // starting is told to whoever asked.
-    expect(h.notices().at(-1)).toMatch(/^Building plan 1 · /);
+    // What kept the build from starting is told to whoever asked, and no
+    // row says that it is built.
+    expect(h.notices().join("\n")).not.toContain("Building plan");
     expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
     h.rewire();
     await h.start("reload");
     try {
       expect(askedNow()).toBeUndefined();
+    } finally {
+      await h.stop();
+    }
+  });
+  it("stops a build after the phase it works on, or with now at its next checkpoint, and asks nothing", async () => {
+    const h = await building();
+    try {
+      const stop = vi.fn();
+      const select = vi.fn();
+      h.ctx.ui.select = select;
+      const ends = h.begins({ current: () => "P2", stop });
+      await h.obj("stop");
+      expect(stop.mock.calls).toEqual([["after", "P2"]]);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "The build stops once P2 is committed.\n/obj stop now stops it at the next checkpoint instead: P2 then stays active, and /obj start resumes it.",
+        "info",
+      );
+      await h.obj("stop", "now");
+      expect(stop.mock.calls.at(-1)).toEqual(["now"]);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "The build stops at its next checkpoint. P2 stays active, and /obj start resumes it.",
+        "info",
+      );
+      await h.obj("stop", "later");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^stop: takes at most now\n/),
+        "error",
+      );
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(select).not.toHaveBeenCalled();
+      ends();
     } finally {
       await h.stop();
     }
@@ -2942,7 +2976,7 @@ describe("Orca objectives", () => {
       );
       release();
       expect(await going()).toContain(
-        "The plan is installed, but its build did not start: The build was stopped before it began",
+        "Plan 1 is installed, but its build did not start: The build was stopped before it began",
       );
       expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
       expect(h.types()).not.toContain("executor-started");
@@ -2953,16 +2987,22 @@ describe("Orca objectives", () => {
       h.settle();
       await h.plan(h.key, "Other names");
       const starts = Promise.withResolvers<never>();
-      start.mockReturnValueOnce(starts.promise);
+      const calls = start.mock.calls.length;
+      start.mockImplementationOnce(async (_ctx, _repo, _key, options) => {
+        const loop = await starts.promise;
+        options?.begun?.();
+        return loop;
+      });
       const before = h.told().length;
       sentWith("/obj start", askedNow());
       const command = h.obj("start");
-      await vi.waitFor(() =>
-        expect(h.notices().at(-1)).toMatch(/^Building plan 2 · /),
-      );
+      await vi.waitFor(() => expect(start.mock.calls.length).toBe(calls + 1));
+      // Nothing says that it is built before its build has started.
       expect(h.told()).toHaveLength(before);
+      expect(h.notices().join("\n")).not.toContain("Building plan");
       starts.resolve({ phases: ["P1"] } as never);
       await command;
+      expect(h.notices().at(-1)).toMatch(/^Building plan 2 · /);
       expect(h.told().slice(before)).toEqual([
         "The user approved plan 2 with /obj start: it is installed, and its build runs.",
       ]);
@@ -3143,10 +3183,17 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("says an approved plan in one row, which has the phases once it is opened", async () => {
+  it("says an approved plan in one row once its build has started, which has the phases once it is opened", async () => {
     const h = await waiting();
+    const start = vi
+      .spyOn(LoopExecutor.prototype, "start")
+      .mockImplementationOnce(async (_ctx, _repo, _key, options) => {
+        options?.begun?.();
+        return { phases: ["P1", "P2"] } as never;
+      });
     try {
-      await h.installs(h.key);
+      await h.go(h.key);
+      expect(start).toHaveBeenCalledTimes(1);
       expect(
         h.appendEntry.mock.calls.findLast(([type]) => type === "obj:notice"),
       ).toEqual([
@@ -3423,16 +3470,7 @@ describe("Orca objectives", () => {
             type === "plan-answered" ? [(data as { words: string }).words] : [],
           ),
       ).toEqual(["build up to P1"]);
-      // How to stop it, left unanswered, goes when the loop has ended.
-      h.ctx.ui.select = (_title, _labels, opts) =>
-        new Promise((resolve) =>
-          opts?.signal?.addEventListener("abort", () => resolve(undefined)),
-        );
-      await h.obj("stop");
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-        "The build has ended already.",
-        "info",
-      );
+
       await vi.waitFor(() =>
         expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
           "Build · Finished P1, as asked",
@@ -3547,19 +3585,9 @@ describe("Orca objectives", () => {
       const key = await h.begin("--base main Park this");
       const worktree = path.join(h.repo.root, "orca-park-this");
       fs.writeFileSync(path.join(worktree, "draft.txt"), "draft\n");
-      // A plain question naming what is set aside; a decline keeps it all.
+      // It asks nothing.
       const confirm = vi.fn(async () => false);
       h.ctx.ui.confirm = confirm;
-      await h.obj("archive");
-      expect(confirm).toHaveBeenCalledWith(
-        "Set Park this aside? It has not landed",
-        expect.stringContaining(
-          '1 uncommitted change in orca-park-this become one "wip: Park this" commit.',
-        ),
-        { signal: expect.any(AbortSignal) },
-      );
-      expect(fs.existsSync(worktree)).toBe(true);
-      expect(loadedObjective(h.repo)).toBe(key);
       // Refused from inside the worktree it would remove.
       const cwd = h.ctx.cwd;
       h.ctx.cwd = worktree;
@@ -3575,12 +3603,12 @@ describe("Orca objectives", () => {
       );
       await h.obj("archive");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "Orca cannot archive it: A build holds Park this; stop it first (/obj stop)",
+        "Not archived: A build holds Park this; stop it first (/obj stop)",
         "warning",
       );
       lock.release();
-      h.ctx.ui.confirm = async () => true;
       await h.obj("archive");
+      expect(confirm).not.toHaveBeenCalled();
       expect(fs.existsSync(worktree)).toBe(false);
       expect(loadedObjective(h.repo)).toBeUndefined();
       const tip = git(
@@ -3594,7 +3622,9 @@ describe("Orca objectives", () => {
       expect(h.appendEntry).toHaveBeenCalledWith(
         "obj:notice",
         expect.objectContaining({
-          text: expect.stringContaining("Set aside Park this"),
+          text: expect.stringMatching(
+            /^Set Park this aside: it has not landed\.\nIts uncommitted changes were committed as "wip: Park this" \([0-9a-f]{7}\)\.\nRemoved the worktree orca-park-this and the branch feature\/park-this\.\nIts commits are kept at refs\/orca\/archive\/park-this\. \/obj archive --undo park-this brings it back\.$/,
+          ),
         }),
       );
       await h.obj("open", "park-this");

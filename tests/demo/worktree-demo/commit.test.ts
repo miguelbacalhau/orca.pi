@@ -27,7 +27,9 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => {
     spawnAgent: (...args: Parameters<typeof spawnScripted>) => {
       spawns.parents.push(args[0]);
       const handle = spawnScripted(args[0], args[1], args[2], {
-        value: { message: "chore: drafted by the demo" },
+        value: {
+          message: "chore: drafted by the demo\n\nWhy it was made.",
+        },
       });
       spawns.ids.push(handle.id);
       return handle;
@@ -68,9 +70,10 @@ describe("the worktree demo's load graph", () => {
     const repo = createBareRepo();
     cleanups.push(repo.cleanup);
     const commands = new Map<string, CommandHandler>();
+    const appendEntry = vi.fn();
     const pi = {
       exec: exec.exec,
-      appendEntry: () => {},
+      appendEntry,
       registerCommand: (name: string, command: { handler: CommandHandler }) => {
         commands.set(name, command.handler);
       },
@@ -83,7 +86,7 @@ describe("the worktree demo's load graph", () => {
     // no `session_start` of the agents module has run in this graph.
     worktreeExtension(pi);
 
-    const confirm = vi.fn(async () => true);
+    const confirm = vi.fn(async () => false);
     const ctx = {
       cwd: repo.main,
       mode: "tui",
@@ -97,9 +100,21 @@ describe("the worktree demo's load graph", () => {
     fs.writeFileSync(path.join(repo.main, "demo.txt"), "demo\n");
     await commands.get("commit")?.("", ctx);
 
+    // It asks nothing: it commits, shows the message, and says how to change it.
+    expect(confirm).not.toHaveBeenCalled();
     expect(git(repo.main, "log", "-1", "--format=%s")).toBe(
       "chore: drafted by the demo",
     );
+    const sha = git(repo.main, "rev-parse", "--short=7", "HEAD");
+    expect(appendEntry).toHaveBeenLastCalledWith("worktree:notice", {
+      level: "success",
+      text: [
+        `Committed ${sha} (every pending change): chore: drafted by the demo`,
+        "",
+        "Why it was made.",
+        "To change the message: git commit --amend",
+      ].join("\n"),
+    });
     // The drafter was recorded where a wired session would have put it,
     // and the commit holds the edit alone.
     const logRoot = logRootOf(repo.commonDir);

@@ -14,14 +14,7 @@ import {
 } from "../../core/command/api.ts";
 import { ownedExec } from "../../core/execution/api.ts";
 import { openMenu, setSettings } from "../../core/menu/api.ts";
-import {
-  confirm,
-  inRoom,
-  leaveRoom,
-  movable,
-  now,
-  whenGiven,
-} from "../../core/modal/api.ts";
+import { leaveRoom, movable, now, whenGiven } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
@@ -55,7 +48,6 @@ import { DOCTOR_MARKS, isDoctorMark } from "./doctor-fix.ts";
 import {
   type ActiveLoop,
   ALREADY_RUNNING,
-  askStopMode,
   type BuildRequest,
   type LoopExecutor,
   NO_PLAN,
@@ -68,8 +60,8 @@ import {
   type Archived,
   type ArchiveInspection,
   archivedObjectives,
+  archivedSays,
   archiveObjectiveWorktree,
-  archiveQuestion,
   inspectArchive,
   namedArchive,
   reattachWorktree,
@@ -297,10 +289,11 @@ export function createObjCommand(
 
   /**
    * `/obj archive` on the loaded objective or the one named: refused while an
-   * executor runs it here or holds its lock; asks, naming what goes and what
-   * is kept; then, once no build can start any more, ends the session this Pi
-   * hosts for it, which owns it, archives it and clears the session pointer.
-   * One that started while it asked refuses the archive, and goes on.
+   * executor runs it here or holds its lock, or a spike of it waits for the
+   * user's judgement. It asks nothing: once no build can start any more, it
+   * ends the session this Pi hosts for it, which owns it, archives it, clears
+   * the session pointer, and says what went, what is kept and how to undo it.
+   * One that started meanwhile refuses the archive, and goes on.
    */
   const archive = async (
     ctx: ObjContext,
@@ -319,18 +312,9 @@ export function createObjCommand(
     try {
       inspection = await inspectArchive(pi, repo, key, ctx.cwd);
     } catch (error) {
-      ctx.ui.notify(
-        `Orca cannot archive it: ${errorMessage(error)}`,
-        "warning",
-      );
+      ctx.ui.notify(`Not archived: ${errorMessage(error)}`, "warning");
       return;
     }
-    requireUI(ctx);
-    const question = archiveQuestion(inspection);
-    if (
-      !(await confirm(ctx, question.title, question.body, { objective: key }))
-    )
-      return;
     let archived: Archived;
     try {
       archived = await archiveObjectiveWorktree(pi, repo, inspection, {
@@ -365,14 +349,7 @@ export function createObjCommand(
         );
     }
     await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-    const { archive } = archived;
-    objNotice(
-      pi,
-      archive.outcome === "landed"
-        ? `Archived ${objective.title} · landed; ${objective.branch} and its worktree removed`
-        : `Set aside ${objective.title} · tip ${archive.tip?.slice(0, 7) ?? "none"}${archive.ref ? ` kept at ${archive.ref}` : ""}${archived.wip ? " (uncommitted work as one wip: commit)" : ""}\n/obj archive --undo ${objective.slug} restores it`,
-      "success",
-    );
+    objNotice(pi, archivedSays(inspection, archived), "success");
   };
   /**
    * `/obj archive --undo [slug]`: the archived objective named (or picked),
@@ -688,30 +665,35 @@ export function createObjCommand(
     },
   };
   /**
-   * `/obj close`: ends the session this Pi hosts for an objective, and asks
-   * first when something stops with it.
+   * `/obj close`: ends the session this Pi hosts for an objective. It asks
+   * nothing: while something runs there it refuses, says what, and names the
+   * `--stop` that ends that too.
    */
   const close: Verb<ObjContext> = {
-    usage: "[slug]",
+    usage: "[slug] [--stop]",
     description:
-      "stop the background session of an objective (inside one: of this one); its conversation and its records stay",
+      "close the background session of an objective; its conversation and its records stay. While something runs there it refuses, and --stop ends that too",
     run: async (rest, ctx) => {
-      if (rest.length > 1) throw new UsageError("takes at most a slug");
+      const stop = rest.includes("--stop");
+      const names = rest.filter((word) => word !== "--stop");
+      if (names.length > 1 || names.some((word) => word.startsWith("--")))
+        throw new UsageError("takes at most a slug, and --stop");
       if (hosted() !== undefined) {
         ctx.ui.notify(HOSTED_REFUSAL, "warning");
         return;
       }
       const repo = await getRepo(ctx);
-      if (rest[0] === undefined) {
+      const [ref] = names;
+      if (ref === undefined) {
         ctx.ui.notify(
-          "Name the objective whose session to stop: /obj close <slug>. The o view lists them.",
+          "Name the objective whose session to close: /obj close <slug>. The o view lists them.",
           "info",
         );
         return;
       }
-      const objective = named(ctx, repo, rest[0]);
+      const objective = named(ctx, repo, ref);
       if (!objective) return;
-      const { key, title } = objective;
+      const { key, title, slug } = objective;
       const running = session(repo, key);
       if (!running) {
         ctx.ui.notify(
@@ -722,36 +704,28 @@ export function createObjCommand(
         );
         return;
       }
-      /** `agreed` is what a Yes was given for: nothing that began since. */
-      const end = async (agreed: ReadonlyMap<unknown, string>) => {
-        const ends = endsWith(repo, key, running);
-        if ([...ends.keys()].every((what) => agreed.has(what))) {
-          await running.stop();
-          // Inside it, the conversation says that it ended.
-          if (visits()?.current !== key)
-            ctx.ui.notify(`The session of ${title} is stopped`, "info");
-          return;
-        }
-        requireUI(ctx);
+      // Read right before it acts: what runs now is what is said or ended.
+      const ends = [...endsWith(repo, key, running).values()];
+      if (ends.length && !stop) {
         const build = runningBuild(repo, key);
-        if (
-          !(await confirm(
-            ctx,
-            `Stop the session of ${title}?`,
-            `This stops ${[...ends.values()].join(" and ")}. The conversation and what is done are kept${build === undefined ? "" : ", and /obj start goes on with the build"}.`,
-            { objective: key },
-          ))
-        )
-          return;
-        if (session(repo, key) !== running) {
-          ctx.ui.notify(`That session of ${title} has ended already`, "info");
-          return;
-        }
-        // What is asked or said next comes of this answer: it goes where the
-        // user gave it, wherever they were in between.
-        await inRoom(() => end(ends));
-      };
-      await end(new Map());
+        ctx.ui.notify(
+          [
+            `Not closed: the session of ${title} is running ${ends.join(" and ")}.`,
+            `/obj close ${slug} --stop stops that and closes it. The conversation and what is done are kept${build === undefined ? "" : ", and /obj start goes on with the build"}.`,
+          ].join("\n"),
+          "warning",
+        );
+        return;
+      }
+      await running.stop();
+      // Inside it, the conversation says that it ended.
+      if (visits()?.current !== key)
+        ctx.ui.notify(
+          ends.length
+            ? `Closed the session of ${title}, which stopped ${ends.join(" and ")}`
+            : `Closed the session of ${title}`,
+          "info",
+        );
     },
   };
 
@@ -1008,11 +982,14 @@ export function createObjCommand(
           }
         },
       },
-      stop: noArgs({
-        usage: "",
+      stop: {
+        usage: "[now]",
         description:
-          "stop the running build, now or after its current phase, else the planning, else the investigations; the objective stays, and /obj start goes on with it",
-        run: async (_rest, ctx) => {
+          "stop the running build after its current phase, or with now at its next checkpoint; else the planning, else the investigations. The objective stays, and /obj start goes on with it",
+        run: async (rest, ctx) => {
+          if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== "now"))
+            throw new UsageError("takes at most now");
+          const now = rest[0] === "now";
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
           if (!key) {
@@ -1045,28 +1022,33 @@ export function createObjCommand(
             );
             return;
           }
-          requireUI(ctx);
-          let stop: Awaited<ReturnType<typeof askStopMode>>;
+          // The phase it works on as the command is taken: named, so that
+          // a build that went on meanwhile stops no later than there.
+          const phase = loop.current();
+          const named = phase ?? "the current phase";
+          if (now) {
+            loop.stop("now");
+            ctx.ui.notify(
+              `The build stops at its next checkpoint. ${phase ?? "Its phase"} stays active, and /obj start resumes it.`,
+              "info",
+            );
+            return;
+          }
           try {
-            stop = await askStopMode(ctx, loop);
+            loop.stop("after", phase);
           } catch (error) {
             ctx.ui.notify(errorMessage(error), "warning");
             return;
           }
-          if (loops.active.get(key) !== loop) {
-            ctx.ui.notify("The build has ended already.", "info");
-            return;
-          }
-          if (!stop) return;
-          loop.stop(stop.mode, stop.after);
           ctx.ui.notify(
-            stop.mode === "now"
-              ? "Build stopping at its next checkpoint"
-              : `Build stops after ${stop.after ?? "the current phase"}`,
+            [
+              `The build stops once ${named} is committed.`,
+              `/obj stop now stops it at the next checkpoint instead: ${named} then stays active, and /obj start resumes it.`,
+            ].join("\n"),
             "info",
           );
         },
-      }),
+      },
       status,
       spike: {
         usage: "stop <S<n>>",

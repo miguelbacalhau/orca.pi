@@ -520,13 +520,19 @@ async function addWorktreeWithAccess(
   return added;
 }
 
-/** Whether the checkout at `worktreePath` has uncommitted or untracked changes. */
-export async function isDirty(
+/**
+ * The paths in the checkout at `worktreePath` that are changed, staged or
+ * untracked, as `git status` names them; none when it is clean.
+ */
+export async function pendingChanges(
   exec: Exec,
   worktreePath: string,
-): Promise<boolean> {
+): Promise<string[]> {
   const status = await git(exec, worktreePath, ["status", "--porcelain"]);
-  return status !== "";
+  return status
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => line.replace(/^\s*\S{1,2}\s+/, ""));
 }
 
 /**
@@ -553,15 +559,6 @@ export async function removeWorktree(
     ["remove", ...force, worktreePath],
     true,
   );
-}
-
-/** `git branch -d`: refuses an unmerged branch, as git does. */
-export async function deleteBranch(
-  exec: Exec,
-  commonDir: string,
-  branch: string,
-): Promise<void> {
-  await git(exec, commonDir, ["branch", "-d", branch]);
 }
 
 /**

@@ -558,11 +558,11 @@ describe("an objective's session", () => {
     expect(notified(hub.events, session).at(-1)).toMatch(/^Build started/);
     // The answer to a command waits as long as the user does.
     let over = false;
-    const stopping = session.fromUser("/obj stop").finally(() => {
+    const stopping = session.fromUser("/ask").finally(() => {
       over = true;
     });
     await vi.waitFor(() => expect(session.questions).toHaveLength(1), wait);
-    expect(session.questions[0].question?.kind).toBe("stop");
+    expect(session.questions[0].question?.kind).toBe("confirm");
     expect(over).toBe(false);
     const { entries } = await session.entries();
     const pid = f.pid(key);
@@ -594,7 +594,7 @@ describe("an objective's session", () => {
 
   it("reports a crash with its reason, withdraws its questions, and starts nothing again", async () => {
     await session.fromUser("/obj start");
-    void session.fromUser("/obj stop").catch(() => {});
+    void session.fromUser("/ask").catch(() => {});
     await vi.waitFor(() => expect(session.questions).toHaveLength(1), wait);
     process.kill(f.pid(key), "SIGKILL");
     await session.ended;

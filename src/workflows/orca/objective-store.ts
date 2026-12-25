@@ -75,7 +75,7 @@ import {
   verificationOf,
 } from "./objective.ts";
 import { type LastBuild, lastBuildOf } from "./outcome.ts";
-import { describeRefusals, validatePlan } from "./plan-validation.ts";
+import { sayRefusals, validatePlan } from "./plan-validation.ts";
 import {
   atomicText,
   digest,
@@ -771,7 +771,7 @@ export function installPlan(
     });
     if (!verdict.ok)
       throw new PlanRefused(
-        `Proposal ${n} no longer validates:\n${describeRefusals(verdict.refusals)}`,
+        `Proposal ${n} no longer keeps the rules of a plan:\n${sayRefusals(verdict.refusals)}`,
       );
     const sequence = Math.max(
       previous?.sequence ?? 0,

@@ -717,7 +717,7 @@ describe("the hub's tools", () => {
     updateObjective(f.repo, key, { outcome: "Two other files" });
     const builds = f.journal(key).filter((e) => e === "executor-started");
     expect(await refused("hub_start", { objective: key })).toMatch(
-      /^No plan: validation refused it twice.*P1 keeps its source and executor/,
+      /^Planning failed: the planner's plan broke the rules of a plan twice.*P1 keeps its source and executor/,
     );
     expect(f.journal(key).filter((e) => e === "executor-started")).toEqual(
       builds,
@@ -811,7 +811,7 @@ describe("the hub's tools", () => {
     });
     try {
       expect(await refused("hub_start", { objective: key })).toMatch(
-        /^No plan: validation refused it twice.*A2 conflicts/,
+        /^Planning failed: the planner's plan broke the rules of a plan twice.*A2 conflicts/,
       );
       // It was never idle between the start of the build and the planning.
       expect(ran).toContain("the planning");

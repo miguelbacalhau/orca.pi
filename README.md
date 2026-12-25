@@ -17,7 +17,7 @@ with you and plans it as phases. It builds them in the objective worktree, check
 changes and gets an independent review.
 
 ```text
-/worktree init [<url> [<path>]]   # adopt the bare-repo layout (once per repository)
+/worktree init --convert          # adopt the bare-repo layout (once per repository)
 /orca init                        # set the repository up: provisioning script and checks
 /obj new [<idea>]                 # go into a session of its own that researches and discusses it
 /obj open [<slug>]                # go into an objective's session; :hub goes back out
@@ -66,9 +66,9 @@ TypeScript directly.
 
 1. **Pick the theme** (optional). Choose `onedark` in `/settings`. Each mode has its own color
    under any dark theme (see [Theme](#theme)).
-2. **Adopt the bare layout.** In a repository, run `/worktree init` to convert it in place, or
-   run `/worktree init <url> [<path>]` to clone a repository straight into the layout. Every
-   mutating step asks you first.
+2. **Adopt the bare layout.** In a repository, `/worktree init` says what the conversion does
+   and `/worktree init --convert` does it in place, or run `/worktree init <url> [<path>]` to
+   clone a repository straight into the layout.
 3. **Set the repository up.** `/orca init` checks the layout and goes to the doctor for the
    first thing that is missing. The doctor derives a worktree provisioning script and the
    repository's checks, proves them in a throwaway worktree, and asks for your approval.
@@ -99,13 +99,15 @@ From normal mode, `g` opens the git view, `a` the live agents, `o` the objective
 obj mode), and `h` [what is wrong](#health). `d` is insert for
 [only discussing](#only-discussing).
 
-When a command asks for a decision, the input switches to pick mode (labelled PICK). The input
-holds the question and the choices; `enter` picks and `esc` cancels. Afterwards, the mode you
-were in comes back. A plain question is Yes/No. When the doctor asks about its report, it first
-shows that in the chat, then asks Approve/Decline. What came of it is the one line that follows. A
-decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan
-never takes over the input: it [waits in the chat](#objective-verbs),
-and you say there what to do with it.
+No command of Orca's takes the input to ask you something. One that says enough is done, and
+says what it did. Where something would be lost it refuses, says what, and prints the exact
+command that goes ahead (`/worktree remove <name> --discard`, `/obj close <slug> --stop`). A real
+question, such as a plan, what the doctor would install or the draft of a pull request, is an
+entry in the chat that [waits there](#objective-verbs): you answer it with an ordinary message,
+whenever you like. A list opened by a command you typed (`/obj open`, `/obj archive --undo`,
+`/worktree`) is the one thing that takes the input, in pick mode (labelled PICK): `enter` picks
+and `esc` cancels. What a session of an objective's own tools or another extension asks is
+relayed the same way.
 
 In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
 own dialogs, with the document in the question and the default choice first. What waits in
@@ -120,14 +122,20 @@ what to type instead.
 The extension expects a bare-repo layout: `.bare/` holds the repository and every worktree sits
 beside it.
 
-- `/worktree init` gives a conventional repository that layout in place. It moves `.git` to
-  `.bare`, checks the branch out as a sibling worktree, and offers to delete the old files.
-  `/worktree init <url> [<path>]` clones a URL into the layout instead. Every mutating step
-  confirms first.
+- `/worktree init` says what converting a conventional repository does, and changes nothing.
+  `/worktree init --convert` does it in place: it moves `.git` to `.bare` and checks the branch
+  out as a sibling worktree. It deletes nothing: when every file arrived there, it prints the
+  `rm` command that deletes the old ones, and otherwise says what to check first.
+  `/worktree init <url> [<path>]` clones a URL into the layout instead.
 - `/worktree` picks a worktree to switch to. `switch`, `default`, `add`, `remove`, and `merge`
-  do what they say. `:wt` is the modal alias. `remove` refuses the worktree of an objective
-  another session owns, or that a build, a spike, planning or provisioning works on.
-- `/commit` commits everything pending. When no message is given, a subagent drafts it.
+  do what they say, and none of them asks: `add` stays where you are and prints the
+  `/worktree switch` that goes there. `remove` deletes the worktree and Pi's saved sessions of
+  it, keeps the branch and prints the `git branch -d` that deletes it. It refuses a worktree
+  with uncommitted changes, naming them, until you add `--discard`. It also refuses the
+  worktree of an objective another session owns, or that a build, a spike, planning or
+  provisioning works on. `:wt` is the modal alias.
+- `/commit` commits everything pending. When no message is given, a subagent drafts it, and the
+  commit is made with that message, which is shown with how to change it (`git commit --amend`).
 - `pi --worktree <name>` starts in a worktree.
 
 Outside the layout, every verb, and `/orca` and `/obj`, point at `/worktree init`.
@@ -365,8 +373,9 @@ An objective's tool calls stay out of the way of the conversation:
   `D2, D3, D4 decided · D6 open · R3 added`, with how many failed, and `ctrl+o` shows each in
   full.
 - A build is three rows, and the model's reply explains them. The plan you approved is one line,
-  `Building plan 2 · 4 phases · <title>` (`Plan 2 installed` where Orca failed right after
-  installing it, and nothing is built), with its phases when opened.
+  `Building plan 2 · 4 phases · <title>`, with its phases when opened. It is said once the build
+  has started: where it does not start, one message says that the plan is installed, what keeps
+  the build from starting and what to do, and nothing says that it is built.
 - The phases a build finishes and the decisions it makes are one row that grows,
   `P2–P10 done · 3 decided`; opened, it has a line for each phase with its commit and each
   decision whole. What the model does to decide comes under it. A phase that is blocked keeps its
@@ -569,10 +578,9 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     records and the `o` view. Whatever changes it is refused, naming the owner. Once the owner
     has ended, the next change or `/obj open` in the second session takes it.
   - Opening never authorizes planning or execution.
-- `/obj close [<slug>]` stops the background session of the objective you are in, or of the one you name.
-  When that would stop a build, planning, an investigation, a spike or a turn at work, it says so
-  and asks first, and again
-  if something else began before you answered. The conversation
+- `/obj close <slug>` closes the background session of the objective you name. When that would
+  stop a build, planning, an investigation, a spike or a turn at work, it refuses and says
+  which; `/obj close <slug> --stop` stops that too. The conversation
   and the records stay, `/obj open` starts the session again, and `/obj start` goes on with the build.
 - `/obj start` takes the objective forward from where it stands:
 
@@ -634,7 +642,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
-- `/obj stop` stops the running build, at once or after its current phase. One that is still
+- `/obj stop` stops the running build after its current phase, and says which that is;
+  `/obj stop now` stops it at its next checkpoint, and the phase stays active. One that is still
   starting never begins, and its plan stays installed. Without a build it stops
   the planning or, without that, the investigations, at once. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
@@ -648,15 +657,17 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   decisions and the executor, how the last build ended and what it decided for you, without a model
   turn.
 - `/obj archive [<slug>]` lands or sets aside the objective you are in, or the
-  one you name, and ends its session, but never a build: stop that first. It first asks a
-  Yes/No naming what goes and what is kept.
+  one you name, and ends its session, but never a build: stop that first. It asks nothing:
+  it says what was removed, what is kept and where, and the `--undo` that brings it back.
   - An objective that landed loses its worktree and branch. Landed means every phase is done,
     `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
     at `refs/orca/archive/<slug>`, then the worktree and branch go.
   - It refuses while another session owns the objective, while a build or planning pass holds it,
-    while another session runs one of its spikes, and from inside the objective worktree. This
-    session's spikes are stopped once you confirm, and what interrupted spikes left behind is removed.
+    while another session runs one of its spikes, while a spike waits for your judgement (it
+    names the `/obj spike stop S<n>` that ends it unjudged), and from inside the objective
+    worktree. This session's running spikes are stopped, and what interrupted spikes left behind
+    is removed.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
@@ -1084,7 +1095,7 @@ checks.
   is told that a command of its own may have met another build's.
 - Waiting costs a check none of its timeout, and a phase none of its attempts or rounds. The
   objective's first row, the footer, the `o` view and `/obj status` say whose checks it waits
-  for. `/obj stop`, now, ends the wait at once.
+  for. `/obj stop now` ends the wait at once.
 - When the Pi whose turn it is dies, the turn is free about 20 seconds later, when what its checks
   started is gone too. One that lives but is suspended keeps it, and the wait says
   `pid <n> does not answer`: resume or end that process, or raise **Checks at once** to go past it.
@@ -1139,7 +1150,7 @@ another Pi, or of a session in the background, shows the last step it finished.
 |---|---|---|
 | `enter` | go into it, starting its session when none runs | the same, or open the phase or agent the cursor is on |
 | `d` | show its details | |
-| `x` | stop its session (`/obj close`) | the same |
+| `x` | close its session (`/obj close`), unless something runs there | the same |
 | `a` | archive it (`/obj archive`) | the same |
 | `j` / `k` | move | move over the agents; after `i`, over the phases |
 | `c` / `r` | `/orca config` / read and sort again | the same |
@@ -1188,7 +1199,7 @@ after 15 seconds, then after twice as long each time, up to 5 minutes. After 150
 uses up none: the build goes on by itself once a laptop is awake and online again. Meanwhile it holds
 up no other build. A login that cannot be refreshed between two phases is waited for in the same way,
 which only the footer says. The objective's first row, the footer, the `o` view and `/obj status` say since
-when it waits and when it asks again. `/obj stop`, now, ends the wait at once, and the next
+when it waits and when it asks again. `/obj stop now` ends the wait at once, and the next
 `/obj start` asks again at once, with as many waits as ever.
 
 On macOS a build keeps the machine from falling asleep while it works: it runs

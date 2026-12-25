@@ -421,6 +421,15 @@ async function resumeRemoval(
   }
 }
 
+/** Why an archive is refused while the spikes `ids` wait for the user's judgement. */
+export function spikesOwed(ids: readonly string[]): string {
+  const one = ids.length === 1;
+  return [
+    `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for your judgement, and an archive would end ${one ? "it" : "them"} without one.`,
+    `Judge ${one ? "it" : "them"} in the chat, or end ${one ? "it" : "each"} unjudged: ${ids.map((id) => `/obj spike stop ${id}`).join(", ")}`,
+  ].join("\n");
+}
+
 /**
  * Ends every spike of the objective nobody runs any more (`abandoned`: its
  * session ended before it did) and removes every scratch worktree a spike
@@ -435,9 +444,9 @@ async function resumeRemoval(
  * why each worktree it kept is still there.
  *
  * A spike that waits for the user is nobody's to end but theirs: it is left
- * as it is, with its worktree, and one whose later turn died with its
- * session waits again with what it had found. Only an archive (`refuse`)
- * ends those too, without a judgement.
+ * as it is, with its worktree, and refuses an archive (`refuse`), which
+ * would end it without a judgement. One whose later turn died with its
+ * session waits again with what it had found; an archive ends that one.
  */
 export async function sweepSpikes(
   exec: Exec,
@@ -451,16 +460,18 @@ export async function sweepSpikes(
       owner: ReturnType<typeof acquireOwnership>;
     }> = [];
     const held: string[] = [];
+    const owed: string[] = [];
     try {
       // First what an interrupted end left unwritten.
       reconcileSpikes(repo, key);
       for (const spike of loadSpikes(repo, key)) {
-        // The user's to judge, and its worktree theirs to look at: only
-        // an archive ends it, whether or not it has a worktree just now.
+        // The user's to judge, and its worktree theirs to look at: nothing
+        // ends it here, and an archive is refused while it waits.
         if (spike.state === "waiting") {
-          if (live === "leave") continue;
-        } else if (spike.state !== "running" && spike.worktree === undefined)
+          if (live === "refuse") owed.push(spike.id);
           continue;
+        }
+        if (spike.state !== "running" && spike.worktree === undefined) continue;
         try {
           owned.push({
             spike,
@@ -471,6 +482,7 @@ export async function sweepSpikes(
           held.push(spike.id);
         }
       }
+      if (owed.length) throw new Error(spikesOwed(owed));
       if (held.length && live === "refuse")
         throw new Error(
           `Spike ${held.join(", ")} is still running; it ends with its timebox or with its session`,

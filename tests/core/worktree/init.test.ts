@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { locateRepo, readSnapshot } from "../../../src/core/worktree/git.ts";
 import {
   type CheckoutReport,
-  cleanupConversion,
   cloneBare,
   cloneTarget,
   convertToBare,
@@ -207,8 +206,8 @@ describe("convertToBare", () => {
   });
 });
 
-describe("leftovers and cleanupConversion", () => {
-  it("refuses to clean up past a stray entry, then deletes only the old checkout", async () => {
+describe("leftovers", () => {
+  it("says which of the old checkout may be deleted, and deletes nothing itself", async () => {
     const repo = plain();
     fs.mkdirSync(path.join(repo.root, ".orca"));
     fs.writeFileSync(path.join(repo.root, ".orca", "keep"), "");
@@ -219,26 +218,10 @@ describe("leftovers and cleanupConversion", () => {
       refused: [],
     });
 
-    // A stray entry blocks the whole cleanup; nothing is deleted.
+    // What neither git tracked nor the conversion moved is not the user's to lose.
     fs.writeFileSync(path.join(repo.root, "stray.txt"), "");
     expect(leftovers(report).refused).toEqual(["stray.txt"]);
-    expect(() => cleanupConversion(report)).toThrow(/stray\.txt/);
     expect(fs.existsSync(path.join(repo.root, "README.md"))).toBe(true);
-    fs.rmSync(path.join(repo.root, "stray.txt"));
-
-    expect(cleanupConversion(report)).toEqual([
-      ".gitignore",
-      "README.md",
-      "scratch",
-      "src",
-    ]);
-    expect(fs.readdirSync(repo.root).sort()).toEqual([
-      ".bare",
-      ".git",
-      ".orca",
-      "main",
-    ]);
-    expect(fs.existsSync(path.join(repo.root, ".orca", "keep"))).toBe(true);
     expect(git(path.join(repo.root, "main"), "status", "--porcelain")).toBe(
       "?? notes.txt\n?? scratch/",
     );

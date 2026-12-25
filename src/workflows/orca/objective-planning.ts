@@ -60,6 +60,7 @@ import {
   describeRefusals,
   type PlanContext,
   type PlanRefusal,
+  sayRefusals,
   uncitedDesign,
   validatePlan,
 } from "./plan-validation.ts";
@@ -369,8 +370,16 @@ export function presentedPlan(
     revision,
     uncitedDesign(objective, proposal.plan),
   );
+  // A revision that was refused leaves what the review found as it was: the
+  // title says so, since the phases alone look ready to build.
+  const unresolved =
+    revision.status === "refused"
+      ? findings.filter(
+          (f) => f.severity === "critical" || f.severity === "high",
+        ).length
+      : 0;
   return {
-    title: `Plan for ${objective.title}`,
+    title: `Plan for ${objective.title}${unresolved ? ` · ! ${unresolved} unresolved serious finding${unresolved === 1 ? "" : "s"}` : ""}`,
     summary: approvalSummary(proposal),
     details,
   };
@@ -831,7 +840,7 @@ export function approvalDocument(
     revision.status === "revised"
       ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision, which answers them (a rebuttal is a risk entry) and is final: it was not reviewed again. The findings on proposal ${revision.from}:\n\n${lines}`
       : revision.status === "refused"
-        ? `The review found critical or high problems, and their revision failed validation twice, so it was discarded. This is the reviewed proposal with its findings unresolved:\n\n${lines}\n\nThe revision's refusals:\n\n${describeRefusals(revision.refusals)}`
+        ? `The review found serious problems (critical or high), and the planner's revision broke the rules of a plan twice, so it was thrown away. This is the plan as it was reviewed, with those problems unresolved:\n\n${lines}\n\nWhy the revision was refused:\n\n${sayRefusals(revision.refusals)}`
         : findings.length
           ? `No critical or high findings. Remaining findings:\n\n${lines}`
           : "The review found nothing.";
@@ -878,6 +887,6 @@ export function planningSummary(outcome: PlanningOutcome): string {
     case "outdated":
       return `Plan ${outcome.proposal} is out of date · the objective changed while it was planned, or a spike is yours to judge first`;
     default:
-      return `No plan: validation refused it twice\n${describeRefusals(outcome.refusals)}`;
+      return `Planning failed: the planner's plan broke the rules of a plan twice, so there is none. /obj start tries again.\n${sayRefusals(outcome.refusals)}`;
   }
 }
