@@ -63,7 +63,7 @@ function skillRead(args: unknown): string | undefined {
 }
 
 /** Files Pi may draw as a picture under the row, which then has to name them. */
-const PICTURE = /\.(?:png|jpe?g|gif|webp)$/i;
+const PICTURE = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
 
 /**
  * Whether a `read` call reads a file for itself, and so is one of its
@@ -251,7 +251,8 @@ export function skillReadRenderers<R extends Renderers>(
   const drawn: Renderers = {
     renderCall: (args, theme, context) => {
       const row = rowOf(theme, { ...context, args });
-      if (row.skill === undefined)
+      // Only what is one of a reply's reads: Pi asks again as a call runs.
+      if (readsFile("read", args))
         row.groups?.drawn?.(row.callId, {
           expanded: row.expanded,
           waiting: row.partial,

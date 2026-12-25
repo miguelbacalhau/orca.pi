@@ -78,8 +78,8 @@ function chat() {
       const entry = save({ type: "custom", customType, data: { level, text } });
       made.push({ entry, drawn: component(entry) });
     },
-    record: () =>
-      save({ type: "custom", customType: "x:state", data: { n: 1 } }),
+    record: (customType = "x:state") =>
+      save({ type: "custom", customType, data: { n: 1 } }),
     user: () =>
       save({ type: "message", message: { role: "user", content: "Go" } }),
     /** Every row of the chat, as it is drawn now; opened, Pi makes each anew. */
@@ -125,6 +125,9 @@ describe("a build's finished phases in Pi's chat", () => {
     c.notice(done(8));
     c.user();
     c.notice(done(9));
+    // A plan put to the user is drawn too.
+    c.record("orca:document");
+    c.notice(done(11));
     c.notice("Pull request opened", "success", "github:notice");
     c.notice(done(10));
     const rows = c.drawn().filter((row) => row.includes("OBJECTIVE"));
@@ -133,6 +136,7 @@ describe("a build's finished phases in Pi's chat", () => {
       "  OBJECTIVE  ! P5 blocked on D3 · Phase 5",
       "  OBJECTIVE  ✓ P6, P8 done",
       "  OBJECTIVE  ✓ P9 done · c0ffee9 · Phase 9",
+      "  OBJECTIVE  ✓ P11 done · c0ffee11 · Phase 11",
       // Another's notice, which this chat draws with the one renderer it has.
       "  OBJECTIVE  ✓ Pull request opened",
       "  OBJECTIVE  ✓ P10 done · c0ffee10 · Phase 10",

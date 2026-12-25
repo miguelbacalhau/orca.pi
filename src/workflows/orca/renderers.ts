@@ -324,7 +324,9 @@ class RowPart implements Component {
       );
     // What failed is said whatever else there is room for.
     const failed = group.failed ? `${group.failed} failed` : "";
-    const said = writesLine(notes);
+    const said = notes.some((note) => note !== undefined)
+      ? writesLine(notes)
+      : "";
     const tail = failed && said ? ` · ${failed}` : failed;
     const line =
       truncateToWidth(said, Math.max(0, room - visibleWidth(tail)), "…") + tail;

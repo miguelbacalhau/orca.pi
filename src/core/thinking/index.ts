@@ -91,8 +91,7 @@ export function wireThinking(
     // A message Pi put to the model without saying so, as one that waited
     // for the turn's end, is the last entry by now: a reply goes on only
     // from a tool's result.
-    const last = ctx.sessionManager.getLeafEntry();
-    if (last?.type !== "message" || last.message.role !== "toolResult") clear();
+    if (!afterResult(ctx.sessionManager)) clear();
     current = false;
     hidden = deps.hidden();
     if (!hidden) clear();
@@ -124,4 +123,27 @@ export function wireThinking(
 
 export default function thinkingExtension(pi: ExtensionAPI): void {
   wireThinking(pi);
+}
+
+/** What of a session says where its chat ends. */
+type Entries = Pick<
+  ExtensionContext["sessionManager"],
+  "getLeafEntry" | "getEntry"
+>;
+
+/**
+ * Whether the last thing put to the model is a tool's result, past the
+ * records that are no part of what it reads: a notice, a change of model.
+ */
+function afterResult(session: Entries): boolean {
+  let entry = session.getLeafEntry();
+  while (
+    entry &&
+    entry.type !== "message" &&
+    entry.type !== "custom_message" &&
+    entry.type !== "compaction" &&
+    entry.type !== "branch_summary"
+  )
+    entry = entry.parentId ? session.getEntry(entry.parentId) : undefined;
+  return entry?.type === "message" && entry.message.role === "toolResult";
 }

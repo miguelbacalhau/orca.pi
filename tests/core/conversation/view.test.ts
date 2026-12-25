@@ -476,6 +476,9 @@ describe("the view of a conversation", () => {
     expect(dock()).toMatch(/Half/);
     s.delta("thinking_end", 0, { content: "Half\n\nThe whole of it" });
     expect(dock()).toMatch(/The whole of it/);
+    // Also one whose start this room missed.
+    s.delta("thinking_end", 1, { content: "Heard at its end only" });
+    expect(dock()).toMatch(/Heard at its end only/);
     s.end(reply);
     s.run(false);
     await settle();

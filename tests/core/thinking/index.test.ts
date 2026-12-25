@@ -25,14 +25,22 @@ function wired({ mode = "tui", columns = 60 } = {}) {
       },
     },
   );
-  /** The last saved entry: a tool's result, as in the middle of a reply. */
+  /** The last message saved: a tool's result, as in the middle of a reply. */
   const saved = { role: "toolResult" };
+  const result = () => ({
+    type: "message",
+    id: "m",
+    parentId: null,
+    message: { role: saved.role },
+  });
   const ctx = {
     mode,
     cwd: "/r",
     ui,
     sessionManager: {
-      getLeafEntry: () => ({ type: "message", message: { role: saved.role } }),
+      // With a notice after it, which is no part of what the model reads.
+      getLeafEntry: () => ({ type: "custom", id: "n", parentId: "m" }),
+      getEntry: (id: string) => (id === "m" ? result() : undefined),
     },
   };
   const emit = (type: string, fields: object = {}) =>

@@ -231,6 +231,19 @@ describe("the SKILL chip", () => {
     );
     // Pi may draw it under the row, which then has to name it.
     expect(readsFile("read", { path: "shot.PNG" })).toBe(false);
+    // And is told of as no part of a reply, however often Pi asks for its row.
+    const told: string[] = [];
+    const renderers = skillReadRenderers(createReadToolDefinition("/r"), {
+      of: () => undefined,
+      drawn: (id) => told.push(id),
+    });
+    const context = { toolCallId: "p", isPartial: true, expanded: false };
+    renderers.renderCall?.({ path: "shot.png" }, theme, context as never);
+    renderers.renderCall?.({ path: "a.ts" }, theme, {
+      ...context,
+      toolCallId: "f",
+    } as never);
+    expect(told).toEqual(["f"]);
   });
 
   it("draws the files a reply read as one row, until one is opened", () => {
