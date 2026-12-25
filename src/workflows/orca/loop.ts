@@ -2497,7 +2497,8 @@ export function fixPhase(
     );
   // Every gap says what it is, whole, since nothing else tells the implementer,
   // and what is missing is often the end of what the verifier saw. What the
-  // checks wrote takes the room left: they are run again in the phase.
+  // checks wrote takes the room left, and the goal says so where it is left
+  // out: they are run again in the phase.
   const found = [
     ...(ids.length
       ? [
@@ -2529,7 +2530,11 @@ export function fixPhase(
       `${entries.length ? "Fix" : "Restore"} ${[...ids, ...entries].join(", ")} after ${after}`,
       120,
     ),
-    goal: output && room > 0 ? `${found} ${clip(output, room)}` : found,
+    goal: !output
+      ? found
+      : room > 0
+        ? `${found} ${clip(output, room)}`
+        : `${found} What the checks wrote is left out here: run them.`,
     acceptance: (chosen.length
       ? chosen
       : commands.filter((c) => last.includes(c.id))

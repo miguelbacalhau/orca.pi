@@ -823,6 +823,25 @@ describe("what a final acceptance found", () => {
     };
     expect(adHocRefusal(records, full, new Set(), "verify")).toBeUndefined();
   });
+  it("hands on a gap whole, however long, and says where the checks' output is left out", () => {
+    const why = `${"saw ".repeat(700)}the end of it`;
+    const { goal } = fixPhase(
+      plan,
+      "P2",
+      {
+        failing: [{ id: "check-0", ok: false, detail: "y".repeat(400) }],
+        gaps: [{ id: "R1", text: "R1 unmet", why }],
+      },
+      commands,
+      { requirements, design },
+      new Set(),
+    );
+    expect(goal).toContain(`R1 unmet: ${why}`);
+    expect(goal).not.toContain("yyy");
+    expect(
+      goal.endsWith("What the checks wrote is left out here: run them."),
+    ).toBe(true);
+  });
   it("counts the fix phases since the user started the build, and what those it built were for", () => {
     const start = { type: "executor-started", data: {} };
     const added = (id: string, open: string[], source = "verify") => ({
