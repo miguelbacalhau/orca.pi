@@ -59,12 +59,14 @@ import {
   type Proposal,
   planReviewSchema,
   proposalSchema,
+  RESAVE,
   type Research,
   refreshFollowUps,
   researchSchema,
   restore,
   type Spike,
   type SpikeFindings,
+  spikeLine,
   spikeSchema,
   transitionPhase,
   type Verification,
@@ -1118,7 +1120,7 @@ function writeSpike(repo: Repository, key: string, spike: Spike): Spike {
 export function startSpike(
   repo: Repository,
   key: string,
-  spike: Pick<Spike, "question" | "minutes" | "commit">,
+  spike: Pick<Spike, "question" | "minutes" | "commit" | "judge">,
   /**
    * Called with the id before the record is written, under the records
    * lock: where the caller takes the spike's own lock, so no reader ever
@@ -1146,6 +1148,7 @@ export function startSpike(
       question: spike.question,
       minutes: spike.minutes,
       commit: spike.commit,
+      judge: spike.judge,
       worktree: scratch.worktree,
       worktreeIdentity: scratch.worktreeIdentity,
       startedAt: new Date().toISOString(),
@@ -1157,10 +1160,16 @@ export function startSpike(
     return record;
   });
 }
-/** How a spike ends: `done` with what it found, or `abandoned` with why. */
+/**
+ * How a turn of a spike ends. With what it found: `done`, or `waiting` for
+ * the user's judgement. `abandoned` with why, when it has found nothing. And
+ * for one that has findings whose later turn came to nothing: as the turn
+ * before left it, `waiting` still or `done`, with why in `error`.
+ */
 export type SpikeEnd =
-  | ({ state: "done" } & SpikeFindings)
-  | { state: "abandoned"; error: string };
+  | ({ state: "done" | "waiting" } & SpikeFindings)
+  | { state: "abandoned"; error: string }
+  | { state: "done" | "waiting"; error: string };
 /**
  * What became of an ended spike's scratch worktree: verified `removed`;
  * `kept` for a later sweep to remove; or left with processes of the spike
@@ -1169,23 +1178,43 @@ export type SpikeEnd =
  */
 export type SpikeScratch = "removed" | "kept" | { undrained: string };
 /**
- * Where the code in a spike's worktree was saved, or why it could not be
- * (`unsaved`): the worktree is kept then.
+ * Where the code in a spike's worktree was saved, why it could not be
+ * (`unsaved`: the worktree is kept then), or that the worktree holds none
+ * (`clean`: it is as the spike's commit has it, so no ref says what it holds).
  */
-export type SpikeCode = { ref: string; commit: string } | { unsaved: string };
+export type SpikeCode =
+  | (({ ref: string; commit: string } | { clean: true }) & {
+      /**
+       * It is to be saved once more before the worktree goes (`RESAVE`):
+       * until that is seen gone, whoever is there may change it.
+       */
+      again?: true;
+    })
+  | { unsaved: string };
 const codeFields = (
   code: SpikeCode | undefined,
 ): Partial<Pick<Spike, "ref" | "refCommit" | "unsaved">> =>
   code === undefined
     ? {}
     : "ref" in code
-      ? { ref: code.ref, refCommit: code.commit, unsaved: undefined }
-      : { unsaved: code.unsaved };
+      ? {
+          ref: code.ref,
+          refCommit: code.commit,
+          unsaved: code.again ? RESAVE : undefined,
+        }
+      : "clean" in code
+        ? {
+            ref: undefined,
+            refCommit: undefined,
+            unsaved: code.again ? RESAVE : undefined,
+          }
+        : { unsaved: code.unsaved };
 /**
- * Ends spike `id`, and says what became of its scratch worktree and of the
- * code in it (`code`; left out when it wrote none, or nobody could look). A
- * spike that has ended stays as it ended; ending it again only completes
- * what an interrupted write left out (its document, its journal entry).
+ * Ends the turn spike `id` runs, and says what became of its scratch worktree
+ * and of the code in it (`code`; left out when it wrote none, or nobody could
+ * look). One that waits keeps its worktree. A spike that has ended stays as it
+ * ended; ending it again only completes what an interrupted write left out
+ * (its document, its journal entry).
  */
 export function endSpike(
   repo: Repository,
@@ -1203,24 +1232,146 @@ export function endSpike(
       completeSpike(repo, key, prior, journalEvents(repo, key));
       return prior;
     }
+    const found = "verdict" in end;
+    if (!found && end.state !== "abandoned" && !prior.turns)
+      throw new Error(`Spike ${id} has no findings to stand as`);
     const record = writeSpike(repo, key, {
       ...prior,
-      ...end,
+      ...(found
+        ? {
+            ...end,
+            // What an earlier turn said of code that is another by now.
+            look: end.look,
+            error: undefined,
+            turns: (prior.turns ?? 0) + 1,
+          }
+        : end),
       ...codeFields(code),
       ...(scratch === "removed"
-        ? // With the worktree, whatever was left to save is gone.
-          {
+        ? {
             worktree: undefined,
             worktreeIdentity: undefined,
+            // With the worktree, whatever was left to save is gone.
             unsaved: undefined,
+            preparing: undefined,
           }
         : scratch === "kept"
           ? {}
           : { undrained: scratch.undrained }),
+      ...(end.state === "waiting" ? {} : { endedAt: new Date().toISOString() }),
+    });
+    // Each turn's end is said, whatever the journal says of the one before.
+    if (record.state === "waiting")
+      journal(repo, key, "spike-waiting", {
+        id,
+        ...(record.verdict ? { verdict: record.verdict } : {}),
+      });
+    else completeSpike(repo, key, record, journalEvents(repo, key));
+    if (scratch === "removed") clearUndrained(repo, key, id);
+    return record;
+  });
+}
+/**
+ * Has spike `id`, which waits for the user, run another turn on their
+ * `feedback`, inside a new timebox: `running` again, with what it found so
+ * far kept. Refused while the objective is archived or being archived.
+ */
+export function continueSpike(
+  repo: Repository,
+  key: string,
+  id: string,
+  turn: { feedback: string; minutes: number },
+  /**
+   * Called with the spike before anything is written, under the records
+   * lock: where the caller takes the spike's own lock, and makes a new
+   * scratch directory when the one on record is gone, which it returns.
+   * Synchronous.
+   */
+  claim: (
+    spike: Spike,
+  ) => Required<Pick<Spike, "worktree" | "worktreeIdentity">> | undefined,
+): Spike {
+  return withRecords(repo, key, () => {
+    const { objective } = readableRecords(repo, key);
+    if (objective.archive) throw new Error(`Objective ${key} is archived`);
+    if (probeOwnership(archiveLock(repo, key)).verdict === "held")
+      throw new Error(`Objective ${key} is being archived`);
+    const prior = waitingSpike(repo, key, id);
+    const undrained = undrainedReason(repo, key, prior);
+    // What may still write there shares it with no other agent, and is
+    // nobody's to replace while it is there.
+    if (
+      undrained !== undefined &&
+      prior.worktree !== undefined &&
+      fs.lstatSync(prior.worktree, { throwIfNoEntry: false })
+    )
+      throw new Error(
+        `Spike ${id}'s processes could not be ended (${undrained}), so no turn runs in ${prior.worktree}: remove it yourself once they are gone, and the spike goes on in a new one, with the code its ref holds`,
+      );
+    const scratch = claim(prior);
+    // A worktree made anew is no place its old processes work in.
+    if (scratch) clearUndrained(repo, key, id);
+    const record = writeSpike(repo, key, {
+      ...prior,
+      ...(scratch
+        ? { ...scratch, undrained: undefined, preparing: true as const }
+        : {}),
+      state: "running",
+      minutes: turn.minutes,
+      feedback: [...(prior.feedback ?? []), turn.feedback],
+    });
+    journal(repo, key, "spike-continued", { id });
+    return record;
+  });
+}
+/** Says that the worktree spike `id` goes on in is made, with its code. */
+export function preparedSpike(repo: Repository, key: string, id: string): void {
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (prior?.preparing)
+      writeSpike(repo, key, { ...prior, preparing: undefined });
+  });
+}
+/** Spike `id`, which waits for the user's judgement; refused when it does not. */
+function waitingSpike(repo: Repository, key: string, id: string): Spike {
+  const prior = loadSpikes(repo, key).find((s) => s.id === id);
+  if (!prior) throw new Error(`The objective has no spike ${id}`);
+  if (prior.state !== "waiting")
+    throw new Error(
+      `Spike ${id} does not wait for a judgement: it ${prior.state === "running" ? "is running" : `has ended (${spikeLine(prior)})`}`,
+    );
+  return prior;
+}
+/**
+ * Ends spike `id`, which waits for the user: `done`, with what they said of
+ * it as its `judgement`, in their words, or with none when it is ended
+ * without them (an archive, `/obj spike stop`). Its worktree is still on
+ * record: whoever calls removes it then, and says so (`forgetSpikeWorktree`).
+ */
+export function judgeSpike(
+  repo: Repository,
+  key: string,
+  id: string,
+  judgement: string | undefined,
+  /** Called before anything is written: where the caller takes the spike's own lock. */
+  claim: (spike: Spike) => void = () => {},
+): Spike {
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const prior = waitingSpike(repo, key, id);
+    claim(prior);
+    const record = writeSpike(repo, key, {
+      ...prior,
+      state: "done",
+      ...(judgement === undefined ? {} : { judgement }),
+      // Until whoever ends it has saved what is there now, which the user
+      // may have changed since its last turn: nothing removes it before.
+      ...(prior.worktree === undefined || prior.unsaved !== undefined
+        ? {}
+        : { unsaved: RESAVE }),
       endedAt: new Date().toISOString(),
     });
     completeSpike(repo, key, record, journalEvents(repo, key));
-    if (scratch === "removed") clearUndrained(repo, key, id);
     return record;
   });
 }
@@ -1244,36 +1395,50 @@ export function recordSpikeCode(
     });
   });
 }
-/** What an ended spike's record implies and an interrupted write may lack. */
+/**
+ * What the record of a spike that ended, or waits, implies and an
+ * interrupted write may lack: its document, and the journal's last word on it.
+ */
 function completeSpike(
   repo: Repository,
   key: string,
   spike: Spike,
   events: readonly { type: string; data: unknown }[],
 ): void {
+  if (spike.state === "running") return;
   const document = file(repo, key, path.join("spikes", `${spike.id}.md`));
-  if (!fs.existsSync(document)) atomicText(document, renderSpike(spike));
+  const text = renderSpike(spike);
+  // One of the record before this one is as wrong as none.
+  if (!fs.existsSync(document) || fs.readFileSync(document, "utf8") !== text)
+    atomicText(document, text);
+  const type = spike.state === "waiting" ? "spike-waiting" : "spike-ended";
+  const about = events.filter(
+    (e) =>
+      e.type.startsWith("spike-") &&
+      (e.data as { id?: string }).id === spike.id,
+  );
+  // An end is said once; a spike waits anew after every turn.
   if (
-    !events.some(
-      (e) =>
-        e.type === "spike-ended" && (e.data as { id: string }).id === spike.id,
-    )
+    type === "spike-ended"
+      ? about.some((e) => e.type === type)
+      : about.at(-1)?.type === type
   )
-    journal(repo, key, "spike-ended", {
-      id: spike.id,
-      state: spike.state,
-      ...(spike.verdict ? { verdict: spike.verdict } : {}),
-    });
+    return;
+  journal(repo, key, type, {
+    id: spike.id,
+    ...(type === "spike-ended" ? { state: spike.state } : {}),
+    ...(spike.verdict ? { verdict: spike.verdict } : {}),
+  });
 }
 /**
- * Completes every ended spike whose end an interrupted write left partial:
- * its document, its journal entry. What a sweep starts with.
+ * Completes every spike whose end, or whose turn's, an interrupted write
+ * left partial: its document, its journal entry. What a sweep starts with.
  */
 export function reconcileSpikes(repo: Repository, key: string): void {
   withRecords(repo, key, () => {
     const events = journalEvents(repo, key);
     for (const spike of loadSpikes(repo, key))
-      if (spike.state !== "running") completeSpike(repo, key, spike, events);
+      completeSpike(repo, key, spike, events);
   });
 }
 const undrainedFile = (repo: Repository, key: string, id: string) =>
@@ -1307,6 +1472,23 @@ export function undrainedReason(
 function clearUndrained(repo: Repository, key: string, id: string): void {
   fs.rmSync(undrainedFile(repo, key, id), { force: true });
 }
+/**
+ * Says in an ended spike's record that its processes could not be ended, so
+ * that its worktree stays: what `endSpike` says of one that ends in a turn.
+ */
+export function keepUndrained(
+  repo: Repository,
+  key: string,
+  id: string,
+  reason: string,
+): void {
+  markUndrained(repo, key, id, reason);
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (prior?.worktree !== undefined)
+      writeSpike(repo, key, { ...prior, undrained: reason });
+  });
+}
 /** Drops an ended spike's scratch worktree from its record: it is gone. */
 export function forgetSpikeWorktree(
   repo: Repository,
@@ -1315,8 +1497,10 @@ export function forgetSpikeWorktree(
 ): void {
   withRecords(repo, key, () => {
     const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    // One that runs or waits keeps its worktree, and its mark.
+    if (prior?.state === "running" || prior?.state === "waiting") return;
     clearUndrained(repo, key, id);
-    if (prior?.worktree === undefined || prior.state === "running") return;
+    if (prior?.worktree === undefined) return;
     writeSpike(repo, key, {
       ...prior,
       worktree: undefined,
@@ -1324,6 +1508,7 @@ export function forgetSpikeWorktree(
       undrained: undefined,
       // Nothing is left to save.
       unsaved: undefined,
+      preparing: undefined,
     });
   });
 }

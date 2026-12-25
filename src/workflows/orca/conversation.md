@@ -49,7 +49,7 @@ session has ended, the next change made here takes it over: read the records aga
   turn: do not poll, guess at the findings, or look for them yourself meanwhile. The
   user may talk to you: answer. Use it when evidence is insufficient to recommend a
   choice; don't repeat one without a new question.
-- `obj_spike {objective, question, minutes?}`: a spike, one question answered by
+- `obj_spike {objective, question, minutes?, judge?}`: a spike, one question answered by
   experiment. A writing agent works in a scratch worktree at the objective branch's
   tip, running and editing whatever the experiment needs, inside a timebox of
   `minutes` (default 20, at most 120); when the timebox runs out it is stopped and
@@ -66,6 +66,22 @@ session has ended, the next change made here takes it over: read the records aga
   `/obj spike stop S<n>`; suggest it when its question no longer matters. When a decision or a design point rests on a
   spike, name it in that entry's `evidence`. An `inconclusive` or abandoned spike
   settles nothing.
+  With `judge: true` the spike is the user's to judge: a prototype, a mock, anything
+  whose answer is what they make of it once they see it. When its agent has answered
+  it does not end: it waits, its worktree kept, and a message tells you. Say what it
+  found, what it only fakes, and how to look at it (the worktree's path, and `look`),
+  then end your turn. Two more calls belong to a spike that waits, each with `spike`,
+  its id, and never with `question` or `judge`:
+  - `obj_spike {objective, spike, feedback, minutes?}`: the user wants something of it
+    changed. Pass what they said; its agent takes another turn in the same worktree,
+    inside a new timebox, and it waits again.
+  - `obj_spike {objective, spike, judgement}`: the user has said what they make of it,
+    or to skip it. Pass their own words; they are recorded as the judgement, the spike
+    ends, and its worktree is removed. It is refused in a turn the user did not begin:
+    the judgement is theirs, and you never give one for them.
+  Until the user has judged it, while it waits and while a turn of it runs, `obj_plan` and a
+  `/obj start` that would plan are refused; building an approved plan is not.
+  `/obj spike stop S<n>` ends one without a judgement.
 - `obj_interview {objective, section?}`: starts a spec interview. It returns the
   interview's instructions with the spec as it stands, for the whole spec or one
   `section` (`outcome`, `requirements`, `non-goals`, `constraints`, `design`,

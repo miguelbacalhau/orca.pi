@@ -18,7 +18,7 @@ const SHARDED: Record<string, number> = {
   "tests/workflows/orca/check-slot.test.ts": 3,
   "tests/workflows/orca/objective-planning.test.ts": 3,
   "tests/workflows/orca/objective-owner.test.ts": 2,
-  "tests/workflows/orca/objective-spike.test.ts": 2,
+  "tests/workflows/orca/objective-spike.test.ts": 3,
   "tests/workflows/orca/objective-launch.test.ts": 2,
 };
 

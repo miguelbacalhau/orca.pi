@@ -14,6 +14,7 @@ import {
 } from "../../../src/core/execution/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import type { Spike } from "../../../src/workflows/orca/objective.ts";
+import { RESAVE } from "../../../src/workflows/orca/objective.ts";
 import {
   archiveObjectiveWorktree,
   inspectArchive,
@@ -30,7 +31,10 @@ import {
 import {
   archiveLock,
   archiveObjective,
+  continueSpike,
+  endSpike,
   journalEvents,
+  judgeSpike,
   loadObjective,
   loadSpikes,
   objectiveDir,
@@ -157,7 +161,7 @@ function reuseInodes(made = 1n): { later(): void } {
 }
 
 describe("a spike", () => {
-  it("answers its question in a writable scratch worktree at the branch tip, and keeps only the findings", async () => {
+  it("answers its question in a writable scratch worktree at the branch tip, and keeps its findings and its code", async () => {
     let seen: { cwd: string; listed: string[]; held: boolean } | undefined;
     const agent = vi.fn<StageRunner>(async (request) => {
       const cwd = request.options.cwd as string;
@@ -780,6 +784,8 @@ wait
       stopped: false,
       problem: "pid 7 would not die",
       undrained: true,
+      // What it wrote is on no ref until they are seen gone.
+      unsaved: true,
     });
     expect(
       fs.readFileSync(
@@ -843,6 +849,8 @@ wait
       stopped: true,
       problem: "pid 7 would not die",
       undrained: true,
+      // What it wrote is on no ref until they are seen gone.
+      unsaved: true,
     });
     await sweepSpikes(exec, s.repo, s.key);
     expect(fs.existsSync(spike.worktree as string)).toBe(true);
@@ -1117,6 +1125,603 @@ wait
     expect(fs.existsSync(s.objective.worktree)).toBe(true);
     expect(fs.lstatSync(linked).isSymbolicLink()).toBe(true);
     fs.rmSync(linked);
+  });
+});
+
+describe("a spike the user judges", () => {
+  /** An agent that writes `mock.html` as `body`, and answers with what it is told. */
+  const writes =
+    (body: string, answer = findings): StageRunner =>
+    async ({ options }) => {
+      fs.writeFileSync(path.join(options.cwd as string, "mock.html"), body);
+      return answer as never;
+    };
+  const refs = (s: Setup) =>
+    git(s.bare.main, "for-each-ref", "--format=%(refname)", "refs/orca");
+
+  it("waits with its worktree once its agent answered, goes on with their feedback, and ends with their words", async () => {
+    const seen: Array<{ cwd: string; prompt: Record<string, unknown> }> = [];
+    const agent = vi.fn<StageRunner>(async (request) => {
+      const cwd = request.options.cwd as string;
+      seen.push({ cwd, prompt: JSON.parse(request.prompt) });
+      if (seen.length === 3) throw new Error("agent crashed");
+      const before = fs.existsSync(path.join(cwd, "mock.html"))
+        ? fs.readFileSync(path.join(cwd, "mock.html"), "utf8")
+        : "";
+      return writes(
+        `${before}turn ${seen.length}\n`,
+        seen.length === 1
+          ? findings
+          : { ...findings, answer: "Blue it is", look: "open mock.html" },
+      )(request);
+    });
+    const s = await setup(agent as StageRunner);
+    const waiting = await (
+      await s.spikes.start(s.run, s.key, {
+        question: "Does the mock read well?",
+        minutes: 5,
+        judge: true,
+      })
+    ).done;
+    // Its agent is over, and nothing of it runs: it is the user's now.
+    expect(waiting).toMatchObject({
+      id: "S1",
+      state: "waiting",
+      judge: true,
+      turns: 1,
+      ...findings,
+      ref: `refs/orca/${s.key}/S1`,
+    });
+    expect(waiting.endedAt).toBeUndefined();
+    const cwd = waiting.worktree as string;
+    expect(fs.readFileSync(path.join(cwd, "mock.html"), "utf8")).toBe(
+      "turn 1\n",
+    );
+    expect(seen[0].prompt).toMatchObject({ judged: expect.any(String) });
+    expect(seen[0].prompt).not.toHaveProperty("feedback");
+    expect(lockOf(s, "S1")).toBe("free");
+    expect(s.spikes.active.size).toBe(0);
+    expect(s.run.scopes.size).toBe(0);
+    expect(s.ended).toEqual([{ spike: waiting, outcome: { stopped: false } }]);
+    expect(types(s)).toEqual(["spike-started", "spike-waiting"]);
+    // No sweep takes it, the next spike's least of all.
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(loadSpikes(s.repo, s.key)).toEqual([waiting]);
+    expect(fs.existsSync(cwd)).toBe(true);
+    // Another session goes on with it: the same worktree, a new timebox.
+    const later = new SpikeRunner({ retry: 10 });
+    await expect(
+      later.continue(s.run, s.key, "S1", { feedback: " " }),
+    ).rejects.toThrow("what the user wants changed");
+    await expect(
+      later.continue(s.run, s.key, "S2", { feedback: "Bluer" }),
+    ).rejects.toThrow("The objective has no spike S2");
+    const going = await later.continue(s.run, s.key, "S1", {
+      feedback: " Make the header blue ",
+      minutes: 9,
+    });
+    expect(going.spike).toMatchObject({
+      state: "running",
+      minutes: 9,
+      feedback: ["Make the header blue"],
+      worktree: cwd,
+      // What it found so far stays while it works.
+      ...findings,
+    });
+    expect(later.active.size).toBe(1);
+    expect(lockOf(s, "S1")).toBe("held");
+    await expect(
+      later.continue(s.run, s.key, "S1", { feedback: "Again" }),
+    ).rejects.toThrow("Spike S1 does not wait for a judgement: it is running");
+    const second = await going.done;
+    expect(second).toMatchObject({
+      state: "waiting",
+      turns: 2,
+      answer: "Blue it is",
+      look: "open mock.html",
+      worktree: cwd,
+      ref: `refs/orca/${s.key}/S1-2`,
+    });
+    expect(seen[1].cwd).toBe(cwd);
+    expect(seen[1].prompt).toMatchObject({
+      spike: "S1",
+      question: "Does the mock read well?",
+      timeboxMinutes: 9,
+      feedback: "Make the header blue",
+      earlierFeedback: [],
+      findings,
+    });
+    expect(seen[1].prompt.instructions).toMatch(/holds your code as you left/);
+    expect(git(s.bare.main, "show", `${second.ref}:mock.html`)).toBe(
+      "turn 1\nturn 2",
+    );
+    // A turn that fails loses nothing of the one before it.
+    const failed = await (
+      await later.continue(s.run, s.key, "S1", { feedback: "And rounder" })
+    ).done;
+    expect(failed).toMatchObject({
+      state: "waiting",
+      turns: 2,
+      answer: "Blue it is",
+      error: "agent crashed",
+      feedback: ["Make the header blue", "And rounder"],
+      worktree: cwd,
+    });
+    expect(fs.existsSync(path.join(cwd, "mock.html"))).toBe(true);
+    // Their words end it, and only then does its worktree go.
+    await expect(later.end(s.run, s.key, "S1", " ")).rejects.toThrow(
+      "what the user said",
+    );
+    const { spike: judged, outcome } = await later.end(
+      s.run,
+      s.key,
+      "S1",
+      " The blue one, without the banner ",
+    );
+    expect(outcome).toEqual({ stopped: false });
+    expect(judged).toMatchObject({
+      state: "done",
+      judgement: "The blue one, without the banner",
+      answer: "Blue it is",
+      ref: `refs/orca/${s.key}/S1-2`,
+    });
+    expect(judged.worktree).toBeUndefined();
+    expect(judged.endedAt).toBeDefined();
+    expect(s.scratch()).toEqual([]);
+    expect(s.registered()).not.toContain("spike");
+    expect(lockOf(s, "S1")).toBe("free");
+    expect(types(s)).toEqual([
+      "spike-started",
+      "spike-waiting",
+      "spike-continued",
+      "spike-waiting",
+      "spike-continued",
+      "spike-waiting",
+      "spike-ended",
+    ]);
+    await expect(later.end(s.run, s.key, "S1", "Again")).rejects.toThrow(
+      "Spike S1 does not wait for a judgement: it has ended",
+    );
+    const document = fs.readFileSync(
+      path.join(objectiveDir(s.repo, s.key), "spikes", "S1.md"),
+      "utf8",
+    );
+    expect(document).toContain(
+      "## Your judgement\n\nThe blue one, without the banner",
+    );
+    expect(document).toContain("## Your feedback\n\n- Make the header blue");
+  });
+
+  it("makes its worktree again from its ref when that is gone, and keeps what a turn out of time had noted", async () => {
+    let restored: string | undefined;
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(writes("as judged\n"))
+      .mockImplementationOnce(({ options }) => {
+        const cwd = options.cwd as string;
+        restored = fs.readFileSync(path.join(cwd, "mock.html"), "utf8");
+        fs.writeFileSync(path.join(cwd, "mock.html"), "half changed\n");
+        fs.writeFileSync(
+          spikeNotes(cwd),
+          JSON.stringify({ answer: "Rounder, so far", faked: ["no data"] }),
+        );
+        return new Promise<never>(() => {});
+      });
+    const s = await setup(agent as StageRunner, { minute: 20 });
+    const waiting = await (
+      await s.spikes.start(s.run, s.key, { question: "Mock?", judge: true })
+    ).done;
+    const first = waiting.worktree as string;
+    git(s.bare.main, "worktree", "remove", "--force", first);
+    const timed = await (
+      await s.spikes.continue(s.run, s.key, "S1", {
+        feedback: "Rounder",
+        minutes: 1,
+      })
+    ).done;
+    // Another directory, with the code its ref held.
+    expect(timed.worktree).not.toBe(first);
+    expect(restored).toBe("as judged\n");
+    expect(JSON.parse(agent.mock.calls[1][0].prompt).instructions).toMatch(
+      /holds your code as you left/,
+    );
+    // What the turn before found stands whole: the notes only add to it.
+    expect(timed).toMatchObject({
+      state: "waiting",
+      turns: 2,
+      verdict: "yes",
+      answer: findings.answer,
+      tried: findings.tried,
+      learned: findings.learned,
+      faked: [...findings.faked, "no data"],
+      look: findings.look,
+      ref: `refs/orca/${s.key}/S1-2`,
+    });
+    expect(timed.limits.slice(0, -1)).toEqual(findings.limits);
+    expect(timed.limits.at(-1)).toMatch(
+      /1 min timebox of the turn on "Rounder" ran out.*Its notes said: Rounder, so far$/,
+    );
+    expect(git(s.bare.main, "show", `${timed.ref}:mock.html`)).toBe(
+      "half changed",
+    );
+    // The turn before is still where it was saved.
+    expect(git(s.bare.main, "show", `refs/orca/${s.key}/S1:mock.html`)).toBe(
+      "as judged",
+    );
+    expect(refs(s).split("\n")).toHaveLength(2);
+    expect(s.scratch()).toEqual([path.basename(timed.worktree as string)]);
+    expect(s.kept).toEqual([]);
+  });
+
+  it("ends for good when the user or an archive stops its turn, and waits on when its session ends", async () => {
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(writes("one\n"))
+      .mockImplementationOnce(writes("two\n"))
+      .mockImplementation(() => new Promise<never>(() => {}));
+    const s = await setup(agent as StageRunner);
+    for (const question of ["One?", "Two?"])
+      await (await s.spikes.start(s.run, s.key, { question, judge: true }))
+        .done;
+    const stopped = await s.spikes.continue(s.run, s.key, "S1", {
+      feedback: "More",
+    });
+    const left = await s.spikes.continue(s.run, s.key, "S2", {
+      feedback: "More",
+    });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(4));
+    stopped.stop("Stopped by the user");
+    expect(await stopped.done).toMatchObject({
+      state: "done",
+      verdict: "yes",
+      error: "Stopped by the user",
+    });
+    expect((await stopped.done).judgement).toBeUndefined();
+    await s.spikes.stopAll("Its session ended before it did");
+    const [, waits] = loadSpikes(s.repo, s.key);
+    expect(waits).toMatchObject({
+      state: "waiting",
+      verdict: "yes",
+      error: "Its session ended before it did",
+    });
+    expect(waits).toEqual(await left.done);
+    expect(s.scratch()).toEqual([path.basename(waits.worktree as string)]);
+    expect(s.ended.map(({ outcome }) => outcome.stopped)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+    // A first turn has found nothing to wait with.
+    const begun = await s.spikes.start(s.run, s.key, {
+      question: "Three?",
+      judge: true,
+    });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(5));
+    await s.spikes.stopAll("Its session ended before it did");
+    expect(await begun.done).toMatchObject({ state: "abandoned" });
+  });
+
+  it("never loses code a later turn could not save, and lets no turn change code that is on no ref", async () => {
+    /** A repository of its own, which git would keep none of the files of. */
+    const nest = (cwd: string) => {
+      const nested = path.join(cwd, "nested");
+      fs.mkdirSync(nested);
+      git(nested, "init", "-q");
+      commitFile(nested, "inner.txt", "inner\n");
+    };
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(writes("one\n"))
+      .mockImplementationOnce(async (request) => {
+        nest(request.options.cwd as string);
+        return writes("two\n")(request);
+      })
+      .mockImplementationOnce(writes("three\n"))
+      .mockImplementationOnce(async ({ options }) => {
+        // What the user asked to be taken out again.
+        fs.rmSync(path.join(options.cwd as string, "mock.html"));
+        return findings as never;
+      });
+    const s = await setup(agent as StageRunner);
+    await (
+      await s.spikes.start(s.run, s.key, { question: "Mock?", judge: true })
+    ).done;
+    const second = await (
+      await s.spikes.continue(s.run, s.key, "S1", { feedback: "Nest it" })
+    ).done;
+    // The first turn's ref is not the code that is there now.
+    expect(second).toMatchObject({
+      state: "waiting",
+      turns: 2,
+      ref: `refs/orca/${s.key}/S1`,
+    });
+    expect(second.unsaved).toMatch(/nested: a repository of its own/);
+    const cwd = second.worktree as string;
+    // No agent is let at the only copy of it.
+    const refused = await (
+      await s.spikes.continue(s.run, s.key, "S1", { feedback: "More" })
+    ).done;
+    expect(agent).toHaveBeenCalledTimes(2);
+    expect(refused).toMatchObject({ state: "waiting", turns: 2 });
+    expect(refused.error).toMatch(/Its code so far could not be saved/);
+    // Nor does an archive remove it for the ref it has.
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      /Spike S1's code could not be saved/,
+    );
+    expect(fs.readFileSync(path.join(cwd, "mock.html"), "utf8")).toBe("two\n");
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ state: "done" });
+    // Once it can be saved it is, and then it goes.
+    fs.rmSync(path.join(cwd, "nested"), { recursive: true });
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    const [saved] = loadSpikes(s.repo, s.key);
+    expect(saved.ref).toBe(`refs/orca/${s.key}/S1-2`);
+    expect(saved.unsaved).toBeUndefined();
+    expect(git(s.bare.main, "show", `${saved.ref}:mock.html`)).toBe("two");
+    expect(s.scratch()).toEqual([]);
+    // A turn that leaves the worktree as the branch has it leaves no ref
+    // that says otherwise, and the next turn brings nothing back.
+    await (
+      await s.spikes.start(s.run, s.key, { question: "Again?", judge: true })
+    ).done;
+    const clean = await (
+      await s.spikes.continue(s.run, s.key, "S2", { feedback: "Take it out" })
+    ).done;
+    expect(agent).toHaveBeenCalledTimes(4);
+    expect(clean).toMatchObject({ state: "waiting", turns: 2 });
+    expect(clean.ref).toBeUndefined();
+    expect(clean.refCommit).toBeUndefined();
+  });
+
+  it("keeps a waiting spike's worktree under processes that would not end, from a further turn and from its end", async () => {
+    const agent = vi.fn<StageRunner>(async (request) => {
+      currentExecutionScope()?.registerChild({
+        kill: () => {},
+        drain: () => Promise.reject(new Error("pid 7 would not die")),
+      });
+      return writes("mock\n")(request);
+    });
+    const s = await setup(agent as StageRunner);
+    const stuck = await (
+      await s.spikes.start(s.run, s.key, { question: "Mock?", judge: true })
+    ).done;
+    expect(stuck).toMatchObject({
+      state: "waiting",
+      undrained: "pid 7 would not die",
+    });
+    const cwd = stuck.worktree as string;
+    await expect(
+      s.spikes.continue(s.run, s.key, "S1", { feedback: "More" }),
+    ).rejects.toThrow(/processes could not be ended \(pid 7 would not die\)/);
+    expect(lockOf(s, "S1")).toBe("free");
+    expect(loadSpikes(s.repo, s.key)[0]).toEqual(stuck);
+    // Their judgement is recorded; the worktree is still nobody's to remove.
+    const { spike: judged, outcome } = await s.spikes.end(
+      s.run,
+      s.key,
+      "S1",
+      "Good enough",
+    );
+    expect(outcome).toMatchObject({ stopped: false, undrained: true });
+    expect(outcome.problem).toMatch(/remove .* yourself once they are gone/);
+    expect(judged).toMatchObject({
+      state: "done",
+      judgement: "Good enough",
+      undrained: "pid 7 would not die",
+      worktree: cwd,
+      ref: `refs/orca/${s.key}/S1`,
+    });
+    expect(fs.existsSync(cwd)).toBe(true);
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      /processes could not be ended/,
+    );
+    expect(fs.existsSync(cwd)).toBe(true);
+  });
+
+  it("makes the worktree again when making it was cut off, and saves nothing of the half", async () => {
+    const agent = vi.fn<StageRunner>(writes("whole\n"));
+    const s = await setup(agent as StageRunner);
+    const waiting = await (
+      await s.spikes.start(s.run, s.key, { question: "Mock?", judge: true })
+    ).done;
+    git(
+      s.bare.main,
+      "worktree",
+      "remove",
+      "--force",
+      waiting.worktree as string,
+    );
+    // A session that died as it made the worktree again: a directory, on
+    // record, with half of the code.
+    let half = "";
+    continueSpike(s.repo, s.key, "S1", { feedback: "More", minutes: 5 }, () => {
+      half = path.join(s.repo.root, `${spikeScratchPrefix(s.key, "S1")}half`);
+      fs.mkdirSync(half);
+      return { worktree: half, worktreeIdentity: scratchIdentity(half) };
+    });
+    git(
+      s.bare.main,
+      "worktree",
+      "add",
+      "-q",
+      "--detach",
+      "--force",
+      half,
+      waiting.commit,
+    );
+    fs.writeFileSync(path.join(half, "mock.html"), "ha");
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({
+      state: "running",
+      preparing: true,
+    });
+    await sweepSpikes(exec, s.repo, s.key);
+    const [recovered] = loadSpikes(s.repo, s.key);
+    // The half is nothing to look at: it goes, and the ref stays as it was.
+    expect(recovered).toMatchObject({
+      state: "waiting",
+      ref: waiting.ref,
+      refCommit: waiting.refCommit,
+    });
+    expect(recovered.worktree).toBeUndefined();
+    expect(recovered.preparing).toBeUndefined();
+    expect(fs.existsSync(half)).toBe(false);
+    let seen: string | undefined;
+    agent.mockImplementationOnce(async ({ options }) => {
+      seen = fs.readFileSync(
+        path.join(options.cwd as string, "mock.html"),
+        "utf8",
+      );
+      return findings as never;
+    });
+    const next = await (
+      await s.spikes.continue(s.run, s.key, "S1", { feedback: "Again" })
+    ).done;
+    expect(seen).toBe("whole\n");
+    expect(next.worktree).not.toBe(half);
+    expect(next.preparing).toBeUndefined();
+    expect(fs.existsSync(half)).toBe(false);
+    expect(refs(s)).toBe(waiting.ref);
+  });
+
+  it("saves what the user changed since its last turn before anything removes it, and is archived without a worktree too", async () => {
+    const agent = vi.fn<StageRunner>(writes("mock\n"));
+    const s = await setup(agent as StageRunner);
+    for (const question of ["One?", "Two?"])
+      await (await s.spikes.start(s.run, s.key, { question, judge: true }))
+        .done;
+    const [one, two] = loadSpikes(s.repo, s.key);
+    // Ended, by whoever did not get to save it: the record says so.
+    fs.writeFileSync(path.join(one.worktree as string, "mock.html"), "mine\n");
+    expect(judgeSpike(s.repo, s.key, "S1", "Mine is better")).toMatchObject({
+      state: "done",
+      ref: one.ref,
+      unsaved: RESAVE,
+    });
+    // A turn that could not make its worktree again leaves none on record.
+    git(s.bare.main, "worktree", "remove", "--force", two.worktree as string);
+    continueSpike(
+      s.repo,
+      s.key,
+      "S2",
+      { feedback: "More", minutes: 5 },
+      () => undefined,
+    );
+    const failed = endSpike(
+      s.repo,
+      s.key,
+      "S2",
+      { state: "waiting", error: "no worktree" },
+      "removed",
+    );
+    expect(failed.worktree).toBeUndefined();
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    const [saved, archived] = loadSpikes(s.repo, s.key);
+    expect(saved).toMatchObject({
+      state: "done",
+      judgement: "Mine is better",
+      ref: `refs/orca/${s.key}/S1-2`,
+    });
+    expect(saved.unsaved).toBeUndefined();
+    expect(git(s.bare.main, "show", `${saved.ref}:mock.html`)).toBe("mine");
+    expect(failed.state).toBe("waiting");
+    expect(archived).toMatchObject({ state: "done" });
+    expect(s.scratch()).toEqual([]);
+  });
+
+  it("is judged with what it had found when a later turn died with its session", async () => {
+    const agent = vi.fn<StageRunner>(writes("mock\n"));
+    const s = await setup(agent as StageRunner);
+    const waiting = await (
+      await s.spikes.start(s.run, s.key, { question: "Mock?", judge: true })
+    ).done;
+    continueSpike(
+      s.repo,
+      s.key,
+      "S1",
+      { feedback: "More", minutes: 5 },
+      () => undefined,
+    );
+    fs.writeFileSync(
+      path.join(waiting.worktree as string, "mock.html"),
+      "cut off\n",
+    );
+    const { spike, outcome } = await new SpikeRunner().end(
+      s.run,
+      s.key,
+      "S1",
+      "The first one was enough",
+    );
+    expect(outcome).toEqual({ stopped: false });
+    expect(spike).toMatchObject({
+      state: "done",
+      judgement: "The first one was enough",
+      answer: findings.answer,
+      error: "Its session ended before its turn did",
+      ref: `refs/orca/${s.key}/S1-2`,
+    });
+    expect(spike.unsaved).toBeUndefined();
+    expect(git(s.bare.main, "show", `${spike.ref}:mock.html`)).toBe("cut off");
+    expect(s.scratch()).toEqual([]);
+  });
+
+  it("is left to the user by a sweep, whose archive alone ends it", async () => {
+    const agent = vi.fn<StageRunner>(writes("mock\n"));
+    const s = await setup(agent as StageRunner);
+    for (const question of ["One?", "Two?"])
+      await (await s.spikes.start(s.run, s.key, { question, judge: true }))
+        .done;
+    // A later turn whose session died: nobody holds it.
+    continueSpike(
+      s.repo,
+      s.key,
+      "S2",
+      { feedback: "More", minutes: 5 },
+      () => undefined,
+    );
+    const dead = loadSpikes(s.repo, s.key)[1];
+    expect(dead).toMatchObject({ state: "running" });
+    fs.writeFileSync(path.join(dead.worktree as string, "mock.html"), "cut\n");
+    // A write of the first one's turn that was cut off after its record.
+    const directory = objectiveDir(s.repo, s.key);
+    const journalFile = path.join(directory, "journal.jsonl");
+    const lines = fs.readFileSync(journalFile, "utf8").trimEnd().split("\n");
+    const lost = lines.findIndex((line) => line.includes("spike-waiting"));
+    fs.writeFileSync(
+      journalFile,
+      `${lines.filter((_, at) => at !== lost).join("\n")}\n`,
+    );
+    fs.rmSync(path.join(directory, "spikes", "S1.md"));
+    await sweepSpikes(exec, s.repo, s.key);
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(types(s).filter((type) => type === "spike-waiting")).toHaveLength(3);
+    expect(
+      fs.readFileSync(path.join(directory, "spikes", "S1.md"), "utf8"),
+    ).toContain("Waits for your judgement");
+    const [one, two] = loadSpikes(s.repo, s.key);
+    expect(one).toMatchObject({ state: "waiting" });
+    // What the dead turn had written is saved as its session would have.
+    expect(two).toMatchObject({
+      state: "waiting",
+      verdict: "yes",
+      error: "Its session ended before its turn did",
+      ref: `refs/orca/${s.key}/S2-2`,
+    });
+    expect(git(s.bare.main, "show", `${two.ref}:mock.html`)).toBe("cut");
+    expect(s.scratch()).toHaveLength(2);
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    for (const spike of loadSpikes(s.repo, s.key)) {
+      expect(spike).toMatchObject({ state: "done", judge: true });
+      expect(spike.judgement).toBeUndefined();
+      expect(spike.worktree).toBeUndefined();
+      expect(spike.ref).toBeDefined();
+    }
+    expect(s.scratch()).toEqual([]);
+    expect(
+      fs.readFileSync(
+        path.join(objectiveDir(s.repo, s.key), "spikes", "S1.md"),
+        "utf8",
+      ),
+    ).toContain("It was ended without your judgement.");
   });
 });
 

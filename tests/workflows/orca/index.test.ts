@@ -886,6 +886,147 @@ describe("Orca commands and conversation tools", () => {
       fs.readdirSync(h.repo.root).filter((name) => name.includes("spike")),
     ).toEqual([]);
   });
+  it("has a spike wait for the user's judgement, holds the plan meanwhile, and ends it only with their words", async () => {
+    const found = {
+      verdict: "yes",
+      answer: "The mock reads well",
+      tried: [],
+      learned: [],
+      limits: [],
+      faked: ["the list is hardcoded"],
+      look: "open mock.html",
+    };
+    const agent = vi.fn<StageRunner>(async (request) =>
+      request.stage === "spike" ? (found as never) : research(request),
+    );
+    const h = await harness(agent as StageRunner);
+    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
+    const last = () => vi.mocked(h.ctx.ui.notify).mock.calls.at(-1)?.[0];
+    try {
+      await h.begin("--base main Add retry backoff");
+      const key = loadedObjective(h.repo) as string;
+      const spike = (args: object) =>
+        h.call("obj_spike", { objective: key, ...args });
+      // Which of the three it is has to be plain.
+      for (const [args, refusal] of [
+        [{}, "A new spike needs its `question`"],
+        [{ feedback: "Bluer" }, "name it in `spike`"],
+        [{ judgement: "Fine" }, "name it in `spike`"],
+        [{ spike: "S1", question: "Other?" }, "keeps its question"],
+        [{ spike: "S1", judge: true, feedback: "Bluer" }, "keeps its question"],
+        [{ spike: "S1" }, "not neither"],
+        [{ spike: "S1", feedback: "Bluer", judgement: "Fine" }, "not both"],
+        [{ spike: "S1", judgement: "Fine", minutes: 5 }, "ends the spike"],
+        [{ spike: "S1", feedback: "Bluer" }, "The objective has no spike S1"],
+      ] as const)
+        await expect(spike(args)).rejects.toThrow(refusal);
+      expect(loadSpikes(h.repo, key)).toEqual([]);
+      h.sendMessage.mockClear();
+      expect(
+        data(await spike({ question: "Reads well?", judge: true })),
+      ).toMatchObject({
+        status: "started",
+        spike: "S1",
+        next: expect.stringContaining("waits"),
+      });
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
+      const [message, options] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(message.details.summary).toBe("Spike S1 waits for you");
+      expect(message.content).toContain(
+        "Spike S1 waits for your judgement (yes: The mock reads well)",
+      );
+      expect(message.content).toContain("never give one for them");
+      expect(message.content).toContain("Spikes: S1 waits for you");
+      expect(options).toMatchObject({ triggerTurn: true });
+      const [waiting] = loadSpikes(h.repo, key);
+      expect(waiting).toMatchObject({ state: "waiting", judge: true });
+      expect(message.content).toContain(waiting.worktree);
+      expect(data(await h.call("obj_context", {})).objective).toMatchObject({
+        spikes: [
+          {
+            id: "S1",
+            state: "waiting",
+            look: "open mock.html",
+            worktree: waiting.worktree,
+          },
+        ],
+      });
+      // It is no work that runs: nothing here would be stopped with the session.
+      expect(
+        await h.commands.get("obj")?.getArgumentCompletions?.("spike stop "),
+      ).toMatchObject([{ label: "S1" }]);
+      // No plan while it waits, by the tool or by the user's own command.
+      await h.call("obj_update", {
+        objective: key,
+        write: {
+          outcome: "Retry with backoff",
+          requirements: [{ text: "Back off" }],
+        },
+      });
+      await expect(h.call("obj_plan", { objective: key })).rejects.toThrow(
+        /Spike S1 waits for the user's judgement.*\/obj spike stop S1/,
+      );
+      await h.obj("start");
+      await vi.waitFor(() =>
+        expect(last()).toContain("Spike S1 waits for the user's judgement"),
+      );
+      // The model never judges for them.
+      await expect(
+        spike({ spike: "S1", judgement: "Looks fine to me" }),
+      ).rejects.toThrow("only the user judges a spike");
+      expect(loadSpikes(h.repo, key)[0]).toMatchObject({ state: "waiting" });
+      // Their feedback has it go on, in any turn.
+      expect(
+        data(await spike({ spike: "S1", feedback: "Bluer", minutes: 7 })),
+      ).toMatchObject({ status: "continued", spike: "S1", minutes: 7 });
+      await vi.waitFor(() =>
+        expect(loadSpikes(h.repo, key)[0]).toMatchObject({
+          state: "waiting",
+          turns: 2,
+          feedback: ["Bluer"],
+        }),
+      );
+      behind.mockReturnValue(true);
+      const ended = data(
+        await spike({ spike: "S1", judgement: "The blue one. Skip the rest." }),
+      );
+      expect(ended).toMatchObject({
+        status: "ended",
+        spike: "S1",
+        judgement: "The blue one. Skip the rest.",
+      });
+      const [judged] = loadSpikes(h.repo, key);
+      expect(judged).toMatchObject({
+        state: "done",
+        judgement: "The blue one. Skip the rest.",
+      });
+      expect(judged.worktree).toBeUndefined();
+      expect(
+        fs.readdirSync(h.repo.root).filter((name) => name.includes("spike")),
+      ).toEqual([]);
+      // One the user ends by their command has no judgement.
+      await spike({ question: "And the other?", judge: true });
+      await vi.waitFor(() =>
+        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
+          "Spike S2 waits for you",
+        ),
+      );
+      h.sendMessage.mockClear();
+      await h.obj("spike", "stop S2");
+      expect(last()).toBe("Spike S2 ended without a judgement");
+      expect(loadSpikes(h.repo, key)[1]).toMatchObject({ state: "done" });
+      expect(loadSpikes(h.repo, key)[1].judgement).toBeUndefined();
+      expect(h.sendMessage.mock.calls[0][0].details).toMatchObject({
+        summary: "Spike S2 ended",
+        request: expect.stringContaining("without judging it"),
+      });
+      expect(h.sendMessage.mock.calls[0][1]).toMatchObject({
+        triggerTurn: false,
+      });
+    } finally {
+      await h.stop();
+    }
+  });
   it("says so in the UI when a spike's findings cannot be sent or its end cannot be recorded, shutdown included", async () => {
     let answer: (value: unknown) => void = () => {};
     const agent = vi.fn<StageRunner>(async (request) =>
@@ -1050,9 +1191,11 @@ describe("Orca commands and conversation tools", () => {
         "Its end could not be fully recorded",
       );
       vi.mocked(objectiveStore.endSpike).mockRestore();
-      // Still on record as running, and nobody here runs it.
+      // Still on record as running, and nobody runs it: the stop settles it.
       await h.obj("spike", "stop S1");
-      expect(last()).toContain("Spike S1 is not running in this session");
+      expect(last()).toBe(
+        "Spike S1 has ended already (abandoned: Its session ended before it did).",
+      );
     } finally {
       drained();
       await h.stop();

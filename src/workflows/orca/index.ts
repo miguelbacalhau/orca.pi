@@ -55,9 +55,12 @@ import {
   designId,
   objectiveKeySchema,
   phaseId,
+  saveFailure,
+  spikeId,
   spikeLine,
   spikeMark,
   spikeSummary,
+  spikeWaits,
 } from "./objective.ts";
 import {
   announce,
@@ -120,6 +123,7 @@ import {
   loadPlan,
   loadRecords,
   loadResearch,
+  loadSpikes,
   provisioningOutcome,
   withRecords,
 } from "./objective-store.ts";
@@ -175,6 +179,10 @@ import { NotBareLayout, type Repository, repository } from "./store.ts";
 /** What the model is told when it starts a build nobody asked for. */
 const NOT_ASKED =
   "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_start without asking again.";
+
+/** What the model is told when it ends a spike the user did not judge in this turn. */
+const NOT_JUDGED =
+  "Not ended: only the user judges a spike that waits for them, and this turn did not come from them. Do not try again now. Tell them what it found and how to look at it, and wait: once they say what they make of it, or to skip it, call obj_spike with their words as `judgement`.";
 
 /** What refuses a build while the objective is planned. */
 const PLANNING =
@@ -283,26 +291,55 @@ export default function orcaExtension(
       if (outcome.problem)
         tell(
           ctx,
-          outcome.undrained
-            ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept. Its code is on no ref yet: once they are gone, the next spike or /obj archive saves it. Remove the worktree after that, or before to give the code up`
-            : outcome.unsaved
-              ? `Spike ${spike.id}'s scratch worktree ${spike.worktree} is kept (${outcome.problem}); the next spike or /obj archive tries to save it again, or remove it yourself to give the code up`
-              : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive tries again, or remove it yourself`,
+          spike.state === "waiting"
+            ? outcome.undrained
+              ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); it waits for you in ${spike.worktree}, where they may still write, and no further turn runs there. What its last turn changed is on no ref yet: it is saved when you end the spike. To go on with it instead, remove the worktree once they are gone, which gives up what is not saved, and it goes on in a new one with the code its ref holds`
+              : `The code of spike ${spike.id}, which waits for you in ${spike.worktree}, could not be saved (${outcome.problem}): it is saved again before its next turn and when it ends, and until then that worktree is its only copy`
+            : outcome.undrained
+              ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept. Its code is on no ref yet: once they are gone, the next spike or /obj archive saves it. Remove the worktree after that, or before to give the code up`
+              : outcome.unsaved
+                ? `Spike ${spike.id}'s scratch worktree ${spike.worktree} is kept (${outcome.problem}); the next spike or /obj archive tries to save it again, or remove it yourself to give the code up`
+                : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive tries again, or remove it yourself`,
           "warning",
         );
       if (ended || outcome.stopped || loadedObjective(repo) !== key) return;
+      const code =
+        outcome.unsaved && saveFailure(spike) && spike.worktree
+          ? ` Its code could not be saved (${saveFailure(spike)}), so its scratch worktree ${spike.worktree} is ${spike.state === "waiting" ? "its only copy" : "kept"}: say so.${spike.ref ? ` ${spike.ref} holds an earlier state of it.` : ""}`
+          : spike.ref
+            ? ` Its code is kept on ${spike.ref}, for reference only (git show ${spike.ref}).`
+            : "";
+      const [request, summary] =
+        spike.state === "waiting"
+          ? [
+              `${spike.error ? `The last turn of spike ${spike.id} came to nothing (${spike.error}): what it found before stands. ` : ""}Spike ${spike.id} ${spikeLine(spike)}. Its findings are in obj_update read: spikes.${code} Tell the user what it found, what it only fakes, and how to look at it: ${spike.worktree && !spike.preparing ? `its worktree is ${spike.worktree}` : "its worktree could not be made again, so there is nothing to look at until it goes on, which makes it again with its code"}${spike.look ? `, and \`look\` says what to run or open there` : ""}. Then ask what they make of it, and end your turn. What they want changed continues it (obj_spike with \`spike\` and their \`feedback\`); what they say of it once they have seen enough ends it (obj_spike with \`spike\` and their words as \`judgement\`). The judgement is theirs: never give one for them, and plan nothing while it waits.`,
+              `Spike ${spikeMark(spike)}`,
+            ]
+          : [
+              `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes.${code} Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
+              `Spike ${spikeMark(spike)}`,
+            ];
       tellResult(
         ctx,
         repo,
-        `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes${spike.ref ? `, and its code is kept on ${spike.ref}, for reference only (git show ${spike.ref})` : ""}${spike.unsaved && spike.worktree ? `. Its code could not be saved (${spike.unsaved}), so its scratch worktree ${spike.worktree} is kept: say so` : ""}. Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
-        `Spike ${spikeMark(spike)}`,
+        request,
+        summary,
         // The spike is recorded; only telling the conversation failed.
         (error) =>
           tell(
             ctx,
-            `Spike ${spike.id} ended (${spikeLine(spike)}) but its findings could not be sent: ${errorMessage(error)}. /obj status shows it`,
+            `Spike ${spike.id} ${spike.state === "waiting" ? "waits for you" : "ended"} (${spikeLine(spike)}) but its findings could not be sent: ${errorMessage(error)}. /obj status shows it`,
             "warning",
           ),
+        // One that went on, or was ended, since says something else by now.
+        () => {
+          const now = loadSpikes(repo, key).find((s) => s.id === spike.id);
+          return (
+            now?.state === spike.state &&
+            now.turns === spike.turns &&
+            now.feedback?.length === spike.feedback?.length
+          );
+        },
       );
     },
     onKept: (ctx, _repo, _key, kept) => tell(ctx, kept.join("; "), "warning"),
@@ -655,9 +692,18 @@ export default function orcaExtension(
     request: string,
     summary: string,
     failed: (error: unknown) => void,
+    /** Whether what it tells still holds, as it is about to be told. */
+    still: () => boolean = () => true,
   ) => {
     const key = loadedObjective(repo);
-    const moot = () => ended || key !== loadedObjective(repo);
+    const moot = () => {
+      if (ended || key !== loadedObjective(repo)) return true;
+      try {
+        return !still();
+      } catch {
+        return false;
+      }
+    };
     results.add({
       ctx,
       key: key ?? "",
@@ -1349,6 +1395,17 @@ export default function orcaExtension(
       hostingRefused(pi, repo, worktree, deps.sessions?.entry),
     session: hostedSession,
     loadedKey,
+    waitingSpikes: () => {
+      const key = loadedKey();
+      if (!currentRepo || !key) return [];
+      try {
+        return loadSpikes(currentRepo, key)
+          .filter(spikeWaits)
+          .map((spike) => spike.id);
+      } catch {
+        return [];
+      }
+    },
   });
   /**
    * Runs `/obj`, or `/orca`, for who gave it in this Pi: typed, by a key of the `o` view, or
@@ -1430,29 +1487,92 @@ export default function orcaExtension(
     objTool({
       name: "obj_spike",
       description:
-        "Start a spike for the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). The worktree is removed when it ends; the findings are saved with the objective as S<n>, and the code it wrote on a ref of its own, for reference only. Returns at launch; the findings arrive when it ends.",
+        "A spike of the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). Three calls. Start one with `question`: it returns at launch and the findings arrive when it ends, saved with the objective as S<n>, its code on a ref of its own for reference only. With `judge: true` it is the user's to judge (a prototype, a mock, anything to look at): when its agent has answered it waits, its worktree kept for them to look at. Continue one that waits with `spike` (its id) and `feedback`, what the user wants changed: another turn in the same worktree, in a new timebox. End one that waits with `spike` and `judgement`, the user's own words on it, also when they say to skip it: only in a turn the user began. No other combination is taken.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
-          question: Type.String({ minLength: 1 }),
+          question: Type.Optional(Type.String({ minLength: 1 })),
           minutes: Type.Optional(
             Type.Integer({ minimum: 1, maximum: MAX_MINUTES }),
           ),
+          judge: Type.Optional(Type.Boolean()),
+          spike: Type.Optional(spikeId),
+          feedback: Type.Optional(Type.String({ minLength: 1 })),
+          judgement: Type.Optional(Type.String({ minLength: 1 })),
         },
         { additionalProperties: false },
       ),
       execute: async (id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
-        const { spike, row } = await spikes.start(
-          snapshotAgent(ctx, repo, signal, id),
-          key,
-          {
-            question: params.question,
-            ...(params.minutes === undefined
-              ? {}
-              : { minutes: params.minutes }),
-          },
-        );
+        const { question, minutes, judge, feedback, judgement } = params;
+        const box = minutes === undefined ? {} : { minutes };
+        const run = snapshotAgent(ctx, repo, signal, id);
+        // Which of the three it is, by what it names: nothing is guessed.
+        if (params.spike === undefined) {
+          if (feedback !== undefined || judgement !== undefined)
+            throw new Error(
+              "`feedback` and `judgement` are about a spike that waits: name it in `spike`",
+            );
+          if (question === undefined)
+            throw new Error(
+              "A new spike needs its `question`; to continue or end one that waits, name it in `spike`",
+            );
+        } else {
+          if (question !== undefined || judge !== undefined)
+            throw new Error(
+              `Spike ${params.spike} keeps its question and who judges it: pass \`spike\` with \`feedback\` or \`judgement\` alone, or start another spike with \`question\``,
+            );
+          if ((feedback === undefined) === (judgement === undefined))
+            throw new Error(
+              `Pass one of \`feedback\` (the user wants spike ${params.spike} changed: it goes on) and \`judgement\` (their words on it: it ends), not ${feedback === undefined ? "neither" : "both"}`,
+            );
+          if (judgement !== undefined && minutes !== undefined)
+            throw new Error(
+              "A judgement ends the spike: `minutes` is the timebox of a turn",
+            );
+        }
+        if (params.spike !== undefined && judgement !== undefined) {
+          if (!userBehind()) throw new Error(NOT_JUDGED);
+          const { spike, outcome } = await spikes.end(
+            run,
+            key,
+            params.spike,
+            judgement,
+          );
+          return toolResult(
+            {
+              objective: key,
+              status: "ended",
+              spike: spike.id,
+              judgement: spike.judgement,
+              ...(spike.ref
+                ? {
+                    ref: outcome.unsaved
+                      ? `${spike.ref} holds an earlier state of its code: the latest could not be saved`
+                      : spike.ref,
+                  }
+                : {}),
+              ...(outcome.problem
+                ? {
+                    worktree: `Kept (${outcome.problem}): ${spike.worktree}. Tell the user`,
+                  }
+                : {}),
+              next: "Write what they approved into the requirements and the design, and what they rejected and why into decisions, each naming this spike in `evidence`",
+            },
+            `Spike ${spike.id} judged`,
+          );
+        }
+        const { spike, row } =
+          params.spike === undefined
+            ? await spikes.start(run, key, {
+                question: question as string,
+                ...box,
+                ...(judge ? { judge: true } : {}),
+              })
+            : await spikes.continue(run, key, params.spike, {
+                feedback: feedback as string,
+                ...box,
+              });
         sayBeside(ctx);
         // The row names the spike's model, not the session's.
         const model = row.model ?? sessionModel(ctx);
@@ -1460,12 +1580,17 @@ export default function orcaExtension(
         return toolResult(
           {
             objective: key,
-            status: "started",
+            status: params.spike === undefined ? "started" : "continued",
             spike: spike.id,
             minutes: spike.minutes,
             commit: spike.commit,
+            ...(spike.judge
+              ? {
+                  next: "A message brings the findings when its agent has answered. It then waits for the user's judgement",
+                }
+              : {}),
           },
-          `Spike ${spike.id} started · ${spike.minutes} min`,
+          `Spike ${spike.id} ${params.spike === undefined ? "started" : "goes on"} · ${spike.minutes} min`,
         );
       },
     }),

@@ -193,6 +193,11 @@ export const spikeVerdictSchema = Type.Union([
  * while its agent works; `done` once it answered or its timebox of `minutes`
  * ran out, with a verdict either way (`inconclusive` is one); `abandoned`
  * when it was stopped or failed, with why in `error`.
+ *
+ * One the user judges (`judge`) is `waiting` once its agent answered: no
+ * process of it runs, its worktree stays for them to look at, and nobody
+ * holds its lock. Their feedback has it run another turn there (`running`
+ * again, with what it found so far kept); their judgement ends it (`done`).
  */
 export const spikeSchema = Type.Object(
   {
@@ -200,13 +205,27 @@ export const spikeSchema = Type.Object(
     id: spikeId,
     state: Type.Union([
       Type.Literal("running"),
+      Type.Literal("waiting"),
       Type.Literal("done"),
       Type.Literal("abandoned"),
     ]),
     question: text,
-    /** The timebox, in minutes. */
+    /** The timebox of its turn, the last one's, in minutes. */
     minutes: Type.Integer({ minimum: 1 }),
     commit: sha,
+    /** The user judges it: it waits for them once its agent answered. */
+    judge: Type.Optional(Type.Literal(true)),
+    /** How many turns of its agent ended with findings. */
+    turns: Type.Optional(Type.Integer({ minimum: 1 })),
+    /** What the user wanted changed, each time it went on: one entry a turn. */
+    feedback: Type.Optional(strings),
+    /** What the user said of it as they ended it, in their words. */
+    judgement: Type.Optional(text),
+    /**
+     * Its worktree is being made again for another turn and may hold half
+     * of its code: nothing saves it, and the next turn makes another.
+     */
+    preparing: Type.Optional(Type.Literal(true)),
     /**
      * The scratch worktree, a directory the spike created under a name of
      * its own, for as long as it may exist: dropped once it is removed.
@@ -249,6 +268,10 @@ export const spikeSchema = Type.Object(
     faked: Type.Optional(strings),
     /** How to see it: the command to run or the file to open. */
     look: Type.Optional(text),
+    /**
+     * Why it was abandoned. On one that has findings: why its last turn came
+     * to nothing, so that these are the turn's before it.
+     */
     error: Type.Optional(text),
   },
   { additionalProperties: false },
@@ -271,21 +294,64 @@ export type SpikeFindings = Static<typeof spikeFindingsSchema>;
 /** A spike at a glance: its state, and the answer or why it has none. */
 export function spikeSummary(
   spike: Spike,
-): Pick<Spike, "id" | "state" | "question" | "verdict" | "answer" | "error"> {
-  const { id, state, question, verdict, answer, error } = spike;
+): Pick<
+  Spike,
+  | "id"
+  | "state"
+  | "question"
+  | "verdict"
+  | "answer"
+  | "error"
+  | "look"
+  | "worktree"
+  | "judgement"
+> {
+  const { id, state, question, verdict, answer, error, judgement } = spike;
   return JSON.parse(
-    JSON.stringify({ id, state, question, verdict, answer, error }),
+    JSON.stringify({
+      ...{ id, state, question, verdict, answer, error, judgement },
+      // Where the user looks at one that waits for them.
+      ...(state === "waiting"
+        ? // Half of a worktree that was being made again is nothing to look at.
+          spike.preparing
+          ? { look: spike.look }
+          : { look: spike.look, worktree: spike.worktree }
+        : {}),
+    }),
   );
 }
-/** `yes: <answer>`, `abandoned: <why>`. */
+/**
+ * What `unsaved` says of a worktree that is to go and whose code is on its
+ * ref: saved once more before it is removed, since whoever looked at it or
+ * works in it may have changed it. Nothing failed.
+ */
+export const RESAVE = "it is saved once more before its worktree goes";
+/** Why a spike's code could not be saved, when a save failed. */
+export const saveFailure = (
+  spike: Pick<Spike, "unsaved">,
+): string | undefined => (spike.unsaved === RESAVE ? undefined : spike.unsaved);
+/** Whether a spike waits for the user's judgement. */
+export const spikeWaits = (spike: Pick<Spike, "state">): boolean =>
+  spike.state === "waiting";
+/**
+ * Whether the user has yet to judge a spike that is theirs to judge: it
+ * waits for them, or a turn of it runs and it waits after that.
+ */
+export const spikeOwed = (spike: Pick<Spike, "state" | "judge">): boolean =>
+  spike.state === "waiting" ||
+  (spike.state === "running" && spike.judge === true);
+/** `yes: <answer>`, `abandoned: <why>`, `waits for your judgement (yes: <answer>)`. */
 export function spikeLine(spike: Spike): string {
+  const found = `${spike.verdict ?? spike.state}${spike.answer ? `: ${spike.answer}` : ""}`;
   return spike.state === "abandoned"
     ? `abandoned: ${spike.error ?? "no reason recorded"}`
-    : `${spike.verdict ?? spike.state}${spike.answer ? `: ${spike.answer}` : ""}`;
+    : spike.state === "waiting"
+      ? `waits for your judgement (${found})`
+      : found;
 }
-/** `S1 yes`, `S2 running`, `S3 abandoned`. */
+/** `S1 yes`, `S2 running`, `S3 abandoned`, `S4 waits for you`. */
 export function spikeMark(spike: Spike): string {
-  return `${spike.id} ${spike.state === "done" ? (spike.verdict ?? "done") : spike.state}`;
+  return `${spike.id} ${spike.state === "done" ? (spike.verdict ?? "done") : spike.state === "waiting" ? "waits for you" : spike.state}`;
 }
 /** Why the user's ruling on a failed final acceptance was decided, when they still gave it. */
 export const VERIFY_RULED = "Ruled by the user at final acceptance";
@@ -1069,6 +1135,16 @@ export const journalPayloads = {
     { additionalProperties: false },
   ),
   "spike-started": Type.Object(
+    { id: spikeId },
+    { additionalProperties: false },
+  ),
+  /** Its agent answered, and it waits for the user's judgement. */
+  "spike-waiting": Type.Object(
+    { id: spikeId, verdict: Type.Optional(spikeVerdictSchema) },
+    { additionalProperties: false },
+  ),
+  /** The user's feedback has it run another turn. */
+  "spike-continued": Type.Object(
     { id: spikeId },
     { additionalProperties: false },
   ),

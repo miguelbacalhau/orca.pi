@@ -20,6 +20,8 @@ import {
   type Proposal,
   planDraftSchema,
   settlesNothing,
+  spikeOwed,
+  spikeWaits,
   staleDesign,
   staleDesignLine,
 } from "./objective.ts";
@@ -102,18 +104,30 @@ export const blocking = (finding: Pick<Finding, "severity">): boolean =>
 /**
  * Why the gate cannot start for these records, or undefined when it can:
  * an archived objective, an active phase (an executor runs it, or it was
- * interrupted: one executor at a time), an open decision other than one a
- * blocked phase waits on (that phase stays blocked through replanning), or
- * no outcome or no requirements yet.
+ * interrupted: one executor at a time), a spike the user has yet to judge
+ * (what they make of it belongs in the plan), an open decision
+ * other than one a blocked phase waits on (that phase stays blocked through
+ * replanning), or no outcome or no requirements yet.
  */
 export function planningRefusal(
-  records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
+  records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan"> &
+    Partial<Pick<ObjectiveRecords, "spikes">>,
 ): string | undefined {
-  const { objective, decisions, plan } = records;
+  const { objective, decisions, plan, spikes = [] } = records;
   if (objective.archive) return `Objective ${objective.title} is archived`;
   const active = (plan?.phases ?? []).filter((p) => p.state === "active");
   if (active.length)
     return `${active.map((p) => p.id).join(", ")} ${active.length === 1 ? "is" : "are"} active: an executor is running ${active.length === 1 ? "it" : "them"}, or was interrupted. Plan again once it has stopped.`;
+  const owed = spikes.filter(spikeOwed);
+  if (owed.length) {
+    const ids = owed.map((s) => s.id);
+    const one = ids.length === 1;
+    const skip = `To plan without, they say to skip it (then obj_spike with \`spike\` and their words as \`judgement\`, once it waits) or type /obj spike stop ${ids[0]}`;
+    // A turn of one runs: what it builds is theirs to judge after it.
+    return owed.every(spikeWaits)
+      ? `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for the user's judgement, which the plan is to be made with: plan once they have said what they make of ${one ? "it" : "each"}. ${skip}`
+      : `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "is" : "are"} the user's to judge, and ${one ? "its" : "a"} turn still runs: plan once they have seen what it builds and said what they make of it. ${skip}`;
+  }
   const held = new Set(
     (plan?.phases ?? []).flatMap((p) =>
       p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
@@ -391,7 +405,10 @@ export async function planObjective(
       const current = loadRecords(repo, key);
       return (
         identity !== planIdentity(repo, current, tip) ||
-        current.proposal !== number
+        current.proposal !== number ||
+        // A spike the user has yet to judge began meanwhile: what they
+        // make of it belongs in the plan.
+        current.spikes.some(spikeOwed)
       );
     };
     const tipNow = () =>

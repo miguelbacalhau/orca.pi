@@ -63,7 +63,7 @@ import {
   parseLoop,
 } from "./loop.ts";
 import { objNotice } from "./notice.ts";
-import { type Objective, spikeLine } from "./objective.ts";
+import { type Objective, saveFailure, spikeLine } from "./objective.ts";
 import {
   type Archived,
   type ArchiveInspection,
@@ -91,7 +91,7 @@ import {
   objectiveDigest,
   parseNew,
 } from "./objective-session.ts";
-import type { SpikeRunner } from "./objective-spike.ts";
+import { type SpikeRunner, sweepSpikes } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
@@ -155,7 +155,7 @@ export interface OrcaCommandDeps {
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active" | "ask" | "cancel" | "forget">;
   /** The spikes this session runs: an archive stops the objective's first. */
-  spikes: Pick<SpikeRunner, "active" | "stop">;
+  spikes: Pick<SpikeRunner, "active" | "stop" | "end">;
   /** The one objective this session is for, when a hub hosts it. */
   hosted(): string | undefined;
   /** Whether the model here can create an objective: only the hub's can. */
@@ -173,6 +173,8 @@ export interface OrcaCommandDeps {
   ): Pick<ObjectiveSession, "stop" | "work" | "beside"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
+  /** The loaded objective's spikes that wait for the user's judgement, for completion. */
+  waitingSpikes: () => string[];
   /** `/orca init` and `/orca doctor`: what health has to fix, and the fix of one. */
   doctor(ctx: ExtensionContext, request: DoctorRequest): Promise<void>;
   /** The ids `/orca doctor` takes, for completion, which has no context. */
@@ -261,6 +263,7 @@ export function createObjCommand(
     refused,
     session,
     loadedKey,
+    waitingSpikes,
   } = deps;
 
   /**
@@ -773,7 +776,8 @@ export function createObjCommand(
    * `/obj spike stop <S<n>>`: ends one spike this session runs, through the
    * runner's own stop, so it is recorded as abandoned and its worktree goes
    * as any ended spike's does. The conversation, which waits for its
-   * findings, learns there are none.
+   * findings, learns there are none. One that waits for the user's judgement
+   * is ended without one, whichever session ran it.
    */
   const stopSpike = async (
     ctx: ObjContext,
@@ -781,14 +785,55 @@ export function createObjCommand(
     key: string,
     id: string,
   ): Promise<void> => {
-    const running = spikes.active.get(`${key}/${id}`);
+    let running = spikes.active.get(`${key}/${id}`);
+    // The turn of one the user judges is over but for its cleanup, and it
+    // waits after that: ended then, as one that waits.
+    if (running?.ending() && running.spike.judge) {
+      await running.done.catch(() => undefined);
+      running = undefined;
+    }
     if (!running) {
-      const spike = loadSpikes(repo, key).find((s) => s.id === id);
+      const recorded = () => loadSpikes(repo, key).find((s) => s.id === id);
+      // One whose session is gone is settled first: with what it had found
+      // it waits, and is ended here as one that waits.
+      if (recorded()?.state === "running")
+        try {
+          const kept = await sweepSpikes(pi, repo, key);
+          if (kept.length) ctx.ui.notify(kept.join("\n"), "warning");
+        } catch (error) {
+          ctx.ui.notify(
+            `Spike ${id} could not be settled: ${errorMessage(error)}`,
+            "warning",
+          );
+        }
+      const spike = recorded();
+      if (spike?.state === "waiting") {
+        const ended = await spikes.end({ exec: pi, repo }, key, id);
+        ctx.ui.notify(
+          `Spike ${id} ended without a judgement${ended.outcome.problem ? `; its scratch worktree ${ended.spike.worktree} is kept (${ended.outcome.problem})` : ""}`,
+          ended.outcome.problem ? "warning" : "info",
+        );
+        if (loadedObjective(repo) !== key) return;
+        await loadContext(
+          ctx,
+          repo,
+          `The user ended spike ${id} without judging it: what it found stands as findings, and says nothing of what they make of it.${
+            saveFailure(ended.spike) && ended.spike.worktree
+              ? ` Its code could not be saved (${saveFailure(ended.spike)}), so its scratch worktree ${ended.spike.worktree} is kept.`
+              : ended.spike.ref
+                ? ` Its code is kept on ${ended.spike.ref}, for reference only.`
+                : ""
+          } Do not start it again unless they ask.`,
+          false,
+          `Spike ${id} ended`,
+        );
+        return;
+      }
       ctx.ui.notify(
         spike === undefined
           ? `The loaded objective has no spike ${id}.`
           : spike.state === "running"
-            ? `Spike ${id} is not running in this session: the one that runs it can stop it, and if that session is gone the next spike or an archive settles it.`
+            ? `Spike ${id} is not running in this session: the one that runs it can stop it.`
             : `Spike ${id} has ended already (${spikeLine(spike)}).`,
         "info",
       );
@@ -804,15 +849,21 @@ export function createObjCommand(
     // conversation still has to know that no findings come.
     const recorded = await running.done.catch(() => undefined);
     if (loadedObjective(repo) !== key) return;
-    const code = recorded?.ref
-      ? ` What it had written is kept on ${recorded.ref}, for reference only.`
-      : recorded?.unsaved && recorded.worktree
-        ? ` What it had written could not be saved (${recorded.unsaved}), so its scratch worktree ${recorded.worktree} is kept.`
-        : "";
+    const code =
+      recorded && saveFailure(recorded) && recorded.worktree
+        ? ` What it had written could not be saved (${saveFailure(recorded)}), so its scratch worktree ${recorded.worktree} is kept${recorded.ref ? `; ${recorded.ref} holds an earlier state of it` : ""}.`
+        : recorded?.ref
+          ? ` What it had written is kept on ${recorded.ref}, for reference only.`
+          : "";
     await loadContext(
       ctx,
       repo,
-      `The user stopped spike ${id} before it had an answer: its question is still open.${code}${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
+      `${
+        recorded && recorded.state !== "abandoned"
+          ? // A later turn: what the turns before found is still its answer.
+            `The user stopped spike ${id} in a later turn, and ended it without judging it: what it had found before stands (${spikeLine(recorded)}), and says nothing of what they make of it.`
+          : `The user stopped spike ${id} before it had an answer: its question is still open.`
+      }${code}${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
       false,
       `Spike ${id} stopped`,
     );
@@ -1034,7 +1085,7 @@ export function createObjCommand(
       spike: {
         usage: "stop <S<n>>",
         description:
-          "stop a spike this session runs: it is recorded as abandoned and its scratch worktree removed",
+          "stop a spike this session runs (abandoned, or ended with what an earlier turn found), or end one that waits for your judgement without one: its code is saved and its scratch worktree removed",
         run: async (rest, ctx) => {
           const [action, id, ...extra] = rest;
           if (action !== "stop" || id === undefined || extra.length)
@@ -1047,9 +1098,12 @@ export function createObjCommand(
           (done.length === 0
             ? ["stop"]
             : done.length === 1 && done[0] === "stop"
-              ? [...spikes.active.values()]
-                  .filter((s) => s.key === loadedKey() && !s.ending())
-                  .map((s) => s.spike.id)
+              ? [
+                  ...[...spikes.active.values()]
+                    .filter((s) => s.key === loadedKey() && !s.ending())
+                    .map((s) => s.spike.id),
+                  ...waitingSpikes(),
+                ]
               : []
           )
             .filter((candidate) => candidate.startsWith(word))

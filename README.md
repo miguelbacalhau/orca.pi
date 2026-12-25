@@ -550,9 +550,12 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   starting never begins, and its plan stays installed. Without a build it stops
   the planning or, without that, the investigations, at once. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
-- `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
-  scratch worktree is removed, and the conversation is told its question is still open. Only
-  you can stop a spike; the conversation cannot.
+- `/obj spike stop <S<n>>` stops a spike this session runs. One without findings yet is recorded
+  as abandoned, its scratch worktree is removed, and the conversation is told its question is
+  still open. Only
+  you can stop a spike; the conversation cannot. A spike that waits for your judgement it ends
+  without one, whichever session ran it; one stopped in a later turn ends with what it had
+  found before. A spike whose session is gone is settled by it too.
 - `/obj status [<slug>]` prints the digest of the objective you are in, or of the one you name: its state, each phase's live row, open
   decisions and the executor, how the last build ended and what it decided for you, without a model
   turn.
@@ -730,7 +733,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_update` | reads the digest or a section; writes the outcome, requirements, non-goals, constraints and design |
 | `obj_decide` | adds or updates a decision |
 | `obj_investigate` | runs a read-only research or audit agent at the branch tip, in the background |
-| `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree |
+| `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, and ends it with your judgement |
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
@@ -769,7 +772,8 @@ the spike ends, if its objective is still loaded in that session. They are saved
   started from): `git show` it, never merge it (what was only staged is beside it, on `<ref>-staged`). A spike that changed no file has none, and
   files that git ignores are not kept. A worktree whose code could not be saved (it holds a repository of its own, or the branch has a submodule) is kept and
   named in a notice, again at each later spike; the next spike or an archive tries again, and
-  removing it yourself gives the code up.
+  removing it yourself gives the code up. A spike that waits for you is left alone by later
+  spikes: its code is saved again before its next turn and when it ends.
 - The scratch worktree, provisioned without secrets, is removed when the spike ends; a
   removal that fails is tried again before the next spike and in an archive. One whose
   processes could not be ended, or where a shell of yours works, is kept, named in a notice
@@ -778,15 +782,39 @@ the spike ends, if its objective is still loaded in that session. They are saved
   question, a verdict (`yes`, `no`, `partial` or `inconclusive`), the answer, what was tried
   and learned, the limits, what the code only fakes (hardcoded data, skipped errors, missing
   parts), how to look at it, and the ref.
+- A spike can wait for you. Started as yours to judge (`judge: true`: a prototype, a mock,
+  anything to look at), it does not end when its agent has answered: it waits, and its
+  worktree stays for you to look at, with nothing of the spike running in it. The chat says
+  where it is and what to run or open. What you want changed continues it: the agent takes
+  another turn in the same worktree, inside a new timebox, and it waits again. What you say
+  of it ends it: your words are recorded as its judgement, its code is saved and the
+  worktree removed. Only a message of yours ends it; the model cannot judge for you.
+  - It waits over a restart and a reload, and no later spike's cleanup touches it. If its
+    worktree is gone when it goes on, it is made again from the tip the spike started on,
+    with the code its ref holds. A turn that fails, runs out of time or dies with its session
+    leaves what the turn before found, and it waits on: the notes of a turn out of time only
+    add to the lists, and its answer is quoted in the limits. Its code is saved after every
+    turn, and before one too, so what you changed in the worktree yourself is kept; the ref
+    in its findings names the latest. A turn that leaves the worktree as the branch has it
+    leaves no ref. While its code cannot be saved, no further turn changes it.
+  - Ending it signals nothing in its worktree: a preview you started there keeps it until
+    you stop that, and the next spike or an archive removes it then.
+  - Until you have judged it, no plan is made: while it waits, and while a turn of it runs,
+    `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say to skip it, or type `/obj spike stop S1`, which
+    ends it without a judgement. Building a plan you approved is not held up. An archive ends
+    it too.
+  - It is not counted as work that runs: quitting and switching ask nothing about it.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
   as inconclusive when they held nothing. `/obj spike stop S1` ends one early, as abandoned.
-  A spike whose session died is recorded as abandoned.
+  A spike whose session died is recorded as abandoned. One that had findings from an earlier
+  turn keeps them instead: stopped, it ends with them, and after its session died it waits on.
 - A decision or a design point can name the spikes it rests on (`evidence: ["S1"]`). Evidence is
   shown in `spec.md` and `decisions.md`. It is no part of what a phase is built from, and
   changing it neither forces a replan nor a new final acceptance.
 - Its scratch worktree, like Orca's other temporary checkouts, is named `orca..<kind>-…`.
   `/worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
-- The digest and the `o` view list the objective's spikes. It runs on the `spike` row.
+- The digest and the `o` view list the objective's spikes, and say which waits for you
+  (`S2 waits for you`). It runs on the `spike` row.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets every
 requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's

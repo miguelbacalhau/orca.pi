@@ -31,10 +31,12 @@ import {
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
+  endSpike,
   executorLock,
   installPlan,
   journal,
   journalEvents,
+  judgeSpike,
   loadPlan,
   loadRecords,
   loadReview,
@@ -43,6 +45,7 @@ import {
   proposalNumbers,
   saveDecision,
   saveProposal,
+  startSpike,
   stateOf,
   updateObjective,
   updatePhase,
@@ -818,6 +821,70 @@ describe("planningRefusal", () => {
     });
     updatePhase(s.repo, s.key, "P2", { state: "blocked", blockedOn: "D2" });
     expect(planningRefusal(loadRecords(s.repo, s.key))).toBeUndefined();
+  });
+
+  it("refuses while a spike waits for the user's judgement, and no longer once it has ended", async () => {
+    const { agent } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    startSpike(s.repo, s.key, {
+      question: "Does the mock read well?",
+      minutes: 5,
+      commit: "a".repeat(40),
+      judge: true,
+    });
+    // What its agent builds is theirs to judge before the plan is made.
+    expect(planningRefusal(loadRecords(s.repo, s.key))).toMatch(
+      /^Spike S1 is the user's to judge, and its turn still runs.*\/obj spike stop S1$/,
+    );
+    // One nobody judges holds no plan up.
+    startSpike(s.repo, s.key, {
+      question: "Fast enough?",
+      minutes: 5,
+      commit: "a".repeat(40),
+    });
+    endSpike(s.repo, s.key, "S2", { state: "abandoned", error: "gone" });
+    startSpike(s.repo, s.key, {
+      question: "Fast enough now?",
+      minutes: 5,
+      commit: "a".repeat(40),
+    });
+    endSpike(
+      s.repo,
+      s.key,
+      "S1",
+      {
+        state: "waiting",
+        verdict: "yes",
+        answer: "It does",
+        tried: [],
+        learned: [],
+        limits: [],
+        faked: [],
+      },
+      "kept",
+    );
+    expect(planningRefusal(loadRecords(s.repo, s.key))).toMatch(
+      /^Spike S1 waits for the user's judgement.*or type \/obj spike stop S1$/,
+    );
+    await expect(planObjective(s.gate, s.key)).rejects.toThrow(
+      "Spike S1 waits for the user's judgement",
+    );
+    expect(agent).not.toHaveBeenCalled();
+    judgeSpike(s.repo, s.key, "S1", "Fine as it is");
+    expect(planningRefusal(loadRecords(s.repo, s.key))).toBeUndefined();
+    // One that began while the pass ran: its plan is put to nobody.
+    agent.mockImplementationOnce(async () => {
+      startSpike(s.repo, s.key, {
+        question: "And this one?",
+        minutes: 5,
+        commit: "a".repeat(40),
+        judge: true,
+      });
+      return draft() as never;
+    });
+    expect(await planObjective(s.gate, s.key)).toMatchObject({
+      status: "outdated",
+    });
   });
 });
 

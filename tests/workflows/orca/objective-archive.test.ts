@@ -87,6 +87,10 @@ describe("archiving an objective", () => {
       title: "Archive Ship it? It landed",
       body: "feature/ship-it is merged into the trunk. Removes worktree orca-ship-it and branch feature/ship-it.",
     });
+    // What else it ends is said too.
+    expect(archiveQuestion({ ...inspection, waiting: ["S2"] }).body).toBe(
+      "feature/ship-it is merged into the trunk. Removes worktree orca-ship-it and branch feature/ship-it. Ends spike S2, which waits for your judgement, without one: its code is saved and its worktree removed.",
+    );
     const { archive, wip } = await archiveObjectiveWorktree(
       exec,
       f.repo,

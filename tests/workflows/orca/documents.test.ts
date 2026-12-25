@@ -345,11 +345,36 @@ describe("objective documents", () => {
             spike,
             { ...spike, id: "S2", state: "running", verdict: undefined },
             { ...spike, id: "S3", state: "abandoned", verdict: undefined },
+            { ...spike, id: "S4", state: "waiting", judge: true },
           ],
         },
         "discussing",
       ).split("\n")[5],
-    ).toBe("Spikes: S1 partial, S2 running, S3 abandoned");
+    ).toBe("Spikes: S1 partial, S2 running, S3 abandoned, S4 waits for you");
+    const waiting = renderSpike({
+      ...spike,
+      state: "waiting",
+      judge: true,
+      turns: 2,
+      worktree: "/w/s",
+      feedback: ["bluer"],
+      error: "agent crashed",
+    });
+    expect(waiting).toContain(
+      "Waits for your judgement · Verdict: partial · 5 min timebox",
+    );
+    expect(waiting).toContain("Look at it in /w/s.");
+    expect(waiting).toContain(
+      "Its last turn came to nothing (agent crashed): this is what it had found before.",
+    );
+    expect(waiting).toContain("## Your feedback\n\n- bluer\n");
+    expect(waiting).not.toContain("not removed yet");
+    expect(
+      renderSpike({ ...spike, judge: true, judgement: "Ship it" }),
+    ).toContain("## Your judgement\n\nShip it\n");
+    expect(renderSpike({ ...spike, judge: true })).toContain(
+      "It was ended without your judgement.",
+    );
     expect(renderSpike(spike)).toBe(
       [
         "# Spike S1\n",

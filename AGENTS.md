@@ -357,6 +357,15 @@ the loaded objective and are named `obj_*`. Where things live:
   spike's worktree saves its code first (`saveCode`: `saveWork` on a ref of the spike's own,
   without its notes file), writes the ref into the record, and keeps the worktree when either
   fails or something still works there. The ref is for reading: nothing merges, moves or removes it.
+  A spike the user judges (`judge`) is `waiting` once its agent answered: no process, no lock, not
+  in `spikes.active` and so no part of `beside`, its worktree kept. Only `SpikeRunner.continue`
+  (another turn there, or in a worktree made again from its ref) and `SpikeRunner.end` take it from
+  there, and `sweepSpikes` leaves it but in an archive. A later turn that comes to nothing leaves
+  the earlier findings and waits again (`endSpike` with an `error`). The judgement is the user's:
+  `obj_spike` takes one only while `userBehind`. `planningRefusal` refuses until it is judged
+  (`spikeOwed`). Everything that ends a turn or a spike goes through `settleScratch`: a worktree
+  marked undrained is never removed, one whose making was cut off (`preparing`) is never saved,
+  and only a turn's end signals what works there.
 - Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
   `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
   `entries`, so nothing that lists worktrees offers one; add no other marker.

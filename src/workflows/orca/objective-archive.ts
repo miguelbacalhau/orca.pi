@@ -7,6 +7,7 @@ import {
 } from "../../core/execution/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import type { Archive, Objective } from "./objective.ts";
+import { spikeWaits } from "./objective.ts";
 import { executorRefusal } from "./objective-owner.ts";
 import { mergedIntoTrunk } from "./objective-session.ts";
 import { sweepSpikes } from "./objective-spike.ts";
@@ -17,6 +18,7 @@ import {
   journal,
   loadObjective,
   loadPlan,
+  loadSpikes,
   namesObjective,
   objectiveKeys,
   planningLock,
@@ -57,6 +59,8 @@ export interface ArchiveInspection {
   worktree: boolean;
   /** Phases not done, as `P3 pending`, for the question. */
   unfinished: string[];
+  /** The spikes that wait for the user's judgement, which an archive ends without one. */
+  waiting?: string[];
 }
 
 const contains = (parent: string, child: string): boolean => {
@@ -144,9 +148,13 @@ export async function inspectArchive(
     phases.every((p) => p.state === "done") &&
     dirty.length === 0 &&
     (await mergedIntoTrunk(exec, repo, objective));
+  const waiting = loadSpikes(repo, key)
+    .filter(spikeWaits)
+    .map((spike) => spike.id);
   return {
     objective,
     landed,
+    ...(waiting.length ? { waiting } : {}),
     ...(tip ? { tip } : {}),
     dirty,
     worktree,
@@ -167,9 +175,16 @@ export function archiveQuestion(inspection: ArchiveInspection): {
     ...(inspection.worktree ? [`worktree ${name}`] : []),
     ...(tip ? [`branch ${objective.branch}`] : []),
   ];
-  const removed = removes.length
-    ? `Removes ${removes.join(" and ")}.`
-    : "Nothing left to remove.";
+  const waiting = inspection.waiting ?? [];
+  const removed = `${
+    removes.length
+      ? `Removes ${removes.join(" and ")}.`
+      : "Nothing left to remove."
+  }${
+    waiting.length
+      ? ` Ends ${waiting.length === 1 ? "spike" : "spikes"} ${waiting.join(", ")}, which ${waiting.length === 1 ? "waits" : "wait"} for your judgement, without one: ${waiting.length === 1 ? "its code is" : "their code is"} saved and ${waiting.length === 1 ? "its worktree" : "their worktrees"} removed.`
+      : ""
+  }`;
   if (landed)
     return {
       title: `Archive ${objective.title}? It landed`,

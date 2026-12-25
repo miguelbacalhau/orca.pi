@@ -12,6 +12,7 @@ import {
   type PlanDraft,
   type ReportPhase,
   type Spike,
+  saveFailure,
   spikeMark,
   staleDesign,
   staleDesignLine,
@@ -120,33 +121,59 @@ export function renderSpec(objective: Objective): string {
 
 /** `spikes/S<n>.md`: one spike's question and what it found. */
 export function renderSpike(spike: Spike): string {
+  const failed = saveFailure(spike);
+  const verdict = `Verdict: ${spike.verdict ?? "inconclusive"}`;
   const state =
     spike.state === "running"
-      ? "Running"
+      ? spike.turns
+        ? `Running another turn · ${verdict}`
+        : "Running"
       : spike.state === "abandoned"
         ? `Abandoned: ${spike.error ?? "no reason recorded"}`
-        : `Verdict: ${spike.verdict ?? "inconclusive"}`;
+        : spike.state === "waiting"
+          ? `Waits for your judgement · ${verdict}`
+          : verdict;
+  const ended = spike.state === "done" || spike.state === "abandoned";
   return [
     `# Spike ${spike.id}\n`,
     `${state} · ${spike.minutes} min timebox · at ${short(spike.commit)}\n`,
-    ...(spike.state !== "running" && spike.worktree
+    ...(spike.state === "waiting" && spike.worktree && !spike.preparing
+      ? [
+          `Look at it in ${spike.worktree}. What you want changed continues it; what you make of it ends it, and removes that worktree.\n`,
+        ]
+      : []),
+    ...(spike.state !== "abandoned" && spike.turns && spike.error
+      ? [
+          `Its last turn came to nothing (${spike.error}): this is what it had found before.\n`,
+        ]
+      : []),
+    ...(ended && spike.judge && !spike.judgement
+      ? ["It was ended without your judgement.\n"]
+      : []),
+    ...(ended && spike.worktree
       ? [
           spike.undrained
-            ? `Its scratch worktree is kept, because its processes could not be ended (${spike.undrained}): remove ${spike.worktree} once they are gone${spike.unsaved ? `. Its code could not be saved (${spike.unsaved}): removing it gives the code up` : spike.ref ? "" : ", and once its code is saved, which the next spike or an archive does then"}\n`
-            : spike.unsaved
-              ? `Its scratch worktree is kept, because its code could not be saved (${spike.unsaved}): ${spike.worktree}\n`
+            ? `Its scratch worktree is kept, because its processes could not be ended (${spike.undrained}): remove ${spike.worktree} once they are gone${failed ? `. Its code could not be saved (${failed}): removing it gives the code up` : spike.ref ? "" : ", and once its code is saved, which the next spike or an archive does then"}\n`
+            : failed
+              ? `Its scratch worktree is kept, because its code could not be saved (${failed}): ${spike.worktree}\n`
               : `Its scratch worktree is not removed yet: ${spike.worktree}\n`,
         ]
       : []),
+    ...(!ended && failed
+      ? [`Its code could not be saved yet (${failed}).\n`]
+      : []),
     ...(spike.ref
       ? [
-          `Its code is kept on ${spike.ref}, for reference only: git show ${spike.ref}\n`,
+          failed && spike.worktree
+            ? `An earlier state of its code is kept on ${spike.ref}, for reference only: git show ${spike.ref}\n`
+            : `Its code is kept on ${spike.ref}, for reference only: git show ${spike.ref}\n`,
         ]
       : []),
     section("Question", spike.question),
+    ...(spike.judgement ? [section("Your judgement", spike.judgement)] : []),
     ...(spike.answer ? [section("Answer", spike.answer)] : []),
     ...(spike.look ? [section("Look", spike.look)] : []),
-    ...(spike.state === "running"
+    ...(spike.state === "running" && !spike.turns
       ? []
       : [
           section("Tried", list(spike.tried)),
@@ -154,6 +181,9 @@ export function renderSpike(spike: Spike): string {
           section("Limits", list(spike.limits)),
           ...(spike.faked?.length ? [section("Faked", list(spike.faked))] : []),
         ]),
+    ...(spike.feedback?.length
+      ? [section("Your feedback", list(spike.feedback))]
+      : []),
   ].join("\n");
 }
 
