@@ -761,6 +761,68 @@ describe("what a final acceptance found", () => {
     expect(goal).toContain("check-0: yyy");
     expect(goal.length).toBeLessThanOrEqual(2000);
   });
+  it("says a gap whole in the goal of the fix phase, with what is missing at the end of what the verifier saw", () => {
+    const short = "the totals row is never written when the list is empty";
+    const gap = {
+      id: "R1",
+      text: "R1 unmet",
+      why: `${"The export writes a header and one row per entry. ".repeat(12)}Missing: ${short}.`,
+    };
+    expect(gap.why.length).toBeGreaterThan(600);
+    const spec = { requirements, design };
+    const alone = fixPhase(
+      plan,
+      "P2",
+      { failing: [], gaps: [gap] },
+      commands,
+      spec,
+      new Set(),
+    );
+    expect(alone.goal).toContain(`R1 unmet: ${gap.why}`);
+    expect(alone.goal.endsWith(`Missing: ${short}.`)).toBe(true);
+    // Beside many red checks it is their output that gives way.
+    const ids = Array.from({ length: 9 }, (_, n) => `check-${n}`);
+    const failing = ids.map((id) => ({
+      id,
+      ok: false,
+      detail: "y".repeat(400),
+    }));
+    const beside = fixPhase(
+      plan,
+      "P2",
+      { failing, gaps: [gap] },
+      commands,
+      spec,
+      new Set(),
+    );
+    expect(beside.goal).toContain(`R1 unmet: ${gap.why}`);
+    expect(beside.goal).toContain(`regressions: ${ids.join(", ")} failed`);
+    expect(beside.goal).toContain("check-0: yyy");
+    expect(beside.goal).not.toContain("check-8: ");
+    expect(beside.goal.length).toBeLessThanOrEqual(2000);
+    // Gaps that leave the checks' output no room are whole all the same.
+    const many = ["R1", "R2", "outcome"].map((id) => ({ ...gap, id }));
+    const full = fixPhase(
+      plan,
+      "P2",
+      { failing, gaps: many },
+      commands,
+      spec,
+      new Set(),
+    );
+    expect(full.goal.split(`R1 unmet: ${gap.why}`)).toHaveLength(4);
+    expect(full.goal).toContain(`regressions: ${ids.join(", ")} failed`);
+    expect(full.goal).not.toContain("yyy");
+    // Nothing refuses the phase for its length.
+    const records = {
+      objective: objective({
+        design: design.map((g) => ({ ...g, text: "x" })),
+      }),
+      decisions: [decision()],
+      plan,
+    };
+    expect(adHocRefusal(records, full, new Set(), "verify")).toBeUndefined();
+  });
   it("counts the fix phases since the user started the build, and what those it built were for", () => {
     const start = { type: "executor-started", data: {} };
     const added = (id: string, open: string[], source = "verify") => ({

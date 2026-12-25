@@ -2495,8 +2495,9 @@ export function fixPhase(
     [...new Set([...more, ...entries])].filter(
       (e) => known.some((k) => k.id === e) && !disputed.has(e),
     );
-  // Every gap says what it is, since nothing else tells the implementer. What
-  // the checks wrote takes the room left: they are run again in the phase.
+  // Every gap says what it is, whole, since nothing else tells the implementer,
+  // and what is missing is often the end of what the verifier saw. What the
+  // checks wrote takes the room left: they are run again in the phase.
   const found = [
     ...(ids.length
       ? [
@@ -2507,9 +2508,7 @@ export function fixPhase(
     ...(entries.length
       ? [
           `Final acceptance on the tip after ${after} found the delivery short of the spec in ${entries.join(", ")}. Deliver what the spec says there, and no more, without undoing any done phase's own acceptance.`,
-          ...gaps.map((g) =>
-            clip(flat(g.why ? `${g.text}: ${g.why}` : g.text), 300),
-          ),
+          ...gaps.map((g) => flat(g.why ? `${g.text}: ${g.why}` : g.text)),
         ]
       : []),
     // The spec that its stages read has these too.
