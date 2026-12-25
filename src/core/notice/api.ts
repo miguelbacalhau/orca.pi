@@ -178,7 +178,8 @@ export function renderNotice(
   );
 }
 
-function isNoticeData(data: unknown): data is NoticeData {
+/** Whether a custom entry's data is a notice's. */
+export function isNoticeData(data: unknown): data is NoticeData {
   const candidate = data as Partial<NoticeData> | undefined;
   return (
     typeof candidate?.text === "string" &&

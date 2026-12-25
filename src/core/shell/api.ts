@@ -1,3 +1,8 @@
+export {
+  type EntryFeed,
+  type EntryReader,
+  followEntries,
+} from "./feed.ts";
 export { followCalls } from "./follow.ts";
 export {
   type CallGroup,

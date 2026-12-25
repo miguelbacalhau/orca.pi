@@ -1,14 +1,8 @@
-import type {
-  ExtensionContext,
-  SessionEntry,
-} from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { type CallSession, EntryFeed } from "./feed.ts";
 import { type CallGroup, type CallGroups, ReplyCalls } from "./groups.ts";
 
-/** What is read of a session: where it is, an entry, and what its chat shows. */
-export type CallSession = Pick<
-  ExtensionContext["sessionManager"],
-  "getLeafId" | "getEntry" | "buildContextEntries"
->;
+export type { CallSession };
 
 /** Which calls one `SessionCalls` groups, and what it keeps of each. */
 export interface CallKind {
@@ -32,9 +26,10 @@ export class SessionCalls implements CallGroups {
 
   constructor(private readonly kind: CallKind) {}
 
-  private session: CallSession | undefined;
-  /** The leaf the entries were read up to; undefined before the first read. */
-  private read: string | null | undefined;
+  private readonly feed = new EntryFeed({
+    restart: (entries) => this.restart(entries),
+    next: (entry) => this.apply(entry, true),
+  });
   private running = false;
   /** The calls a row told of that no entry has yet: those of the message that streams. */
   private readonly heard = new Set<string>();
@@ -48,8 +43,7 @@ export class SessionCalls implements CallGroups {
    * its rows before, so which are expanded stays known for those it shows.
    */
   attach(session: CallSession): void {
-    this.session = session;
-    this.read = undefined;
+    this.feed.attach(session);
     this.running = false;
     this.heard.clear();
     this.unclaimed.clear();
@@ -61,7 +55,7 @@ export class SessionCalls implements CallGroups {
    * does when it goes on to a later one: none of its rows streamed.
    */
   reread(): void {
-    this.read = undefined;
+    this.feed.reread();
     this.heard.clear();
     this.unclaimed.clear();
     this.gone.clear();
@@ -106,41 +100,19 @@ export class SessionCalls implements CallGroups {
   }
 
   private sync(): void {
-    const session = this.session;
-    if (!session) return;
-    const leaf = session.getLeafId();
-    if (leaf === this.read) return;
-    const fresh: SessionEntry[] = [];
-    let known = this.read !== undefined;
-    for (let at = leaf; known && at !== this.read; ) {
-      const entry = at === null ? undefined : session.getEntry(at);
-      // Not below what was read: another branch. A summary: the chat is cut.
-      if (
-        !entry ||
-        entry.type === "compaction" ||
-        entry.type === "branch_summary"
-      )
-        known = false;
-      else {
-        fresh.push(entry);
-        at = entry.parentId;
-      }
-    }
-    if (known) for (const entry of fresh.reverse()) this.apply(entry, true);
-    else {
-      this.unclaimed.clear();
-      const entries = chronological(session, leaf);
-      const shown = new Set<string>();
-      for (const entry of entries)
-        for (const callId of this.callsOf(entry)) shown.add(callId);
-      this.replies.clear(
-        (callId) => shown.has(callId) || this.heard.has(callId),
-      );
-      for (const entry of entries) this.apply(entry, false);
-      // What streams comes after all that is saved.
-      for (const callId of this.heard) this.replies.call(callId);
-    }
-    this.read = leaf;
+    this.feed.sync();
+  }
+
+  /** The chat as it is shown, read whole: nothing of it streamed. */
+  private restart(entries: readonly SessionEntry[]): void {
+    this.unclaimed.clear();
+    const shown = new Set<string>();
+    for (const entry of entries)
+      for (const callId of this.callsOf(entry)) shown.add(callId);
+    this.replies.clear((callId) => shown.has(callId) || this.heard.has(callId));
+    for (const entry of entries) this.apply(entry, false);
+    // What streams comes after all that is saved.
+    for (const callId of this.heard) this.replies.call(callId);
   }
 
   /** `live`: the entry was saved since the last read, so its rows were made as it streamed. */
@@ -206,26 +178,3 @@ const parts = (entry: SessionEntry): boolean =>
   entry.type === "compaction" ||
   entry.type === "branch_summary" ||
   (entry.type === "message" && entry.message.role === "user");
-
-/**
- * What the chat shows, in the order it happened. Pi puts the last compaction
- * first, for the model; its live chat has the summary where the compaction
- * was, between what was kept and what followed, and so do the rows here: the
- * calls on either side are two replies' whether the chat is live or resumed.
- */
-function chronological(
-  session: CallSession,
-  leaf: string | null,
-): SessionEntry[] {
-  const [first, ...kept] = session.buildContextEntries();
-  if (!first) return [];
-  if (first.type !== "compaction") return [first, ...kept];
-  const after = new Set<string>();
-  for (let at = leaf; at !== null && at !== first.id; ) {
-    after.add(at);
-    at = session.getEntry(at)?.parentId ?? null;
-  }
-  const from = kept.findIndex((entry) => after.has(entry.id));
-  const cut = from < 0 ? kept.length : from;
-  return [...kept.slice(0, cut), first, ...kept.slice(cut)];
-}

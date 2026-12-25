@@ -16,6 +16,7 @@ export {
 export {
   type ConversationRenderers,
   collectRenderers,
+  type EntryJoin,
   type RendererRegistry,
 } from "./renderers.ts";
 export {

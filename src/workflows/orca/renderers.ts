@@ -31,6 +31,7 @@ import { registerDocuments } from "./approval.ts";
 import { HEALTH, HEALTH_NOTICE } from "./health-runner.ts";
 import { HUB, OBJ_NOTICE, OBJECTIVE, ORCA, ORCA_NOTICE } from "./notice.ts";
 import { HUB_MESSAGE } from "./objective-child.ts";
+import { objectiveNotice, PHASE_JOIN, type PhaseRows } from "./phase-rows.ts";
 
 /**
  * How everything Orca writes in a conversation draws: in Pi's own chat, where
@@ -460,8 +461,14 @@ const joinResults: NonNullable<ToolRenderers["join"]> = (results) => {
   return { content: [], details: { summary, models }, isError: false };
 };
 
-/** Registers how Orca's own messages and entries draw. */
-export function registerRenderers(pi: RendererRegistry): void {
+/**
+ * Registers how Orca's own messages and entries draw. `phases` says, in Pi's
+ * own chat, which finished phases share a row (`phase-rows.ts`).
+ */
+export function registerRenderers(
+  pi: RendererRegistry,
+  phases?: PhaseRows,
+): void {
   // Padded as pi pads its own messages; expanded, it says what was asked.
   pi.registerMessageRenderer<{ summary: string; request?: string }>(
     "orca:context",
@@ -491,7 +498,7 @@ export function registerRenderers(pi: RendererRegistry): void {
     },
   );
   registerNotices(pi, ORCA_NOTICE, ORCA);
-  registerNotices(pi, OBJ_NOTICE, OBJECTIVE);
+  pi.registerEntryRenderer(OBJ_NOTICE, objectiveNotice(phases));
   registerNotices(pi, HEALTH_NOTICE, HEALTH);
   registerDocuments(pi);
 }
@@ -532,5 +539,6 @@ export function objectiveRenderers(): ConversationRenderers {
       ),
       [WEB_RESEARCH]: webPresentation(),
     },
+    new Map([[OBJ_NOTICE, PHASE_JOIN]]),
   );
 }

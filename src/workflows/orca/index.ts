@@ -20,7 +20,7 @@ import {
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
-import { followCalls } from "../../core/shell/api.ts";
+import { followCalls, followEntries } from "../../core/shell/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
 import { fromUser, userAsked, userBehind } from "../../session/origin/api.ts";
 import {
@@ -144,6 +144,7 @@ import {
   type VisitDeps,
   Visits,
 } from "./objective-visits.ts";
+import { PhaseRows } from "./phase-rows.ts";
 import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
@@ -1212,7 +1213,10 @@ export default function orcaExtension(
     if (outcome.status === "invalid") throw new NoPlan(outcome);
     return undefined;
   };
-  registerRenderers(pi);
+  // The finished phases of this chat, by run: those of one share a row.
+  const phases = new PhaseRows();
+  phases.feed = followEntries(pi, phases);
+  registerRenderers(pi, phases);
   registerHubRows(pi);
   const health = registerHealth(pi, {
     ...(deps.agent ? { agent: deps.agent } : {}),

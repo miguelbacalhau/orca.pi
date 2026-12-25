@@ -23,7 +23,7 @@ import {
 import { fill, shape } from "../layout/api.ts";
 import { clipRows, errorMessage } from "../notice/api.ts";
 import { createTranscriptView } from "../subagents/api.ts";
-import { type Conversation, type OwnItem, TURNS } from "./model.ts";
+import { type Conversation, type Item, type OwnItem, TURNS } from "./model.ts";
 import type { ConversationRenderers } from "./renderers.ts";
 import { clean } from "./retain.ts";
 
@@ -76,12 +76,87 @@ export function createConversationView(
   let spin: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
+  /** The entries that draw nothing, since another is drawn for them too. */
+  const hidden = new WeakSet<Item>();
+  /** What stands in an entry's place in the list that is drawn, and for which run. */
+  const stand = new WeakMap<Item, { of: string; item: Item }>();
+  let arranged: { from: readonly Item[]; items: readonly Item[] } | undefined;
+  /**
+   * The conversation's items, with entries that join (`EntryJoin`) as one:
+   * the first of a run is drawn for all of them, the others stay in their
+   * place and draw nothing, so nobody who reads there is moved. Made anew
+   * only when the conversation was arranged anew.
+   */
+  function joined(): readonly Item[] {
+    const from = conversation.items;
+    const joins = renderers?.joins;
+    if (!joins?.size) return from;
+    if (arranged?.from === from) return arranged.items;
+    const items = [...from];
+    let run: { type: string; at: number[] } | undefined;
+    const close = () => {
+      const { type, at } = run ?? { type: "", at: [] };
+      run = undefined;
+      const join = joins.get(type);
+      if (!join || at.length < 2) return;
+      const entries = at.flatMap((index) => {
+        const item = from[index];
+        return item?.kind === "own" && item.shown.type === "entry"
+          ? [{ index, item, entry: item.shown.entry }]
+          : [];
+      });
+      const of = entries.map(({ item }) => item.id).join();
+      entries.forEach(({ index, item, entry }, nth) => {
+        const known = stand.get(item);
+        if (known?.of === `${nth} ${of}`) {
+          items[index] = known.item;
+          return;
+        }
+        const made: Item =
+          nth === 0
+            ? {
+                ...item,
+                shown: {
+                  type: "entry",
+                  entry: {
+                    ...entry,
+                    data: join.join(entries.map((each) => each.entry.data)),
+                  },
+                },
+              }
+            : { ...item };
+        if (nth > 0) hidden.add(made);
+        stand.set(item, { of: `${nth} ${of}`, item: made });
+        items[index] = made;
+      });
+    };
+    from.forEach((item, index) => {
+      const entry =
+        item.kind === "own" && item.shown.type === "entry"
+          ? item.shown.entry
+          : undefined;
+      // An entry nothing draws parts no run.
+      if (entry && !renderers?.entries.has(entry.customType)) return;
+      const type = entry?.customType;
+      if (type !== undefined && joins.get(type)?.joins(entry?.data)) {
+        if (run && run.type !== type) close();
+        run ??= { type, at: [] };
+        run.at.push(index);
+      } else close();
+    });
+    close();
+    arranged = { from, items };
+    return items;
+  }
+
   /** What Pi's chat puts in its column for `item`. */
   function draw(
-    { shown }: OwnItem,
+    item: OwnItem,
     expanded: boolean,
     theme: Theme,
   ): Component | undefined {
+    if (hidden.has(item)) return undefined;
+    const { shown } = item;
     const markdown = getMarkdownTheme();
     const spaced = (...parts: Component[]) => {
       const box = new Container();
@@ -220,7 +295,7 @@ export function createConversationView(
       cwd: conversation.cwd,
       transcript: {
         get entries() {
-          return conversation.items;
+          return joined();
         },
       },
     },

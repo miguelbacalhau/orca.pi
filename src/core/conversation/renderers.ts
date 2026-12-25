@@ -22,6 +22,20 @@ export interface ConversationRenderers {
   user: MarkdownTransformer[];
   /** Those of tools that are none of Pi's built-in ones. */
   tools: Readonly<Record<string, ToolRenderers>>;
+  /** Entries that draw as one when they follow one another, by their type. */
+  joins?: ReadonlyMap<string, EntryJoin>;
+}
+
+/**
+ * Entries of one type that draw as one row when nothing that is drawn lies
+ * between them, as a build's finished phases: the first of them is drawn
+ * with what `join` makes of all, the others draw nothing.
+ */
+export interface EntryJoin {
+  /** Whether an entry with this data is one of those. */
+  joins(data: unknown): boolean;
+  /** The data of the one entry drawn for these, in their order: two or more. */
+  join(data: readonly unknown[]): unknown;
 }
 
 /**
@@ -31,6 +45,7 @@ export interface ConversationRenderers {
 export function collectRenderers(
   register: (registry: RendererRegistry) => void,
   tools: ConversationRenderers["tools"] = {},
+  joins?: ConversationRenderers["joins"],
 ): ConversationRenderers {
   const messages = new Map<string, MessageRenderer>();
   const entries = new Map<string, EntryRenderer>();
@@ -46,5 +61,5 @@ export function collectRenderers(
       if (options?.messageTypes?.includes("user")) user.push(transformer);
     },
   });
-  return { messages, entries, user, tools };
+  return { messages, entries, user, tools, ...(joins ? { joins } : {}) };
 }
