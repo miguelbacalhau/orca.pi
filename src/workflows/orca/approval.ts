@@ -32,7 +32,7 @@ export interface DocumentData {
   summary: string;
   details?: string;
   source?: DocumentSource;
-  /** The id of the question it asks in the chat (`postQuestion`). */
+  /** The id of the question it asks in the chat (`asQuestion`). */
   question?: string;
 }
 

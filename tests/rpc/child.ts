@@ -236,7 +236,8 @@ export default function child(pi: ExtensionAPI): void {
         .map((said) => said.replace(/^Message from the hub.*\n\n/, ""))
         .find((said) => said.startsWith("[["));
       const calls: [string, Parameters<typeof fauxToolCall>[1]][] =
-        text === undefined ? [] : JSON.parse(text);
+        // Its first line: the user may write more under it, as an `@file`.
+        text === undefined ? [] : JSON.parse(text.split("\n", 1)[0] as string);
       const cut = cutNext && calls.length === 0;
       if (calls.length > 0) cutNext = calls.some(([name]) => name === "cut");
       else cutNext = false;

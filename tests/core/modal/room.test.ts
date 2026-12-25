@@ -16,9 +16,9 @@ import {
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { takeAnswers } from "../../../src/core/answers/api.ts";
+import { showQuestion, takeSent } from "../../../src/core/answers/api.ts";
 import { quitting } from "../../../src/core/execution/api.ts";
-import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import { dispatch, registerSlashAlias } from "../../../src/core/modal/alias.ts";
 import {
   builtinCommands,
   createCmdMode,
@@ -304,7 +304,7 @@ beforeEach(() => {
 afterEach(() => {
   leaveRoom();
   dropHeld();
-  takeAnswers(undefined);
+  showQuestion(undefined);
   presentInHub(undefined);
   forgetQuit();
   h.dispose();
@@ -680,35 +680,29 @@ describe("what is typed in a room", () => {
   });
 });
 
-describe("an answer typed in the hub", () => {
-  /** What the chat shows, by its id, and what was taken, for which. */
+describe("the question that what is typed in the hub is sent with", () => {
+  /** What the chat shows, by its id. */
   let shown: string | undefined;
-  let taken: string[];
   /** A frame draws what is asked now, and the user gets the time to read it. */
   const read = (setup = h) => {
     setup.editor.render(80);
     vi.setSystemTime(Date.now() + 1000);
   };
+  /** The question `text` was sent with, once; `unsent` when nothing was. */
+  const sent = (text: string) => takeSent(text, () => "unsent");
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     shown = "q1";
-    taken = [];
-    takeAnswers({
-      asking: () => shown,
-      take: (text, question) =>
-        question === shown &&
-        text.startsWith("1") &&
-        taken.push(`${question}: ${text}`) > 0,
-    });
+    showQuestion(() => shown);
     read();
   });
   afterEach(() => void vi.useRealTimers());
 
   it("is none for a question that came since the last frame, which the user never saw", () => {
     shown = "q2";
-    h.send("i", "1", ENTER);
-    expect(taken).toEqual([]);
-    expect(h.hub).toEqual(["submit 1"]);
+    h.send("i", ..."go", ENTER);
+    expect(h.hub).toEqual(["submit go"]);
+    expect(sent("go")).toBeUndefined();
   });
 
   it("is none for a question that came under a mode's screen, until the chat was before them again", () => {
@@ -722,24 +716,25 @@ describe("an answer typed in the hub", () => {
     shown = "q2";
     read();
     // Out of it, the plan has been on screen for no time at all.
-    h.send(ESC, "i", "1", ENTER);
-    expect([taken, h.hub]).toEqual([[], ["submit 1"]]);
+    h.send(ESC, "i", ..."go", ENTER);
+    expect(sent("go")).toBeUndefined();
     read();
-    h.send("i", "1", ENTER);
-    expect(taken).toEqual(["q2: 1"]);
+    h.send("i", ..."go", ENTER);
+    expect(sent("go")).toBe("q2");
+    expect(h.hub).toEqual(["submit go", "submit go"]);
   });
 
-  it("is none for a question a frame drew a moment ago, and one once they could read it", () => {
+  it("is none for a question a frame drew a moment ago, and that one once they could read it", () => {
     shown = "q2";
     h.editor.render(80);
     vi.setSystemTime(Date.now() + 100);
-    h.send("i", "1", ENTER);
-    expect([taken, h.hub]).toEqual([[], ["submit 1"]]);
+    h.send("i", ..."go", ENTER);
+    expect(sent("go")).toBeUndefined();
     // Frames go on meanwhile, and start no new wait.
     h.editor.render(80);
     vi.setSystemTime(Date.now() + 1000);
-    h.send("i", "1", ENTER);
-    expect(taken).toEqual(["q2: 1"]);
+    h.send("i", ..."go", ENTER);
+    expect(sent("go")).toBe("q2");
   });
   /** As Pi does while the model works: it queues what it reads itself. */
   const queues = (setup = h) => {
@@ -749,28 +744,53 @@ describe("an answer typed in the hub", () => {
       editor.setText("");
     });
   };
+  /** As Pi does while nothing runs: a follow-up is submitted as any message. */
+  const submits = (setup = h) => {
+    const { editor } = setup;
+    editor.actionHandlers.set("app.message.followUp", () => {
+      const text = editor.getExpandedText();
+      editor.setText("");
+      editor.onSubmit?.(text);
+    });
+  };
 
-  it("is taken as it is sent, before Pi sees it, and other messages go to Pi", () => {
+  it("is noted as the message is sent, and Pi gets every message", () => {
+    queues();
+    h.send("i", ..."go", ENTER);
+    expect(sent("go")).toBe("q1");
+    h.send("i", ..."later", ALT_ENTER, ESC);
+    expect(sent("later")).toBe("q1");
+    // From normal mode too.
+    h.send("i", ..."now", ESC, ALT_ENTER);
+    expect(sent("now")).toBe("q1");
+    expect(h.hub).toEqual(["submit go", "queue later", "queue now"]);
+    // Nothing but what was sent.
+    expect(sent("go")).toBe("unsent");
+  });
+
+  it("is noted once for a follow-up that Pi has submitted like any message", () => {
+    submits();
+    h.send("i", ..."go", ALT_ENTER);
+    expect(h.hub).toEqual(["submit go"]);
+    expect([sent("go"), sent("go")]).toEqual(["q1", "unsent"]);
+  });
+
+  it("is none under the note of a mode, which says what the message is not for", () => {
     registerMode(
       createInsertMode({ name: "look", entryKey: "l", note: "Only look." }),
     );
     queues();
-    h.send("i", ..."1 go", ENTER);
-    expect(h.editor.getText()).toBe("");
-    h.send("i", ..."why", ENTER);
-    h.send("i", ..."1 later", ALT_ENTER, ..."more", ALT_ENTER, ESC);
-    // From normal mode too.
-    h.send("i", ..."1 now", ESC, ALT_ENTER);
-    // Without the note of its mode: it is about the words typed.
-    h.send("l", "1", ENTER);
-    expect(taken).toEqual(["q1: 1 go", "q1: 1 later", "q1: 1 now", "q1: 1"]);
-    expect(h.hub).toEqual(["submit why", "queue more"]);
-    // It is in the history as any message.
-    h.send("i", UP);
-    expect(h.editor.getText()).toBe("1");
+    h.send("l", ..."go", ENTER);
+    h.send("l", ..."on", ALT_ENTER);
+    expect(h.hub).toEqual([
+      "submit go\n\nOnly look.",
+      "queue on\n\nOnly look.",
+    ]);
+    expect(sent("go\n\nOnly look.")).toBeUndefined();
+    expect(sent("on\n\nOnly look.")).toBeUndefined();
   });
 
-  it("is none when the key only takes the completion that is open", async () => {
+  it("is noted for nothing when the key only takes the completion that is open", async () => {
     queues();
     h.editor.setAutocompleteProvider({
       getSuggestions: async () => ({
@@ -786,11 +806,10 @@ describe("an answer typed in the hub", () => {
     h.send("i", ..."1 @");
     await vi.waitFor(() => expect(h.editor.isShowingAutocomplete()).toBe(true));
     h.send(ALT_ENTER);
-    expect(taken).toEqual([]);
     expect(h.editor.getText()).toBe("1 @src/a.ts");
+    expect([h.hub, sent("1 @src/a.ts")]).toEqual([[], "unsent"]);
     h.send(ALT_ENTER);
-    expect(taken).toEqual(["q1: 1 @src/a.ts"]);
-    expect(h.hub).toEqual([]);
+    expect([h.hub, sent("1 @src/a.ts")]).toEqual([["queue 1 @src/a.ts"], "q1"]);
   });
 
   it.each(["the room", "a wrapped editor"])(
@@ -826,12 +845,14 @@ describe("an answer typed in the hub", () => {
       expect(
         where === "the room" ? a.room.input.draft : h.editor.getText(),
       ).toBe("1 @src/a.ts");
-      expect([...taken, ...a.sent]).toEqual([]);
+      expect([...h.hub, ...a.sent]).toEqual([]);
       h.send(ALT_ENTER);
       await flush();
-      expect([...taken, ...a.sent]).toEqual([
-        where === "the room" ? "followUp: 1 @src/a.ts" : "q1: 1 @src/a.ts",
+      expect([...h.hub, ...a.sent]).toEqual([
+        where === "the room" ? "followUp: 1 @src/a.ts" : "queue 1 @src/a.ts",
       ]);
+      // What goes to a room is the room's to hand on.
+      expect(sent("1 @src/a.ts")).toBe(where === "the room" ? "unsent" : "q1");
     },
   );
 
@@ -839,7 +860,7 @@ describe("an answer typed in the hub", () => {
     ["no question", undefined],
     ["the question before it", "q0"],
   ])(
-    "is none when an editor hands it on late, sent with %s in the chat",
+    "is the one of the key press when an editor hands it on late, sent with %s in the chat",
     async (_what, before) => {
       h.dispose();
       shown = before;
@@ -857,28 +878,53 @@ describe("an answer typed in the hub", () => {
         });
         return base;
       });
-      h.send("i", "1", ENTER);
+      read();
+      h.send("i", ..."go", ENTER);
       shown = "q1";
+      read();
       release.resolve();
       await flush();
-      expect(taken).toEqual([]);
-      expect(h.hub).toEqual(["submit 1"]);
+      expect(h.hub).toEqual(["submit go"]);
+      expect(sent("go")).toBe(before);
     },
   );
 
-  it("is none when an input made up for the user sends it after another question came", async () => {
+  it("is the one of the user's key when an input made up for them sends it after another came", async () => {
     const release = Promise.withResolvers<void>();
     h.editor.onExtensionShortcut = (data) => {
       if (data !== ctrl("y")) return false;
       void release.promise.then(() => h.editor.handleInput(ENTER));
       return true;
     };
-    h.send("i", "1", ctrl("y"));
+    h.send("i", ..."go", ctrl("y"));
     shown = "q2";
+    read();
     release.resolve();
     await flush();
-    expect(taken).toEqual([]);
-    expect(h.hub).toEqual(["submit 1"]);
+    expect(h.hub).toEqual(["submit go"]);
+    // Not the plan that came since: nothing approves that one.
+    expect(sent("go")).toBe("q1");
+  });
+
+  it("goes with a command to what runs it in the hub, and is none from under a screen", () => {
+    const given: string[] = [];
+    registerSlashAlias({ sendUserMessage: () => {} } as never, {
+      name: "obj",
+      description: "Objectives",
+      run: (args, question) => void given.push(`${args}: ${question}`),
+    });
+    registerMode({
+      name: "cover",
+      entryKey: "v",
+      renderScreen: () => ["COVER"],
+      handleInput(data, mode) {
+        if (data === "s") dispatch("obj", "/obj start", mode.target);
+      },
+    });
+    h.send(":", ..."obj start", ENTER);
+    read();
+    h.send("v", "s");
+    expect(given).toEqual(["start: q1", "start: undefined"]);
   });
 
   it("goes to a room with the question that room showed, and is none once nobody asks", async () => {
@@ -888,24 +934,93 @@ describe("an answer typed in the hub", () => {
     enterRoom({
       ...a.room,
       asking: () => asking,
-      send: (_text, _how, question) => {
-        questions.push(question);
+      send: (text, _how, question) => {
+        questions.push(`${text}: ${question}`);
         return undefined;
       },
     });
     // It is another conversation: what it asks has to be drawn and read there.
-    h.send("i", "1", ENTER);
+    h.send("i", ..."go", ENTER);
     read();
-    h.send("i", "1", ENTER);
+    h.send("i", ..."go", ENTER);
+    // A command typed there is handed on with it too.
+    h.send(":", ..."obj start", ENTER);
     asking = undefined;
-    h.send("i", "1", ALT_ENTER);
+    h.send("i", ..."go", ALT_ENTER);
     await flush();
-    expect(questions).toEqual([undefined, "a1", undefined]);
-    expect(taken).toEqual([]);
+    expect(questions).toEqual([
+      "go: undefined",
+      "go: a1",
+      "/obj start: a1",
+      "go: undefined",
+    ]);
+    // The hub's own chat never heard of them.
+    expect(sent("go")).toBe("unsent");
     leaveRoom();
-    takeAnswers(undefined);
-    h.send("i", "1", ENTER);
-    expect(h.hub).toEqual(["submit 1"]);
+    showQuestion(undefined);
+    h.send("i", ..."go", ENTER);
+    expect([h.hub, sent("go")]).toEqual([["submit go"], undefined]);
+  });
+
+  it("is none in a room whose rows never had its entry, and stays read once they or the document beside them had it for a moment", () => {
+    const a = fakeRoom("a");
+    const questions: (string | undefined)[] = [];
+    let asking = "a1";
+    let drew = false;
+    let offered: Presentation | undefined;
+    enterRoom({
+      ...a.room,
+      asking: () => asking,
+      drew: () => drew,
+      presents: { keys: {}, offered: () => offered, byKey: () => "Nothing" },
+      send: (text, _how, question) => {
+        questions.push(`${text}: ${question}`);
+        return undefined;
+      },
+    });
+    const go = () => h.send("i", ..."go", ENTER);
+    /** What the last `go` was sent with. */
+    const last = () => questions.at(-1);
+    // It is at the end of a chat they read further up, or a long reply
+    // came under it: no frame drew it, however long it has waited there.
+    read();
+    go();
+    expect(last()).toBe("go: undefined");
+    // Beside the chat it is before them all the same,
+    const tui = h.tui as unknown as {
+      mode: string;
+      terminal: { columns: number };
+    };
+    tui.mode = "fullscreen";
+    tui.terminal.columns = 160;
+    offered = { id: "a1", title: "Plan", text: "P1 Create a" };
+    viewerChanged();
+    read();
+    go();
+    expect(last()).toBe("go: a1");
+    // and read it stays, whatever is there since.
+    offered = { id: "spec", title: "Spec", text: "Outcome" };
+    viewerChanged();
+    read();
+    go();
+    expect(last()).toBe("go: a1");
+    // Another one is not: its entry has to be among the rows, for a moment.
+    asking = "a2";
+    read();
+    go();
+    expect(last()).toBe("go: undefined");
+    drew = true;
+    h.editor.render(80);
+    go();
+    expect(last()).toBe("go: undefined");
+    read();
+    go();
+    expect(last()).toBe("go: a2");
+    // Scrolled away, or pushed up by what was written under it.
+    drew = false;
+    read();
+    go();
+    expect(last()).toBe("go: a2");
   });
 });
 

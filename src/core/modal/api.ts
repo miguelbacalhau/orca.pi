@@ -39,7 +39,7 @@ export type { SlashAlias } from "./alias.ts";
 export { dispatch, registerSlashAlias } from "./alias.ts";
 export { createInsertMode } from "./editor.ts";
 export { hubWaits } from "./held.ts";
-export { markMessages, withoutNotes } from "./note.ts";
+export { markMessages } from "./note.ts";
 export {
   confirm,
   endQuestions,

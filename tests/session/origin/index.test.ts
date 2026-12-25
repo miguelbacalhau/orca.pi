@@ -6,9 +6,16 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  arrive,
+  rewriting,
+  sentWith,
+  showQuestion,
+} from "../../../src/core/answers/api.ts";
+import {
   fromUser,
   userAsked,
   userBehind,
+  userSaw,
 } from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { type PiOptions, type PiSession, startPi } from "../fixture.ts";
@@ -18,6 +25,10 @@ let cwd: string;
 let pi: PiSession;
 /** Whether the user was behind each `probe` call the model made. */
 let seen: boolean[];
+/** The question each such call found the user's message sent with. */
+let saw: (string | undefined)[];
+/** The question the chat shows. */
+let asking: string | undefined;
 /** What `probe` does before it looks. */
 let during: (() => unknown) | undefined;
 let terminate: boolean;
@@ -27,10 +38,14 @@ beforeEach(() => {
   cwd = path.join(root, "project");
   fs.mkdirSync(cwd);
   seen = [];
+  saw = [];
+  asking = undefined;
+  showQuestion(() => asking);
   during = undefined;
   terminate = false;
 });
 afterEach(async () => {
+  showQuestion(undefined);
   await pi.dispose();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -39,6 +54,10 @@ async function start(options: Partial<PiOptions> = {}) {
   pi = await startPi({
     cwd,
     wire: (api) => {
+      // As `core/answers` does, whose wiring its own tests cover.
+      api.on("input", ({ source, text }) => {
+        arrive(text, source);
+      });
       wireOrigin(api);
       api.registerTool({
         name: "probe",
@@ -48,6 +67,7 @@ async function start(options: Partial<PiOptions> = {}) {
         execute: async () => {
           await during?.();
           seen.push(userBehind());
+          saw.push(userSaw()?.question);
           return { content: [], details: {}, terminate };
         },
       });
@@ -314,5 +334,123 @@ describe("whether the user is behind the run", () => {
     pi.api.sendMessage(theirs(), { triggerTurn: true });
     await settled();
     expect(seen).toEqual([false]);
+  });
+
+  it("tells which question was before them as they sent what the model answers", async () => {
+    await start();
+    pi.script(probe(), done(), probe(), done(), probe(), done());
+    // Typed with none before them, whatever the chat shows since.
+    sentWith("go", undefined);
+    asking = "q1";
+    await pi.say("go");
+    // Typed with it before them.
+    sentWith("go", "q1");
+    await pi.say("go");
+    expect(userSaw()).toBeUndefined();
+    // A client's prompt, as it arrives.
+    await pi.session.prompt("build it", { source: "rpc" });
+    expect(saw).toEqual([undefined, "q1", "q1"]);
+  });
+
+  it("goes by the message that was sent, however long it waited, and by the last of theirs", async () => {
+    await start();
+    during = async () => {
+      // Queued before the question came, and answered after it did.
+      if (saw.length === 0) {
+        sentWith("go", undefined);
+        await pi.session.followUp("go");
+        asking = "q1";
+      }
+      // With it before them, into the run of the one before.
+      if (saw.length === 1) {
+        sentWith("yes, build it", "q1");
+        await pi.session.steer("yes, build it");
+      }
+      // Another, with another question before them by then.
+      if (saw.length === 2) {
+        asking = "q2";
+        sentWith("and P3?", "q2");
+        await pi.session.steer("and P3?");
+      }
+    };
+    pi.script(probe(), done(), probe(), probe(), probe(), done());
+    await pi.say("plan it");
+    await settled();
+    expect(userSaw()).toBeUndefined();
+    expect(saw).toEqual([undefined, undefined, "q1", "q2"]);
+  });
+
+  it("tells it for what they queued behind a run with the question before them", async () => {
+    await start();
+    asking = "q1";
+    during = async () => {
+      if (saw.length > 0) return;
+      sentWith("go", "q1");
+      await pi.session.followUp("go");
+      // Whatever the chat shows by the time it is their turn.
+      asking = undefined;
+    };
+    pi.script(probe(), done(), probe(), done());
+    await pi.say("what is in P2?");
+    await settled();
+    expect(saw).toEqual([undefined, "q1"]);
+  });
+
+  it("tells none for a run the user did not begin, or that a command began for them", async () => {
+    await start();
+    asking = "q1";
+    pi.script(probe(), done(), probe(), done(), probe(), done());
+    sentWith("go", "q1");
+    await pi.say("go");
+    // A result that comes by itself, after what they sent with it before them.
+    pi.api.sendMessage(theirs(), { triggerTurn: true });
+    await settled();
+    pi.api.sendMessage(fromUser(theirs()), { triggerTurn: true });
+    await settled();
+    expect(seen).toEqual([true, false, true]);
+    expect(saw).toEqual(["q1", undefined, undefined]);
+  });
+
+  it("tells the user's own words, without what core/mentions put under them, and none for what another made of them", async () => {
+    await start();
+    asking = "q1";
+    const told: (ReturnType<typeof userSaw> | undefined)[] = [];
+    during = () => {
+      told.push(userSaw());
+    };
+    let known = true;
+    pi.api.on("input", ({ text }) => {
+      const made = `${text}\n\n<file>secret</file>`;
+      if (known) rewriting(text)(made);
+      return { action: "transform", text: made };
+    });
+    pi.script(probe(), done(), probe(), done());
+    sentWith("go, see @notes", "q1");
+    await pi.say("go, see @notes");
+    // A rewriting that is not ours: nobody knows what it left of their words.
+    known = false;
+    sentWith("go, see @notes", "q1");
+    await pi.say("go, see @notes");
+    expect(told).toEqual([
+      { question: "q1", words: "go, see @notes" },
+      undefined,
+    ]);
+  });
+
+  it("tells it for a message with an image", async () => {
+    await start();
+    asking = "q1";
+    pi.script(probe(), done());
+    sentWith("go", "q1");
+    await pi.session.prompt("go", {
+      images: [
+        {
+          type: "image",
+          mimeType: "image/png",
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+        },
+      ],
+    });
+    expect(saw).toEqual(["q1"]);
   });
 });

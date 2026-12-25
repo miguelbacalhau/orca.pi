@@ -21,7 +21,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { askedNow, takenAsAnswer } from "../answers/api.ts";
+import { askedNow, sentWith } from "../answers/api.ts";
 import { beginQuit } from "../execution/api.ts";
 import { errorMessage } from "../notice/api.ts";
 import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
@@ -393,7 +393,7 @@ interface Origin {
   room?: Room;
   /** What the mode the key was pressed in puts under what it sends. */
   note?: string;
-  /** The question its chat showed then: what is sent answers no other. */
+  /** The question its chat showed then: what is sent goes with no other. */
   question?: string;
 }
 
@@ -485,9 +485,17 @@ class ModalEditor extends CustomEditor {
   private screenOverlay: OverlayHandle | undefined;
   private readonly screenComponent: Component;
   private readonly screenOptions: OverlayOptions;
-  /** The question the last frame drew, where, and since when the frames do (`see`). */
+  /**
+   * The question that waits, where, since when the frames draw it, if the
+   * last one did, and whether they ever did for long enough to read (`see`).
+   */
   private shown:
-    | { room: Room | undefined; id: string; since: number }
+    | {
+        room: Room | undefined;
+        id: string;
+        since: number | undefined;
+        read: boolean;
+      }
     | undefined;
   /** The document beside the chat, whatever it shows (`viewer.ts`). */
   private readonly viewer: Viewer;
@@ -616,12 +624,11 @@ class ModalEditor extends CustomEditor {
           ? handler
           : () => {
               if (base && completes(base)) return;
-              if (this.answers(this.hub.getExpandedText().trim())) {
-                this.hub.setText("");
-                return;
-              }
               this.queueing = true;
               try {
+                // Pi reads the draft and sends it, or has it submitted here.
+                if (!this.started.room)
+                  sentWith(this.getExpandedText(), this.asked(this.started));
                 handler();
               } finally {
                 this.queueing = false;
@@ -679,7 +686,12 @@ class ModalEditor extends CustomEditor {
       passthrough: (data) => this.passthroughInput(data),
       requestRender: () => this.tui.requestRender(),
       get target() {
-        return targetOf(currentRoom(), (text) => editor.submitToPi(text));
+        return targetOf(
+          currentRoom(),
+          (text) => editor.submitToPi(text),
+          // Of the key that is being handled: a command is given with it.
+          editor.asked(editor.origin),
+        );
       },
       get autocomplete() {
         return currentRoom()?.autocomplete ?? editor.provider;
@@ -835,33 +847,58 @@ class ModalEditor extends CustomEditor {
       : { draft: this.hub, note, question };
   }
   /**
-   * Notes the question the frame being drawn shows. One that only waits, and
-   * that no frame drew yet, is none the user answers.
+   * Notes whether the frame being drawn shows the question that waits. One
+   * that no frame drew is none the user answers; one that the frames drew for
+   * a moment is read, and stays so while it is the one that waits, wherever
+   * the chat is scrolled to since and whatever was written under it.
    */
   private see(): void {
     const room = currentRoom();
-    // Under a mode's screen its chat is not before the user.
-    const id = this.covering()
-      ? undefined
-      : room
-        ? room.asking?.()
-        : askedNow();
-    if (id === undefined) this.shown = undefined;
-    else if (this.shown?.id !== id || this.shown.room !== room)
-      this.shown = { room, id, since: Date.now() };
+    const id = room ? room.asking?.() : askedNow();
+    if (id === undefined) {
+      this.shown = undefined;
+      return;
+    }
+    if (this.shown?.id !== id || this.shown.room !== room)
+      this.shown = { room, id, since: undefined, read: false };
+    const { shown } = this;
+    if (this.draws(room, id)) shown.since ??= Date.now();
+    else {
+      // The frames before this one drew it until now.
+      shown.read ||= this.longEnough(shown.since);
+      shown.since = undefined;
+    }
+  }
+  /**
+   * Whether question `id` of `room`'s chat, or the hub's, is on screen: not
+   * under a mode's screen, and in a room only when the rows it drew had its
+   * entry, or the document beside the chat is of it. Pi does not say which
+   * rows of its own chat it draws: there one that waits counts as drawn.
+   */
+  private draws(room: Room | undefined, id: string): boolean {
+    if (this.covering()) return false;
+    return (
+      room?.drew?.() !== false ||
+      (this.viewerUp() && this.viewer.presentation?.id === id)
+    );
+  }
+  private longEnough(since: number | undefined): boolean {
+    return since !== undefined && Date.now() - since >= GUARD_MS;
   }
   /**
    * The question of `room`'s chat, or the hub's, that the user had the time to
    * read: the one that waits now, if the frames have drawn it for a moment.
-   * Another that came just before the key is not what the key was pressed for.
+   * Another that came just before the key is not what the key was pressed for,
+   * and a key pressed under a mode's screen is for none.
    */
   private read(room: Room | undefined): string | undefined {
     const id = room ? room.asking?.() : askedNow();
     const { shown } = this;
     return id !== undefined &&
+      !this.covering() &&
       shown?.id === id &&
       shown.room === room &&
-      Date.now() - shown.since >= GUARD_MS
+      (shown.read || this.longEnough(shown.since))
       ? id
       : undefined;
   }
@@ -1144,13 +1181,17 @@ class ModalEditor extends CustomEditor {
       if (text.trim() === "") return;
       this.draftOf(room).addToHistory(text);
       remember(room.input, text);
-    } else if (this.answers(text)) return;
+    }
+    const asked = this.asked({ note, question });
     void targetOf(
       room,
       (line) => {
-        if (!this.isOver(text)) this.submitHandler?.(line);
+        if (this.isOver(text)) return;
+        // Noted already when Pi's own follow-up has it submitted here.
+        if (!this.queueing) sentWith(line, asked);
+        this.submitHandler?.(line);
       },
-      question,
+      asked,
     )
       .deliver(noted(text, note), how)
       .then((taken) => {
@@ -1215,12 +1256,12 @@ class ModalEditor extends CustomEditor {
     });
   }
 
-  /** Whether `text`, sent in the hub, answered what its chat showed then. */
-  private answers(text: string): boolean {
-    if (this.retired || !takenAsAnswer(text, this.started.question))
-      return false;
-    this.addToHistory(text);
-    return true;
+  /**
+   * The question a message goes with: the one its chat showed as it was sent,
+   * but none under a mode's note, which says what the message is not for.
+   */
+  private asked({ note, question }: Pick<Origin, "note" | "question">) {
+    return note ? undefined : question;
   }
 
   /** Whether the hub's session that `text` was typed in is over, and says so. */
@@ -1794,11 +1835,15 @@ class ModalEditor extends CustomEditor {
     // The room's conversation and what there is to read in it, side by side.
     const sizes =
       this.viewer.presentation === undefined ? undefined : this.sides(width);
-    if (!sizes)
-      return fitScreen(room.render(width, height, theme), width, height);
+    const rows = sizes
+      ? room.render(sizes.chat, height, theme)
+      : room.render(width, height, theme);
+    // What it asks is on screen as of these rows, whichever frame came first.
+    this.see();
+    if (!sizes) return fitScreen(rows, width, height);
     this.joined = sizes.chat;
     return this.viewer.join(
-      fitScreen(room.render(sizes.chat, height, theme), sizes.chat, height),
+      fitScreen(rows, sizes.chat, height),
       sizes.chat,
       sizes.panel,
     );

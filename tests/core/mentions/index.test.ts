@@ -12,6 +12,12 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  arrive,
+  questionBefore,
+  sentWith,
+  showQuestion,
+} from "../../../src/core/answers/api.ts";
 import mentionsExtension from "../../../src/core/mentions/index.ts";
 
 let cwd: string;
@@ -99,6 +105,29 @@ describe("mentions wiring", () => {
       text: `also @a.ts\n\n<file name="${join(cwd, "a.ts")}">\nalpha\nbeta\n</file>\n`,
       images: [],
     });
+  });
+
+  it("says what it made of a steer, which is still what the user sent with a question before them", async () => {
+    const { input } = wired();
+    showQuestion(() => undefined);
+    try {
+      sentWith("go, see @a.ts", "q1");
+      // As `core/answers` hears it, before this.
+      arrive("go, see @a.ts", "interactive");
+      const result = await input({
+        text: "go, see @a.ts",
+        source: "interactive",
+        streamingBehavior: "steer",
+      });
+      const made = (result as { text: string }).text;
+      expect(made).toContain("alpha");
+      expect(questionBefore(made, Date.now())).toEqual({
+        question: "q1",
+        words: "go, see @a.ts",
+      });
+    } finally {
+      showQuestion(undefined);
+    }
   });
 
   it("leaves a run a custom message starts alone: it has no prompt", async () => {

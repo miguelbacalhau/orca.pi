@@ -1151,22 +1151,24 @@ export const journalPayloads = {
     { additionalProperties: false },
   ),
   /**
-   * A proposal waits in the chat for the user's answer to `question`: this one
-   * (`digest`), for the objective as it was then (`identity`).
+   * A proposal waits in the chat for the user's approval, as `question`: this
+   * one (`digest`), for the objective as it was then (`identity`).
    */
   "plan-presented": Type.Object(
     { question: text, proposal: count, digest: text, identity: text },
     { additionalProperties: false },
   ),
   /**
-   * The user's answer to that: the option's number, and the message it is from.
-   * What came of it follows, or it still waits: Orca ended in between.
+   * The user's approval of that, in the words of the message it is from. What
+   * came of it follows, or it still waits: Orca ended in between. `option` is
+   * of an answer from when a message that began with a number was one: 1 had
+   * the plan built, 2 only installed. Nothing reads it, and none is written.
    */
   "plan-answered": Type.Object(
-    { question: text, option: count, words: text },
+    { question: text, option: Type.Optional(count), words: text },
     { additionalProperties: false },
   ),
-  /** What `question` was asked about had changed when it was answered. */
+  /** What `question` was asked about had changed when it was approved. */
   "plan-outdated": Type.Object(
     { question: text },
     { additionalProperties: false },

@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RpcRecord } from "../../../src/core/rpc/api.ts";
+import { isHubPrompt } from "../../../src/workflows/orca/objective-child.ts";
 import {
   lastLine,
   type ObjectiveSession,
@@ -140,6 +141,99 @@ describe("an objective's session", () => {
     await expect(session.fromUser("\0orca.pi/hub eA==")).rejects.toThrow(
       "Not a message a user can type",
     );
+  });
+
+  it("hands on the question the user had before them right before their words, and leaves nothing of a send that failed or was overtaken", async () => {
+    const child = (
+      session as unknown as {
+        child: { prompt(text: string, how?: unknown): Promise<unknown> };
+      }
+    ).child;
+    const real = child.prompt.bind(child);
+    /** What reaches the session's Pi, in order; a request as what it asks. */
+    const reached: (string | object)[] = [];
+    /** The words that Pi does not take, and those it takes only at `take`. */
+    let refuses: string | undefined;
+    let holds: string | undefined;
+    let take = (): void => {};
+    const prompt = vi.spyOn(child, "prompt").mockImplementation((text, how) => {
+      if (!isHubPrompt(text)) {
+        reached.push(text);
+        if (text === holds)
+          return new Promise((done) => {
+            take = () => done("handled");
+          });
+        return text === refuses
+          ? Promise.reject(new Error("Compacting"))
+          : Promise.resolve("handled");
+      }
+      const encoded = text.slice(text.indexOf(" ") + 1);
+      reached.push(JSON.parse(Buffer.from(encoded, "base64").toString()).asked);
+      return real(text, how);
+    });
+    const handed = (words: string, question?: string) => ({
+      sent: { words, ...(question ? { question } : {}) },
+    });
+    try {
+      // Without one nothing is said: what its chat shows is not this hub's to say.
+      await session.fromUser("hello");
+      await session.fromUser("go", undefined, "q1");
+      expect(reached).toEqual(["hello", handed("go", "q1"), "go"]);
+      // Pi does not take the words: the question it was told stays there, so
+      // the next ones say theirs first, were it none.
+      reached.length = 0;
+      refuses = "go";
+      await expect(session.fromUser("go", undefined, "q1")).rejects.toThrow(
+        "Compacting",
+      );
+      refuses = undefined;
+      await session.fromUser("go");
+      await session.fromUser("go");
+      expect(reached).toEqual([
+        handed("go", "q1"),
+        "go",
+        handed("go"),
+        "go",
+        "go",
+      ]);
+      // Two at once: nothing comes between a question and its words.
+      reached.length = 0;
+      await Promise.all([
+        session.fromUser("first", undefined, "q1"),
+        session.fromUser("second"),
+        session.fromUser("third", "followUp", "q2"),
+      ]);
+      expect(reached).toEqual([
+        handed("first", "q1"),
+        "first",
+        "second",
+        handed("third", "q2"),
+        "third",
+      ]);
+      // Pi takes an earlier one only after it refused a later one, whose
+      // question is the one it was told last: that is still not settled.
+      reached.length = 0;
+      refuses = "late";
+      holds = "early";
+      const early = session.fromUser("early", undefined, "q1");
+      await expect(session.fromUser("late", undefined, "q2")).rejects.toThrow(
+        "Compacting",
+      );
+      take();
+      await early;
+      refuses = undefined;
+      await session.fromUser("late");
+      expect(reached).toEqual([
+        handed("early", "q1"),
+        "early",
+        handed("late", "q2"),
+        "late",
+        handed("late"),
+        "late",
+      ]);
+    } finally {
+      prompt.mockRestore();
+    }
   });
 
   it("ends a slash command with its handler, and fails it when that threw", async () => {

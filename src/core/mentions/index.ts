@@ -2,6 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { rewriting } from "../answers/api.ts";
 import { type ContentBlock, type Loaded, loadMentions } from "./load.ts";
 import { isCommandLine, mentions } from "./parse.ts";
 import {
@@ -57,13 +58,18 @@ export default function mentionsExtension(pi: ExtensionAPI): void {
     if (ignored) {
       return { action: "continue" };
     }
+    // It is still what the user sent, with whatever question before them:
+    // said of this arrival, before another with the same words can come.
+    const rewritten = rewriting(event.text);
     const loaded = await load(event.text, ctx);
     if (loaded.files.length === 0) {
       return { action: "continue" };
     }
+    const text = `${event.text}\n\n${loaded.text}`;
+    rewritten(text);
     return {
       action: "transform",
-      text: `${event.text}\n\n${loaded.text}`,
+      text,
       images: [...(event.images ?? []), ...loaded.images],
     };
   });

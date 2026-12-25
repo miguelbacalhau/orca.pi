@@ -153,7 +153,7 @@ describe("a question over RPC", () => {
     expect(pi.errors()).toEqual([]);
   });
 
-  it("posts a plan in the chat, waits over the session's end, and takes the client's answer while the model has the turn", async () => {
+  it("posts a plan in the chat, waits over the session's end, and takes a message the client sends with it there as its approval", async () => {
     await specify();
     await pi.prompt("/obj start");
     const documents = async () =>
@@ -165,7 +165,7 @@ describe("a question over RPC", () => {
       title: "Plan for Two files",
       source: "objective",
       details: expect.stringMatching(
-        /Create a[\s\S]*`1` build it, `2` just save it, or write what to change\.\n$/,
+        /Create a[\s\S]*\n\nBuild it, or tell me what to change\.\n$/,
       ),
     });
     expect(pi.records).toContainEqual(
@@ -185,37 +185,48 @@ describe("a question over RPC", () => {
     const [size] = await pi.questions(1);
     const send = (message: string) =>
       pi.request({ type: "prompt", message, streamingBehavior: "steer" });
-    // As it was typed: another extension would put the file under it.
+    // Sent while the model has the turn, with the plan in the chat: when the
+    // model gets to it, its obj_start is their approval, in their words. A
+    // file they name is put under them on the way, and it is theirs still.
     const worktree = path.join(repo.root, "orca-two-files");
     fs.writeFileSync(path.join(worktree, "notes.txt"), "Secret notes\n");
-    await send("2 for now, see @notes.txt");
+    const go = `${JSON.stringify([["obj_start", { objective: key }]])}\nsee @notes.txt`;
+    await send(go);
+    pi.answer(size.request, { value: "Small" });
+    await over;
     const said = async () =>
       (await pi.entries())
         .filter((entry) => entry.customType === "obj:notice")
         .map(({ data }) => (data as { text: string }).text);
     await vi.waitFor(async () =>
       expect(await said()).toEqual([
-        "Your answer to “Build plan 1?”: 2 just save it\n2 for now, see @notes.txt",
-        expect.stringContaining("Plan 1 installed"),
+        expect.stringContaining("Building plan 1"),
       ]),
     );
-    // One answer: the next number is a message.
-    await send("1");
-    pi.answer(size.request, { value: "Small" });
-    await over;
-    const words = (await pi.entries()).flatMap((entry) => {
+    // This repository has no checks: installed, and its build refused.
+    await vi.waitFor(async () =>
+      expect((await results()).at(-1)).toContain(
+        "The plan is installed, but its build did not start",
+      ),
+    );
+    const journal = fs
+      .readFileSync(
+        path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
+        "utf8",
+      )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type: string; data: object });
+    expect(
+      journal.filter(({ type }) => type === "plan-answered").map((e) => e.data),
+    ).toEqual([{ question: first.question, words: go }]);
+    expect(journal.map(({ type }) => type)).toContain("build-approved");
+    // The model got the file with them.
+    const got = (await pi.entries()).flatMap((entry) => {
       const message = entry.message as { role: string } | undefined;
       return message?.role === "user" ? [JSON.stringify(message)] : [];
     });
-    expect(words.join()).toContain('"text":"1"');
-    expect(words.join()).not.toContain("2 for now");
-    const journal = fs.readFileSync(
-      path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
-      "utf8",
-    );
-    expect(journal.split("plan-answered")).toHaveLength(2);
-    expect(journal).not.toContain("Secret notes");
-    expect(journal).not.toContain("build-approved");
+    expect(got.join()).toContain("Secret notes");
     expect(pi.errors()).toEqual([]);
   });
 

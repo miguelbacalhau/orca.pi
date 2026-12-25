@@ -421,11 +421,7 @@ export interface Need {
 }
 
 /** A question in an objective's chat, as what needs the user. */
-const needOf = ({ id, title, options }: ChatQuestion): Need => ({
-  id,
-  says: title,
-  text: [title, ...options.map((one, i) => `${i + 1} ${one}`)].join("\n"),
-});
+const needOf = ({ id, title }: ChatQuestion): Need => ({ id, says: title });
 
 /**
  * What `session` asked and waits for the user's answer to, whatever runs

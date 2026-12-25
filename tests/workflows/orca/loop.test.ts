@@ -46,6 +46,7 @@ import {
   staleStop,
   toldAs,
   unchangedChecks,
+  untilRefusal,
   verifyFailure,
   waitingFor,
 } from "../../../src/workflows/orca/loop.ts";
@@ -131,7 +132,7 @@ import {
   installed,
   objective,
   phase,
-  planAnswered,
+  planApproved,
   SHA,
 } from "./objective-fixture.ts";
 
@@ -1042,6 +1043,23 @@ describe("loop choice and refusals", () => {
     const refusal =
       "P1 is blocked on D2, and P2 waits for it: Tabs?\nDecide D2 in the discussion, then /obj start goes on with P1";
     expect(loopRefusal(waits, { until: "P2" })).toBe(refusal);
+    // The same of a plan that is not installed yet, before it is approved.
+    const { decisions } = waits;
+    // Made anew once D2 is decided: nothing goes on with its P1.
+    const anew =
+      "P1 is blocked on D2, and P2 waits for it: Tabs?\nDecide D2 in the discussion, then /obj start plans again";
+    expect(untilRefusal({ phases: held }, decisions, "P2")?.message).toBe(anew);
+    expect(untilRefusal({ phases: held }, decisions, "P3")).toBeUndefined();
+    expect(
+      untilRefusal({ phases: held }, decisions, undefined),
+    ).toBeUndefined();
+    expect(
+      untilRefusal({ phases: held.slice(0, 2) }, decisions, undefined)?.message,
+    ).toBe(anew);
+    expect(
+      untilRefusal({ phases: [phase(1, { state: "done" })] }, [], "P1")
+        ?.message,
+    ).toBe("P1 is already done");
     expect(loopRefusal({ ...waits, plan: installed(held.slice(0, 2)) })).toBe(
       refusal,
     );
@@ -1480,7 +1498,7 @@ describe("LoopExecutor", () => {
   it("binds one build approval to the plan, gate assignments and tip", async () => {
     const { agent, trace } = scripted();
     const s = await setup(agent, { plan: false });
-    const outcome = await planAnswered(
+    const outcome = await planApproved(
       {
         ctx: s.ctx,
         exec,
@@ -1490,7 +1508,6 @@ describe("LoopExecutor", () => {
           (r.stage === "planner" ? draft() : { findings: [] }) as never,
       },
       s.key,
-      "1",
     );
     if (outcome.status !== "installed" || !outcome.approval)
       throw new Error("Missing approval");
@@ -6019,7 +6036,7 @@ describe("LoopExecutor", () => {
       ),
     );
     const s = await setup(agent, { plan: false });
-    const planned = await planAnswered(
+    const planned = await planApproved(
       {
         ctx: s.ctx,
         exec,
@@ -6029,7 +6046,6 @@ describe("LoopExecutor", () => {
           (r.stage === "planner" ? draft() : { findings: [] }) as never,
       },
       s.key,
-      "1",
     );
     if (planned.status !== "installed" || !planned.approval)
       throw new Error("Missing approval");
@@ -8989,7 +9005,7 @@ describe("the rows an attempt freezes", () => {
   it("builds nothing on an approval whose objective changed before its first phase froze", async () => {
     const { agent, calls } = scripted();
     const s = await setup(agent, { plan: false });
-    const outcome = await planAnswered(
+    const outcome = await planApproved(
       {
         ctx: s.ctx,
         exec,
@@ -8999,7 +9015,6 @@ describe("the rows an attempt freezes", () => {
           (r.stage === "planner" ? draft() : { findings: [] }) as never,
       },
       s.key,
-      "1",
     );
     if (outcome.status !== "installed" || !outcome.approval)
       throw new Error("Missing approval");

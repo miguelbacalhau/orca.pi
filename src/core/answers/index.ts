@@ -1,16 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { askedNow, takenAsAnswer } from "./api.ts";
+import { arrive } from "./api.ts";
 
 /**
- * What a client over RPC sends reaches the extensions as it arrives, so it is
- * looked at here, first of all: whoever rewrites it, as `core/mentions` does,
- * takes its time, in which a question may come. What is typed never is: Pi may
- * hand that on much later, and the modal editor looks at it as it is sent.
+ * Every message is noted as it reaches Pi, first of all: whoever rewrites it,
+ * as `core/mentions` does, takes its time, in which another question may come,
+ * and leaves another text. Nothing is ever taken from Pi here.
  */
 export default function answersExtension(pi: ExtensionAPI): void {
-  pi.on("input", ({ source, text }) =>
-    source === "rpc" && takenAsAnswer(text, askedNow())
-      ? { action: "handled" }
-      : undefined,
-  );
+  pi.on("input", ({ source, text }) => {
+    arrive(text, source);
+  });
 }

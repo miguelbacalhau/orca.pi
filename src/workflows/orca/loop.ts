@@ -288,7 +288,7 @@ export function parseLoop(words: readonly string[]): {
  * whatever else is blocked, and none past `until`.
  */
 export function nextPhase(
-  plan: InstalledPlan,
+  plan: Pick<InstalledPlan, "phases">,
   until?: string,
 ): Phase | undefined {
   const active = plan.phases.find(
@@ -307,7 +307,10 @@ export function nextPhase(
     );
 }
 /** The pending phases that wait for phase `id`, directly or through others. */
-export function waitingFor(plan: InstalledPlan, id: string): string[] {
+export function waitingFor(
+  plan: Pick<InstalledPlan, "phases">,
+  id: string,
+): string[] {
   const held = new Set([id]);
   const waiting: string[] = [];
   // A dependency is always on an earlier phase.
@@ -332,7 +335,7 @@ export class NeedsPlan extends Error {
 
 /** The blocked phases of `plan`: those whose decision is settled, or the others. */
 const blockedOn = (
-  plan: InstalledPlan,
+  plan: Pick<InstalledPlan, "phases">,
   decisions: readonly Decision[],
   settled: boolean,
 ): Phase[] =>
@@ -348,13 +351,17 @@ const blockedOn = (
  * what goes on with it.
  */
 export function blockedStop(
-  plan: InstalledPlan,
+  plan: Pick<InstalledPlan, "phases">,
   decisions: readonly Decision[],
+  /** The plan is not installed: once that is decided, it is made anew. */
+  proposed = false,
 ): string | undefined {
   const blocked = plan.phases.filter((p) => p.state === "blocked");
   if (!blocked.length) return undefined;
   const open = blockedOn(plan, decisions, false).map((p) => p.blockedOn);
-  const goesOn = `/obj start goes on with ${blocked.map((p) => p.id).join(", ")}`;
+  const goesOn = proposed
+    ? "/obj start plans again"
+    : `/obj start goes on with ${blocked.map((p) => p.id).join(", ")}`;
   return [
     ...blocked.map((p) => {
       const waiting = waitingFor(plan, p.id);
@@ -449,8 +456,8 @@ export function loopRefusal(
       return new NeedsPlan(
         `${settled.map((p) => `${p.id} is blocked on ${p.blockedOn}`).join(", ")}, which is decided`,
       );
-    const stop = next ? undefined : blockedStop(plan, decisions);
-    if (stop) return new Error(stop);
+    const stop = heldUp(plan, decisions, options.until);
+    if (stop) return stop;
   }
   // A loop resumes an active phase before anything else, so an ad-hoc
   // phase would not be built alone, nor first.
@@ -464,21 +471,62 @@ export function loopRefusal(
     ? undefined
     : staleStop(plan, objective.design, options.until);
   if (stale) return stale;
-  if (options.until !== undefined) {
-    const target = plan.phases.find((p) => p.id === options.until);
-    if (!target) return new Error(`No phase ${options.until} in the plan`);
-    if (target.state === "done")
-      return new Error(`${target.id} is already done`);
-    if (target.state === "blocked")
-      return new Error(`${target.id} is blocked on ${target.blockedOn}`);
-    // What is in progress goes on before anything else.
-    if (active && plan.phases.indexOf(active) > plan.phases.indexOf(target))
-      return new Error(
-        `${active.id} is in progress and comes after ${target.id}: /obj start --until ${active.id}, or without --until, goes on with it first`,
-      );
-  }
+  const target = targetRefusal(plan.phases, options.until);
+  if (target) return target;
   if (options.adHoc || next || options.finalPending) return undefined;
   return new Error("Every phase is done; nothing to run");
+}
+
+/** Why nothing of `plan` up to `until` can be built now, when all that is left there is blocked or waits for what is. */
+function heldUp(
+  plan: Pick<InstalledPlan, "phases">,
+  decisions: readonly Decision[],
+  until: string | undefined,
+  proposed = false,
+): Error | undefined {
+  const stop = nextPhase(plan, until)
+    ? undefined
+    : blockedStop(plan, decisions, proposed);
+  return stop === undefined ? undefined : new Error(stop);
+}
+
+/**
+ * Why no build of `plan` can begin, or go up to `until`, or undefined: by the
+ * rules a loop starts by (`loopRefusal`), for a plan that is not installed
+ * yet, before anything is recorded for it.
+ */
+export function untilRefusal(
+  plan: Pick<InstalledPlan, "phases">,
+  decisions: readonly Decision[],
+  until: string | undefined,
+): Error | undefined {
+  // In the loop's own order.
+  return (
+    heldUp(plan, decisions, until, true) ?? targetRefusal(plan.phases, until)
+  );
+}
+
+/**
+ * Why no build of `phases` can stop after `until`, or undefined: it names no
+ * phase of them, or one that is not still to build.
+ */
+function targetRefusal(
+  phases: readonly Pick<Phase, "id" | "state" | "blockedOn">[],
+  until: string | undefined,
+): Error | undefined {
+  if (until === undefined) return undefined;
+  const target = phases.find((p) => p.id === until);
+  if (!target) return new Error(`No phase ${until} in the plan`);
+  if (target.state === "done") return new Error(`${target.id} is already done`);
+  if (target.state === "blocked")
+    return new Error(`${target.id} is blocked on ${target.blockedOn}`);
+  // What is in progress goes on before anything else.
+  const active = phases.find((p) => p.state === "active");
+  if (active && phases.indexOf(active) > phases.indexOf(target))
+    return new Error(
+      `${active.id} is in progress and comes after ${target.id}: /obj start --until ${active.id}, or without --until, goes on with it first`,
+    );
+  return undefined;
 }
 
 /**

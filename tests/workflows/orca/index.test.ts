@@ -13,7 +13,7 @@ import type {
 import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, type Mock, vi } from "vitest";
-import { askedNow, takenAsAnswer } from "../../../src/core/answers/api.ts";
+import { askedNow, sentWith } from "../../../src/core/answers/api.ts";
 import wireAnswers from "../../../src/core/answers/index.ts";
 import {
   acquireOwnership,
@@ -32,6 +32,11 @@ import {
   LoopExecutor,
 } from "../../../src/workflows/orca/loop.ts";
 import type { Phase } from "../../../src/workflows/orca/objective.ts";
+import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
+import {
+  installApproved,
+  waitingPlan,
+} from "../../../src/workflows/orca/objective-planning.ts";
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
   loadObjective,
@@ -95,9 +100,12 @@ async function harness(agent: StageScript | StageRunner = research) {
   >();
   /** What hears that a message reaches the model: who asked for what, and when. */
   const begun: ((event: unknown) => void)[] = [];
+  /** What hears that the run is over: nobody is behind what comes next. */
+  const over: (() => void)[] = [];
   wireOrigin({
     on: (name: string, handler: (event: unknown) => void) => {
       if (name === "message_start") begun.push(handler);
+      if (name === "agent_settled") over.push(handler as () => void);
     },
   } as unknown as ExtensionAPI);
   /** Pi asks each of these in turn, until one takes the message. */
@@ -228,17 +236,15 @@ async function harness(agent: StageScript | StageRunner = research) {
     expect(message.content).toMatch(/^The planning is over\. Plan \d+ is in/);
     return { message, delivery };
   };
-  /** Whether what a client over RPC sends was taken as an answer; queued, it reaches no model yet. */
+  /** What a client over RPC sends arrives: queued, it reaches no model yet. */
   const queue = async (text: string, source = "rpc") => {
     for (const input of inputs)
-      if (await input({ type: "input", source, text }, f.ctx)) return true;
-    return false;
+      expect(await input({ type: "input", source, text }, f.ctx)).toBeFalsy();
   };
-  /** The same for one that reaches the model at once, unless it was taken. */
+  /** The same for one that reaches the model at once: the user is behind what it does next. */
   const send = async (text: string, source = "rpc") => {
-    if (await queue(text, source)) return true;
+    await queue(text, source);
     reaches({ role: "user", content: text });
-    return false;
   };
   /** `message`, written now, reaches the model. */
   const reaches = (message: object) => {
@@ -246,26 +252,28 @@ async function harness(agent: StageScript | StageRunner = research) {
     reached.push({ type: "message", message: written });
     begun[0]({ message: written });
   };
-  /** The objective's notices in the chat. */
-  const objNotices = () =>
+  /**
+   * The user says `words` with what the chat shows before them, and the model
+   * calls `obj_start` for it: the approval of a plan that waits.
+   */
+  const go = async (key: string, words = "go", params: object = {}) => {
+    await send(words);
+    return data(await call("obj_start", { objective: key, ...params }));
+  };
+  /** The model's reply is over: the next turn is nobody's until a message says so. */
+  const settle = () => over[0]();
+  /** Where an approval comes to in a repository without checks: installed, and its build refused. */
+  const installs = async (key: string, words?: string) => {
+    await expect(go(key, words)).rejects.toThrow(
+      "The plan is installed, but its build did not start: No .orca/checks.json",
+    );
+    settle();
+  };
+  /** The notices in the chat. */
+  const notices = () =>
     appendEntry.mock.calls
       .filter(([type]) => type === "obj:notice")
       .map(([, value]) => (value as { text: string }).text);
-  /**
-   * Answers the plan that waits, and waits for `said`, the last it leads to.
-   * Returns what the chat was told since: an answer that is the number alone
-   * has no line of its own where the plan's row follows.
-   */
-  const reply = async (text: string, said: string | RegExp) => {
-    const before = appendEntry.mock.calls.length;
-    const from = objNotices().length;
-    expect(await send(text)).toBe(true);
-    await vi.waitFor(() => {
-      expect(appendEntry.mock.calls.length).toBeGreaterThan(before);
-      expect(objNotices().slice(from).at(-1)).toMatch(said);
-    });
-    return objNotices().slice(from);
-  };
   /** The plans posted in the chat, by the question they end with. */
   const posted = () =>
     appendEntry.mock.calls
@@ -297,7 +305,10 @@ async function harness(agent: StageScript | StageRunner = research) {
     queue,
     send,
     reaches,
-    reply,
+    go,
+    settle,
+    installs,
+    notices,
     posted,
     rewire,
     command,
@@ -308,8 +319,6 @@ async function harness(agent: StageScript | StageRunner = research) {
     stop,
   };
 }
-/** Whether `text`, typed with what the chat shows now, was taken as an answer. */
-const typed = (text: string) => takenAsAnswer(text, askedNow());
 /** What the handler of `event` answers Pi. */
 const hookResult = async (
   h: Awaited<ReturnType<typeof harness>>,
@@ -596,7 +605,11 @@ describe("Orca commands and conversation tools", () => {
         "propose a spike in the same line as the offer",
         "Small, clear work whose spec assumes nothing of the kind goes straight to the plan",
         "Requirements carry no `evidence`",
-        "never as numbered options",
+        "A clear yes",
+        "Ask for no second confirmation",
+        "that is no approval",
+        "Nothing saves a plan without building it",
+        "tell them to look at the plan in the chat",
         "no spike is the user's to judge yet",
         "no planning route goes, whoever asks and whatever for",
         "Each variant is judged on its own",
@@ -604,7 +617,6 @@ describe("Orca commands and conversation tools", () => {
         "what they approved becomes requirements",
         "what they rejected becomes a decided decision",
         "read them against the spec and the decisions as they stand",
-        "While a plan waits for the user's answer, number no options of your own",
       ])
         expect(flat).toContain(said);
       expect(interview.replace(/\s+/g, " ")).toContain(
@@ -1743,7 +1755,7 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("plans the loaded objective with obj_plan and /obj start, installing only a plan the user answered with a number", async () => {
+  it("plans the loaded objective with obj_plan and /obj start, installing only a plan the user approved with it before them", async () => {
     const planning: StageRunner = async (request) =>
       (request.stage === "planner"
         ? draft()
@@ -1792,6 +1804,8 @@ describe("Orca objectives", () => {
       // The input stays theirs: nothing is asked in a pick.
       const select = vi.fn(decline);
       h.ctx.ui.select = select;
+      // Sent before there is a plan, and still in Pi's queue.
+      await h.queue("go");
       await h.obj("start");
       // The plan says it all: no notice, and no turn of the model's.
       const [told, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
@@ -1805,11 +1819,11 @@ describe("Orca objectives", () => {
           source: "objective",
           summary: expect.stringMatching(
             // Its phases, and nothing of the review or the uncited points.
-            /^P1 Create a\nP2 Create b\n\n\*\*Build plan 1\?\*\* Write `1` build it, `2` just save it, or write what to change\.\n$/,
+            /^P1 Create a\nP2 Create b\n\nBuild it, or tell me what to change\.\n$/,
           ),
           // Those are in the whole document.
           details: expect.stringMatching(
-            /^# Proposed plan 1\n[\s\S]*\n## In the spec, in no phase\n[\s\S]*- G1: Endings\n[\s\S]*## Review\n[\s\S]*or write what to change\.\n$/,
+            /^# Proposed plan 1\n[\s\S]*\n## In the spec, in no phase\n[\s\S]*- G1: Endings\n[\s\S]*## Review\n[\s\S]*\n\nBuild it, or tell me what to change\.\n$/,
           ),
         }),
       ]);
@@ -1823,12 +1837,29 @@ describe("Orca objectives", () => {
         "needs you: Build plan 1?",
       );
 
-      // No number, one that is no option, or not the user's: conversation.
-      for (const words of ["looks good, build it", "3", "0", "1.5 days?"])
-        expect(await h.send(words)).toBe(false);
-      for (const source of ["interactive", "extension"])
-        expect(await h.send("1", source)).toBe(false);
+      // Nothing approves it but a message of the user's that was sent with
+      // it before them. Not a turn that is nobody's:
+      const refused = (why: string) =>
+        expect(h.call("obj_start", { objective: key })).rejects.toThrow(why);
+      await refused("this turn did not come from them");
+      // nor the message from before it appeared, which the model gets now:
+      h.reaches({ role: "user", content: "go" });
+      await refused("was not sent with that plan before the user");
+      // nor what an extension sends as theirs, or what nobody saw them type:
+      for (const source of ["extension", "interactive"]) {
+        await h.send("build it", source);
+        await refused("nothing approved");
+      }
+      // nor a command that sends the model a turn for them.
+      h.reaches(
+        origin.fromUser({ role: "custom", content: "go", details: {} }),
+      );
+      await refused("was not sent with that plan before the user");
+      h.settle();
       expect(loadPlan(h.repo, key)).toBeUndefined();
+      expect(
+        objectiveStore.journalEvents(h.repo, key).map(({ type }) => type),
+      ).not.toContain("plan-answered");
 
       // Asked for again as it is, it is shown again; the model hears that it is
       // no other, and that nothing was planned.
@@ -1840,21 +1871,21 @@ describe("Orca objectives", () => {
       expect(h.sendMessage.mock.calls).toHaveLength(messages);
       expect(h.posted()).toHaveLength(2);
       expect(h.posted()[1]).toEqual(h.posted()[0]);
-      const first = h.reply("2 for now", /^Plan 1 installed/);
-      // One answer: what they send at once after it is a message.
-      expect(await h.send("1")).toBe(false);
-      expect(await first).toEqual([
-        "Your answer to “Build plan 1?”: 2 just save it\n2 for now",
-        // An installed plan says so in the chat, with its phases.
-        "Plan 1 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
+      // Their word, in a message like any: the model starts the build for it.
+      await h.installs(key, "looks good, build it");
+      // An installed plan says so in the chat, with its phases.
+      expect(h.notices().at(-1)).toBe(
+        "Building plan 1 · 2 phases · Two files\nP1 Create a · P2 Create b",
+      );
+      // The approval is on record in their words, once.
+      expect(
+        objectiveStore
+          .journalEvents(h.repo, key)
+          .filter(({ type }) => type === "plan-answered")
+          .map(({ data }) => data),
+      ).toEqual([
+        { question: h.posted()[0].question, words: "looks good, build it" },
       ]);
-      expect(h.sendMessage.mock.calls.at(-1)).toEqual([
-        expect.objectContaining({
-          content: expect.stringContaining("nothing is built yet"),
-        }),
-        { triggerTurn: false, deliverAs: "nextTurn" },
-      ]);
-      expect(await h.send("1")).toBe(false);
       expect(data(await h.call("obj_context", {})).objective).toMatchObject({
         state: "ready",
         asked: null,
@@ -1865,12 +1896,19 @@ describe("Orca objectives", () => {
       // With what to change, another one is made, and asked about on its own.
       await h.plan(key, "One phase is enough");
       const third = h.posted().at(-1);
-      expect(third?.summary).toContain("Build plan 2?");
+      expect(third?.summary).toMatch(/^P1 /);
       expect(third?.question).not.toBe(h.posted()[0].question);
-      vi.spyOn(origin, "userBehind").mockReturnValue(true);
-      await expect(h.call("obj_start", { objective: key })).rejects.toThrow(
-        "a newer plan waits",
-      );
+      expect(data(await h.call("obj_context", {})).objective.asked).toEqual({
+        id: third?.question,
+        title: "Build plan 2?",
+      });
+      // Their yes was to that one: it approves none that took its place
+      // before the model came to it.
+      await h.send("go");
+      await h.plan(key, "Two phases after all");
+      expect(h.posted().at(-1)?.question).not.toBe(third?.question);
+      await refused("was not sent with that plan before the user");
+      expect(loadPlan(h.repo, key)?.proposal).toBe(1);
       await expect(
         h.call("obj_plan", { objective: "20261106-120000-other" }),
       ).rejects.toThrow("not the one loaded");
@@ -2113,10 +2151,14 @@ describe("Orca objectives", () => {
         await planning();
         draftIt();
         await vi.waitFor(() => expect(h.posted()).toHaveLength(plans + 1));
-        expect(await h.send("1")).toBe(true);
+        const going = h.go(key).then(
+          () => "started",
+          (error) => String(error),
+        );
         await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(n + 1));
+        return () => going;
       };
-      await starting();
+      const first = await starting();
       await expect(
         h.call("obj_stop", { objective: key, after: "P1" }),
       ).rejects.toThrow("only starting");
@@ -2134,10 +2176,8 @@ describe("Orca objectives", () => {
         status: "stopped",
         what: "the build, before it began; an installed plan stays",
       });
-      await vi.waitFor(() =>
-        expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toMatch(
-          /^The plan is installed, but its build did not start/,
-        ),
+      expect(await first()).toContain(
+        "The plan is installed, but its build did not start",
       );
       expect(loadPlan(h.repo, key)).toBeDefined();
       await starting();
@@ -2259,8 +2299,22 @@ describe("Orca objectives", () => {
       expect(planned).toBe(1);
       expect(h.posted()).toHaveLength(2);
       expect(loadPlan(h.repo, key)).toBeUndefined();
-      await h.reply("2", /^Plan 1 installed/);
+      // Typed with that plan before them, it approves it and goes to build.
+      const typed = async (args = "") => {
+        sentWith(`/obj start ${args}`, askedNow());
+        await h.obj("start", args);
+      };
+      const approved =
+        "The plan is installed, but its build did not start: No .orca/checks.json";
+      await typed();
+      expect(said()).toContain(approved);
+      expect(planned).toBe(1);
       expect(loadPlan(h.repo, key)?.proposal).toBe(1);
+      expect(
+        objectiveStore
+          .journalEvents(h.repo, key)
+          .findLast(({ type }) => type === "plan-answered")?.data,
+      ).toMatchObject({ words: "/obj start" });
       await h.obj("start");
       expect(said()).toContain(builds);
 
@@ -2299,13 +2353,27 @@ describe("Orca objectives", () => {
       const waiting = objectiveStore.pendingProposal(h.repo, key);
       expect(await meanwhile(pass)).toBe(0);
       expect(objectiveStore.pendingProposal(h.repo, key)).toBe(waiting);
-      // Approved and installed, whatever then becomes of its build.
+      // `--until` is about a plan they approved: not this one, unseen,
       await h.obj("start", "--until P1");
       expect(said()).toContain("a newer plan waits in the chat");
-      await h.reply(
-        "1",
-        /^The plan is installed, but its build did not start: No \.orca\/checks\.json/,
+      // nor a phase it does not have.
+      const answered = objectiveStore
+        .journalEvents(h.repo, key)
+        .filter(({ type }) => type === "plan-answered").length;
+      await typed("--until P9");
+      expect(said()).toBe(
+        `Nothing was approved, plan ${waiting} still waits: No phase P9 in the plan`,
       );
+      // The executor's own rule, asked before anything is recorded.
+      expect(
+        objectiveStore
+          .journalEvents(h.repo, key)
+          .filter(({ type }) => type === "plan-answered"),
+      ).toHaveLength(answered);
+      expect(loadPlan(h.repo, key)?.proposal).not.toBe(waiting);
+      // Approved and installed, whatever then becomes of its build.
+      await typed("--until P1");
+      expect(said()).toContain(approved);
       expect(loadPlan(h.repo, key)?.proposal).toBe(waiting);
       planned = 1;
 
@@ -2329,7 +2397,7 @@ describe("Orca objectives", () => {
       );
       expect(planned).toBe(2);
       expect(loadPlan(h.repo, key)?.proposal).toBe(waiting);
-      await h.reply("2", /^Plan 4 installed/);
+      await h.installs(key);
       expect(loadPlan(h.repo, key)?.proposal).toBe(4);
 
       // Blocked, all of it: refused until its decision is made, then planned
@@ -2353,7 +2421,7 @@ describe("Orca objectives", () => {
       );
       await h.obj("start");
       expect(planned).toBe(3);
-      await h.reply("2", /^Plan 5 installed/);
+      await h.installs(key);
       expect(loadPlan(h.repo, key)?.proposal).toBe(5);
 
       // An interrupted phase goes on, and what is done has nothing to run.
@@ -2379,7 +2447,7 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("has a plan wait over the end of its session, for an answer in the next one, and says when it is out of date", async () => {
+  it("has a plan wait over the end of its session, for an approval in the next one, and says when it is out of date", async () => {
     const h = await harness((async (request: { stage: string }) =>
       request.stage === "planner"
         ? draft()
@@ -2415,16 +2483,16 @@ describe("Orca objectives", () => {
       await h.plan(key);
       expect(footer()).toContain("needs you");
       const [{ question }] = h.posted();
+      expect(askedNow()).toBe(question);
       await h.stop();
-      expect(await h.send("1")).toBe(false);
-      expect(typed("1")).toBe(false);
+      expect(askedNow()).toBeUndefined();
 
       // The next one, in a terminal: what its chat shows is not posted again.
       h.rewire();
       await h.start("resume");
       expect(h.posted()).toHaveLength(1);
       expect(footer()).toContain("needs you");
-      expect(typed("1st, tell me why")).toBe(false);
+      expect(askedNow()).toBe(question);
       // A conversation that does not show it, a new one, gets it.
       await h.stop();
       h.appendEntry.mockClear();
@@ -2432,29 +2500,28 @@ describe("Orca objectives", () => {
       await h.start("new");
       expect(h.posted()).toEqual([expect.objectContaining({ question })]);
 
-      // The model is at work: the answer is taken all the same.
-      Object.assign(h.ctx, { isIdle: () => false });
+      // The objective is another by now: their word is recorded, and the
+      // model hears that it installed nothing.
       write({ outcome: "Two other files" });
-      expect(typed("1 go")).toBe(true);
-      await vi.waitFor(() =>
-        expect(h.appendEntry).toHaveBeenLastCalledWith("obj:notice", {
-          level: "warning",
-          text: expect.stringMatching(
-            /^Nothing was installed or built: .* \/obj start plans again\.$/,
-          ),
-        }),
+      await expect(h.go(key)).rejects.toThrow(
+        /^Nothing was installed or built: .* \/obj start plans again/,
       );
-      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-        "offer to plan again",
-      );
+      expect(
+        objectiveStore
+          .journalEvents(h.repo, key)
+          .map(({ type }) => type)
+          .slice(-2),
+      ).toEqual(["plan-answered", "plan-outdated"]);
       expect(loadPlan(h.repo, key)).toBeUndefined();
       expect(footer()).toBeUndefined();
-      expect(typed("1")).toBe(false);
+      expect(askedNow()).toBeUndefined();
+      // Nothing waits: there is no plan to build, and none to approve.
+      await expect(h.go(key)).rejects.toThrow("No plan is installed");
     } finally {
       await h.stop();
     }
   });
-  it("keeps a plan waiting while a build of another session runs, and records no answer", async () => {
+  it("keeps a plan waiting while a build of another session runs, and records no approval", async () => {
     const h = await harness((async (request: { stage: string }) =>
       request.stage === "planner"
         ? draft()
@@ -2481,22 +2548,15 @@ describe("Orca objectives", () => {
       await h.plan(key);
       const build = acquireOwnership(objectiveStore.executorLock(h.repo, key));
       try {
-        expect(await h.send("1")).toBe(true);
-        await vi.waitFor(() =>
-          expect(h.appendEntry).toHaveBeenLastCalledWith("obj:notice", {
-            level: "error",
-            text: expect.stringMatching(
-              /^The plan was not installed: A build is running/,
-            ),
-          }),
-        );
+        await expect(h.go(key)).rejects.toThrow("A build is running");
       } finally {
         build.release();
       }
       expect(
         objectiveStore.journalEvents(h.repo, key).map(({ type }) => type),
       ).not.toContain("plan-answered");
-      await vi.waitFor(() => h.reply("2", /^Plan 1 installed/));
+      // It waits as before, for the next word of theirs.
+      await h.installs(key);
     } finally {
       await h.stop();
     }
@@ -2542,17 +2602,43 @@ describe("Orca objectives", () => {
         held.resolve();
       };
     };
+    /**
+     * Their approval of the plan that waits as the records get it, from where
+     * no call of this session can come: over the lookup of another, which all
+     * wait for in turn.
+     */
+    const approved = async () => {
+      const waits = waitingPlan(h.repo, key);
+      if (!waits) throw new Error("No plan waits");
+      return (await installApproved(h.pi, h.repo, key, waits.question, "go"))
+        .status;
+    };
+    const event = (name: string) => h.hooks.get(name)?.({} as never, h.ctx);
     return {
       ...h,
       key,
       holdGit,
-      event: (name: string) => h.hooks.get(name)?.({} as never, h.ctx),
+      approved,
+      event,
+      /**
+       * The user's word and the model's `obj_start` for it, as far as it is
+       * taken. Returns what comes of it once git is let go.
+       */
+      approving: async (words?: string) => {
+        const going = h.go(key, words).then(
+          () => "started",
+          (error) => String(error),
+        );
+        await vi.waitFor(async () =>
+          expect(await event("session_before_switch")).toEqual({
+            cancel: true,
+          }),
+        );
+        // Not the promise itself, which this would wait for.
+        return () => going;
+      },
       types: () =>
         objectiveStore.journalEvents(h.repo, key).map(({ type }) => type),
-      notices: () =>
-        h.appendEntry.mock.calls.flatMap(([type, value]) =>
-          type === "obj:notice" ? [(value as { text: string }).text] : [],
-        ),
       told: () =>
         h.sendMessage.mock.calls.map(([message]) => String(message.content)),
     };
@@ -2575,7 +2661,35 @@ describe("Orca objectives", () => {
         expect(h.posted()).toHaveLength(before + 1);
         expect(h.posted().at(-1)?.question).toBe(question);
       }
-      await h.reply("2", /^Plan 1 installed/);
+      // What waits cannot be read while the chat changes: nothing says that
+      // it still shows the plan, so no word counts as its approval,
+      const read = vi
+        .spyOn(objectiveStore, "loadProposal")
+        .mockImplementation(() => {
+          throw new Error("Unreadable");
+        });
+      await h.event("session_tree");
+      read.mockRestore();
+      expect(askedNow()).toBeUndefined();
+      // and it asks again as soon as it can be: the chat still has it.
+      const asked = h.posted().length;
+      await h.event("session_tree");
+      expect(h.posted()).toHaveLength(asked);
+      expect(askedNow()).toBe(question);
+      // Without the objective's lease it is another session's to ask about
+      // and to write: the question stays withdrawn, and nothing is recorded.
+      const lease = sessionLock(h.repo, h.key);
+      const kept = `${lease}.kept`;
+      fs.renameSync(lease, kept);
+      const written = h.types().length;
+      await h.event("session_tree");
+      expect(askedNow()).toBeUndefined();
+      expect(h.posted()).toHaveLength(asked);
+      expect(h.types()).toHaveLength(written);
+      fs.renameSync(kept, lease);
+      await h.event("session_compact");
+      expect(askedNow()).toBe(question);
+      await h.installs(h.key);
       // Nothing waits any more.
       const before = h.posted().length;
       await h.event("session_tree");
@@ -2587,7 +2701,7 @@ describe("Orca objectives", () => {
   it("says that a build did not start, and why, when its phase cannot go on from the branch as it is", async () => {
     const h = await waiting();
     try {
-      await h.reply("2", /^Plan 1 installed/);
+      await h.installs(h.key);
       const checks = path.join(h.repo.root, ".orca", "checks.json");
       fs.mkdirSync(path.dirname(checks), { recursive: true });
       fs.writeFileSync(
@@ -2665,10 +2779,13 @@ describe("Orca objectives", () => {
       expect(askedNow()).toBe(plan.question);
       const ends = h.begins();
       expect(askedNow()).toBeUndefined();
-      // Nor does what else puts it in the chat, or a number.
+      // Nor does what else puts it in the chat, and no word approves it.
       await h.obj("open", h.key);
       expect(askedNow()).toBeUndefined();
-      expect(await h.send("1")).toBe(false);
+      await expect(h.go(h.key)).rejects.toThrow(
+        "was not sent with that plan before the user",
+      );
+      expect(h.types()).not.toContain("plan-answered");
       const before = h.posted().length;
       ends();
       h.over();
@@ -2715,7 +2832,7 @@ describe("Orca objectives", () => {
         vi
           .mocked(h.ctx.ui.setStatus)
           .mock.calls.flatMap(([key, text]) =>
-            key === "orca.pi/asked" && text ? [JSON.parse(text)] : [],
+            key === "orca.pi/waits" && text ? [JSON.parse(text)] : [],
           )
           .at(-1);
       const ends = h.begins();
@@ -2728,55 +2845,48 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it.each([
-    ["1", "the start of the build", /its build did not start/],
-    ["2", "the installation of the plan", /^Plan 1 installed/],
-  ])(
-    "counts the answer %s as work of the session until it is taken, beside which nothing else starts",
-    async (text, work, said) => {
-      const h = await waiting();
-      const release = h.holdGit();
-      try {
-        expect(await h.send(text)).toBe(true);
-        expect(await h.event("session_before_switch")).toEqual({
-          cancel: true,
-        });
-        expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          expect.stringContaining(`${work} of Two files`),
-          "warning",
-        );
-        // The next number is a message.
-        expect(await h.send(text)).toBe(false);
-        const taken = "in use here by the user's answer to its plan";
-        for (const [name, params] of Object.entries({
-          obj_plan: { feedback: "Other names" },
-          obj_start: {},
-          obj_update: { write: { title: "Other" } },
-          obj_investigate: { question: "Which?" },
-          obj_spike: { question: "Which?" },
-        }))
-          await expect(
-            h.call(name, { objective: h.key, ...params }),
-            name,
-          ).rejects.toThrow(taken);
-        expect(
-          data(
-            await h.call("obj_update", { objective: h.key, read: "objective" }),
-          ),
-        ).toBeDefined();
-        release();
-        await vi.waitFor(() => expect(h.notices().at(-1)).toMatch(said));
-      } finally {
-        release();
-        await h.stop();
-      }
-    },
-  );
-  it("says what came of an answer that its session ended over, and the next one asks nothing", async () => {
+  it("counts an approval as work of the session until all it leads to has begun, beside which nothing else starts", async () => {
+    const h = await waiting();
+    const release = h.holdGit();
+    try {
+      const going = await h.approving();
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("the start of the build of Two files"),
+        "warning",
+      );
+      const taken = "the user's approval of its plan: wait for it to end";
+      for (const [name, params] of Object.entries({
+        obj_plan: { feedback: "Other names" },
+        obj_start: {},
+        obj_update: { write: { title: "Other" } },
+        obj_investigate: { question: "Which?" },
+        obj_spike: { question: "Which?" },
+      }))
+        await expect(
+          h.call(name, { objective: h.key, ...params }),
+          name,
+        ).rejects.toThrow(taken);
+      expect(
+        data(
+          await h.call("obj_update", { objective: h.key, read: "objective" }),
+        ),
+      ).toBeDefined();
+      release();
+      expect(await going()).toContain("its build did not start");
+      // One approval: it is on record once.
+      expect(h.types().filter((type) => type === "plan-answered")).toEqual([
+        "plan-answered",
+      ]);
+    } finally {
+      release();
+      await h.stop();
+    }
+  });
+  it("ends its session only once an approval came to what it leads to, and the next one asks nothing", async () => {
     const h = await waiting();
     const release = h.holdGit();
     let over = false;
-    expect(await h.send("1")).toBe(true);
+    const going = await h.approving();
     const stopped = Promise.resolve(h.stop()).then(() => {
       over = true;
     });
@@ -2784,13 +2894,12 @@ describe("Orca objectives", () => {
     expect(over).toBe(false);
     release();
     await stopped;
-    // The plan's row says the answer, which was the number alone, and what
-    // kept the build from starting follows it.
-    expect(h.notices().slice(-2)).toEqual([
-      expect.stringMatching(/^Building plan 1 · /),
-      expect.stringMatching(/^The plan is installed, but its build did not/),
-    ]);
-    expect(h.notices().join("\n")).not.toContain("Your answer to");
+    expect(await going()).toContain(
+      "The plan is installed, but its build did not",
+    );
+    // The plan's row says what the approval did; what kept the build from
+    // starting is told to whoever asked.
+    expect(h.notices().at(-1)).toMatch(/^Building plan 1 · /);
     expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
     h.rewire();
     await h.start("reload");
@@ -2800,57 +2909,65 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("installs the plan and builds nothing when /obj stop comes over the answer, and tells the model of a build only once it runs", async () => {
+  it("installs the plan and builds nothing when /obj stop comes over the approval, and tells the model of a build by /obj start only once it runs", async () => {
     const h = await waiting();
     const start = vi.spyOn(LoopExecutor.prototype, "start");
     const release = h.holdGit();
     try {
-      expect(await h.send("1")).toBe(true);
+      const going = await h.approving();
       await h.obj("stop");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         "Stopping the build before it begins…",
         "info",
       );
       release();
-      await vi.waitFor(() =>
-        expect(h.notices().at(-1)).toBe(
-          "The plan is installed, but its build did not start: The build was stopped before it began",
-        ),
+      expect(await going()).toContain(
+        "The plan is installed, but its build did not start: The build was stopped before it began",
       );
       expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
       expect(h.types()).not.toContain("executor-started");
-      expect(h.told().at(-1)).toBe(h.notices().at(-1));
       expect(h.told().join("\n")).not.toContain("its build runs");
 
-      // The next one is started, which the model hears once it is.
+      // The next one they approve by the command, which the model hears of
+      // once its build runs.
+      h.settle();
       await h.plan(h.key, "Other names");
       const starts = Promise.withResolvers<never>();
       start.mockReturnValueOnce(starts.promise);
       const before = h.told().length;
-      expect(await h.send("1")).toBe(true);
+      sentWith("/obj start", askedNow());
+      const command = h.obj("start");
       await vi.waitFor(() =>
         expect(h.notices().at(-1)).toMatch(/^Building plan 2 · /),
       );
       expect(h.told()).toHaveLength(before);
-      starts.resolve({} as never);
-      await vi.waitFor(() => expect(h.told()).toHaveLength(before + 1));
-      expect(h.told().at(-1)).toBe(
-        "The user approved plan 2 in the chat: it is installed, and its build runs.",
+      starts.resolve({ phases: ["P1"] } as never);
+      await command;
+      expect(h.told().slice(before)).toEqual([
+        "The user approved plan 2 with /obj start: it is installed, and its build runs.",
+      ]);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Build started · P1",
+        "info",
       );
     } finally {
       release();
       await h.stop();
     }
   });
-  it("starts nothing by a word from before the user answered the plan, whatever they write after it", async () => {
+  it("starts nothing by a word from before the user approved the plan, whatever they write after it", async () => {
     const h = await waiting();
     try {
       const changed = "The plan changed meanwhile";
       const start = () => h.call("obj_start", { objective: h.key });
-      expect(await h.send("go on")).toBe(false);
-      await h.reply("2", /^Plan 1 installed/);
+      // A turn of theirs, over which they approve the plan by the command.
+      await h.send("why two phases?");
+      sentWith("/obj start", askedNow());
+      await h.obj("start");
+      expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
+      await expect(start()).rejects.toThrow(changed);
       // Queued behind that turn, or the hub's: neither is behind this call.
-      expect(await h.queue("and the docs?")).toBe(false);
+      await h.queue("and the docs?");
       h.reaches({ role: "custom", customType: "orca:hub", details: {} });
       await expect(start()).rejects.toThrow(changed);
       // They ask for it now, of the plan there is.
@@ -2860,10 +2977,10 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("starts nothing by the instructions of a command from before the user answered the plan", async () => {
+  it("starts nothing by the instructions of a command from before the user approved the plan", async () => {
     const h = await waiting();
     try {
-      await h.reply("2", /^Plan 1 installed/);
+      await h.installs(h.key);
       await h.plan(h.key, "Other names");
       /** What the command has the model do, once that has its turn. */
       const given = async (meanwhile?: () => Promise<unknown>) => {
@@ -2881,11 +2998,11 @@ describe("Orca objectives", () => {
         };
       };
       const queued = await given();
-      await h.reply("2", /^Plan 2 installed/);
+      await h.installs(h.key);
       await expect(queued()).rejects.toThrow("The plan changed meanwhile");
-      // Answered before the command had even found the repository.
+      // Approved before the command had even found the repository.
       await h.plan(h.key, "Still other names");
-      const late = await given(() => h.reply("2", /^Plan 3 installed/));
+      const late = await given(h.approved);
       await expect(late()).rejects.toThrow("The plan changed meanwhile");
       const after = await given();
       await expect(after()).rejects.toThrow("/orca doctor");
@@ -2894,16 +3011,16 @@ describe("Orca objectives", () => {
     }
   });
   it.each([
-    ["obj_start", "saved"],
-    ["/obj start", "saved"],
+    ["obj_start", "installed"],
+    ["/obj start", "installed"],
     ["obj_start", "outdated"],
     ["/obj start", "outdated"],
   ])(
-    "starts nothing by %s when the plan is answered, and %s, while the repository is looked up",
+    "starts nothing by %s when the plan is approved, and %s, while the repository is looked up",
     async (what, comes) => {
       const h = await waiting();
       if (comes === "outdated") {
-        await h.reply("2", /^Plan 1 installed/);
+        await h.installs(h.key);
         await h.plan(h.key, "Other names");
         await h.call("obj_update", {
           objective: h.key,
@@ -2911,10 +3028,12 @@ describe("Orca objectives", () => {
         });
       }
       h.reaches({ role: "user" });
-      // The lookup of the call that comes next, which outlasts the answer.
+      // The lookup of the call that comes next, which outlasts the approval.
       const held = Promise.withResolvers<void>();
       const run = h.exec.getMockImplementation() as ExtensionAPI["exec"];
+      let looking = false;
       h.exec.mockImplementationOnce(async (...args) => {
+        looking = true;
         await held.promise;
         return run(...args);
       });
@@ -2928,12 +3047,8 @@ describe("Orca objectives", () => {
             : Promise.resolve(h.obj("start")).then(() =>
                 String(vi.mocked(h.ctx.ui.notify).mock.calls.at(-1)?.[0]),
               );
-        await h.reply(
-          "2",
-          comes === "saved"
-            ? /^Plan 1 installed/
-            : /^Nothing was installed or built/,
-        );
+        await vi.waitFor(() => expect(looking).toBe(true));
+        expect(await h.approved()).toBe(comes);
         held.resolve();
         expect(await started).toContain("The plan changed meanwhile");
         expect(h.types()).not.toContain("executor-started");
@@ -2946,8 +3061,9 @@ describe("Orca objectives", () => {
   it("refuses to go on into the installed plan while a newer one waits, with an ad hoc phase too", async () => {
     const h = await waiting();
     try {
-      await h.reply("2", /^Plan 1 installed/);
+      await h.installs(h.key);
       await h.plan(h.key, "Other names");
+      // A message of theirs that nobody saw them send with that plan.
       h.reaches({ role: "user" });
       const phase = {
         title: "Add notes",
@@ -2957,14 +3073,24 @@ describe("Orca objectives", () => {
       };
       const start = (params: object) =>
         h.call("obj_start", { objective: h.key, ...params });
-      for (const params of [{}, { until: "P2" }, { until: "P2", phase }])
-        await expect(start(params)).rejects.toThrow("a newer plan waits");
+      for (const params of [{}, { until: "P2" }])
+        await expect(start(params)).rejects.toThrow(
+          "was not sent with that plan before the user",
+        );
+      await expect(start({ until: "P2", phase })).rejects.toThrow(
+        "a newer plan waits",
+      );
+      // Alone it builds itself, and approves nothing.
       await expect(start({ phase })).rejects.toThrow("/orca doctor");
+      expect(h.types().filter((type) => type === "plan-answered")).toHaveLength(
+        1,
+      );
+      expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
     } finally {
       await h.stop();
     }
   });
-  it("answers no plan that /tree took out of the chat while the planning looks at it", async () => {
+  it("approves no plan that /tree took out of the chat while the planning looks at it", async () => {
     const h = await waiting();
     const release = h.holdGit();
     const { buildContextEntries } = h.ctx.sessionManager;
@@ -2985,9 +3111,10 @@ describe("Orca objectives", () => {
         buildContextEntries().slice(left);
       await h.event("session_tree");
       expect(askedNow()).toBeUndefined();
-      expect(await h.queue("1")).toBe(false);
+      await expect(h.go(h.key)).rejects.toThrow("is being planned");
       release();
       await starting;
+      expect(h.types()).not.toContain("plan-answered");
       expect(h.posted()).toHaveLength(2);
       expect(askedNow()).toBe(h.posted()[0].question);
     } finally {
@@ -2996,51 +3123,68 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("leaves an answer that is the number alone to the plan's row, which is one line until it is opened", async () => {
+  it("says an approved plan in one row, which has the phases once it is opened", async () => {
     const h = await waiting();
     try {
-      expect(await h.reply("2", /^Plan 1 installed/)).toEqual([
-        "Plan 1 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
-      ]);
+      await h.installs(h.key);
       expect(
         h.appendEntry.mock.calls.findLast(([type]) => type === "obj:notice"),
       ).toEqual([
         "obj:notice",
         {
           level: "success",
-          text: "Plan 1 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
-          closed: "Plan 1 installed · 2 phases · Two files",
+          text: "Building plan 1 · 2 phases · Two files\nP1 Create a · P2 Create b",
+          closed: "Building plan 1 · 2 phases · Two files",
         },
       ]);
     } finally {
       await h.stop();
     }
   });
-  it("says what was recorded before it says that the plan is refused, or could not be written", async () => {
+  it("records an approval before the plan is refused or cannot be written, and says which", async () => {
     const h = await waiting();
     const install = vi.spyOn(planValidation, "validatePlan");
     try {
       const refusal = { code: "x", message: "P1 may not go" };
       install.mockReturnValueOnce({ ok: false, refusals: [refusal] } as never);
-      await h.reply("2", /^The plan was not installed: Proposal 1 no longer/);
-      expect(h.notices().at(-2)).toMatch(/^Your answer to “Build plan 1\?”: 2/);
+      await expect(h.go(h.key, "build it")).rejects.toThrow(
+        /^The plan was not installed: Proposal 1 no longer/,
+      );
+      expect(
+        objectiveStore
+          .journalEvents(h.repo, h.key)
+          .slice(-2)
+          .map(({ type, data }) => [type, (data as { words?: string }).words]),
+      ).toEqual([
+        ["plan-answered", "build it"],
+        ["proposal-feedback", undefined],
+      ]);
       expect(askedNow()).toBeUndefined();
+      h.settle();
 
-      // No word of theirs, and no refusal: it still waits.
+      // Recorded, and nothing came of it: it still waits.
       await h.plan(h.key);
       install.mockImplementationOnce(() => {
         throw new Error("No space left");
       });
       const before = h.posted().length;
-      expect(await h.send("2")).toBe(true);
-      await vi.waitFor(() => expect(h.posted()).toHaveLength(before + 1));
-      expect(h.notices().slice(-3)).toEqual([
-        expect.stringMatching(/^Your answer to/),
+      await expect(h.go(h.key)).rejects.toThrow(
         "The plan was not installed: No space left",
-        expect.stringContaining("cut off before anything was installed"),
-      ]);
+      );
+      // It is before them as it was, and the model has what went wrong.
+      expect(h.posted()).toHaveLength(before);
+      expect(askedNow()).toBe(h.posted().at(-1)?.question);
       install.mockRestore();
-      await h.reply("2", /^Plan \d installed/);
+      // That message approved once: the model cannot have it approve again.
+      await expect(h.call("obj_start", { objective: h.key })).rejects.toThrow(
+        "this message approved the plan already",
+      );
+      expect(h.types().filter((type) => type === "plan-answered")).toHaveLength(
+        2,
+      );
+      expect(loadPlan(h.repo, h.key)).toBeUndefined();
+      h.settle();
+      await h.installs(h.key);
     } finally {
       install.mockRestore();
       await h.stop();
@@ -3065,18 +3209,19 @@ describe("Orca objectives", () => {
       expect(h.posted()).toEqual([]);
       expect(h.notices().at(-1)).toContain("not the one you were shown");
       fs.writeFileSync(file, before);
-      expect(await h.send("1")).toBe(false);
+      await expect(h.go(h.key)).rejects.toThrow("No plan is installed");
       expect(h.types().at(-1)).toBe("plan-outdated");
     } finally {
       await h.stop();
     }
   });
-  it("asks again, and does nothing by itself, after an answer that was cut off before anything was installed", async () => {
+  it("asks again, and does nothing by itself, after an answer that was cut off before anything was installed, a numbered one too", async () => {
     const h = await waiting();
     const [{ question }] = h.posted();
     await h.stop();
     objectiveStore.journal(h.repo, h.key, "plan-answered", {
       question: question as string,
+      // As one was recorded when a number answered a plan.
       option: 1,
       words: "1",
     });
@@ -3091,12 +3236,58 @@ describe("Orca objectives", () => {
       ]);
       expect(askedNow()).toBe(question);
       expect(loadPlan(h.repo, h.key)).toBeUndefined();
-      await h.reply("2", /^Plan 1 installed/);
+      // Told once: /tree and a compaction ask again without a word.
+      const told = h.notices().length;
+      for (const event of ["session_tree", "session_compact", "session_tree"])
+        await h.event(event);
+      expect(h.notices()).toHaveLength(told);
+      expect(h.posted()).toHaveLength(2);
+      expect(askedNow()).toBe(question);
+      await h.installs(h.key);
     } finally {
       await h.stop();
     }
   });
-  it("takes no plain prompt of its hub's for an answer", async () => {
+  it("puts a plan that waits from before in the chat again, as it is asked about now", async () => {
+    const h = await waiting();
+    const [{ question }] = h.posted();
+    await h.stop();
+    // What the chat has is the entry of an Orca that took a number.
+    const entry = h.appendEntry.mock.calls.find(
+      ([type]) => type === "orca:document",
+    )?.[1] as { summary: string };
+    entry.summary = entry.summary.replace(
+      "Build it, or tell me what to change.",
+      "**Build plan 1?** Write `1` build it, `2` just save it, or write what to change.",
+    );
+    h.rewire();
+    await h.start("resume");
+    try {
+      expect(h.posted().map((one) => one.question)).toEqual([
+        question,
+        question,
+      ]);
+      expect(h.posted()[1].summary).toMatch(
+        /\n\nBuild it, or tell me what to change\.\n$/,
+      );
+      // So it is where /tree leaves only what the chat had before.
+      const { buildContextEntries } = h.ctx.sessionManager;
+      h.ctx.sessionManager.buildContextEntries = () =>
+        buildContextEntries().filter(
+          (one) => (one as { data?: unknown }).data === entry,
+        );
+      await h.event("session_tree");
+      h.ctx.sessionManager.buildContextEntries = buildContextEntries;
+      expect(h.posted()).toHaveLength(3);
+      expect(h.posted()[2]).toEqual(h.posted()[1]);
+      // Their word approves it, as any that waits.
+      await h.installs(h.key);
+      expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("takes no plain prompt of its hub's for an approval", async () => {
     const h = await waiting();
     await h.stop();
     h.flag.objective = h.key;
@@ -3104,7 +3295,9 @@ describe("Orca objectives", () => {
     await h.start("resume");
     try {
       expect(askedNow()).toBeUndefined();
-      expect(await h.send("1")).toBe(false);
+      await expect(h.go(h.key)).rejects.toThrow(
+        "was not sent with that plan before the user",
+      );
       expect(h.types()).not.toContain("plan-answered");
     } finally {
       await h.stop();
@@ -3178,12 +3371,6 @@ describe("Orca objectives", () => {
         state: "decided",
         decision: "LF",
       });
-      await h.plan(key);
-      await h.reply("2", /^Plan 1 installed/);
-      h.reaches({ role: "user" });
-      await expect(h.call("obj_start", { objective: key })).rejects.toThrow(
-        "/orca doctor",
-      );
       const checks = path.join(h.repo.root, ".orca", "checks.json");
       fs.mkdirSync(path.dirname(checks), { recursive: true });
       fs.writeFileSync(
@@ -3193,6 +3380,7 @@ describe("Orca objectives", () => {
           checks: [{ id: "lint", run: "true", timeout: 60, gate: "phase" }],
         }),
       );
+      await h.plan(key);
       await h.obj("stop");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         "No build is running for this objective.",
@@ -3200,15 +3388,23 @@ describe("Orca objectives", () => {
       );
       const stateOf = (id: string) =>
         loadPlan(h.repo, key)?.phases.find((p) => p.id === id)?.state;
-      const started = data(
-        await h.call("obj_start", { objective: key, until: "P1" }),
-      );
+      // Their word for the plan that waits, as far as they said: it is
+      // approved, installed and built up to there.
+      const started = await h.go(key, "build up to P1", { until: "P1" });
       expect(started).toMatchObject({
         objective: key,
         status: "started",
+        approved: 1,
         phases: ["P1"],
         adHoc: null,
       });
+      expect(
+        objectiveStore
+          .journalEvents(h.repo, key)
+          .flatMap(({ type, data }) =>
+            type === "plan-answered" ? [(data as { words: string }).words] : [],
+          ),
+      ).toEqual(["build up to P1"]);
       // How to stop it, left unanswered, goes when the loop has ended.
       h.ctx.ui.select = (_title, _labels, opts) =>
         new Promise((resolve) =>

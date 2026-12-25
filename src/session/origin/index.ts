@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { askedAt, origin } from "./store.ts";
+import { begin, nobody } from "./store.ts";
 
 /**
  * Session module of the orca.pi extension: whether the user is behind the
@@ -10,19 +10,16 @@ import { askedAt, origin } from "./store.ts";
  * that end the run. Every user message is theirs, whoever sent it, and so is
  * a custom one marked with `fromUser`. Any other message changes nothing: it
  * neither puts the user behind a run nor takes away a request still unanswered.
+ * With a prompt of theirs goes the question they sent it with before them
+ * (`userSaw`, from `core/answers`).
  */
 export default function originExtension(pi: ExtensionAPI): void {
   /** The current reply's calls that did not end the run themselves. */
   const calls = new Set<string>();
-  const nobody = () => {
-    origin.asked = undefined;
-  };
-
   pi.on("session_start", nobody);
-  pi.on("message_start", ({ message }) => {
-    origin.asked =
-      askedAt(message as Parameters<typeof askedAt>[0]) ?? origin.asked;
-  });
+  pi.on("message_start", ({ message }) =>
+    begin(message as Parameters<typeof begin>[0]),
+  );
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     calls.clear();
@@ -30,11 +27,11 @@ export default function originExtension(pi: ExtensionAPI): void {
     if (["error", "aborted", "length"].includes(message.stopReason)) return;
     for (const part of message.content)
       if (part.type === "toolCall") calls.add(part.id);
-    if (calls.size === 0) origin.asked = undefined;
+    if (calls.size === 0) nobody();
   });
   pi.on("tool_execution_end", ({ toolCallId, result }) => {
     if (result?.terminate !== true || !calls.delete(toolCallId)) return;
-    if (calls.size === 0) origin.asked = undefined;
+    if (calls.size === 0) nobody();
   });
   // Also after an abort, so what starts the next run decides about it.
   pi.on("agent_settled", nobody);

@@ -74,6 +74,8 @@ export interface ToolDetails {
   summary?: string;
   /** The models of the agents the call ran, `provider/id`: none when it ran none. */
   models?: string[];
+  /** A notice in the chat says what the call did: once it ended, it leaves no row. */
+  told?: boolean;
 }
 
 /** A tool's result: `value` for the model, `summary` for its row. */
@@ -232,6 +234,8 @@ interface RowState {
   models?: string[];
   /** Whether the call has a result, which then closes the box. */
   result?: boolean;
+  /** Whether a notice says what it did, so that it leaves no row. */
+  told?: boolean;
 }
 
 type RowContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -282,7 +286,7 @@ class RowPart implements Component {
   render(width: number): string[] {
     const group = this.groups?.of(this.callId);
     if (!group && this.groups?.dropped?.(this.callId)) return [];
-    const key = `${width} ${this.state?.result === true} ${JSON.stringify(group)}`;
+    const key = `${width} ${this.state?.result === true} ${this.state?.told === true} ${JSON.stringify(group)}`;
     if (this.drawn?.key !== key)
       this.drawn = {
         key,
@@ -350,6 +354,10 @@ class RowPart implements Component {
     const output = this.output;
     const brief = this.failed && this.options.brief;
     if (!this.failed && this.options.hidden?.(this.args)) return [];
+    // What a notice says leaves no row: neither part, once it ended well.
+    const told =
+      this.state?.told ?? (output?.details as ToolDetails | undefined)?.told;
+    if (!this.failed && told) return [];
     if (output === undefined) {
       // A failure that is one line has no title.
       if (brief && this.state?.result) return [];
@@ -435,6 +443,7 @@ export function toolPresentation(
         if (Array.isArray(details?.models) && details.models.length)
           state.models = details.models;
         state.result = true;
+        state.told = !context.isPartial && details?.told === true;
       }
       return new RowPart(theme, label, options, context, output, groups);
     },

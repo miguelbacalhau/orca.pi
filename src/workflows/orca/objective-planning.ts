@@ -31,7 +31,7 @@ import {
   staleDesignLine,
 } from "./objective.ts";
 import { executorRefusal, passRefusal } from "./objective-owner.ts";
-import type { ChatAnswer, ChatQuestion } from "./objective-questions.ts";
+import type { ChatQuestion } from "./objective-questions.ts";
 import {
   type Snapshot,
   type SnapshotAgent,
@@ -73,7 +73,7 @@ import { digest, lockPresent, type Repository } from "./store.ts";
  * `plan-review` row) reads the saved proposal, and critical or high findings
  * get exactly one revision, final and validated like the first. Then it
  * waits for the user, and the gate is over: `waitingPlan` is what waits, for as
- * long as it takes, and only their answer installs it (`installAnswered`), as
+ * long as it takes, and only their approval installs it (`installApproved`), as
  * `plan.json`. Never automatic.
  */
 
@@ -281,7 +281,7 @@ const planSpikes = (
   );
 
 /**
- * What moves whether a plan waits, by the last of them. An answer alone does
+ * What moves whether a plan waits, by the last of them. An approval alone does
  * not: what came of it follows at once, unless Orca ended in between.
  */
 const PLAN_EVENTS: readonly string[] = [
@@ -292,9 +292,9 @@ const PLAN_EVENTS: readonly string[] = [
   "plan-installed",
 ];
 /**
- * The plan that waits for the user's answer, whichever session asked: it does
- * until they answer it, ask for changes, or another one is made. That the
- * objective changed under it is said once they answer.
+ * The plan that waits for the user's approval, whichever session asked: it does
+ * until they approve it, ask for changes, or another one is made. That the
+ * objective changed under it is said once they approve.
  */
 export function waitingPlan(
   repo: Repository,
@@ -302,7 +302,7 @@ export function waitingPlan(
 ):
   | (JournalPayload<"plan-presented"> & {
       asks: ChatQuestion;
-      /** Whether an answer to it was recorded, of which nothing came. */
+      /** Whether an approval of it was recorded, of which nothing came. */
       interrupted: boolean;
     })
   | undefined {
@@ -319,7 +319,6 @@ export function waitingPlan(
     asks: {
       id: presented.question,
       title: `Build plan ${presented.proposal}?`,
-      options: ["build it", "just save it"],
     },
     interrupted: events.slice(at).some(({ type }) => type === "plan-answered"),
   };
@@ -567,13 +566,14 @@ function reviewed(
 }
 
 /**
- * What the user's answer to the plan that waited came to. An approval stands
- * for one build, of exactly this plan (`LoopExecutor.start`).
+ * What the user's approval of the plan that waited came to. It stands for one
+ * build, of exactly this plan (`LoopExecutor.start`).
  */
-export type InstalledAnswer =
+export type InstalledApproval =
   | {
       status: "installed";
       plan: InstalledPlan;
+      /** What the one build is started with; none when `problem` says why not. */
       approval?: string;
       /** What failed once it was installed: then no build is approved. */
       problem?: string;
@@ -581,21 +581,29 @@ export type InstalledAnswer =
   /** What the plan was made for changed since: nothing was installed. */
   | { status: "outdated" };
 
+/** An approval that was refused before anything was recorded: the plan waits as it did. */
+export class StillWaits extends Error {}
+
 /**
- * Installs the plan that waits as `question`, by the user's `answer` to it:
- * with option 1 for a build, too. Throws while a build or a planning pass runs,
- * and then nothing is recorded and the question still waits. `recorded` hears
- * that the answer is on record, whatever comes of it. Only for what the user
- * themselves wrote, which the caller has seen to.
+ * Installs the plan that waits as `question` and approves one build of it, by
+ * the user's `words`, which are recorded as the approval before anything
+ * comes of it. Throws while a build or a planning pass runs, or when another
+ * plan waits by now, and then nothing is recorded and the plan still waits.
+ * Only for what the user themselves wrote with that very question before
+ * them, which the caller has seen to.
  */
-export async function installAnswered(
+export async function installApproved(
   exec: Exec,
   repo: Repository,
   key: string,
   question: string,
-  { option, words }: ChatAnswer,
-  recorded: () => void = () => {},
-): Promise<InstalledAnswer> {
+  words: string,
+  /** Why no build of the plan could begin, asked of the one that still holds. */
+  refusal: (
+    proposal: Proposal,
+    decisions: readonly Decision[],
+  ) => Error | undefined = () => undefined,
+): Promise<InstalledApproval> {
   const before = readableRecords(repo, key);
   const residue = await planResidue(exec, repo, before.objective, before.plan);
   // Last, so that nothing is waited for once it is known. A branch that is gone
@@ -606,17 +614,17 @@ export async function installAnswered(
   // Under the records lock from this read to the installation: the plan is
   // installed, and its design digests taken, from the objective and decisions
   // it was made for, or not at all.
-  return withRecords<InstalledAnswer>(repo, key, () => {
+  return withRecords<InstalledApproval>(repo, key, () => {
     const waits = waitingPlan(repo, key);
     if (waits?.question !== question)
-      throw new Error("That plan does not wait for an answer any more");
+      throw new Error("That plan does not wait for an approval any more");
     // An executor reads the plan it finds: none is installed under one.
     if (lockPresent(executorLock(repo, key)))
       throw new Error(
         executorRefusal(
           repo,
           key,
-          "A build is running for this objective. Answer once it has stopped.",
+          "A build is running for this objective. Approve the plan once it has stopped.",
         ),
       );
     // It may be about to ask for another plan, in place of this one.
@@ -625,24 +633,29 @@ export async function installAnswered(
         passRefusal(
           repo,
           key,
-          "The objective is being planned. Answer the plan that waits then.",
+          "The objective is being planned. Approve the plan that waits then.",
         ),
       );
-    journal(repo, key, "plan-answered", { question, option, words });
-    recorded();
     const { proposal: number } = waits;
     // Read once: a build is approved with the checks the plan was held to.
     const checks = readChecks(repo.root);
     const records = readableRecords(repo, key);
     const { objective, decisions } = records;
     const proposal = holding(repo, key, waits, records, tip, checks);
+    // One that still holds and that no build could begin stays as it is. One
+    // that is out of date is retired first, whatever it could not build.
+    const refused = proposal && refusal(proposal, decisions);
+    if (refused)
+      throw new StillWaits(
+        `Nothing was approved, plan ${number} still waits: ${refused.message}`,
+      );
+    journal(repo, key, "plan-answered", { question, words });
     if (!proposal) {
       journal(repo, key, "plan-outdated", { question });
       return { status: "outdated" };
     }
     try {
       const plan = installPlan(repo, key, number, { proposal, residue });
-      if (option !== 1) return { status: "installed", plan };
       const approval = digest({ tip, plan, objective, decisions, checks });
       journal(repo, key, "build-approved", {
         proposal: number,

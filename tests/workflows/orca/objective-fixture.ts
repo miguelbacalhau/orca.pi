@@ -12,7 +12,7 @@ import type {
 } from "../../../src/workflows/orca/objective.ts";
 import { citedDigests } from "../../../src/workflows/orca/objective.ts";
 import {
-  installAnswered,
+  installApproved,
   type PlanningGate,
   planObjective,
   waitingPlan,
@@ -119,30 +119,29 @@ export function draft(phases: Phase[] = [phase(1), phase(2)]): PlanDraft {
     ],
   };
 }
-/** Plans objective `key` through `gate`, and answers the plan with `words`. */
-export async function planAnswered(
+/** Plans objective `key` through `gate`, and approves the plan with `words`. */
+export async function planApproved(
   gate: PlanningGate,
   key: string,
-  words = "2",
+  words = "go",
 ) {
   const outcome = await planObjective(gate, key);
   if (outcome.status !== "presented")
     throw new Error(`Not presented: ${outcome.status}`);
   return {
     ...outcome,
-    ...(await answerPlan(gate, key, words)),
+    ...(await approvePlan(gate, key, words)),
   };
 }
-/** Answers the plan that waits with `words`, which start with an option's number. */
-export function answerPlan(
+/** Approves the plan that waits, as the user does with `words`. */
+export function approvePlan(
   { exec, repo }: Pick<PlanningGate, "exec" | "repo">,
   key: string,
-  words = "2",
+  words = "go",
 ) {
   const waits = waitingPlan(repo, key);
   if (!waits) throw new Error("No plan waits");
-  const answer = { option: Number.parseInt(words, 10), words };
-  return installAnswered(exec, repo, key, waits.question, answer);
+  return installApproved(exec, repo, key, waits.question, words);
 }
 export function installed(
   phases: Phase[] = [phase(1), phase(2)],

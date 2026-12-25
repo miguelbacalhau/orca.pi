@@ -34,7 +34,7 @@ import {
   type RowKeys,
   thinkingChoices,
 } from "../../session/agents/api.ts";
-import { fromUser } from "../../session/origin/api.ts";
+import { fromUser, type Seen } from "../../session/origin/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
@@ -131,8 +131,9 @@ export interface OrcaCommandDeps {
   provision(repo: Repository, objective: Objective): void;
   /**
    * Goes on with objective `key`: plans it for the user's approval, which
-   * `planning` hears, or builds it, which it resolves with. It does nothing
-   * once the user answered a plan of it since they `asked`.
+   * `planning` hears, or builds it, which it resolves with; a plan that waits
+   * is approved by it when they asked with that one before them (`saw`). It
+   * does nothing once the user approved a plan of it since they `asked`.
    */
   goOn(
     ctx: ExtensionContext,
@@ -142,6 +143,7 @@ export interface OrcaCommandDeps {
       asked: number;
       until?: string;
       why: string;
+      saw?: Seen;
       /** What a stop holds for already, by whoever forgets it. */
       build?: BuildRequest;
     },
@@ -157,6 +159,8 @@ export interface OrcaCommandDeps {
   loops: Pick<LoopExecutor, "start" | "active" | "ask" | "cancel" | "forget">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop" | "end">;
+  /** The command that runs, and the question that was in the chat before the user as they gave it. */
+  saw(): Seen | undefined;
   /** The one objective this session is for, when a hub hosts it. */
   hosted(): string | undefined;
   /** Whether the model here can create an objective: only the hub's can. */
@@ -944,9 +948,11 @@ export function createObjCommand(
       start: {
         usage: "[--until P<n>] [instructions]",
         description:
-          "take the objective forward: plan it for your approval, or build the approved plan, one commit per phase; instructions build one small phase of their own",
+          "take the objective forward: plan it for your approval, approve and build the plan that waits before you, or build the approved plan, one commit per phase; instructions build one small phase of their own",
         run: async (rest, ctx) => {
           const given = Date.now();
+          // Before any wait: what the chat showed them as they ran it.
+          const saw = deps.saw();
           let parsed: ReturnType<typeof parseLoop>;
           try {
             parsed = parseLoop(rest);
@@ -997,6 +1003,7 @@ export function createObjCommand(
                     asked: given,
                     until,
                     why: "The user ran /obj start.",
+                    saw,
                     build: key === asked ? build : undefined,
                   },
                   (because) => {

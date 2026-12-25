@@ -301,6 +301,54 @@ describe("the view of a conversation", () => {
     expect(text(view, 80, 200)).toContain("[mine] renderer failed: Bad data");
   });
 
+  it("says which of its entries the last frame had a row of", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    for (let n = 0; n < 40; n++) s.user(`Message ${n}.`);
+    const view = viewOf(c);
+    const [first] = c.items;
+    const last = c.items.at(-1);
+    if (!first || !last) throw new Error("Nothing was said");
+    // None was drawn yet.
+    expect(view.drew(last)).toBe(false);
+    text(view, 60, 12);
+    expect([view.drew(first), view.drew(last)]).toEqual([false, true]);
+    // At the end still, under a reply that fills the rows: it is not there.
+    s.end(s.assistant("a\n\n".repeat(50)));
+    await settle();
+    expect(view.following).toBe(true);
+    expect(text(view, 60, 12)).not.toContain("Message 39.");
+    expect(view.drew(last)).toBe(false);
+    view.toStart();
+    text(view, 60, 12);
+    expect([view.drew(first), view.drew(last)]).toEqual([true, false]);
+    // The spacing around an entry alone is not the entry: at the top of a
+    // frame that is scrolled, and of one that follows the end.
+    const second = c.items[1];
+    for (let rows = 0; rows < 8; rows++) {
+      view.toStart();
+      view.scrollBy(rows);
+      const frame = text(view, 60, 6);
+      expect(view.drew(first), `${rows} down`).toBe(
+        frame.includes("Message 0."),
+      );
+      expect(view.drew(second)).toBe(frame.includes("Message 1."));
+    }
+    view.follow();
+    const before = c.items.at(-2);
+    if (!before) throw new Error("Nothing before the reply");
+    const seen = new Set<boolean>();
+    for (let height = 80; height < 120; height++) {
+      const frame = text(view, 60, height);
+      const there = frame.includes("Message 39.");
+      expect(view.drew(before), `${height} high`).toBe(there);
+      seen.add(there);
+    }
+    // On either side of where it comes into the frame.
+    expect([...seen]).toEqual([false, true]);
+  });
+
   it("follows the end, and stays in place once scrolled up", async () => {
     const s = new FakeSession();
     const c = follow(s);

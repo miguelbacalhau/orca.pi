@@ -216,27 +216,67 @@ the loaded objective and are named `obj_*`. Where things live:
 - What an objective does is said by `standingOf` (`status.ts`) alone, from facts that
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
   build is `buildLabel` in the footer too. A new surface or state goes through it.
-- A question an objective puts to the user is an entry in its chat that ends with numbered options,
-  and waits while the input stays theirs (`objective-questions.ts`): the plan's is the only one that is
-  asked. Their message answers it when it starts with an option's number, and the
-  model has no part in that: no tool takes, relays or records such an answer.
-  A message is an answer only when it was sent while that very question was in the chat before the
-  user; in doubt it is an ordinary one. So the question's id is taken at the key press
-  (`Origin.question` in the editor: `core/answers` for the hub's chat, `Room.asking` for what a room shows) and goes with the submission to whoever takes it, which wants
-  it to be the one that still waits. The editor gives a key only the question that its frames have
-  drawn for a moment (`read`): one that came just before the key is not what the user answered. `core/answers` takes a client's prompt over RPC as it arrives,
-  before any other extension rewrites it; a hosted session takes only what its hub hands on
-  (`HubRequest`). Never look for an answer in what Pi delivers later, nor in what the hub says.
+- A question an objective puts to the user is an entry in its chat, and waits while the input stays
+  theirs (`objective-questions.ts`): the plan's is the only one that is asked, and it shows the
+  phases alone (`approvalSummary`, with no hint of the key: `renderDocument`), the whole document
+  being its `details`. An ordinary message
+  answers it. The model reads the message and calls `obj_start` when it is a clear yes, but its word
+  approves nothing: `obj_start` approves the plan that waits only while `userBehind`, and only when
+  the message the turn answers was sent with that very question in the chat before the user
+  (`userSaw` of `session/origin`); otherwise it refuses with `PLAN_UNSEEN`. `/obj start` typed with
+  it before them approves the same way (`saw` of `goOn`). In doubt nothing is approved, and nothing
+  else approves: no other tool, no `HubRequest`, nothing a hub sends. So the question's id is taken at
+  the key press (`Origin.question` in the editor: `core/answers` for the hub's chat, `Room.asking`
+  for what a room shows) and goes with the submission. The editor gives a key only the question that
+  its frames have drawn for a moment (`see`, `read`), none under a screen, none under a mode's `note`
+  (`asked`): one that came just before the key, or that no frame drew, is not what the user
+  answered. In a room it is drawn when the rows had some of its entry (`Room.drew`, from the
+  conversation view's own frame) or the document beside the chat is of it; once read it stays read
+  while it is the one that waits, wherever the chat is scrolled to and whatever came under it. Pi
+  does not say which rows of its own chat it draws, so there a plan that waits counts as drawn: a
+  known limit.
+  Pi lets nothing ride on a message either, so `core/answers` keeps what was sent with which
+  question by its text, under one rule: a message is what was sent only when its text is those
+  very words, or what `core/mentions` made of them and said so (`rewriting`, asked before it awaits anything; the one rewriting of
+  ours), never when they are merely in it; noting or taking one removes that one alone; and where
+  the same text waits more than once, rewritten or not, and not with the same question, none of
+  them had one and all are used up. `sentWith` notes at the key, `arrive` as Pi takes it in (a client's prompt over RPC
+  gets the question shown then, before any other extension rewrites it; what an extension sends
+  gets none, and takes nothing that was noted), and `questionBefore` when the message reaches the
+  model, once, which is where `userSaw` comes from. What a template or another extension made of
+  the words is no message that was sent, and approves nothing. A command gets its question through
+  `SlashAlias.run` or, typed as a `/` line, `takeSent`. A hosted session shows no question of its
+  own (`showQuestion`) and takes only what its hub hands on: `ObjectiveSession.fromUser` says the
+  question right before the words (`HubRequest`'s `sent`, for a question the session says it asks),
+  with no other send of the user's between the two, and the session keeps it for those very words
+  as they reach its Pi (`handOn`), until the hub hands on something else: nothing else the hub
+  sends touches it. After words that Pi did not take, the next ones say theirs first, were it
+  none, until Pi took the words of the last send that said one (`unsure`).
+  Never go by the text of a message for whether it approves, and never look
+  for a question in what the hub says. A message approves once: `obj_start` refuses a second
+  approval by the one that was recorded (`answeredSince`), whatever came of the first.
   Whoever asks keeps the question in a record under an id that stays, asks again from that
-  (`askPlan`: as the objective is loaded or its lease taken, and when `/tree` or a compaction took it
-  out of the chat), and journals the answer before its effect and then what came of it: an answer
-  without that still waits, and never goes on by itself. What is shown and what is installed is
-  checked to be the very proposal that was presented (`shownProposal`). While an answer is taken it
-  holds the objective (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or
-  stops goes through (`free`), and the session's end waits for it (`answering`). The session announces
-  what waits to its hub (`announceAsked`).
+  (`askPlan`: as the objective is loaded or its lease taken, and after `/tree` or a compaction,
+  which withdraw it first, by the selected key alone, and ask again only with the lease
+  (`assertHeld`); it is posted only when the chat has not the entry as it would be posted now, and
+  an approval that was cut off is told once), and
+  journals the approval, with the user's own words, before its effect (`plan-answered`) and then what
+  came of it: one without that still waits, and never goes on by itself. An approval installs the
+  plan and grants its one build (`installApproved`); nothing installs a plan without building it,
+  so a plan of which no build could begin, or go up to its `until`, is refused before the approval
+  is recorded (`StillWaits`), by the rules a loop starts by (`untilRefusal`, of `loopRefusal`'s own
+  parts): only one that still holds, since one that is out of date is retired first
+  (`plan-outdated`), and `/obj start` plans again. The
+  plan's row, `Building plan N`, says an approval: the `obj_start` that made it leaves no row
+  (`told` in its `details`), and one that approved nothing or failed keeps its own.
+  `plan-answered` still reads with the `option` that a numbered answer wrote, which nothing looks at.
+  What is shown and what is installed is checked to be the very proposal that was presented
+  (`shownProposal`). While an approval is taken (`approve` in `index.ts`) it holds the objective
+  (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or stops goes
+  through (`free`), and the session's end waits for it (`answering`). The session announces what
+  waits to its hub (`announceAsked`, under a status key that an Orca from before does not read).
 - No surface asks about a plan while a build runs: its end does.
-- An answer to a plan is the user's last word: a start they asked for before the last recorded one
+- An approval of a plan is the user's last word: a start they asked for before the last recorded one
   is refused (`answeredSince`). When they asked is the time of their message, not of its turn
   (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);
   the hub hands it on with its start.
@@ -440,9 +480,9 @@ the loaded objective and are named `obj_*`. Where things live:
   write (`changeSettings`): decide on what is stored inside it.
 - A planning pass ends, and lets go of its lock, once its plan is posted: `plan-presented` in the
   journal binds that to the proposal's digest and to the tip, checks, requirements, decisions and
-  installed plan it was made for, and `waitingPlan` reads what waits from there alone. The answer
-  (`installAnswered`) checks all of it again under the records lock, then installs the plan alone or
-  also grants one build. One that waits and still holds is shown again without a pass. A review is
+  installed plan it was made for, and `waitingPlan` reads what waits from there alone. The approval
+  (`installApproved`) checks all of it again under the records lock, then installs the plan and
+  grants its one build. One that waits and still holds is shown again without a pass. A review is
   reused only for the very proposal it read, and never after feedback. Loading or reporting never grants
   execution.
 - `LoopExecutor.start` begins nothing once a plan or proposal is another, or a planning pass ended,
@@ -458,11 +498,12 @@ the loaded objective and are named `obj_*`. Where things live:
   say when to stop a build is refused, and the model asks in the chat.
 - `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws
   `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. The model has
-  two tools for it, by who may use them: `obj_plan`, whose plan the user answers, and `obj_start`,
-  which builds the installed plan only while the user is behind the run (`userBehind`), and asks for
-  no confirmation.
+  two tools for it: `obj_plan`, whose plan the user approves, and `obj_start`, which builds the
+  installed plan, or approves and builds the one that waits, only while the user is behind the run
+  (`userBehind`), and asks for no confirmation. An ad-hoc `phase` without `until` builds alone
+  while a plan waits, and approves nothing.
 - Of our commands, only `/obj start <instructions>` and `/obj new` without an idea send the model a
-  turn as the user's (`fromUser`). `/obj start` and the answer that builds start the loop themselves.
+  turn as the user's (`fromUser`). `/obj start` starts the loop itself.
   Whatever else triggers a turn (a new objective's first, a spike's end, a decision for a build) may
   start no build.
 - `Decisions.decide` (`decisions.ts`) decides for a build, which asks the user nothing. It always
@@ -630,7 +671,8 @@ the loaded objective and are named `obj_*`. Where things live:
   incompatible record. A question a tool asks takes the call's `signal`, which withdraws it. A
   command that opens a `picker` or a `menu` first asks `withoutTerminal`.
 - `session/origin` alone answers whether the user is behind the current run: from a message of
-  theirs until the reply that answers it. Whatever only the user may start checks
+  theirs until the reply that answers it, and with which question before them they sent it
+  (`userSaw`), which only a message they typed has. Whatever only the user may start checks
   `userBehind()` where it starts. A command that sends a message for the user marks it with
   `fromUser`. Every user message counts as theirs, over RPC too, so never send a notice of ours
   with `sendUserMessage`: it only relays a command line.

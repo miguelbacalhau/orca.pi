@@ -606,18 +606,55 @@ export class ObjectiveSession {
     return this.child?.questions ?? [];
   }
 
+  /** What the user sends, one after the other up to where each is on its way to Pi. */
+  private typed: Promise<unknown> = Promise.resolve();
+  /**
+   * The last send that said a question first, while Pi has not taken its
+   * words: until then the next ones say first what they were sent with, were
+   * it nothing. Only that send's own words settle it, no earlier one's.
+   */
+  private unsure: object | undefined;
+
   /**
    * What the user typed for this session: a prompt, which steers a run in
    * progress, or a slash command, which ends when its handler does and rejects
-   * when that failed. Never for anything a model wrote.
+   * when that failed. Never for anything a model wrote. `question` is the one
+   * of its chat that they had before them, of those it says it asks
+   * (`askedOf`): the session is told right before the words, as a request that
+   * holds for nothing but what reaches its Pi next, and no other send of
+   * theirs comes between the two.
    */
   async fromUser(
     text: string,
     how?: Parameters<RpcChild["prompt"]>[1],
+    question?: string,
   ): ReturnType<RpcChild["prompt"]> {
     if (isHubPrompt(text)) throw new Error("Not a message a user can type");
-    const taken = this.running.prompt(text, how);
-    return text.startsWith("/") ? this.working(text, taken) : taken;
+    let taken: ReturnType<RpcChild["prompt"]> | undefined;
+    const sent = this.typed.then(async () => {
+      const mine = {};
+      if (question !== undefined || this.unsure) {
+        this.unsure = mine;
+        await this.ask({
+          sent: {
+            words: text,
+            ...(question === undefined ? {} : { question }),
+          },
+        });
+      }
+      // On its way, in this order: the next one need not wait for its end.
+      taken = this.running.prompt(text, how);
+      taken.then(
+        () => {
+          if (this.unsure === mine) this.unsure = undefined;
+        },
+        () => {},
+      );
+    });
+    this.typed = sent.catch(() => {});
+    await sent;
+    const done = taken as ReturnType<RpcChild["prompt"]>;
+    return text.startsWith("/") ? this.working(text, done) : done;
   }
 
   /**
@@ -717,14 +754,6 @@ export class ObjectiveSession {
    */
   async stopBuild(token: string): Promise<{ after?: string }> {
     return (await this.ask({ stop: token })) as { after?: string };
-  }
-
-  /**
-   * What the user typed with `question` of its chat before them. Resolves with
-   * whether it was taken as the answer. Never for anything a model wrote.
-   */
-  async answerAsked(question: string, words: string): Promise<boolean> {
-    return (await this.ask({ answer: { question, words } })) === true;
   }
 
   /** Has the user, and the hub's model, told that something was asked in vain. */

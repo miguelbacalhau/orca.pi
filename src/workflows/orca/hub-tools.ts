@@ -476,7 +476,7 @@ export function hubTools(
   const start = tool({
     name: "hub_start",
     description:
-      "Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again: only the user's own answer there approves it. Never for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase.",
+      "Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again: only the user's own word there approves it. Never for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase.",
     parameters: Type.Object(
       { objective, until: Type.Optional(phaseId) },
       strict,
@@ -529,9 +529,9 @@ export function hubTools(
             status: "planning, nothing is built yet",
             ...(because === undefined ? {} : { because: line(because, 300) }),
             session: standing(key),
-            next: `The plan is posted in its session's chat and waits there for the user's answer, which you cannot give: they go in with ${goIn(found)}. Do not ask for it again`,
+            next: `The plan is posted in its session's chat and waits there for the user's approval, which you cannot give: they go in with ${goIn(found)} and say so there. Do not ask for it again`,
           },
-          `Planning ${line(title, 60)} · to answer its plan: ${goIn(found)}`,
+          `Planning ${line(title, 60)} · to approve its plan: ${goIn(found)}`,
         );
       }
       const { phases, build } = begun.value;

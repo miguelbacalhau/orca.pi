@@ -636,7 +636,7 @@ describe("the hub's tools", () => {
     );
   });
 
-  it("have an objective planned that has no plan, or none that still builds, and leave the answer to the user", async () => {
+  it("have an objective planned that has no plan, or none that still builds, and leave its approval to the user", async () => {
     const key = await f.objective("Two more files", true);
     const waits = async (title: string) => {
       await vi.waitFor(
@@ -667,18 +667,29 @@ describe("the hub's tools", () => {
     const { description } =
       pi.api.getAllTools().find(({ name }) => name === "hub_start") ?? {};
     expect(description).toMatch(/only to plan.*hub_send/);
-    // Neither starting it again nor a message of the hub's answers it.
+    // Neither starting it again nor a message of the hub's approves it,
+    // though the session's model calls obj_start for it.
     expect(await data("hub_start", { objective: key })).toMatchObject({
       status: "planning, nothing is built yet",
     });
     expect(session(key).reply).toBeUndefined();
-    await one("hub_send", { objective: key, message: "1 build it" });
+    const go = JSON.stringify([["obj_start", { objective: key }]]);
+    await one("hub_send", { objective: key, message: go });
     await vi.waitFor(() => expect(session(key).reply).toBeDefined(), wait);
     expect(await waits("Build plan 2?")).toBe(first);
     expect(f.journal(key)).not.toContain("plan-answered");
-    expect(await session(key).answerAsked("another", "1")).toBe(false);
-    expect(await session(key).answerAsked(first, "1")).toBe(true);
-    expect(await session(key).answerAsked(first, "2")).toBe(false);
+    // Nor does what the user sends without that plan before them, or with
+    // another question.
+    const sends = async (question?: string) => {
+      await session(key).fromUser(go, undefined, question);
+      await vi.waitFor(() => expect(session(key).busy).toBe(false), wait);
+    };
+    await sends();
+    await sends("another");
+    expect(await waits("Build plan 2?")).toBe(first);
+    expect(f.journal(key)).not.toContain("plan-answered");
+    // Their word with it before them does: installed, and built.
+    await sends(first);
     await vi.waitFor(() => expect(session(key).asked).toEqual([]), wait);
     await vi.waitFor(
       () => expect(f.journal(key)).toContain("executor-started"),
@@ -712,7 +723,7 @@ describe("the hub's tools", () => {
     await session(key).stop();
   });
 
-  it("leave a plan the user is asked about already to their answer", async () => {
+  it("leave a plan the user is asked about already to their approval", async () => {
     const key = await f.objective("Files in twos", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     let running = objectiveHost().open({
@@ -726,7 +737,7 @@ describe("the hub's tools", () => {
     await running.fromUser(JSON.stringify([["obj_plan", { objective: key }]]));
     await vi.waitFor(() => expect(running.asked).toHaveLength(1), wait);
     const [question] = running.asked;
-    // The session takes prompts meanwhile, a number too when it is a plain one.
+    // The session takes prompts meanwhile, and a number approves nothing.
     await vi.waitFor(() => expect(running.busy).toBe(false), wait);
     expect(standingText(objectiveStanding(f.repo, key))).toBe(
       "needs you: Build plan 2?",
@@ -751,22 +762,34 @@ describe("the hub's tools", () => {
     });
     await running.ready;
     await vi.waitFor(() => expect(running.asked).toEqual([question]), wait);
-    expect(await running.answerAsked(question.id, "2")).toBe(true);
+    // There their word approves it, with it before them.
+    const go = JSON.stringify([["obj_start", { objective: key }]]);
+    await running.fromUser(go, undefined, question.id);
     await vi.waitFor(
       () => expect(loadPlan(f.repo, key)?.proposal).toBe(2),
       wait,
     );
     await vi.waitFor(() => expect(running.asked).toEqual([]), wait);
-    // No turn tells of it: the chat did.
-    expect(running.reply).toBeUndefined();
+    await vi.waitFor(
+      () => expect(f.journal(key)).toContain("executor-started"),
+      wait,
+    );
     expect(standingText(objectiveStanding(f.repo, key))).not.toContain(
       "needs you",
     );
-    expect(f.journal(key)).not.toContain("executor-started");
+    await running.stop();
+  });
 
-    await vi.waitFor(() => expect(running.beside).toEqual([]), wait);
-
-    // Its plan no longer fits the repository's checks: planned again, in vain.
+  it("plan an objective again whose plan no longer fits the repository's checks, without a moment in between", async () => {
+    const key = await f.objective("Files in threes", true);
+    const running = objectiveHost().open({
+      repo: f.repo,
+      key,
+      hub: f.bare.main,
+      entry: ENTRY,
+      pi: PI,
+    });
+    await running.ready;
     const checks = path.join(f.repo.root, ".orca", "checks.json");
     const before = fs.readFileSync(checks, "utf8");
     const file = JSON.parse(before);
@@ -791,7 +814,7 @@ describe("the hub's tools", () => {
     } finally {
       fs.writeFileSync(checks, before);
     }
-    expect(loadPlan(f.repo, key)?.proposal).toBe(2);
+    expect(loadPlan(f.repo, key)?.proposal).toBe(1);
     await running.stop();
   });
 

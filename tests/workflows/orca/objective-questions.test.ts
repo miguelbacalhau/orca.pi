@@ -1,110 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  answerLine,
+  asQuestion,
   type ChatQuestion,
   ChatQuestions,
-  choiceLine,
-  postQuestion,
-  readAnswer,
 } from "../../../src/workflows/orca/objective-questions.ts";
 
-const plan: ChatQuestion = {
-  id: "q1",
-  title: "Build plan 1?",
-  options: ["build it", "just save it"],
-};
-
-describe("readAnswer", () => {
-  it.each([
-    ["1", 1],
-    [" 2 \n", 2],
-    ["1.", 1],
-    ["2)", 2],
-    ["2 for now", 2],
-    ["1\nand hurry", 1],
-  ])("takes %j as option %i, with every word", (text, option) => {
-    expect(readAnswer(text, plan.options)).toEqual({
-      option,
-      words: text.trim(),
-    });
-  });
-  it.each([
-    "",
-    "0",
-    "3",
-    "12",
-    "01",
-    "-1",
-    "1.5 days",
-    "1st, rename it",
-    "1. Rename it\n2. Split P2",
-    "2, but later",
-    "build it: 1",
-    "/obj start",
-  ])("takes %j as a message", (text) => {
-    expect(readAnswer(text, plan.options)).toBeUndefined();
-  });
-});
+const plan: ChatQuestion = { id: "q1", title: "Build plan 1?" };
 
 describe("a question in the chat", () => {
-  it("ends its document, collapsed and whole, with the numbered options", () => {
-    const appendEntry = vi.fn();
-    postQuestion(
-      { appendEntry },
-      plan,
-      { title: "Plan", summary: "Short\n", details: "Whole\n\n" },
-      choiceLine(plan, "write what to change"),
-    );
-    const options =
-      "**Build plan 1?** Write `1` build it, `2` just save it, or write what to change.\n";
-    expect(appendEntry).toHaveBeenCalledExactlyOnceWith("orca:document", {
+  it("ends its document, collapsed and whole, with what it asks", () => {
+    expect(
+      asQuestion(
+        plan,
+        { title: "Plan", summary: "Short\n", details: "Whole\n\n" },
+        "Build it, or tell me what to change.",
+      ),
+    ).toEqual({
       title: "Plan",
-      summary: `Short\n\n${options}`,
-      details: `Whole\n\n${options}`,
+      summary: "Short\n\nBuild it, or tell me what to change.\n",
+      details: "Whole\n\nBuild it, or tell me what to change.\n",
       source: "objective",
       question: "q1",
     });
   });
 
-  it("says what was recorded, with the words beside the number", () => {
-    expect(answerLine(plan, { option: 1, words: "1" })).toBe(
-      "Your answer to “Build plan 1?”: 1 build it",
-    );
-    expect(answerLine(plan, { option: 2, words: "2 for now" })).toBe(
-      "Your answer to “Build plan 1?”: 2 just save it\n2 for now",
-    );
-  });
-
-  it("takes one answer, for the question the user had before them", () => {
+  it("waits, one of each objective, until it is withdrawn", () => {
     const changed = vi.fn();
     const questions = new ChatQuestions(changed);
-    const take = vi.fn(() => {
-      // It waits no more by the time anything comes of it.
-      expect(questions.of("a")).toBeUndefined();
-    });
-    expect(questions.answer("a", "1", "q1")).toBe(false);
-    questions.ask("a", plan, take);
+    questions.ask("a", plan);
     expect(questions.of("a")).toBe(plan);
-    // Of another objective, of a question before it, or no option.
-    expect(questions.answer("b", "1", "q1")).toBe(false);
-    expect(questions.answer("a", "1", "q0")).toBe(false);
-    expect(questions.answer("a", "3", "q1")).toBe(false);
-    expect(take).not.toHaveBeenCalled();
-    expect(questions.answer("a", "1", "q1")).toBe(true);
-    expect(questions.answer("a", "2", "q1")).toBe(false);
-    expect(take).toHaveBeenCalledExactlyOnceWith({ option: 1, words: "1" });
-    expect(changed).toHaveBeenCalledTimes(2);
-  });
-
-  it("takes none once it is withdrawn", () => {
-    const changed = vi.fn();
-    const questions = new ChatQuestions(changed);
-    const take = vi.fn();
-    questions.ask("a", plan, take);
+    expect(questions.of("b")).toBeUndefined();
+    const next = { id: "q2", title: "Build plan 2?" };
+    questions.ask("a", next);
+    expect(questions.of("a")).toBe(next);
     questions.withdraw("a");
     questions.withdraw("a");
-    expect(questions.answer("a", "1", "q1")).toBe(false);
-    expect(take).not.toHaveBeenCalled();
-    expect(changed).toHaveBeenCalledTimes(2);
+    expect(questions.of("a")).toBeUndefined();
+    expect(changed).toHaveBeenCalledTimes(3);
   });
 });

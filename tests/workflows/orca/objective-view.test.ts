@@ -459,23 +459,19 @@ describe("what an objective does now", () => {
     expect((await view()).says).toBe("C");
     session.questions = [asks("6", { title: "E", message: "x".repeat(9000) })];
     expect((await view()).says).toHaveLength(2001);
-    // One in its chat, with what can be chosen.
+    // One in its chat, which their word there answers.
     session.questions = [];
-    session.asked = [{ id: "7", title: "Build it?", options: ["yes", "no"] }];
-    expect((await view()).says).toBe("Build it?\n1 yes\n2 no");
+    session.asked = [{ id: "7", title: "Build it?" }];
+    expect((await view()).says).toBe("Build it?");
   });
 
   it("has the whole question of a plan that no session of this Pi asks, but while a build runs", async () => {
     const repo = repository();
     const key = objective(repo);
     const view = () => objectiveView(exec, repo, key);
-    const plan = {
-      id: "p1",
-      title: "Build plan 1?",
-      options: ["build it", "just save it"],
-    };
+    const plan = { id: "p1", title: "Build plan 1?" };
     vi.spyOn(planning, "waitingPlan").mockReturnValue({ asks: plan } as never);
-    const planText = "Build plan 1?\n1 build it\n2 just save it";
+    const planText = "Build plan 1?";
     expect(await view()).toMatchObject({
       standing: { word: "needs you", detail: "Build plan 1?" },
       says: planText,
@@ -489,7 +485,7 @@ describe("what an objective does now", () => {
     const held = acquireOwnership(lock);
     selectObjective(repo, key);
     try {
-      // The plan can only be answered, and is asked about, once it is over.
+      // The plan can only be approved, and is asked about, once it is over.
       const built = await view();
       expect(built).not.toHaveProperty("says");
       expect(built.standing.word).not.toBe("needs you");

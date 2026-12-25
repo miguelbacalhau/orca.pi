@@ -37,7 +37,6 @@ import {
   type Sent,
   typedSince,
   viewerChanged,
-  withoutNotes,
 } from "../../core/modal/api.ts";
 import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
@@ -56,7 +55,6 @@ import {
   type OpenObjective,
 } from "./objective-host.ts";
 import { ownedElsewhere } from "./objective-owner.ts";
-import { readAnswer } from "./objective-questions.ts";
 import {
   journalEvents,
   loadObjective,
@@ -133,18 +131,22 @@ export const visitedObjective = () => {
   return room && objectives.get(room);
 };
 
-/** The last question that `conversation` shows; the session may be ahead of it. */
-const shownQuestion = ({ items }: Conversation): string | undefined => {
-  let question: string | undefined;
-  items.findLast((item) => {
-    if (item.kind !== "own" || item.shown.type !== "entry") return false;
+/** The entry of the last question in `conversation`, and its id; the session may be ahead of it. */
+const lastQuestion = ({ items }: Conversation) => {
+  for (let at = items.length - 1; at >= 0; at--) {
+    const item = items[at];
+    if (item?.kind !== "own" || item.shown.type !== "entry") continue;
     const { customType, data } = item.shown.entry;
-    if (customType === ORCA_DOCUMENT)
-      question = (data as DocumentData | undefined)?.question;
-    return question !== undefined;
-  });
-  return question;
+    const id =
+      customType === ORCA_DOCUMENT
+        ? (data as DocumentData | undefined)?.question
+        : undefined;
+    if (id !== undefined) return { item, id };
+  }
+  return undefined;
 };
+const shownQuestion = (conversation: Conversation): string | undefined =>
+  lastQuestion(conversation)?.id;
 
 /** Whether a session can be talked to. */
 const usable = (session: ObjectiveSession | undefined) => session?.up === true;
@@ -359,6 +361,10 @@ export class Visits {
         },
         send: (text, how, question) => this.send(visit, text, how, question),
         asking: () => shownQuestion(conversation),
+        drew: () => {
+          const asked = lastQuestion(conversation);
+          return asked !== undefined && view.drew(asked.item);
+        },
         // A plan counts as asked once the session says so and the chat shows it.
         presents: objectivePresents(() => {
           const shown = shownQuestion(conversation);
@@ -711,22 +717,15 @@ export class Visits {
     // What comes of it is at the end.
     visit.view.follow();
     if (text.startsWith("!")) return this.runShell(visit, session, text);
+    // With the question the user had before them, if the session still asks it.
+    const asked = askedOf(session).find(({ id }) => id === question);
+    const send = (how?: "followUp" | "steer") =>
+      session.fromUser(text, how, asked?.id);
     if (name !== undefined)
-      return this.command(visit, session, text, name, args);
-    const send = () =>
-      session.fromUser(text, how === "followUp" ? "followUp" : "steer");
-    // The question the user had before them, if the session still asks it.
-    const typed = withoutNotes(text);
-    const asked = askedOf(session).find(
-      ({ id, options }) => id === question && readAnswer(typed, options),
+      return this.command(visit, session, send, name, args);
+    return send(how === "followUp" ? "followUp" : "steer").then(
+      () => undefined,
     );
-    return (
-      asked === undefined
-        ? send()
-        : session
-            .answerAsked(asked.id, typed)
-            .then((taken) => (taken ? undefined : send()))
-    ).then(() => undefined);
   }
 
   /** Runs `!command`, or `!!command`, which the model is not told of. */
@@ -757,7 +756,8 @@ export class Visits {
   private command(
     visit: Visit,
     session: ObjectiveSession,
-    text: string,
+    /** Hands the line on as it was typed. */
+    send: () => Promise<unknown>,
     name: string,
     args: string,
   ): Sent {
@@ -788,7 +788,7 @@ export class Visits {
         refused: "The session has not told its commands yet: once more, please",
       };
     if (visit.commands.some((command) => command.name === name))
-      return run(session.fromUser(text));
+      return run(send());
     return {
       refused: `/${name} is no command here. Of Pi's own only ${BUILTINS.map((b) => `/${b.name}`).join(", ")} and :quit are; the others work in the hub: esc goes there`,
     };

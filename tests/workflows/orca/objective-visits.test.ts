@@ -142,8 +142,6 @@ class FakeSession {
   state: SessionState = { name: "launching" };
   questions: OpenQuestion[] = [];
   asked: ChatQuestion[] = [];
-  /** Whether what it asks still waits when an answer comes. */
-  waits = true;
   readonly repo = f.repo;
   /** What reached it. */
   readonly calls: string[] = [];
@@ -176,10 +174,11 @@ class FakeSession {
     if (this.refuse) throw new Error(this.refuse);
     return result;
   }
-  fromUser = (text: string, how?: string) =>
-    this.took(`${how ?? "prompt"}: ${text}`, "handled");
-  answerAsked = (question: string, words: string) =>
-    this.took(`asked ${question}: ${words}`, this.waits);
+  fromUser = (text: string, how?: string, question?: string) =>
+    this.took(
+      `${how ?? "prompt"}${question ? ` with ${question}` : ""}: ${text}`,
+      "handled",
+    );
   control = (type: string, options: object = {}) =>
     type === "get_commands"
       ? Promise.resolve({
@@ -527,16 +526,14 @@ describe("an objective the user is in", () => {
 });
 
 describe("the questions of the objectives", () => {
-  it("hands on what answers the question in its chat, and sends anything else as a message", async () => {
+  it("hands on which question of its chat the user had before them, with every message they send", async () => {
     const h = start();
     await inside(h, a);
     await inside(h, b);
     /** It asks; whoever is in its room sees that once the conversation is read. */
     const asks = (id: string) => {
       const session = h.session(a);
-      session.asked = [
-        { id, title: "Build plan 1?", options: ["build it", "save it"] },
-      ];
+      session.asked = [{ id, title: "Build plan 1?" }];
       session.said.push({
         type: "custom",
         id: `e-${id}`,
@@ -570,6 +567,10 @@ describe("the questions of the objectives", () => {
       return [...calls];
     };
     await vi.waitFor(() => expect(room().asking?.()).toBe("p1"));
+    // Before the user only once its entry is among the rows the room drew.
+    expect(room().drew?.()).toBe(false);
+    room().render(90, 30, theme);
+    expect(room().drew?.()).toBe(true);
     // Its plan and spec are there to read, from its records and not its chat:
     // those hold no plan that waits, so none is offered for what the chat says.
     expect(room().presents?.keys).toEqual({ p: "plan", s: "spec" });
@@ -577,22 +578,22 @@ describe("the questions of the objectives", () => {
     expect(room().presents?.offered()).toBeUndefined();
     // While its model talks as well.
     h.act(a, { busy: true });
-    expect(await to("1 go")).toEqual(["asked p1: 1 go"]);
-    expect(await to("2 for now", "followUp")).toEqual(["asked p1: 2 for now"]);
-    for (const text of ["3", "looks good", "1. Rename it"])
-      expect(await to(text)).toEqual([`steer: ${text}`]);
+    expect(await to("go")).toEqual(["steer with p1: go"]);
+    expect(await to("why P2?", "followUp")).toEqual([
+      "followUp with p1: why P2?",
+    ]);
+    // A command of theirs too.
+    expect(await to("/obj start")).toEqual(["prompt with p1: /obj start"]);
     // Another is asked already, but the user still has this one before them.
     asks("p2");
-    expect(await to("1 go")).toEqual(["steer: 1 go"]);
+    expect(await to("go")).toEqual(["steer: go"]);
     await vi.waitFor(() => expect(room().asking?.()).toBe("p2"));
-    // Nor does one answer it that was sent before it came.
-    expect(await to("1 go", "prompt", "p1")).toEqual(["steer: 1 go"]);
-    expect(await to("1 go")).toEqual(["asked p2: 1 go"]);
-    // It waited no more when that came: it is a message like any.
-    h.session(a).waits = false;
-    expect(await to("1 go")).toEqual(["asked p2: 1 go", "steer: 1 go"]);
+    // Nor is one sent with it that was sent before it came.
+    expect(await to("go", "prompt", "p1")).toEqual(["steer: go"]);
+    expect(await to("go")).toEqual(["steer with p2: go"]);
+    // Nothing waits: a message like any.
     h.session(a).asked = [];
-    expect(await to("1 go")).toEqual(["steer: 1 go"]);
+    expect(await to("go")).toEqual(["steer: go"]);
   });
 
   it("asks here with the default of the record, and answers that request only", async () => {

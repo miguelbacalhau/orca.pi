@@ -219,6 +219,23 @@ describe("a row that only read or loaded instructions", () => {
     expect(chatRow(tools.obj_update, { ...args, write: null }, {})).toEqual([]);
   });
 
+  it("leaves no row of a start that approved a plan, which the plan's row says, and keeps any other", () => {
+    const approved = { summary: "Plan 1 approved · Build started", told: true };
+    // In Pi's own chat: its title while it runs, then nothing.
+    expect(chatRow(tools.obj_start, {}, {}, { partial: true })).not.toEqual([]);
+    expect(chatRow(tools.obj_start, {}, { details: approved })).toEqual([]);
+    expect(
+      chatRow(tools.obj_start, {}, { details: approved }, { expanded: true }),
+    ).toEqual([]);
+    // One that approved nothing, and one that failed.
+    expect(
+      chatRow(tools.obj_start, {}, { details: { summary: "Build started" } }),
+    ).toEqual(["", "", "OBJECTIVE  Start", "", "Build started", ""]);
+    expect(
+      chatRow(tools.obj_start, {}, { text: "No plan waits", isError: true }),
+    ).toEqual(["", "", "OBJECTIVE  Start", "", "No plan waits", ""]);
+  });
+
   it("shows a write once its arguments name one, and never before", () => {
     // As they stream in: nothing says yet that it writes.
     expect(chatRow(tools.obj_update, {})).toEqual([]);
@@ -403,7 +420,13 @@ describe("objective calls in a row", () => {
   });
 
   it("join over a call between them that draws nothing, which leaves no row", async () => {
-    type Call = [id: string, name: string, args: object, summary: string];
+    type Call = [
+      id: string,
+      name: string,
+      args: object,
+      summary: string,
+      told?: boolean,
+    ];
     /** A conversation of these calls on screen, between a message and a reply. */
     const shown = async (calls: Call[], failed = false) => {
       const session = new FakeSession();
@@ -414,14 +437,14 @@ describe("objective calls in a row", () => {
         renderers: objectiveRenderers(),
       });
       session.user("Go");
-      for (const [id, name, args, summary] of calls) {
+      for (const [id, name, args, summary, told] of calls) {
         session.reply("", [id, name, args]);
         session.message({
           role: "toolResult",
           toolCallId: id,
           toolName: name,
           content: [{ type: "text" as const, text: "{}" }],
-          details: { summary },
+          details: { summary, ...(told ? { told } : {}) },
           isError: false,
         });
       }
@@ -477,6 +500,17 @@ describe("objective calls in a row", () => {
     expect(quiet.filter((row) => row.includes("OBJECTIVE"))).toHaveLength(1);
     expect(await shown([])).toEqual(
       await shown([["c0", "obj_interview", {}, "Interview · the whole spec"]]),
+    );
+    // A start that approved a plan, which the plan's own row says: none of
+    // its own, where one that approved nothing keeps it.
+    const start = "Plan 1 approved · Build started · P1, P2";
+    expect(await shown([["c0", "obj_start", {}, start, true]])).toEqual(
+      await shown([]),
+    );
+    expect(
+      await shown([["c0", "obj_start", {}, "Build started · P1"]]),
+    ).toEqual(
+      expect.arrayContaining(["OBJECTIVE  Start", "Build started · P1"]),
     );
     const failed = await shown([first], true);
     const line = failed.indexOf("Update failed · Objective two is archived");

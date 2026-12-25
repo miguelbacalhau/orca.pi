@@ -76,6 +76,8 @@ export interface TranscriptView {
   toStart(): void;
   /** Whether new rows scroll the view; false once scrolled up. */
   readonly following: boolean;
+  /** Whether the frame last drawn had a row of the entry `id`. */
+  drew(id: Entry["id"]): boolean;
   setToolsExpanded(expanded: boolean): void;
   setHideThinking(hide: boolean): void;
   /** Rebuilds every component, as a theme change requires. */
@@ -446,6 +448,10 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   let toolsExpanded = options.toolsExpanded ?? false;
   let hideThinking = options.hideThinking ?? true;
   let anchor: Anchor | undefined;
+  /** The entries with a row in the frame last drawn: one that says something, no spacing alone. */
+  const inFrame = new Set<Entry["id"]>();
+  const worded = (rows: readonly string[]) =>
+    rows.some((row) => plainText(row).trim() !== "");
   /** Moves whenever every cached row count is stale at once. */
   let epoch = 0;
   let theme: Theme | undefined;
@@ -1139,6 +1145,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       }
     }
 
+    inFrame.clear();
     if (anchor === undefined) {
       const parts: (readonly string[])[] = [];
       let count = 0;
@@ -1151,6 +1158,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
           : linesOf(slotFor(entry), width).slice(-height);
         // Many entries draw nothing: gathered from the end, turned around once.
         parts.push(lines);
+        // As much of it as the frame still has room for, from its end.
+        if (worded(lines.slice(count - height))) inFrame.add(entry.id);
         count += lines.length;
         if (count >= height) break;
       }
@@ -1164,7 +1173,9 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       if (entry === undefined) continue;
       const lines = unseen(entry) ? [] : linesOf(slotFor(entry), width);
       const from = index === start ? anchor.rowOffset : 0;
-      out.push(...lines.slice(from, from + height));
+      const rows = lines.slice(from, from + height - out.length);
+      if (worded(rows)) inFrame.add(entry.id);
+      out.push(...rows);
       if (out.length >= height) break;
     }
     return out.slice(0, height);
@@ -1232,6 +1243,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     get following() {
       return anchor === undefined;
     },
+    drew: (id) => inFrame.has(id),
     setToolsExpanded(expanded) {
       if (expanded === toolsExpanded) return;
       toolsExpanded = expanded;

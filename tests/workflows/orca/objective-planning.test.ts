@@ -11,6 +11,7 @@ import {
   type Finding,
   VERSION,
 } from "../../../src/workflows/orca/contracts.ts";
+import { untilRefusal } from "../../../src/workflows/orca/loop.ts";
 import type {
   Phase,
   PlanDraft,
@@ -19,17 +20,20 @@ import { staleDesign } from "../../../src/workflows/orca/objective.ts";
 import {
   approvalDocument,
   approvalSummary,
-  installAnswered,
+  installApproved,
   type PlanningGate,
+  planFirst,
   planningRefusal,
   planningSummary,
   planObjective,
   planResidue,
   presentedPlan,
+  StillWaits,
   waitingPlan,
 } from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
+  answeredSince,
   archiveObjective,
   endSpike,
   executorLock,
@@ -59,7 +63,12 @@ import { digest } from "../../../src/workflows/orca/store.ts";
 import { exec, git } from "../../core/worktree/fixture.ts";
 import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
-import { answerPlan, draft, phase, planAnswered } from "./objective-fixture.ts";
+import {
+  approvePlan,
+  draft,
+  phase,
+  planApproved,
+} from "./objective-fixture.ts";
 
 vi.mock("../../../src/workflows/orca/checks.ts", async (original) => {
   const actual = await original<{ readChecks: (root: string) => unknown }>();
@@ -170,7 +179,6 @@ describe("planObjective", () => {
     expect(waits?.asks).toEqual({
       id: waits?.question,
       title: "Build plan 1?",
-      options: ["build it", "just save it"],
     });
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
     // That takes no pass: it may be answered all the while.
@@ -181,14 +189,14 @@ describe("planObjective", () => {
     expect(calls("plan-review")).toHaveLength(1);
     expect(waitingPlan(s.repo, s.key)).toEqual(waits);
 
-    const built = await answerPlan(s.gate, s.key, "1 go on");
+    const built = await approvePlan(s.gate, s.key, "looks good, go on");
     if (built.status !== "installed") throw new Error("Missing installation");
     expect(built.approval).toBeTruthy();
     const events = journalEvents(s.repo, s.key);
     expect(
       events.filter((e) => e.type === "build-approved").map((e) => e.data),
     ).toEqual([expect.objectContaining({ identity: built.approval })]);
-    // The answer is on record before what it did.
+    // The approval is on record, in their words, before what it did.
     const types = events.map((e) => e.type);
     expect(types.slice(types.indexOf("plan-answered"))).toEqual([
       "plan-answered",
@@ -197,26 +205,29 @@ describe("planObjective", () => {
     ]);
     expect(events.find((e) => e.type === "plan-answered")?.data).toEqual({
       question: waits?.question,
-      option: 1,
-      words: "1 go on",
+      words: "looks good, go on",
     });
     expect(waitingPlan(s.repo, s.key)).toBeUndefined();
     await expect(
-      installAnswered(exec, s.repo, s.key, waits?.question ?? "", {
-        option: 1,
-        words: "1",
-      }),
-    ).rejects.toThrow("does not wait for an answer any more");
+      installApproved(exec, s.repo, s.key, waits?.question ?? "", "go"),
+    ).rejects.toThrow("does not wait for an approval any more");
   });
-  it("saves a plan without granting a build", async () => {
+  it("approves nothing for another question than the one that waits", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);
-    const saved = await planAnswered(s.gate, s.key, "2 for now");
-    expect(saved).toMatchObject({ status: "installed", plan: { proposal: 1 } });
-    expect(saved).not.toHaveProperty("approval");
-    expect(journalEvents(s.repo, s.key).map((e) => e.type)).not.toContain(
-      "build-approved",
-    );
+    await planObjective(s.gate, s.key);
+    const first = waitingPlan(s.repo, s.key)?.question ?? "";
+    // The user wants it changed: another plan waits, as another question.
+    await planObjective({ ...s.gate, feedback: "One phase" }, s.key);
+    const second = waitingPlan(s.repo, s.key)?.question;
+    expect(second).not.toBe(first);
+    await expect(
+      installApproved(exec, s.repo, s.key, first, "go"),
+    ).rejects.toThrow("does not wait for an approval any more");
+    const events = journalEvents(s.repo, s.key).map((e) => e.type);
+    expect(events).not.toContain("plan-answered");
+    expect(loadPlan(s.repo, s.key)).toBeUndefined();
+    expect(waitingPlan(s.repo, s.key)?.question).toBe(second);
   });
   it.each([
     [
@@ -279,7 +290,7 @@ describe("planObjective", () => {
       await planObjective(s.gate, s.key);
       change(s);
       expect(waitingPlan(s.repo, s.key)).toBeDefined();
-      expect(await answerPlan(s.gate, s.key, "1")).toEqual({
+      expect(await approvePlan(s.gate, s.key)).toEqual({
         status: "outdated",
       });
       expect(loadPlan(s.repo, s.key)).toBeUndefined();
@@ -324,7 +335,7 @@ describe("planObjective", () => {
       exec: async (...args) => {
         if (!answered) {
           answered = true;
-          await answerPlan(s.gate, s.key, "2");
+          await approvePlan(s.gate, s.key);
         }
         return exec.exec(...args);
       },
@@ -365,7 +376,7 @@ describe("planObjective", () => {
     read.mockReturnValueOnce(checks);
     read.mockImplementation(() => ({ checks: "others" }) as never);
     cleanups.push(() => read.mockImplementation(actual));
-    const built = await answerPlan(s.gate, s.key, "1");
+    const built = await approvePlan(s.gate, s.key);
     if (built.status !== "installed") throw new Error("Missing installation");
     const { objective, decisions } = loadRecords(s.repo, s.key);
     expect(built.approval).toBe(
@@ -384,7 +395,7 @@ describe("planObjective", () => {
     await planObjective(s.gate, s.key);
     const pass = acquireOwnership(planningLock(s.repo, s.key));
     try {
-      await expect(answerPlan(s.gate, s.key, "1")).rejects.toThrow(
+      await expect(approvePlan(s.gate, s.key)).rejects.toThrow(
         "is being planned",
       );
     } finally {
@@ -397,7 +408,7 @@ describe("planObjective", () => {
     const plans = [draft()];
     const { agent } = scripted({ plans });
     const s = await setup(agent);
-    await planAnswered(s.gate, s.key);
+    await planApproved(s.gate, s.key);
     // Its worktree is looked at for what an attempt left.
     updatePhase(s.repo, s.key, "P1", {
       state: "active",
@@ -427,34 +438,127 @@ describe("planObjective", () => {
         return result;
       },
     };
-    expect(await answerPlan({ ...s.gate, exec: moving }, s.key, "2")).toEqual({
+    expect(await approvePlan({ ...s.gate, exec: moving }, s.key)).toEqual({
       status: "outdated",
     });
     expect(looked).toHaveBeenCalledOnce();
   });
-  it("still waits after an answer that nothing came of, as the same question", async () => {
+  it("refuses a plan of which nothing can be built before anything is recorded, and retires it first once it is out of date", async () => {
+    const plans = [draft()];
+    const { agent } = scripted({ plans });
+    const s = await setup(agent);
+    await planApproved(s.gate, s.key);
+    updatePhase(s.repo, s.key, "P1", {
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    const open = {
+      question: "Which encoding?",
+      state: "open" as const,
+      source: "P1 (dispute)",
+      options: [],
+    };
+    saveDecision(s.repo, s.key, open);
+    updatePhase(s.repo, s.key, "P1", { state: "blocked", blockedOn: "D2" });
+    const [first, second] = loadPlan(s.repo, s.key)?.phases ?? [];
+    plans.push(draft([first, { ...second, dependencies: ["P1"] }]));
+    await planObjective({ ...s.gate, feedback: "P2 after P1" }, s.key);
+    const waits = waitingPlan(s.repo, s.key);
+    if (!waits) throw new Error("No plan waits");
+    /** An approval as a start gives it, with or without a phase to stop at. */
+    const approve = (until?: string) =>
+      installApproved(
+        s.gate.exec,
+        s.repo,
+        s.key,
+        waits.question,
+        "go",
+        ({ plan }, decisions) => untilRefusal(plan, decisions, until),
+      );
+    const answers = () =>
+      journalEvents(s.repo, s.key).filter(
+        ({ type }) => type === "plan-answered",
+      ).length;
+    const before = answers();
+    // While D2 is open it holds, and nothing of it can be built.
+    for (const until of [undefined, "P2"])
+      await expect(approve(until)).rejects.toThrow(
+        "Nothing was approved, plan 2 still waits: P1 is blocked on D2, and P2 waits for it: Which encoding?\nDecide D2 in the discussion, then /obj start plans again",
+      );
+    await expect(approve()).rejects.not.toThrow("goes on with");
+    await expect(approve()).rejects.toBeInstanceOf(StillWaits);
+    expect(answers()).toBe(before);
+    expect(waitingPlan(s.repo, s.key)).toEqual(waits);
+    // D2 is decided: the plan is of another objective now, and is retired
+    // before anything is said of what it could not build. A start plans again.
+    saveDecision(s.repo, s.key, {
+      ...open,
+      id: "D2",
+      state: "decided",
+      decision: "UTF-8",
+      why: "Everywhere else too",
+    });
+    expect(await approve("P2")).toEqual({ status: "outdated" });
+    expect(journalEvents(s.repo, s.key).at(-1)?.type).toBe("plan-outdated");
+    expect(waitingPlan(s.repo, s.key)).toBeUndefined();
+    const records = loadRecords(s.repo, s.key);
+    expect(planningRefusal(records)).toBeUndefined();
+    expect(planFirst(records)).toBe(true);
+  });
+  it.each([
+    ["an approval", {}],
+    // From when a message that began with a number answered a plan.
+    ["an answer that was to build it", { option: 1 }],
+    ["an answer that was only to save it", { option: 2 }],
+  ])(
+    "still waits after %s that nothing came of, as the same question",
+    async (_what, old) => {
+      const { agent } = scripted({ plans: [draft()] });
+      const s = await setup(agent);
+      await planObjective(s.gate, s.key);
+      const waits = waitingPlan(s.repo, s.key);
+      if (!waits) throw new Error("No plan waits");
+      expect(waits.interrupted).toBe(false);
+      const { question } = waits;
+      // As far as one comes when the process dies there.
+      journal(s.repo, s.key, "plan-answered", { question, ...old, words: "1" });
+      expect(waitingPlan(s.repo, s.key)).toEqual({
+        ...waits,
+        interrupted: true,
+      });
+      // Whatever it was to do then, their word now approves and builds.
+      expect(await approvePlan(s.gate, s.key)).toMatchObject({
+        status: "installed",
+        approval: expect.any(String),
+      });
+      expect(waitingPlan(s.repo, s.key)).toBeUndefined();
+    },
+  );
+  it("reads a journal of numbered answers as what they came to", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);
     await planObjective(s.gate, s.key);
-    const waits = waitingPlan(s.repo, s.key);
-    if (!waits) throw new Error("No plan waits");
-    expect(waits.interrupted).toBe(false);
-    const { question } = waits;
-    // As far as an answer comes when the process dies there.
+    const { question = "", proposal = 0 } = waitingPlan(s.repo, s.key) ?? {};
+    // "2 for now": saved, and no build approved.
     journal(s.repo, s.key, "plan-answered", {
       question,
-      option: 1,
-      words: "1",
+      option: 2,
+      words: "2 for now",
     });
-    expect(waitingPlan(s.repo, s.key)).toEqual({ ...waits, interrupted: true });
-    expect(await answerPlan(s.gate, s.key, "2")).toMatchObject({
-      status: "installed",
-    });
+    installPlan(s.repo, s.key, proposal);
     expect(waitingPlan(s.repo, s.key)).toBeUndefined();
+    expect(loadRecords(s.repo, s.key)).toMatchObject({
+      plan: { proposal: 1 },
+    });
+    expect(planFirst(loadRecords(s.repo, s.key))).toBe(false);
+    expect(answeredSince(s.repo, s.key, 0)).toBe(true);
+    expect(journalEvents(s.repo, s.key).map((e) => e.type)).not.toContain(
+      "build-approved",
+    );
   });
-  it.each(["1", "2"])(
-    "says that the plan is installed when something fails right after, and approves no build of it (%s)",
-    async (words) => {
+  it("says that the plan is installed when something fails right after, and approves no build of it", async () => {
+    {
+      const words = "go";
       const { agent } = scripted({ plans: [draft()] });
       const s = await setup(agent);
       await planObjective(s.gate, s.key);
@@ -463,7 +567,7 @@ describe("planObjective", () => {
       const directory = path.join(objectiveDir(s.repo, s.key), "phases.md");
       fs.rmSync(directory, { force: true });
       fs.mkdirSync(path.join(directory, "in the way"), { recursive: true });
-      const answer = await answerPlan(s.gate, s.key, words);
+      const answer = await approvePlan(s.gate, s.key, words);
       expect(answer).toMatchObject({
         status: "installed",
         plan: { proposal: 1 },
@@ -473,8 +577,8 @@ describe("planObjective", () => {
       expect(events()).toContain("plan-installed");
       expect(events()).not.toContain("build-approved");
       expect(events()).not.toContain("proposal-feedback");
-    },
-  );
+    }
+  });
   it("installs the very proposal it looked at, and shows none but the one that was presented", async () => {
     // Somebody edits it as soon as it was read once, twice and so on.
     for (let after = 1, over = false; !over; after++) {
@@ -497,7 +601,7 @@ describe("planObjective", () => {
           fs.writeFileSync(file, JSON.stringify(edited));
         return parse(text);
       });
-      const answer = await answerPlan(s.gate, s.key, "1").finally(() =>
+      const answer = await approvePlan(s.gate, s.key).finally(() =>
         reading.mockRestore(),
       );
       over = reads < after;
@@ -521,7 +625,7 @@ describe("planObjective", () => {
   it("passes on what to change of an installed plan", async () => {
     const { agent, calls } = scripted({ plans: [draft()] });
     const s = await setup(agent);
-    await planAnswered(s.gate, s.key);
+    await planApproved(s.gate, s.key);
     await planObjective({ ...s.gate, feedback: "Split P2" }, s.key);
     const asked = JSON.parse(calls("planner")[1].prompt);
     expect(asked.instructions).toContain("Split P2");
@@ -562,7 +666,7 @@ describe("planObjective", () => {
     );
     expect(planningSummary(outcome)).toContain("Plan 1 waits for your answer");
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("planning");
-    await answerPlan(s.gate, s.key);
+    await approvePlan(s.gate, s.key);
     expect(loadPlan(s.repo, s.key)?.phases.map((p) => p.id)).toEqual([
       "P1",
       "P2",
@@ -641,7 +745,7 @@ describe("planObjective", () => {
       revision: { status: "revised", from: 1 },
     });
     const document = s.shown()?.details;
-    await answerPlan(s.gate, s.key);
+    await approvePlan(s.gate, s.key);
     expect(calls("plan-review")).toHaveLength(1);
     const revision = JSON.parse(calls("planner")[1].prompt);
     expect(revision.instructions).toMatch(/This revision is final/);
@@ -693,7 +797,7 @@ describe("planObjective", () => {
     ]);
     const { agent, calls } = scripted({ plans: [draft(), extended] });
     const s = await setup(agent);
-    await planAnswered(s.gate, s.key);
+    await planApproved(s.gate, s.key);
     updatePhase(s.repo, s.key, "P1", {
       state: "active",
       executor: { kind: "loop" },
@@ -702,7 +806,7 @@ describe("planObjective", () => {
       "P1 is active: an executor is running it, or was interrupted.",
     );
     updatePhase(s.repo, s.key, "P1", { state: "done", commit: "c".repeat(40) });
-    const outcome = await planAnswered(s.gate, s.key);
+    const outcome = await planApproved(s.gate, s.key);
     expect(outcome).toMatchObject({ status: "installed", proposal: 2 });
     const asked = JSON.parse(calls("planner")[1].prompt);
     expect(asked.nextPhase).toBe("P3");
@@ -855,7 +959,7 @@ describe("spikes in planning", () => {
         judgement: "CRLF after all",
       }),
     );
-    expect(await answerPlan(s.gate, s.key, "1")).toEqual({
+    expect(await approvePlan(s.gate, s.key)).toEqual({
       status: "outdated",
     });
   });
@@ -893,7 +997,7 @@ describe("spikes in planning", () => {
     });
     endSpike(s.repo, s.key, "S1", { state: "abandoned", error: "gone" });
     expect(waitingPlan(s.repo, s.key)).toBeDefined();
-    expect(await answerPlan(s.gate, s.key, "1")).toMatchObject({
+    expect(await approvePlan(s.gate, s.key)).toMatchObject({
       status: "installed",
     });
   });
@@ -1092,7 +1196,7 @@ describe("the answered plan", () => {
         return exec.exec(...args);
       },
     };
-    expect(await answerPlan({ ...s.gate, exec: editing }, s.key, "1")).toEqual({
+    expect(await approvePlan({ ...s.gate, exec: editing }, s.key)).toEqual({
       status: "outdated",
     });
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
@@ -1207,7 +1311,7 @@ describe("the answered plan", () => {
       await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), {
         interval: 5,
       });
-      await expect(answerPlan(s.gate, s.key)).rejects.toThrow(
+      await expect(approvePlan(s.gate, s.key)).rejects.toThrow(
         "A build is running for this objective",
       );
     } finally {
@@ -1224,7 +1328,7 @@ describe("the answered plan", () => {
       design: [{ id: "G1", title: "Own name", text }],
     });
     updateObjective(s.repo, s.key, point("Each file names itself"));
-    await planAnswered(s.gate, s.key);
+    await planApproved(s.gate, s.key);
     const first = JSON.parse(calls("planner")[0].prompt);
     expect(first.changedDesign).toBeUndefined();
     updateObjective(s.repo, s.key, point("Each file names its path"));
@@ -1234,7 +1338,7 @@ describe("the answered plan", () => {
       return staleDesign(records.plan, records.objective.design);
     };
     expect(stale().map((x) => x.phase)).toEqual(["P1"]);
-    expect((await planAnswered(s.gate, s.key)).status).toBe("installed");
+    expect((await planApproved(s.gate, s.key)).status).toBe("installed");
     for (const stage of ["planner", "plan-review"]) {
       const asked = JSON.parse(calls(stage).at(-1)?.prompt ?? "");
       expect(asked.changedDesign).toEqual(["G1 changed under P1"]);
@@ -1257,7 +1361,7 @@ describe("the answered plan", () => {
     });
     await planObjective(s.gate, s.key);
     const document = s.shown()?.details;
-    await answerPlan(s.gate, s.key);
+    await approvePlan(s.gate, s.key);
     // The planner and the reviewer both read the design.
     for (const stage of ["planner", "plan-review"])
       expect(JSON.parse(calls(stage)[0].prompt).objective.design).toEqual([
@@ -1333,7 +1437,7 @@ describe("what an objective has to read beside its conversation", () => {
     fs.writeFileSync(file, saved);
     expect(source.offered()).toMatchObject({ id: waits?.question });
 
-    await answerPlan(s.gate, s.key, "2");
+    await approvePlan(s.gate, s.key);
     expect(source.offered()).toBeUndefined();
     const plan = source.byKey("p");
     expect(plan).toMatchObject({

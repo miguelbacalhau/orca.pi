@@ -76,7 +76,7 @@ TypeScript directly.
    the worktree, and the records, and takes you into the objective's own session, which researches
    the code and starts the discussion. `:hub` goes back to where you were.
 5. **Plan and build.** Say go or run `/obj start`. It posts a plan in the chat, and builds it once
-   you answer `1`.
+   you say so there, in your own words.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
    progress, open decisions and agent transcripts.
 7. **Deliver.** From the objective's worktree, `/pr create` opens a pull request drafted from
@@ -105,11 +105,11 @@ were in comes back. A plain question is Yes/No. When the doctor asks about its r
 shows that in the chat, then asks Approve/Decline. What came of it is the one line that follows. A
 decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan
 never takes over the input: it [waits in the chat](#objective-verbs),
-and you write the answer.
+and you say there what to do with it.
 
 In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
 own dialogs, with the document in the question and the default choice first. What waits in
-the chat is answered there by a prompt that starts with the number. What those dialogs
+the chat is answered there by a prompt, as a message typed in the terminal answers it. What those dialogs
 cannot carry (the kind of question, its objective, the descriptions, the default, and that it was
 withdrawn) goes beside them, as [`src/core/questions/api.ts`](src/core/questions/api.ts)
 describes. A command that needs a picker or a menu, such as a bare `/obj open`, says in one line
@@ -338,9 +338,8 @@ An objective's tool calls stay out of the way of the conversation:
   `D2, D3, D4 decided · D6 open · R3 added`, with how many failed, and `ctrl+o` shows each in
   full.
 - A build is three rows, and the model's reply explains them. The plan you approved is one line,
-  `Building plan 2 · 4 phases · <title>` (`Plan 2 installed` when it was only saved), with its
-  phases when opened. An answer that is only the option's number has no row of its own; one with
-  words of yours keeps them on screen.
+  `Building plan 2 · 4 phases · <title>` (`Plan 2 installed` where Orca failed right after
+  installing it, and nothing is built), with its phases when opened.
 - The phases a build finishes and the decisions it makes are one row that grows,
   `P2–P10 done · 3 decided`; opened, it has a line for each phase with its commit and each
   decision whole. What the model does to decide comes under it. A phase that is blocked keeps its
@@ -455,7 +454,7 @@ objective's room and in a Pi that has the objective loaded. The input stays your
 the panel takes no key that you type into a draft, and typing, sending, answers and the model's
 replies go on as without it.
 
-- A **plan that waits for your answer** opens by itself, and closes once it is answered. A revised
+- A **plan that waits for your approval** opens by itself, and closes once it is approved. A revised
   plan opens again. What it shows is the proposal as it was presented, from the records.
 - The **spec** opens by itself when it is written or changed after you first went into that conversation,
   and follows every further change.
@@ -487,7 +486,7 @@ You can also stay in the hub and tell its model what you want:
   waiting when Pi quits is lost.
 - **Have an objective started**, without being asked back, and only when you asked for it in the
   hub. An approved plan is built. Without one the objective is planned, and the plan waits in its
-  session's chat for your answer. Asked only for a plan, the hub passes that on and builds nothing.
+  session's chat for your approval, which nothing the hub sends can give. Asked only for a plan, the hub passes that on and builds nothing.
 - **Have a build stop** after its current phase.
 
 What is yours stays yours: approving a plan, answering an objective's questions, cancelling,
@@ -538,8 +537,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 
   | It has | `/obj start` |
   |---|---|
-  | no plan | plans, without an interview, and posts the plan for you to answer |
-  | a proposed plan that waits | shows it again, or a new one when the spec changed or you asked for changes |
+  | no plan | plans, without an interview, and posts the plan for you to approve |
+  | a proposed plan that waits | approves and builds it, when you ran it with that plan in the chat before you; otherwise shows it again, or a new one when the spec changed |
   | an approved plan | builds it phase by phase in the objective's worktree, or resumes, then runs final acceptance |
   | a plan that no longer fits: a design point the next phase cites or a repository check changed, or a blocked phase cannot go on unchanged | plans again and asks you |
   | an open decision, no outcome or no requirements | says what is missing |
@@ -549,29 +548,48 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     objective what should change.
   - `--until P<n>` stops after that phase. `/obj start <instructions>` adds one small phase of its
     own to the plan, ahead of the pending ones, builds that one and stops, unless `--until` names a
-    later phase. It is refused while a phase is active. With either, `/obj start` only ever builds
-    the installed plan, and is refused when there is none, or with `--until` while a newer one waits
-    for your answer.
+    later phase. It is refused while a phase is active. `--until` approves a plan that waits before
+    you like `/obj start` alone, and builds it up to that phase. `/obj start <instructions>`
+    approves nothing: it only ever builds the installed plan, and is refused when there is none, or
+    with `--until` while a newer one waits for your approval.
   - **The plan.** The planner explores a read-only snapshot of the objective branch and writes the
     whole plan. Each phase is one reviewable commit, with its dependencies, files, acceptance
     commands, and the requirements, decisions and design points it realizes. A design point binds
     only the phases that cite it, and the whole plan lists those that none does.
   - A plan that fails validation goes back to the planner once. The plan review checks it against the
     objective, its decisions and the code; critical or high findings get one revision, which is final.
-  - **Your answer.** The plan is posted in the objective's chat as its phases, a line each; `ctrl+o`
+  - **Your approval.** The plan is posted in the objective's chat as its phases, a line each; `ctrl+o`
     and [the panel](#the-plan-and-the-spec-beside-the-chat) show it whole, with its review and the
     design points that no phase cites. It waits
-    there while the input stays yours, also over a restart. A message that starts with `1` starts one
-    build of exactly what you reviewed; one that starts with `2` installs the plan for a later
-    `/obj start`. Orca takes such a message (`1`, `2 for now`) itself, whatever the model is doing,
-    and the chat says what was recorded: by the plan's row, or in a line of its own when your message
-    had more than the number or nothing was installed. Anything else is conversation: say what to change, and it is
-    planned again with that. The model can approve nothing. When the objective, its decisions, its
-    branch, the installed plan or the checks changed since the plan was made, your answer installs
-    nothing: the chat says so, and `/obj start` plans again. A number counts only when you sent it
-    with that plan in the chat before you, and long enough to have seen it: after a plan that
-    appeared in the instant before you pressed Enter, your message is conversation. When Orca was cut off between your answer and the
-    installation, it asks again, and never goes on by itself.
+    there while the input stays yours, also over a restart, for as long as you take. You answer it
+    with an ordinary message:
+    - "go", "looks good, build it": the plan is installed and one build of exactly what you
+      reviewed starts. "build up to P2" stops after that phase. `/obj start`, with or without
+      `--until`, does the same. The chat says so in one row, `Building plan 2 · 4 phases ·
+      <title>`, which has the phases once it is opened.
+    - "split P3 in two": it is planned again with that.
+    - "why is P2 before P3?": you get an answer, and the plan goes on waiting. A question, or a
+      yes with a condition, approves nothing.
+
+    There is no way to install a plan without building it; a plan you do not want built yet
+    simply waits. The model reads your message, but its word is not enough: an approval counts
+    only when you sent that message yourself, with that very plan in the chat before you and
+    long enough to have seen it. A message from before the plan appeared, one sent while an
+    earlier plan was there, one from the Discuss mode, a turn that a result or the hub began,
+    a plan that appeared in the instant before you pressed Enter, or one in an objective's
+    chat that was never on your screen, neither among its rows nor in the panel beside them,
+    approves nothing: you are asked to look at the plan and say so. Once you have seen it, it
+    stays seen wherever you scroll. The same holds when Orca cannot tell which of two messages
+    with the same words was sent with the plan, and for a message that a prompt template or
+    another extension rewrote on its way; a file you name with `@` and an image go along, but
+    for an image so large that Pi adds a note about resizing it. A message approves once:
+    when something went wrong after it, say so again. Your own words are recorded as the approval. When the
+    objective, its decisions, its branch, the installed plan or the checks changed since the plan
+    was made, your approval installs nothing: the chat says so, and `/obj start` plans again. When
+    Orca was cut off between your approval and the installation, the plan waits again, and never
+    goes on by itself.
+  - A plan that waited when Orca was updated from a version that took `1` or `2` is posted again in
+    this form and approved the same way. `2`, which only saved a plan, is gone.
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
@@ -858,7 +876,7 @@ its agent has answered, if its objective is still loaded in that session. They a
   thing anew: the spec decides, and where a spike differs the spec is right. The code reviewer
   of that phase gets what the spikes faked, to check that none of it was built in as if it
   were real. A phase reads them as they were when its attempt began; a plan that waits for
-  your answer is out of date once a spike it was made with reads otherwise.
+  your approval is out of date once a spike it was made with reads otherwise.
 - Its scratch worktree, like Orca's other temporary checkouts, is named `orca..<kind>-…`.
   `/worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
 - The digest and the `o` view list the objective's spikes, and say which waits for you
@@ -1266,7 +1284,7 @@ applies. What they are depends on the item, and `enter` shows them:
   was installed.
 - An entry about the project: a new objective, as `/obj new` makes one, with the cause, the
   evidence and the suggestion as its idea. Its research, plan and reviews prove it, you
-  answer its plan, and its build applies it. The entry is marked done, with the objective's
+  approve its plan, and its build applies it. The entry is marked done, with the objective's
   name, and shows again if the cause is seen after that.
 - An entry about Orca: the doctor shows the suggestion. Nothing here changes Orca; mark it
   done once your Orca has it.

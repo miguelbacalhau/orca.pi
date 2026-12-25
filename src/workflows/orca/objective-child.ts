@@ -110,9 +110,12 @@ const kept = <T>(status: string) => ({
 /** All that a session runs beside its conversation now. */
 export const { announce: announceBeside, read: readBeside } =
   kept<Beside>("orca.pi/beside");
-/** The questions in its chat that wait for the user's answer now. */
+/**
+ * The questions in its chat that wait for the user now. Under another key than
+ * when they had numbered options, which a hub of that Orca would read them for.
+ */
 export const { announce: announceAsked, read: readAsked } =
-  kept<ChatQuestion>("orca.pi/asked");
+  kept<ChatQuestion>("orca.pi/waits");
 
 /** The announcement in a record of the session's output, if it is one. */
 export function readAnnouncement(
@@ -148,8 +151,8 @@ export const isHubPrompt = (text: string): boolean =>
 /**
  * What a hub asks of the session itself, and not of its model: things of their
  * own kind, so that no words of a message are ever taken for one. The hub asks
- * for a start only while the user is behind its run, and hands on an answer only
- * as they send it from the objective's room.
+ * for a start only while the user is behind its run, and says what they sent
+ * with a question before them only as they send it from the objective's room.
  */
 export type HubRequest =
   /**
@@ -159,10 +162,11 @@ export type HubRequest =
    */
   | { start: { asked: number; until?: string } }
   /**
-   * What the user wrote with `question` before them. It answers whether that was
-   * taken: no when the question waits no more, and then it is a message like any.
+   * The user sends `words` now, a message or a command, with `question` of its
+   * chat before them, or with none: what the hub hands on next, and it holds
+   * for nothing else. It approves nothing by itself.
    */
-  | { answer: { question: string; words: string } }
+  | { sent: { question?: string; words: string } }
   /** Stop the build whose lock has this token after its current phase. */
   | { stop: string };
 

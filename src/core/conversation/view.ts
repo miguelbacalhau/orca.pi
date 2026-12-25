@@ -43,6 +43,8 @@ export interface ConversationView {
   follow(): void;
   /** False once scrolled up: then what is on screen stays in its place. */
   readonly following: boolean;
+  /** Whether the frame last drawn had a row of `item` of the conversation. */
+  drew(item: Pick<Item, "id">): boolean;
   setToolsExpanded(expanded: boolean): void;
   setHideThinking(hide: boolean): void;
   /** Lets go of every row. The conversation goes on without it. */
@@ -429,6 +431,7 @@ export function createConversationView(
     get following() {
       return transcript.following;
     },
+    drew: ({ id }) => transcript.drew(id),
     setToolsExpanded: transcript.setToolsExpanded,
     setHideThinking(hide) {
       hideThinking = hide;

@@ -43,9 +43,7 @@ One section at a time, and the next only once this one's answers are written. As
 prose and end your turn there: the user's next message is the answer.
 
 - A fork the spec has narrowed to two to four concrete options: one at a time, the
-  options numbered, the narrowest first, each a real shape the point could take. While
-  a plan waits for the user's answer, name the options instead: a message that starts
-  with a number answers the plan.
+  options numbered, the narrowest first, each a real shape the point could take.
 - A question whose options are not known yet: grounded in what the spec says and what
   the code does, two or three a round at most.
 

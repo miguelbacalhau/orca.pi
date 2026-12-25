@@ -46,8 +46,13 @@ export interface Room {
     how: "prompt" | "followUp",
     question?: string,
   ): Sent | Promise<Sent>;
-  /** The question its chat shows the user now, by its id, whether or not it still waits. */
+  /** The last question in its chat, by its id, whether or not it still waits. */
   asking?(): string | undefined;
+  /**
+   * Whether the rows it last drew had some of the entry that asks it: only
+   * then is it before the user, unless the document beside the chat is.
+   */
+  drew?(): boolean;
   /** What there is to read in it, beside its chat (`viewer.ts`). */
   readonly presents?: Presents;
   /**
@@ -143,13 +148,14 @@ export const movable = (from: Press): boolean =>
  */
 export interface Target {
   /**
-   * Hands it a line; in the hub through `toHub`, by default Pi's own way.
-   * Resolves with whether it was taken; if not, it said why.
+   * Hands it a line; in the hub through `toHub`, by default Pi's own way, with
+   * the question that its chat showed as the key was pressed. Resolves with
+   * whether it was taken; if not, it said why.
    */
   deliver(
     text: string,
     how?: "prompt" | "followUp",
-    toHub?: (text: string) => void,
+    toHub?: (text: string, question?: string) => void,
   ): Promise<boolean>;
 }
 
@@ -165,7 +171,7 @@ export function targetOf(
   return {
     deliver(text, how = "prompt", toHub = submit) {
       if (to) return hand(to, text, how, question);
-      toHub(text);
+      toHub(text, question);
       return Promise.resolve(true);
     },
   };

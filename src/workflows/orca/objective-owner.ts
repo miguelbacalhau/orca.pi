@@ -193,8 +193,8 @@ export function ownerLine(repo: Repository, key: string): string {
 
 /** What `/worktree remove` holds an objective as: nothing else works on it then. */
 export const REMOVAL = "/worktree remove";
-/** What the user's answer to a question in the chat holds it as, until all it leads to has begun: the same. */
-export const ANSWER = "the user's answer to its plan";
+/** What the user's approval of a plan holds it as, until all it leads to has begun: the same. */
+export const ANSWER = "the user's approval of its plan";
 
 /** What one extension instance needs leases for. */
 export class ObjectiveOwner {
@@ -252,7 +252,7 @@ export class ObjectiveOwner {
   /**
    * Claims objective `key` for the action `what` until the returned function
    * is called. A removal of its worktree and any other work exclude each other,
-   * and nothing begins beside the user's answer.
+   * and nothing begins beside the user's approval of a plan.
    */
   hold(repo: Repository, key: string, what: string): () => void {
     const work = workOn(key);
