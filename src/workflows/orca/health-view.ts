@@ -111,7 +111,7 @@ function entryItem(
     kind: "entry",
     state,
     open: state === "open" || state === "seen-again",
-    title: oneLine(entry.cause),
+    title: oneLine(entry.title),
     about: entry.about,
     dir,
     entry,
@@ -212,8 +212,8 @@ export function settled(item: HealthItem): boolean {
   return !item.open && item.state !== "validating";
 }
 
-/** What the footer says of health: how many are open, `!` first when one stops a build. */
+/** What the footer says of health: how many problems are open, `!` first when one stops a build. */
 export function healthCount(listing: HealthListing): string | undefined {
   if (listing.open === 0) return undefined;
-  return `${listing.blocking > 0 ? "! " : ""}health ${listing.open}`;
+  return `${listing.blocking > 0 ? "! " : ""}health ${listing.open} open`;
 }

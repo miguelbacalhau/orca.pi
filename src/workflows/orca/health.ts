@@ -35,6 +35,7 @@ import {
 } from "../../session/version/api.ts";
 import { checksFile } from "./checks.ts";
 import { resolveModels } from "./config.ts";
+import { setupFinding } from "./doctor-words.ts";
 import {
   type Board,
   type HealthPlace,
@@ -48,17 +49,20 @@ import {
   removeEvidence,
   sweepEvidence,
 } from "./health-evidence.ts";
+import type { LiveFacts } from "./health-live.ts";
 import {
   HEALTH_NOTICE,
   HEALTH_STATUS,
+  HEALTH_TOOL,
   HealthRunner,
   healthAnswerSchema,
+  lostPill,
   type OpenEntry,
   type Pill,
 } from "./health-runner.ts";
 import {
   claimTold,
-  noteHealth,
+  fileSignal,
   type Signal,
   unclaimTold,
 } from "./health-store.ts";
@@ -68,6 +72,7 @@ import { conversationFile } from "./objective-conversations.ts";
 import { runningBuild } from "./objective-owner.ts";
 import { findObjective, objectiveAtPath } from "./objective-session.ts";
 import { objectiveDir } from "./objective-store.ts";
+import { healthPresentation } from "./renderers.ts";
 import { loadedObjective } from "./selection.ts";
 import { objectiveSessions } from "./sessions.ts";
 import { readTools, type StageRunner, stageRunner } from "./stage-runner.ts";
@@ -81,7 +86,6 @@ import type { Repository } from "./store.ts";
  * anything or waits for an answer.
  */
 
-export const HEALTH_TOOL = "health_signal";
 const GUIDELINE =
   "When something looks wrong with how the work is run, and not with the work itself (Orca or a tool misbehaves, a build stalls or repeats itself, a check that cannot pass, instructions that contradict each other, the machine or a provider failing), call `health_signal` once with what you saw, and carry on. Do not look into it, wait for it or come back to it: a validator checks it in the background, nothing is returned to you, and the user decides later. It asks the user nothing and is no way to report on your task.";
 
@@ -196,15 +200,42 @@ export function refreshHealth(): Promise<void> {
   return shown?.refresh(true) ?? Promise.resolve();
 }
 
-/** The one line a chat gets when live issues appear: what is wrong, and where to go. */
-export function livePill(items: readonly HealthItem[]): Pill {
+/**
+ * The one notice a chat gets when live issues appear: what is wrong in a
+ * line, and the command that says what to do. The setup script and the
+ * checks are one finding (`setupFinding` of `facts`), as the doctor says it.
+ */
+export function livePill(
+  items: readonly HealthItem[],
+  facts?: Pick<LiveFacts, "setup" | "checks">,
+): Pill {
+  const finding = facts
+    ? setupFinding(
+        facts.setup,
+        facts.checks,
+        // What this notice is not about is left to the one that was.
+        new Set(
+          ["setup", "checks"].filter(
+            (id) => !items.some((item) => item.id === id),
+          ),
+        ),
+      )
+    : undefined;
+  const others = items.filter((item) => item.live?.fix !== "setup");
+  const findings = [
+    ...(finding ? [finding.headline] : []),
+    ...others.map((item) => item.title),
+  ];
+  // Without the facts, what each item says of itself.
+  const [first = "Something needs a look", ...rest] = findings.length
+    ? findings
+    : items.map((item) => item.title);
+  const headline = `${first} · /orca doctor says what to do`;
   return {
     id: `live:${items.map((item) => `${item.id}=${item.live?.state}`).join(",")}`,
     level: items.some((item) => item.state === "blocking") ? "warning" : "info",
-    text: [
-      ...items.map((item) => item.title),
-      "h shows it · /orca doctor says how each is fixed",
-    ].join("\n"),
+    closed: headline,
+    text: [headline, ...rest, ...(finding ? finding.lines : [])].join("\n"),
   };
 }
 
@@ -232,6 +263,8 @@ export function registerHealth(
   pi.registerTool({
     name: HEALTH_TOOL,
     label: "Health signal",
+    // Its receipt is for the model: a HEALTH notice says what comes of it.
+    ...healthPresentation(),
     description:
       "Note a possible problem with how the work is run: Orca, a tool, a build, the checks, the environment. One call; it returns at once and nothing comes back. A validator checks it in the background and logs it if it is real, for the user to decide on later.",
     promptGuidelines: [GUIDELINE],
@@ -274,7 +307,8 @@ export function registerHealth(
         } catch {
           // A session that is not saved has no file to read.
         }
-        noteHealth(dir, {
+        // Not `noteHealth`: one that cannot be saved is said to the user below.
+        fileSignal(dir, {
           from: {
             kind: "session",
             // Its recording, which is what the validator can read.
@@ -292,8 +326,13 @@ export function registerHealth(
         });
         // In the Pi that validates it begins now, not at the next look.
         look?.();
-      } catch {
-        // Lost, and nobody is held up for it.
+      } catch (error) {
+        // Lost, and nobody is held up for it: the user is told, the model is not.
+        try {
+          append(lostPill(params.what, errorMessage(error)));
+        } catch {
+          // No chat took it either.
+        }
       }
       return {
         content: [
@@ -313,6 +352,7 @@ export function registerHealth(
       level: pill.level,
       text: plainText(pill.text),
       id: pill.id,
+      ...(pill.closed === undefined ? {} : { closed: plainText(pill.closed) }),
     });
     if (currentRoom() !== undefined) unseen++;
   };
@@ -336,7 +376,12 @@ export function registerHealth(
     }
     if (!mine.length) return;
     try {
-      append(livePill(mine.map(({ item }) => item)));
+      append(
+        livePill(
+          mine.map(({ item }) => item),
+          board.facts,
+        ),
+      );
     } catch {
       for (const { item, claim } of mine)
         try {
@@ -627,7 +672,11 @@ export function registerHealth(
   return {
     footer: () => {
       const count = shown?.board && healthCount(shown.board.listing);
-      const news = unseen > 0 ? `${unseen} new` : undefined;
+      // Notices, not problems: several may be about one.
+      const news =
+        unseen > 0
+          ? `${unseen} new notice${unseen === 1 ? "" : "s"} in the hub`
+          : undefined;
       return count === undefined
         ? news && `health ${news}`
         : [count, news].filter(Boolean).join(" · ");

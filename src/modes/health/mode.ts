@@ -20,7 +20,7 @@ import {
 } from "../../workflows/orca/api.ts";
 import { ACCENT, renderDetails, renderList } from "./panel.ts";
 
-export { renderDetails, renderList } from "./panel.ts";
+export { actHint, renderDetails, renderList } from "./panel.ts";
 
 /**
  * What the mode reads: the list the session keeps, which Orca runs, a way

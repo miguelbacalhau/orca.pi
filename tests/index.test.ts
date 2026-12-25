@@ -168,6 +168,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "resources_discover"],
       ["on", "input"],
       ["on", "session_shutdown"],
+      ["registerTool", "orca_doctor"],
       ["registerCommand", "orca"],
       ["registerCommand", "obj"],
       ["registerTool", "obj_investigate"],

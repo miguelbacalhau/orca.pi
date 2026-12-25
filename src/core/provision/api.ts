@@ -40,9 +40,11 @@ export type {
 export {
   CHECK_PROBES,
   checkInputs,
+  fingerprint,
   installSetup,
   isStamped,
   parseHeader,
+  probeManifest,
   resolveTrunk,
   runSetup,
   SETUP_PROBES,
@@ -50,6 +52,7 @@ export {
   scriptBody,
   setupFile,
   setupStatus,
+  TIMEOUT_RC,
 } from "./setup.ts";
 export type {
   CheckProbe,

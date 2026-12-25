@@ -64,7 +64,7 @@ describe("the health board", () => {
       (await readBoard(f.pi, f.place)).listing.items.map((item) => item.title),
     ).toEqual([
       "No checks yet: a build cannot start",
-      "Not set up yet: new worktrees get tracked files only",
+      "No setup script yet: new worktrees get only the files git tracks",
     ]);
     // A script that says what it was derived from is compared with the trunk.
     fs.mkdirSync(path.dirname(setupFile(f.repo.root)), { recursive: true });

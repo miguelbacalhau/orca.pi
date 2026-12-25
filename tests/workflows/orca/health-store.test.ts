@@ -45,6 +45,7 @@ const from = { kind: "session" as const, session: "s1" };
 const at = (minute: number) => new Date(Date.UTC(2026, 0, 2, 10, minute));
 const confirmed = {
   about: "orca" as const,
+  title: "A sleep counts as a failed retry",
   cause: "The retry counts a sleep as a failure",
   improvement: "Do not count it",
   evidence: ["journal.jsonl 10:02: outage"],
@@ -338,7 +339,7 @@ describe("health store", () => {
     // Nor does one that reads under another name stand for it.
     fs.writeFileSync(
       path.join(dir, "marks", "copy.json"),
-      JSON.stringify({ version: 2, id: "H-1" }),
+      JSON.stringify({ version: 3, id: "H-1" }),
     );
     expect(() => decide(dir, "H-1", { state: "dismissed" })).toThrow(
       /does not read/,

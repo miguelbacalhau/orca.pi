@@ -21,9 +21,11 @@ import {
 } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { targetOf } from "../../../src/core/modal/room.ts";
+import { setupFile } from "../../../src/core/provision/api.ts";
 import * as origin from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
+import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
@@ -45,6 +47,7 @@ import {
 } from "../../../src/workflows/orca/objective-store.ts";
 import { objectiveStanding } from "../../../src/workflows/orca/objective-view.ts";
 import * as planValidation from "../../../src/workflows/orca/plan-validation.ts";
+import { refusals } from "../../../src/workflows/orca/refusals.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
   clearSelection,
@@ -577,6 +580,7 @@ describe("Orca commands and conversation tools", () => {
         "obj_start",
         "obj_stop",
         "obj_update",
+        "orca_doctor",
       ]);
       const prompt = (file: string) =>
         fs
@@ -656,7 +660,7 @@ describe("Orca commands and conversation tools", () => {
         expect(h.appendEntry).toHaveBeenCalledWith(
           "orca:notice",
           expect.objectContaining({
-            text: expect.stringContaining("each with /orca doctor <id>"),
+            closed: expect.stringMatching(/^Builds cannot start: /),
           }),
         ),
       );
@@ -673,6 +677,7 @@ describe("Orca commands and conversation tools", () => {
         fileSignal(dir, { from: { kind: "orca" }, what: "lint failed" }),
         {
           about: "project",
+          title: "The lint check reads a stale cache",
           cause: "The lint check reads a stale cache",
           improvement: "Clear it",
           evidence: [],
@@ -1398,6 +1403,91 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("installs what the doctor proposed only for a reply that was sent with the proposal in the chat, in a later session too", async () => {
+    const doctor: StageRunner = async (request) => {
+      if (request.stage !== "doctor") throw new Error(request.stage);
+      return {
+        outcome: "derived",
+        candidate: "echo installing\n",
+        check: "test -f README.md",
+        sources: ["README.md"],
+        checks: [
+          {
+            id: "readme",
+            run: "test -f README.md",
+            timeout: 30,
+            gate: "phase",
+          },
+        ],
+        checkSources: ["README.md"],
+        report: {
+          whatItDoes: "Nothing much.",
+          excluded: "",
+          warmCost: "",
+          concurrency: "",
+          secretsExpected: "",
+          openQuestions: "",
+          checks: "",
+        },
+      } as never;
+    };
+    const h = await harness(doctor);
+    Object.assign(h.ctx, { mode: "rpc" });
+    try {
+      await h.start();
+      // What the user wrote before the proposal came answers nothing of it.
+      await h.queue("yes, install both");
+      await h.orca("doctor", "setup");
+      const [asked] = h.posted();
+      expect(asked).toMatchObject({
+        source: "orca",
+        title: "Install this setup script and these checks?",
+      });
+      expect(askedNow()).toBe(asked.question);
+      // The model hears of it with the next message, and by no turn.
+      expect(h.sendMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          customType: "orca:context",
+          display: false,
+          content: expect.stringContaining("orca_doctor"),
+        }),
+        { triggerTurn: false, deliverAs: "nextTurn" },
+      );
+      const installed = () => [
+        fs.existsSync(setupFile(h.bare.root)),
+        fs.existsSync(checksFile(h.bare.root)),
+      ];
+      const install = () => h.call("orca_doctor", { reply: "install-both" });
+      // The model's own idea installs nothing.
+      await expect(install()).rejects.toThrow(refusals.doctorNotAsked.model);
+      h.reaches({ role: "user", content: "yes, install both" });
+      await expect(install()).rejects.toThrow(refusals.doctorUnseen.model);
+      h.settle();
+      expect(installed()).toEqual([false, false]);
+
+      // A new session asks again from the record, without posting it twice.
+      await h.stop();
+      h.rewire();
+      await h.start();
+      expect(h.posted()).toHaveLength(1);
+      expect(askedNow()).toBe(asked.question);
+      await h.send("install only the checks");
+      const result = await h.call("orca_doctor", { reply: "install-checks" });
+      expect(result.details).toMatchObject({
+        summary: "Installed",
+        told: true,
+      });
+      expect(installed()).toEqual([false, true]);
+      expect(askedNow()).toBeUndefined();
+      // The same message installs nothing more.
+      await expect(install()).rejects.toThrow(
+        refusals.doctorNothingWaits.model,
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it("names on a tool's title row the models of the agents it ran, and none for the session's own work", async () => {
     const h = await harness();
     const theme = {
@@ -1629,7 +1719,7 @@ describe("Orca objectives", () => {
         research: { status: "completed" },
         provisioning: { worktree: null },
       });
-      expect(researched.provisioning.readiness).toMatch(/^! Provisioning:/);
+      expect(researched.provisioning.readiness).toMatch(/^! Worktree setup:/);
       expect(
         data(await h.call("obj_research", { objective: key })).restored,
       ).toBe(true);

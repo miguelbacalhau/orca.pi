@@ -1,7 +1,9 @@
-import type { DocumentData } from "./approval.ts";
+import type { DocumentData, DocumentSource } from "./approval.ts";
 
 /**
- * The questions an objective puts to the user in its chat. One is an entry in
+ * The questions that are put to the user in a chat: an objective's, and in
+ * Pi's own conversation the repository's too (the doctor's, by `ask` of
+ * `core/answers`, which says which of several is before the user). One is an entry in
  * the conversation, and it waits while the input stays the user's: what they
  * write is an ordinary message, which the model reads, and a tool of the
  * model's acts on it when it is their answer.
@@ -28,6 +30,8 @@ export function asQuestion(
   { id }: ChatQuestion,
   document: Pick<DocumentData, "title" | "summary" | "details">,
   asks: string,
+  /** Whose question it is: an objective's, or the repository's. */
+  source: DocumentSource = "objective",
 ): DocumentData {
   const ending = (text: string) => `${text.trimEnd()}\n\n${asks}\n`;
   return {
@@ -36,7 +40,7 @@ export function asQuestion(
     ...(document.details === undefined
       ? {}
       : { details: ending(document.details) }),
-    source: "objective",
+    source,
     question: id,
   };
 }

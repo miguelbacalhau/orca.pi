@@ -7,11 +7,13 @@ import {
   type HealthAnswer,
   HealthRunner,
   LIMIT_MS,
+  lostPill,
   type OpenEntry,
   type Pill,
   type RunnerDeps,
   resultPill,
   takenPill,
+  titleOf,
 } from "../../../src/workflows/orca/health-runner.ts";
 import {
   fileSignal,
@@ -32,6 +34,7 @@ afterEach(async () => {
 const answer = (overrides: Partial<HealthAnswer> = {}): HealthAnswer => ({
   verdict: "confirmed",
   owner: "orca",
+  title: "A sleep counts as a failed retry",
   cause: "The retry counts a sleep as a failure (runtime.ts)",
   improvement: "Do not count it",
   size: "small",
@@ -194,8 +197,13 @@ describe("health runner", () => {
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0].open).toEqual([]);
     expect(f.headlines()).toEqual([
-      "Possible problem · the build stopped overnight",
+      "Checking a possible problem in the background",
     ]);
+    // What the row says until it is opened is the headline alone.
+    expect(f.pills[0]).toMatchObject({
+      closed: "Checking a possible problem in the background",
+      text: "Checking a possible problem in the background\nNoticed by the conversation in 20260102-100000-two-files: the build stopped overnight",
+    });
     // A look while it runs begins nothing and repeats nothing.
     await f.look(runner);
     expect(f.calls).toHaveLength(1);
@@ -215,12 +223,22 @@ describe("health runner", () => {
       told: { taken: expect.any(String), result: expect.any(String) },
     });
     await f.look(runner);
+    expect(entry.title).toBe("A sleep counts as a failed retry");
+    // The title and the command: no path, and nothing of the model's long text.
     expect(f.headlines()).toEqual([
-      "Possible problem · the build stopped overnight",
-      "Confirmed · Orca · The retry counts a sleep as a failure (runtime.ts)",
+      "Checking a possible problem in the background",
+      `Problem found in Orca itself: A sleep counts as a failed retry · /orca doctor ${entry.id}`,
     ]);
-    expect(f.pills[1]).toMatchObject({ level: "warning" });
-    expect(f.pills[1].text).toContain("Suggested (small): Do not count it");
+    expect(f.pills[1]).toMatchObject({
+      level: "warning",
+      closed: f.headlines()[1],
+    });
+    expect(f.pills[1].text).toContain(
+      "What goes wrong: The retry counts a sleep as a failure (runtime.ts)",
+    );
+    expect(f.pills[1].text).toContain(
+      "Suggested change (small): Do not count it",
+    );
     expect(f.pills[1].text).toContain(
       path.join(f.improvements, "entries", `${entry.id}.json`),
     );
@@ -258,7 +276,8 @@ describe("health runner", () => {
     });
     expect(f.pills.at(-1)).toMatchObject({
       level: "quiet",
-      text: "Not a problem · a check never ran\nIt is a final check, run at the end by design",
+      closed: "Checked a possible problem, and nothing is wrong",
+      text: "Checked a possible problem, and nothing is wrong\nNoticed by the conversation: a check never ran\nIt is a final check, run at the end by design",
     });
   });
 
@@ -285,8 +304,8 @@ describe("health runner", () => {
       merged: true,
       summary: entry.cause,
     });
-    expect(f.pills.at(-1)?.text).toContain(
-      "Same cause as before, seen 2 times",
+    expect(f.pills.at(-1)?.closed).toBe(
+      `Seen again, 2 times now: A sleep counts as a failed retry · /orca doctor ${entry.id}`,
     );
     // An entry that is not there is no reason to lose the finding.
     f.signal("three");
@@ -340,7 +359,7 @@ describe("health runner", () => {
     expect(readSignal(f.dir, signal.id)?.result?.verdict).toBe("confirmed");
     // The first pill was said before the reload, and is not said again.
     expect(
-      f.headlines().filter((text) => text.startsWith("Possible")),
+      f.headlines().filter((text) => text.startsWith("Checking")),
     ).toHaveLength(1);
   });
 
@@ -362,7 +381,7 @@ describe("health runner", () => {
     await f.look(runner);
     expect(f.calls).toHaveLength(1);
     expect(f.headlines().at(-1)).toBe(
-      "Could not tell · the build stopped overnight",
+      "Could not tell whether something is wrong",
     );
   });
 
@@ -388,7 +407,7 @@ describe("health runner", () => {
     await f.look(runner);
     expect(f.calls).toHaveLength(1);
     expect(f.headlines().at(-1)).toBe(
-      "Too early to tell · the phase takes long",
+      "Too early to tell whether something is wrong: checked again once the build has stopped",
     );
     f.setBuilding(false);
     // The build is looked at only every ten seconds: the look may cost a process.
@@ -407,7 +426,7 @@ describe("health runner", () => {
     await f.look(runner);
     expect(f.calls).toHaveLength(2);
     expect(f.headlines().at(-1)).toBe(
-      "Still too early to tell · the phase takes long",
+      "Still too early to tell whether something is wrong",
     );
     // With no objective there is no build to wait for.
     const loose = f.signal("something odd");
@@ -456,6 +475,7 @@ describe("health runner", () => {
       signal,
       {
         about: "orca",
+        title: "A sleep counts as a failed retry",
         cause: "The retry counts a sleep",
         improvement: "Do not count it",
         evidence: [],
@@ -542,13 +562,22 @@ describe("health runner", () => {
     const pill = takenPill(signal);
     expect(pill.id).toBe(`${signal.id}:taken`);
     const [headline, detail] = pill.text.split("\n");
-    expect(headline.length).toBeLessThanOrEqual(180);
-    expect(headline).toMatch(
-      /^Possible problem · a review of the same tree again/,
+    // A model's text is never the headline: it is under it, cut between words.
+    expect(headline).toBe("Checking a possible problem in the background");
+    expect(pill.closed).toBe(headline);
+    expect(detail).toMatch(
+      /^Noticed by the code-review agent in 20260102-100000-two-files P2: a review of the same tree again .* again$/,
     );
-    expect(detail).toBe(
-      "Noticed by the code-review agent in 20260102-100000-two-files P2 · a validator is looking into it",
-    );
+    expect(detail.length).toBeLessThanOrEqual(480);
+    // A title is ten words at most, whatever the validator gave.
+    expect(
+      titleOf("one two three four five six seven eight nine ten eleven."),
+    ).toBe("one two three four five six seven eight nine ten…");
+    expect(lostPill("odd output", "disk full")).toMatchObject({
+      level: "warning",
+      closed:
+        "Could not save a report of a possible problem, so nobody looks into it",
+    });
     expect(() => resultPill(signal)).toThrow(/no result/);
   });
 });

@@ -22,6 +22,7 @@ import {
   chip,
   chipFit,
   clipRows,
+  type NoticeSource,
   BOX_PADDING as PADDING,
   registerNotices,
 } from "../../core/notice/api.ts";
@@ -33,10 +34,11 @@ import { GITHUB_NOTICE } from "../../session/github/api.ts";
 import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
-import { HEALTH, HEALTH_NOTICE } from "./health-runner.ts";
+import { HEALTH, HEALTH_NOTICE, HEALTH_TOOL } from "./health-runner.ts";
 import { HUB, OBJ_NOTICE, OBJECTIVE, ORCA, ORCA_NOTICE } from "./notice.ts";
 import { HUB_MESSAGE } from "./objective-child.ts";
 import { objectiveNotice, PHASE_JOIN, type PhaseRows } from "./phase-rows.ts";
+import { shownError } from "./refusals.ts";
 
 /**
  * How everything Orca writes in a conversation draws: in Pi's own chat, where
@@ -106,6 +108,8 @@ export interface RowOptions {
    * written for the model, which goes on by itself.
    */
   brief?: boolean;
+  /** Whose row it is, by its chip: the objective's unless it says so. */
+  source?: NoticeSource;
 }
 
 /** What differs for which tool of the conversation or the hub. */
@@ -313,7 +317,7 @@ class RowPart implements Component {
     const settled =
       notes.filter((note) => note !== undefined).length + group.failed;
     const { lead, margin, room } = chipFit(
-      `${chip(theme, OBJECTIVE)} `,
+      `${chip(theme, this.options.source ?? OBJECTIVE)} `,
       this.pad,
       width,
     );
@@ -365,7 +369,7 @@ class RowPart implements Component {
       return this.box(width, [
         PADDING,
         new ChipLines(
-          `${chip(theme, OBJECTIVE)} `,
+          `${chip(theme, this.options.source ?? OBJECTIVE)} `,
           theme.fg("toolTitle", theme.bold(this.label)) +
             (models.length ? theme.fg("dim", ` · ${modelNames(models)}`) : ""),
         ),
@@ -376,8 +380,10 @@ class RowPart implements Component {
       output.content
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n");
+    // A refusal that tells the model what to do next has other words for the user.
+    const failure = () => shownError(content());
     if (brief) {
-      const error = content().trim();
+      const error = failure().trim();
       const why = firstSentence(error);
       const line = `${this.label} failed${why ? ` · ${why}` : ""}`;
       return new Text(
@@ -392,7 +398,7 @@ class RowPart implements Component {
     const details = output.details as ToolDetails | undefined;
     const text = (
       this.failed
-        ? content()
+        ? failure()
         : this.partial
           ? "Working…"
           : typeof details?.summary === "string"
@@ -464,6 +470,22 @@ export const objectivePresentation = (
     ROWS[name],
     writes && { groups: writes, counts: (args) => WRITES.counts(name, args) },
   );
+
+/** The repository's tool for what the doctor asks in the chat, and how its rows draw. */
+export const DOCTOR_TOOL = "orca_doctor";
+export const doctorPresentation = () =>
+  toolPresentation("Doctor", { source: ORCA });
+
+/**
+ * How a `health_signal` call draws: not at all. Its receipt is written for
+ * the model, and a `HEALTH` notice tells the user what comes of the signal.
+ */
+export const healthPresentation = () =>
+  toolPresentation("Health signal", {
+    hidden: () => true,
+    brief: true,
+    source: HEALTH,
+  });
 
 /** How the rows of the hub's tool `name` draw. */
 export const hubPresentation = (name: HubTool) =>
@@ -588,6 +610,9 @@ export function objectiveRenderers(): ConversationRenderers {
         ]),
       ),
       [WEB_RESEARCH]: webPresentation(),
+      // In a room it draws nothing either, by the view's own rule.
+      [HEALTH_TOOL]: { ...healthPresentation(), hidden: () => true },
+      [DOCTOR_TOOL]: doctorPresentation(),
     },
     new Map([[OBJ_NOTICE, PHASE_JOIN]]),
   );

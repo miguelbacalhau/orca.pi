@@ -30,6 +30,10 @@ Answer with:
   \`project\` (the repository worked on: its code, checks or setup),
   \`environment\` (the machine, the network, a provider), \`user\` (what the
   user chose or did), or \`none\` when nothing is to be fixed.
+- \`title\`: what goes wrong for the user, as one plain sentence of at
+  most 10 words that somebody who never saw the code understands. No file,
+  no path, no function, no identifier, no number of a record. With no
+  confirmed problem, what was looked into, the same way.
 - \`cause\`: the root cause, not the symptom, in at most 80 words. Name the
   code or the record that shows it. With no confirmed problem, say in a
   sentence why it is none, or what is missing.

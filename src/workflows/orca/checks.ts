@@ -234,37 +234,23 @@ export function checkLine(check: RepoCheck): string {
   return `${check.id} (${check.gate}, ${check.timeout}s${check.paths ? `, reads ${JSON.stringify(check.paths)}` : ""}): ${check.run}`;
 }
 
-/** `N checks (M final)`: a file's checks in one fact. */
+/** How many checks there are, and how many of them run only at a build's end. */
 export function countChecks(checks: readonly RepoCheck[]): string {
   const final = checks.filter((c) => c.gate === "final").length;
-  return `${checks.length} check${checks.length === 1 ? "" : "s"}${final ? ` (${final} final)` : ""}`;
+  return `${checks.length} check${checks.length === 1 ? "" : "s"}${final ? ` (${final} only at the end of a build)` : ""}`;
 }
 
 /** The checks half of the readiness line; anything but `current` warns. */
 export function checksReadiness(status: ChecksStatus): string {
   switch (status.state) {
     case "current":
-      return `Checks: current (${countChecks(status.file.checks)})`;
+      return `Checks: up to date (${countChecks(status.file.checks)})`;
     case "absent":
-      return "Checks: absent — no .orca/checks.json to gate on";
+      return "Checks: none yet, so no build can start";
     case "invalid":
-      return `Checks: invalid .orca/checks.json (${status.reason})`;
+      return `Checks: .orca/checks.json cannot be read (${status.reason}), so no build can start`;
     case "drifted":
-      return `Checks: drifted — changed since .orca/checks.json was derived: ${status.changed.join(", ")}`;
-  }
-}
-
-/** The `.orca/checks.json:` line `/orca doctor` shows first. */
-export function describeChecks(status: ChecksStatus): string {
-  switch (status.state) {
-    case "absent":
-      return ".orca/checks.json: absent — nothing to gate on";
-    case "invalid":
-      return `.orca/checks.json: invalid (${status.reason})`;
-    case "current":
-      return `.orca/checks.json: current (${countChecks(status.file.checks)}, derived ${status.file.provenance.derivedAt.slice(0, 10)})`;
-    case "drifted":
-      return `.orca/checks.json: drifted — changed since it was derived: ${status.changed.join(", ")}`;
+      return `Checks: may be out of date, ${status.changed.length} file${status.changed.length === 1 ? "" : "s"} they were made from changed`;
   }
 }
 

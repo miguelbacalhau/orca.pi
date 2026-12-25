@@ -20,7 +20,7 @@ import { atomicText } from "./store.ts";
  * The version of a signal, an entry and a mark: one of another is left
  * unread, and counted (`readRecords`), never migrated.
  */
-export const HEALTH_VERSION = 2;
+export const HEALTH_VERSION = 3;
 
 /** Where the health of the repository stored at `storage` (`.orca/pi`) is kept. */
 export function healthDir(storage: string): string {
@@ -121,6 +121,8 @@ export const signalSchema = Type.Object(
         {
           at: text,
           verdict: verdictSchema,
+          /** What was looked into, in a line a person reads; a validator gave it. */
+          title: Type.Optional(text),
           summary: Type.String(),
           /** The entry it became, or was merged into. */
           entry: Type.Optional(text),
@@ -170,6 +172,11 @@ export const entrySchema = Type.Object(
     at: text,
     updated: text,
     about: aboutSchema,
+    /**
+     * What goes wrong for the user, in a plain sentence of at most ten words:
+     * the one line every surface shows of it. No path and no identifier.
+     */
+    title: text,
     cause: text,
     improvement: Type.String(),
     size: Type.Optional(sizeSchema),
@@ -580,7 +587,13 @@ export function markTold(
 /** What a validator found, for an entry of its own. */
 export type Confirmed = Pick<
   Entry,
-  "about" | "cause" | "improvement" | "evidence" | "orca" | "repository"
+  | "about"
+  | "title"
+  | "cause"
+  | "improvement"
+  | "evidence"
+  | "orca"
+  | "repository"
 > &
   Partial<Pick<Entry, "size" | "confidence" | "objective" | "fix">>;
 

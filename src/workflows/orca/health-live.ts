@@ -26,7 +26,7 @@ export interface LiveIssue {
   /** `setup`, `checks`, or `lock:<objective>:<name>`. */
   id: string;
   level: LiveLevel;
-  /** One line for a row. */
+  /** One line for a row: the finding in plain words, with no data in it. */
   title: string;
   cause: string;
   /** What the facts are, so that a dismissal holds for these alone. */
@@ -111,7 +111,7 @@ function checksIssue(checks: ChecksStatus): LiveIssue | undefined {
         level: "blocking",
         title: "No checks yet: a build cannot start",
         cause:
-          "There is no .orca/checks.json, so a build has no checks to gate its phases on and is refused.",
+          "There is no .orca/checks.json, so a build has no checks to run after its phases, and none starts.",
         state: "absent",
         evidence: [".orca/checks.json: absent"],
       };
@@ -119,8 +119,8 @@ function checksIssue(checks: ChecksStatus): LiveIssue | undefined {
       return {
         ...base,
         level: "blocking",
-        title: `The checks do not read (${checks.reason}): a build cannot start`,
-        cause: `.orca/checks.json is invalid (${checks.reason}), so a build is refused.`,
+        title: "The checks file cannot be read: a build cannot start",
+        cause: `.orca/checks.json cannot be read (${checks.reason}), so no build starts.`,
         state: `invalid:${checks.reason}`,
         evidence: [`.orca/checks.json: invalid (${checks.reason})`],
       };
@@ -130,9 +130,9 @@ function checksIssue(checks: ChecksStatus): LiveIssue | undefined {
         return {
           ...base,
           level: "blocking",
-          title: "No check gates a phase: a build cannot start",
+          title: "No check runs after each phase: a build cannot start",
           cause:
-            ".orca/checks.json has no phase check, so a build has nothing to gate its phases on and is refused.",
+            ".orca/checks.json has no check that runs after each phase, so a build has nothing to test its phases with, and none starts.",
           state: `no-phase:${file.provenance.derivedAt}`,
           evidence: [`.orca/checks.json: ${countChecks(file.checks)}`],
         };
@@ -140,9 +140,9 @@ function checksIssue(checks: ChecksStatus): LiveIssue | undefined {
       return {
         ...base,
         level: "warning",
-        title: `The checks drifted from their sources: ${checks.changed.join(", ")}`,
+        title: "The checks may be out of date",
         cause:
-          "What .orca/checks.json was derived from changed on the trunk since, so the checks may no longer be the repository's.",
+          "Files that .orca/checks.json was made from have changed on the main branch since, so the checks may no longer be the ones this repository needs. Builds still work.",
         state: `drifted:${checks.current}`,
         evidence: checks.changed.map((source) => `${source}: changed`),
       };
@@ -162,9 +162,10 @@ function setupIssue(setup: SetupStatus): LiveIssue | undefined {
     case "absent":
       return {
         ...base,
-        title: "Not set up yet: new worktrees get tracked files only",
+        title:
+          "No setup script yet: new worktrees get only the files git tracks",
         cause:
-          "There is no .orca/setup, so a new worktree has no dependencies and nothing that is generated.",
+          "There is no .orca/setup, so a new worktree has no dependencies and nothing that is generated. Builds still work.",
         state: "absent",
         evidence: [".orca/setup: absent"],
       };
@@ -172,34 +173,41 @@ function setupIssue(setup: SetupStatus): LiveIssue | undefined {
       return {
         ...base,
         title:
-          "The setup script is unstamped: nothing checks it against the repository",
+          "The setup script was edited by hand: Orca cannot tell when it goes out of date",
         cause:
-          ".orca/setup was written by hand or edited since it was installed, so its drift check cannot work.",
+          ".orca/setup was written by hand, or edited since Orca installed it, so Orca cannot tell when the repository has moved on from it. Builds still work.",
         state: "unstamped",
         evidence: [`.orca/setup: unstamped (${setup.lines} lines)`],
       };
     case "drifted":
       return {
         ...base,
-        title: `The setup script drifted from the repository: ${setup.changed.join(", ") || "its sources"}`,
+        title: "The setup script may be out of date",
         cause:
-          "What .orca/setup was derived from changed on the trunk since, so it may no longer provision a worktree.",
+          "Files that .orca/setup was made from have changed on the main branch since, so it may no longer set up a worktree. Builds still work.",
         state: `drifted:${setup.current}`,
         evidence: setup.changed.map((source) => `${source}: changed`),
       };
   }
 }
 
+/** What each lock of an objective keeps from starting. */
+const GUARDS: Record<string, string> = {
+  executor: "its build",
+  planning: "its planning",
+  session: "its session",
+};
+
 function lockIssue(lock: LegacyLock): LiveIssue {
   return {
     id: `lock:${lock.objective}:${lock.name}`,
     level: "warning",
-    title: `A lock of an older Orca build holds ${lock.objective} (${lock.name})`,
+    title: `An older Orca left a lock on ${lock.objective}: ${GUARDS[lock.name] ?? "its work"} cannot start`,
     cause:
-      "The lock has no record of its owner, as an older Orca build wrote them. This Orca never takes such a lock, so what it guards is refused.",
+      "The lock does not say who holds it, as an older Orca wrote them. This Orca never takes such a lock over, so what it guards does not start.",
     state: "legacy",
     fix: "manual",
-    advice: `Once no Pi with an older Orca runs on this repository, remove the directory ${lock.directory}`,
+    advice: `Once no Pi with an older Orca runs on this repository, delete the folder ${lock.directory}`,
     evidence: [`${lock.directory}: no owner.json`],
   };
 }

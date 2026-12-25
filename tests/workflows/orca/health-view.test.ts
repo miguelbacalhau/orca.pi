@@ -37,6 +37,7 @@ const from = { kind: "session" as const, session: "s1" };
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 25, 10, minute));
 const confirmed = {
   about: "project" as const,
+  title: "The lint check reads a stale cache",
   cause: "The lint check\nreads a stale cache",
   improvement: "Clear it first",
   evidence: ["checks.json: lint"],
@@ -46,7 +47,7 @@ const confirmed = {
 const issue = (overrides: Partial<LiveIssue> = {}): LiveIssue => ({
   id: "setup",
   level: "warning",
-  title: "Not set up yet",
+  title: "No setup script yet",
   cause: "No .orca/setup",
   state: "absent",
   fix: "setup",
@@ -83,7 +84,7 @@ describe("the health list", () => {
     });
     writeEntry(p.dir, signal, {
       ...confirmed,
-      cause: "The \x1b[2Jcache\nis stale",
+      title: "The \x1b[2Jcache\nis stale",
     });
     const titles = list(p).items.map((item) => item.title);
     expect(titles).toContain("The cache is stale");
@@ -102,14 +103,14 @@ describe("the health list", () => {
     const orca = writeEntry(
       p.improvements,
       fileSignal(p.dir, { from, what: "a retry counted a sleep" }, at(3)),
-      { ...confirmed, about: "orca", cause: "A sleep counts as a failure" },
+      { ...confirmed, about: "orca", title: "A sleep counts as a failure" },
       undefined,
       at(4),
     );
     const done = writeEntry(
       p.dir,
       fileSignal(p.dir, { from, what: "the registry was down" }, at(5)),
-      { ...confirmed, about: "environment", cause: "The registry was down" },
+      { ...confirmed, about: "environment", title: "The registry was down" },
       undefined,
       at(6),
     );
@@ -117,7 +118,7 @@ describe("the health list", () => {
     const dropped = writeEntry(
       p.dir,
       fileSignal(p.dir, { from, what: "slow disk" }, at(8)),
-      { ...confirmed, about: "user", cause: "The disk is slow" },
+      { ...confirmed, about: "user", title: "The disk is slow" },
       undefined,
       at(9),
     );
@@ -141,7 +142,7 @@ describe("the health list", () => {
     ]);
     expect(rows(listing)).toEqual([
       "blocking No checks yet",
-      "warning Not set up yet",
+      "warning No setup script yet",
       "open A sleep counts as a failure",
       "open The lint check reads a stale cache",
       "validating it waits",
@@ -163,11 +164,11 @@ describe("the health list", () => {
     ]);
     // Open is what is wrong and undecided: no signal, nothing settled.
     expect(listing).toMatchObject({ open: 4, blocking: 1 });
-    expect(healthCount(listing)).toBe("! health 4");
+    expect(healthCount(listing)).toBe("! health 4 open");
     // Each knows the directory its mark belongs in.
     expect(listing.items[2]).toMatchObject({ dir: p.improvements, seen: 1 });
     expect(listing.items[3].dir).toBe(p.dir);
-    expect(healthCount(list(p))).toBe("health 2");
+    expect(healthCount(list(p))).toBe("health 2 open");
   });
 
   it("shows an entry again when its cause is seen after it was marked done, and keeps a dismissed one", () => {

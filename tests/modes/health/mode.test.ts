@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ModeContext, modeByName } from "../../../src/core/modal/api.ts";
 import healthModeExtension from "../../../src/modes/health/index.ts";
 import {
+  actHint,
   createHealthMode,
   type HealthSource,
   renderDetails,
@@ -52,13 +53,13 @@ const lock: HealthItem = {
   kind: "live",
   state: "warning",
   open: true,
-  title: "A lock of an older Orca holds 20261225-100000-old",
+  title: "An older Orca left a lock on 20261225-100000-old",
   about: "project",
   dir: "/h",
   live: {
     id: "lock:20261225-100000-old:executor",
     level: "warning",
-    title: "A lock of an older Orca holds 20261225-100000-old",
+    title: "An older Orca left a lock on 20261225-100000-old",
     cause: "The lock has no owner record.",
     state: "legacy",
     fix: "manual",
@@ -80,11 +81,12 @@ const entry = (
   dir: "/h",
   seen: 3,
   entry: {
-    version: 2,
+    version: 3,
     id,
     at,
     updated: at,
     about,
+    title: "The lint check reads a stale cache",
     cause: "The lint check reads a stale cache\x1b]0;owned\x07 every time",
     improvement: "Clear the cache before the check runs",
     size: "small",
@@ -113,7 +115,7 @@ const signal: HealthItem = {
   about: "project",
   dir: "/h",
   signal: {
-    version: 2,
+    version: 3,
     id: "S-9",
     at,
     from: { kind: "session" },
@@ -203,13 +205,22 @@ describe("the health list", () => {
     expect(lines[0]).toContain("Orca: abc1234 (/opt/orca)");
     expect(lines[1]).toContain("4 open · 1 stops a build");
     const rows = lines.slice(3, 9).map((line) => line.replace(/\s+/g, " "));
-    expect(rows[0]).toContain("! stops a build now No checks yet");
-    expect(rows[1]).toContain("● warning now A lock of an older Orca");
+    expect(rows[0]).toContain("! stops a build repository No checks yet");
+    expect(rows[1]).toContain("● warning repository An older Orca left a lock");
     expect(rows[2]).toContain("● open project The lint check");
     expect(rows[3]).toContain("● open Orca The lint check");
-    expect(rows[4]).toContain("· validating signal odd output");
+    expect(rows[4]).toContain("· being checked unconfirmed odd output");
     expect(rows[5]).toContain("· done project The lint check");
-    expect(lines.at(-1)).toContain("enter details · f fix · d done");
+    // The hints name what the selected item can do, and nothing else.
+    expect(lines.at(-1)).toContain(
+      "enter details · f remake setup and checks · x hide · r read again",
+    );
+    expect(actHint(entry("H-1"))).toBe(
+      "f new objective (marks this done) · d mark done · x hide",
+    );
+    expect(actHint(all[5])).toBe("u open again");
+    expect(actHint(signal)).toBe("being checked: nothing to do yet");
+    expect(actHint(undefined)).toBe("");
     // It says which row the cursor was drawn on, and none where no row fits.
     const drawn = (height: number, selected?: string) =>
       renderList(
@@ -279,7 +290,7 @@ describe("the health list", () => {
             items: [],
             open: 0,
             blocking: 0,
-            unread: [{ dir: "/h", version: 2, broken: 0 }],
+            unread: [{ dir: "/h", version: 3, broken: 0 }],
           },
         },
         version: undefined,
@@ -291,7 +302,9 @@ describe("the health list", () => {
     expect(lines).toContain("Orca: version unknown");
     expect(lines).toContain("Nothing is open.");
     expect(lines).toContain("Not all of it could be read: git is gone");
-    expect(lines).toContain("2 records in /h are of another version of Orca");
+    expect(lines).toContain(
+      "3 saved reports in /h were written by another version of Orca.",
+    );
     expect(
       listLines({ board: undefined, version: "v" }, 60, 5, theme).join("\n"),
     ).toContain("being read");
@@ -317,14 +330,17 @@ describe("an item's details", () => {
       "The noticer's guess, no more than that: the cache · it held: partly",
     );
     expect(text).toContain("Orca 0.3.0 abc1234 · in /r");
-    expect(lines.at(-1)).toContain("f fix · d done · x dismiss · u reopen");
+    expect(lines.at(-1)).toContain(
+      "f new objective (marks this done) · d mark done · x hide · esc back",
+    );
   });
 
   it("shows a live issue, a decision and a signal for what they are", () => {
     const live = renderDetails(lock, 0, 100, 40, theme).lines.join("\n");
     expect(live).toContain("The lock has no owner record.");
     expect(live).toContain("Remove the directory once no older Orca runs.");
-    expect(live).toContain("stored nowhere");
+    expect(live).toContain("takes it off the list once it is fixed");
+    expect(live).toContain("f show what to do · x hide · esc back · j/k");
     const done = renderDetails(all[5], 0, 100, 60, theme).lines.join("\n");
     expect(done).toContain("done on 2026-12-25 10:00 · objective 20261225-fix");
     const noted = renderDetails(signal, 0, 100, 40, theme).lines.join("\n");
@@ -421,7 +437,7 @@ describe("the health mode", () => {
   it("acts on nothing for a signal, nor for a selection that is gone", () => {
     const f = open();
     for (let i = 0; i < 4; i++) f.send("j");
-    expect(cursor(f.render())).toContain("validating signal");
+    expect(cursor(f.render())).toContain("being checked unconfirmed");
     for (const key of ["f", "d", "x", "u"]) f.send(key);
     f.send("k");
     expect(cursor(f.render())).toContain("open Orca");

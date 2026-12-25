@@ -11,8 +11,10 @@ import { type TSchema, Type } from "typebox";
 import {
   askedNow,
   handOn,
+  posted,
   showQuestion,
   takeSent,
+  withdraw,
 } from "../../core/answers/api.ts";
 import {
   ExecutionScope,
@@ -60,8 +62,17 @@ import {
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
-import { type DoctorRequest, readinessSummary, runDoctor } from "./doctor.ts";
+import {
+  answerDoctor,
+  askDoctorAgain,
+  DOCTOR_ANSWERS,
+  type DoctorCommandDeps,
+  type DoctorRequest,
+  readinessSummary,
+  runDoctor,
+} from "./doctor.ts";
 import { isDoctorMark } from "./doctor-fix.ts";
+import { readDoctorQuestion } from "./doctor-question.ts";
 import { refreshHealth, registerHealth } from "./health.ts";
 import { registerHub, tellStaleHost } from "./hub.ts";
 import {
@@ -170,7 +181,10 @@ import { endRequest } from "./outcome.ts";
 import { PhaseRows } from "./phase-rows.ts";
 import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
+import { refusal, refusals } from "./refusals.ts";
 import {
+  DOCTOR_TOOL,
+  doctorPresentation,
   type ObjectiveTool,
   objectivePresentation,
   registerHubRows,
@@ -195,30 +209,6 @@ import {
   QUESTION_INDICATOR,
 } from "./status.ts";
 import { NotBareLayout, type Repository, repository } from "./store.ts";
-
-/** What the model is told when it starts a build nobody asked for. */
-const NOT_ASKED =
-  "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_start without asking again.";
-
-/** What the model is told when it ends a spike the user did not judge in this turn. */
-const NOT_JUDGED =
-  "Not ended: only the user judges a spike that waits for them, and this turn did not come from them. Do not try again now. Tell them what it found and how to look at it, and wait: once they say what they make of it, or to skip it, call obj_spike with their words as `judgement`.";
-
-/** What refuses a build while the objective is planned. */
-const PLANNING =
-  "Not started: the objective is being planned. Its plan is posted in the chat when it is ready, and the build follows the user's approval of it; obj_stop, or /obj stop, stops the planning";
-
-/** What refuses a build while a plan waits that the user did not approve with it before them. */
-const PLAN_UNSEEN =
-  "Not started, and nothing approved: a plan waits in the chat, and the message this turn answers was not sent with that plan before the user. It came before the plan did, with another plan or while the plan was not on their screen, from a mode that only discusses, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the plan in the chat and to say whether to build it; once they then say so, call obj_start without asking again.";
-
-/** What refuses a second approval by the message that gave one already, when nothing came of that. */
-const PLAN_ANSWERED =
-  "Not started: this message approved the plan already, and nothing came of that; the plan still waits. It does not approve twice. Do not try again in this turn. Tell the user what went wrong, and that the plan is built once they say so again.";
-
-/** What refuses an ad hoc phase that would go on into the installed plan while a newer one waits. */
-const PLAN_WAITS =
-  "Not started: a newer plan waits in the chat for the user's approval, and `until` goes on into the installed one. Start the ad hoc phase without `until`, which builds it alone, or have the user approve the plan that waits first.";
 
 /** What a plan in the chat ends with. */
 const PLAN_ASKS = "Build it, or tell me what to change.";
@@ -840,16 +830,21 @@ export default function orcaExtension(
       tell(ctx, errorMessage(error), "error");
     }
   };
-  /** Whether the chat shows `question` as it would be put there now. */
-  const shows = (ctx: ExtensionContext, question: DocumentData): boolean =>
-    ctx.sessionManager
+  /** When the chat got `question` as it would be put there now; undefined when it does not show it. */
+  const shownAt = (
+    ctx: ExtensionContext,
+    question: DocumentData,
+  ): number | undefined => {
+    const entry = ctx.sessionManager
       .buildContextEntries()
-      .some(
+      .findLast(
         (entry) =>
           entry.type === "custom" &&
           entry.customType === ORCA_DOCUMENT &&
           isDeepStrictEqual(entry.data, question),
       );
+    return entry && (Date.parse(entry.timestamp) || 0);
+  };
   /** The entry that asks about the plan of `key` that `waits`, as it is posted now; none when it is not the one presented. */
   const entryOf = (
     repo: Repository,
@@ -898,7 +893,11 @@ export default function orcaExtension(
         "Your approval of this plan was recorded, but cut off before anything was installed. It waits again.",
         "warning",
       );
-    if (again || cutOff || !shows(ctx, question)) postDocument(pi, question);
+    const at = again || cutOff ? undefined : shownAt(ctx, question);
+    if (at === undefined) postDocument(pi, question);
+    // Beside a question of the repository's, the later of the two is the
+    // one a message answers (`askedNow`).
+    posted(asks.id, at);
     questions.ask(key, asks);
   };
   /**
@@ -1274,7 +1273,7 @@ export default function orcaExtension(
       requireUI(ctx);
       same();
       let because: string | undefined;
-      if (passes.active.has(key)) throw new Error(PLANNING);
+      if (passes.active.has(key)) throw refusal(refusals.planning);
       const waits = planWaits(repo, key);
       if (waits !== undefined && saw?.question === waits.question) {
         const loop = await approve(ctx, repo, key, { ...saw, until, build });
@@ -1386,27 +1385,62 @@ export default function orcaExtension(
   setStatusColor("objectives", indicatorColor);
   setStatusColor("investigations", indicatorColor);
   setStatusColor("question", indicatorColor);
+  /** What the doctor goes by in this session. */
+  const doctorDeps = (ctx: ExtensionContext): DoctorCommandDeps => ({
+    pi,
+    agent: deps.agent ?? stageRunner(ctx),
+    scopes: researchScopes,
+    ...(deps.home ? { home: deps.home } : {}),
+    // `/obj new`'s own path: the same checks, and into its session.
+    create: (ctx, repo, idea, title) => {
+      // The doctor read for a while: a session that ended begins nothing.
+      assertLive();
+      return obj.create(asObjContext(ctx), repo, idea, undefined, title);
+    },
+    live: assertLive,
+    // The footer and the view follow at once, with what git says now:
+    // the doctor may have seen the trunk move, which no file shows.
+    changed: () => void refreshHealth(),
+    note,
+    // An objective's session shows its user nothing: its hub's chat asks.
+    asks: () => hostedObjective(pi) === undefined,
+  });
   const doctorFor = (ctx: ExtensionContext, request: DoctorRequest) =>
-    runDoctor(
-      ctx,
+    runDoctor(ctx, doctorDeps(ctx), request);
+  pi.registerTool({
+    name: DOCTOR_TOOL,
+    label: "Doctor",
+    ...doctorPresentation(),
+    executionMode: "sequential",
+    description:
+      "Passes on the user's reply to what Orca's doctor asks them in the chat: its proposal of a setup script and checks for this repository, or what it could not work out. Call it only when their message clearly answers that document: `install-both`, `install-setup` or `install-checks` when they say to install, `again` when they say what to change or answer its open questions (the doctor runs again with their own words), `decline` when they clearly do not want it. It is refused unless that message was sent with the document in the chat before them, and it installs exactly what the document showed. Never call it for a question about the proposal or a yes with a condition.",
+    parameters: Type.Object(
       {
-        pi,
-        agent: deps.agent ?? stageRunner(ctx),
-        scopes: researchScopes,
-        ...(deps.home ? { home: deps.home } : {}),
-        // `/obj new`'s own path: the same checks, and into its session.
-        create: (ctx, repo, idea, title) => {
-          // The doctor read for a while: a session that ended begins nothing.
-          assertLive();
-          return obj.create(asObjContext(ctx), repo, idea, undefined, title);
-        },
-        live: assertLive,
-        // The footer and the view follow at once, with what git says now:
-        // the doctor may have seen the trunk move, which no file shows.
-        changed: () => void refreshHealth(),
+        reply: Type.Union(DOCTOR_ANSWERS.map((one) => Type.Literal(one))),
       },
-      request,
-    );
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      if (!userBehind()) throw refusal(refusals.doctorNotAsked);
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const { summary, told } = await answerDoctor(
+        ctx,
+        doctorDeps(ctx),
+        repo,
+        params.reply,
+        userSaw(),
+      );
+      const result = toolResult(
+        { reply: params.reply, result: summary },
+        summary,
+      );
+      // What was installed, or declined, is a notice of its own.
+      return told
+        ? { ...result, details: { ...result.details, told } }
+        : result;
+    },
+  });
   /** The marks of health items, one after the other: keys pressed in a row end in their order. */
   let marking: Promise<void> = Promise.resolve();
   const orca = createOrcaCommand({
@@ -1622,7 +1656,7 @@ export default function orcaExtension(
             );
         }
         if (params.spike !== undefined && judgement !== undefined) {
-          if (!userBehind()) throw new Error(NOT_JUDGED);
+          if (!userBehind()) throw refusal(refusals.notJudged);
           const { spike, outcome } = await spikes.end(
             run,
             key,
@@ -1894,24 +1928,27 @@ export default function orcaExtension(
         { additionalProperties: false },
       ),
       execute: async (_id, params, _signal, _update, ctx, repo) => {
-        if (!userBehind()) throw new Error(NOT_ASKED);
+        if (!userBehind()) throw refusal(refusals.notAsked);
         requireUI(ctx);
         const key = requireObjective(repo, params.objective);
-        if (passes.active.has(key)) throw new Error(PLANNING);
+        if (passes.active.has(key)) throw refusal(refusals.planning);
         // An ad-hoc phase alone builds itself, whatever plan waits.
         const waits =
           !params.phase || params.until ? planWaits(repo, key) : undefined;
         // With `until` an ad-hoc phase goes on into the installed plan.
-        if (waits !== undefined && params.phase) throw new Error(PLAN_WAITS);
+        if (waits !== undefined && params.phase)
+          throw refusal(refusals.planWaits);
         const saw = userSaw();
         // Their word approves the plan they sent it with before them, no other.
         if (waits !== undefined && saw?.question !== waits.question)
-          throw new Error(PLAN_UNSEEN);
+          throw refusal(refusals.planUnseen);
         const approved = waits !== undefined && saw !== undefined;
         // What they approved since is their last word, not what they asked
         // before: a message approves once, whatever came of it.
         if (answeredSince(repo, key, userAsked()))
-          throw new Error(approved ? PLAN_ANSWERED : PLAN_CHANGED);
+          throw approved
+            ? refusal(refusals.planAnswered)
+            : new Error(PLAN_CHANGED);
         const loop = approved
           ? await approve(ctx, repo, key, {
               ...saw,
@@ -2167,7 +2204,11 @@ export default function orcaExtension(
     ctx.ui.setStatus("question", undefined);
     // A hub's prompts were sent with what it says they were (`HubRequest`),
     // never with what this chat shows as they arrive.
-    showQuestion(() => (hosted === undefined ? askedHere()?.id : undefined));
+    showQuestion(
+      () => (hosted === undefined ? askedHere()?.id : undefined),
+      // What the repository asks is asked in the user's own chat alone.
+      hosted === undefined,
+    );
     if (ctx.mode === "tui") {
       // The plan and the spec of the objective loaded here, beside this chat.
       presentInHub(
@@ -2231,6 +2272,12 @@ export default function orcaExtension(
       refreshTimer = setInterval(tick, 1000);
       refreshTimer.unref();
       tick();
+      // What the doctor asked and nobody answered still waits, over sessions.
+      if (hosted === undefined)
+        await askDoctorAgain(ctx, { pi, note, live: assertLive }, repo).catch(
+          (error) => tell(ctx, errorMessage(error), "warning"),
+        );
+      if (ended) return;
       // A session in an objective's worktree works on that objective: it is
       // loaded, and its context rides along with the next message.
       const key = objectiveAtPath(repo, ctx.cwd);
@@ -2405,8 +2452,18 @@ export default function orcaExtension(
   // session's to write, nothing asks, and the next such event tries again.
   for (const event of ["session_tree", "session_compact"] as const)
     pi.on(event as "session_tree", (_event, ctx) => {
+      if (!currentRepo) return;
+      // The doctor's goes by its record: posted again where the chat lost it.
+      const repo = currentRepo;
+      const waits = readDoctorQuestion(repo);
+      if (waits && hostedObjective(pi) === undefined) {
+        withdraw(waits.id);
+        void askDoctorAgain(ctx, { pi, note, live: assertLive }, repo).catch(
+          () => {},
+        );
+      }
       const key = selection.get()?.objective;
-      if (!currentRepo || !key) return;
+      if (!key) return;
       questions.withdraw(key);
       try {
         assertHeld(currentRepo, key);

@@ -42,7 +42,7 @@ const STATES: Record<HealthState, string> = {
   warning: "warning",
   open: "open",
   "seen-again": "seen again",
-  validating: "validating",
+  validating: "being checked",
   done: "done",
   dismissed: "dismissed",
   "not-a-problem": "no problem",
@@ -53,9 +53,9 @@ const STATES: Record<HealthState, string> = {
 /** Whose it is to fix, in a word. */
 const whose = (item: HealthItem): string =>
   item.kind === "live"
-    ? "now"
+    ? "repository"
     : item.kind === "signal"
-      ? "signal"
+      ? "unconfirmed"
       : item.about === "orca"
         ? "Orca"
         : item.about;
@@ -64,7 +64,34 @@ const whose = (item: HealthItem): string =>
 const clean = (text: string): string => plainText(text).replace(/\s+/g, " ");
 const when = (at: string): string => at.slice(0, 16).replace("T", " ");
 
-const ACT_HINT = "f fix · d done · x dismiss · u reopen";
+/** What `f` does for a fix of each kind, as its hint says it. */
+const FIXES: Record<NonNullable<ReturnType<typeof fixOf>>["route"], string> = {
+  setup: "f remake setup and checks",
+  objective: "f new objective (marks this done)",
+  suggestion: "f show the suggestion",
+  manual: "f show what to do",
+};
+
+/**
+ * The keys that do something for `item`, and nothing else: a key that would
+ * only be refused is not offered. Empty when no key acts on it.
+ */
+export function actHint(item: HealthItem | undefined): string {
+  if (item === undefined) return "";
+  if (item.kind === "signal")
+    return item.state === "validating"
+      ? "being checked: nothing to do yet"
+      : "nothing was confirmed: nothing to do";
+  if (item.state === "done" || item.state === "dismissed")
+    return "u open again";
+  const fix = fixOf(item);
+  return [
+    ...(fix ? [FIXES[fix.route]] : []),
+    // What Orca reads from the repository is over once it is fixed.
+    ...(item.kind === "live" ? [] : ["d mark done"]),
+    "x hide",
+  ].join(" · ");
+}
 
 /**
  * The list: which Orca runs, how much is open, and a row per item, the
@@ -117,11 +144,6 @@ export function renderList(
       : [`Not all of it could be read: ${clean(board.failed)}`]),
     ...unreadLines(listing),
   ].map((line) => theme.fg("dim", truncateToWidth(` ${line}`, columns)));
-  const foot = hints(
-    `enter details · ${ACT_HINT} · r reread · ${SCROLL_HINT} · esc back`,
-    columns,
-    theme,
-  );
 
   const cells = listing.items.map((item) => [
     item.state === "blocking" ? "!" : item.open ? "●" : "·",
@@ -164,6 +186,12 @@ export function renderList(
         );
   const under =
     box.length && shown.selected >= 0 ? listing.items[cursor] : undefined;
+  const acts = actHint(under);
+  const foot = hints(
+    `enter details${acts ? ` · ${acts}` : ""} · r read again · ${SCROLL_HINT} · esc back`,
+    columns,
+    theme,
+  );
   return {
     // The keys stay on the last row, whatever is above them.
     lines: fill(
@@ -216,7 +244,7 @@ export function detailText(item: HealthItem): string[] {
       ...steps,
       ...decided,
       "# Kept",
-      "Worked out from the repository as it is now, and stored nowhere: it goes once it is fixed.",
+      "Orca reads this from the repository each time, and takes it off the list once it is fixed.",
     ];
   if (item.entry) {
     const { entry } = item;
@@ -259,15 +287,15 @@ export function detailText(item: HealthItem): string[] {
       : []),
     "# Seen",
     `${signal.count} time${signal.count === 1 ? "" : "s"}, first ${when(signal.at)}, last ${when(signal.last)} · by ${signal.from.kind}${signal.from.stage ? ` (${clean(signal.from.stage)})` : ""}${signal.objective ? ` · objective ${clean(signal.objective)}` : ""}`,
-    "# Validation",
+    "# What came of it",
     signal.result
       ? `${STATES[item.state]} on ${when(signal.result.at)} · ${clean(signal.result.summary)}`
       : signal.early
-        ? `Too early to tell on ${when(signal.early.at)}: it is validated once more. ${clean(signal.early.summary)}`
+        ? `Too early to tell on ${when(signal.early.at)}: it is checked once more. ${clean(signal.early.summary)}`
         : signal.failed
-          ? `Waits for a validator; ${signal.failed} validation${signal.failed === 1 ? "" : "s"} failed by itself.`
-          : "Waits for a validator, or one works on it.",
-    "No validator confirmed it, so there is nothing to fix or to mark.",
+          ? `Waits to be checked; ${signal.failed} attempt${signal.failed === 1 ? "" : "s"} failed.`
+          : "Waits to be checked, or is being checked now.",
+    "Nobody confirmed it, so there is nothing to fix or to mark.",
   ];
 }
 
@@ -319,7 +347,12 @@ export function renderDetails(
           ),
         ),
         ...fill(text.slice(from, from + room), columns, room),
-        hints(`${SCROLL_HINT} · ${ACT_HINT} · esc back`, columns, theme),
+        hints(
+          // What acts comes first: a narrow screen drops the end.
+          [actHint(item), "esc back", SCROLL_HINT].filter(Boolean).join(" · "),
+          columns,
+          theme,
+        ),
       ],
       columns,
       rows,

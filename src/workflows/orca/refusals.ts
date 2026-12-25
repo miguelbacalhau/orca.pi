@@ -1,0 +1,84 @@
+/**
+ * What a tool refuses with when the text it throws is for the model: what to
+ * do next, and what not to try again. The user reads another, of the same
+ * refusal: what happened and what they can do. A tool throws `refusal(one)`,
+ * and its row shows `shownError` of what it threw.
+ */
+export interface Refusal {
+  /** What the tool throws, and so what the model is told. */
+  model: string;
+  /** What the row of the failed call says. */
+  user: string;
+}
+
+export const refusals = {
+  /** A build that nobody asked for. */
+  notAsked: {
+    model:
+      "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_start without asking again.",
+    user: "No build started: a build starts only when you ask for one, and this did not come from a message of yours.",
+  },
+  /** A spike the user did not judge in this turn. */
+  notJudged: {
+    model:
+      "Not ended: only the user judges a spike that waits for them, and this turn did not come from them. Do not try again now. Tell them what it found and how to look at it, and wait: once they say what they make of it, or to skip it, call obj_spike with their words as `judgement`.",
+    user: "The spike was not ended: it waits for your judgement, and this did not come from a message of yours.",
+  },
+  /** A build while the objective is planned. */
+  planning: {
+    model:
+      "Not started: the objective is being planned. Its plan is posted in the chat when it is ready, and the build follows the user's approval of it; obj_stop, or /obj stop, stops the planning",
+    user: "No build started: the objective is being planned. The plan is posted here when it is ready, and the build follows your approval. /obj stop stops the planning.",
+  },
+  /** A plan that waits, and a message that was not sent with it before the user. */
+  planUnseen: {
+    model:
+      "Not started, and nothing approved: a plan waits in the chat, and the message this turn answers was not sent with that plan before the user. It came before the plan did, with another plan or while the plan was not on their screen, from a mode that only discusses, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the plan in the chat and to say whether to build it; once they then say so, call obj_start without asking again.",
+    user: "No build started, and nothing was approved: your message was not sent with this plan in front of you. Look at the plan in the chat, then say again whether to build it or what to change.",
+  },
+  /** A second approval by the message that gave one already. */
+  planAnswered: {
+    model:
+      "Not started: this message approved the plan already, and nothing came of that; the plan still waits. It does not approve twice. Do not try again in this turn. Tell the user what went wrong, and that the plan is built once they say so again.",
+    user: "No build started: your message approved the plan once already, and nothing came of that. The plan still waits: say again to build it.",
+  },
+  /** An ad hoc phase that would go on into the installed plan while a newer one waits. */
+  planWaits: {
+    model:
+      "Not started: a newer plan waits in the chat for the user's approval, and `until` goes on into the installed one. Start the ad hoc phase without `until`, which builds it alone, or have the user approve the plan that waits first.",
+    user: "No build started: a newer plan waits in the chat for your approval. Approve it first, or ask for the one phase alone.",
+  },
+  /** The doctor's question, answered by nobody. */
+  doctorNotAsked: {
+    model:
+      "Nothing done: only the user answers the doctor's question, and this turn did not come from them. Do not try again now. Say in a line that the doctor's document in the chat waits for their reply.",
+    user: "Nothing was installed: the doctor's question is yours to answer, and this did not come from a message of yours.",
+  },
+  /** No question of the doctor waits. */
+  doctorNothingWaits: {
+    model:
+      "Nothing done: no question of the doctor waits any more. It was answered, declined or replaced by a newer one. Do not try again in this turn. Tell the user that /orca doctor setup makes a new proposal.",
+    user: "Nothing was installed: no proposal of the doctor waits for an answer any more. /orca doctor setup makes a new one.",
+  },
+  /** The doctor's question waits, and the message was not sent with it before the user. */
+  doctorUnseen: {
+    model:
+      "Nothing installed, and nothing decided: the doctor's question waits in the chat, and the message this turn answers was not sent with it before the user. It came before the document did, while another question was the last in the chat, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the doctor's document in the chat and to reply to it.",
+    user: "Nothing was installed: your message was not sent with the doctor's proposal in front of you. Look at it in the chat, then reply again.",
+  },
+} as const satisfies Record<string, Refusal>;
+
+/** The error a tool throws to refuse with `one`. */
+export const refusal = (one: Refusal): Error => new Error(one.model);
+
+/**
+ * What the row of a failed call says of `error`, the text the tool threw:
+ * the user's words where it is a refusal written for the model, else itself.
+ */
+export function shownError(error: string): string {
+  const text = error.trim();
+  const known = (Object.values(refusals) as Refusal[]).find(
+    (one) => text === one.model || text.startsWith(one.model),
+  );
+  return known ? known.user : error;
+}

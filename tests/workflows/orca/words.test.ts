@@ -1,0 +1,396 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
+import {
+  type NoticeData,
+  type NoticeSource,
+  renderNotice,
+  shownNotice,
+} from "../../../src/core/notice/api.ts";
+import type { SetupStatus } from "../../../src/core/provision/api.ts";
+import type { ChecksStatus } from "../../../src/workflows/orca/checks.ts";
+import {
+  describeItem,
+  doctorReport,
+  failedPass,
+  installedSays,
+  type ReportFacts,
+  type Said,
+} from "../../../src/workflows/orca/doctor-words.ts";
+import { livePill } from "../../../src/workflows/orca/health.ts";
+import {
+  HEALTH,
+  lostPill,
+  resultPill,
+  takenPill,
+} from "../../../src/workflows/orca/health-runner.ts";
+import type {
+  Entry,
+  Signal,
+} from "../../../src/workflows/orca/health-store.ts";
+import type {
+  HealthItem,
+  HealthListing,
+} from "../../../src/workflows/orca/health-view.ts";
+import { ORCA } from "../../../src/workflows/orca/notice.ts";
+
+/**
+ * The words a person reads, drawn as the chat draws them from one realistic
+ * state: long paths, nine changed files, a cause of eighty words, an id that
+ * is a hash. Whatever a notice says must hold at 60 and at 100 columns,
+ * closed and opened (AGENTS.md, Words on screen).
+ */
+
+const plain = {
+  fg: (_color: string, text: string) => text,
+  style: (text: string) => text,
+  bold: (text: string) => text,
+  inverse: (text: string) => text,
+} as unknown as Theme;
+
+const ROOT =
+  "/Users/somebody/development/a-rather-long-company-name/services/checkout-and-payments.git";
+const ID = "H-20261225195728-19811361";
+const CAUSE = Array.from(
+  { length: 80 },
+  (_, i) =>
+    ["the", "fix", "phase", "prompt", "loses", "its", "ending", "when"][i % 8],
+).join(" ");
+
+const both = ["Makefile", ".github/workflows/ci.yml"];
+const setup = (changed: string[]): SetupStatus => ({
+  state: "drifted",
+  fingerprint: "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+  current: "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  changed,
+  header: { verified: "2026-12-20 rc=0 check_rc=0 seconds=42" },
+  lines: 37,
+});
+const checks = (changed: string[]): ChecksStatus => ({
+  state: "drifted",
+  current: "d1",
+  changed,
+  file: {
+    provenance: { derivedAt: "2026-12-20T10:00:00.000Z", sources: {} },
+    checks: [
+      { id: "test", run: "make test", timeout: 600, gate: "phase" },
+      { id: "e2e", run: "make e2e", timeout: 1800, gate: "final" },
+    ],
+  },
+});
+
+const entry = (about: Entry["about"], over: Partial<Entry> = {}): Entry => ({
+  version: 3,
+  id: ID,
+  at: "2026-12-25T19:57:28.000Z",
+  updated: "2026-12-25T19:57:28.000Z",
+  about,
+  title: "Fix phases lost the end of long problem descriptions",
+  cause: CAUSE,
+  improvement:
+    "Cut the description between two words and put the rest in the brief the fix phase reads.",
+  size: "small",
+  evidence: [
+    "packages/services/checkout/src/workflows/payments/retry/long-module-name.ts: the cut",
+  ],
+  orca: "0.3.0 215fb4c",
+  repository: ROOT,
+  seen: [],
+  ...over,
+});
+const item = (about: Entry["about"], over: Partial<Entry> = {}): HealthItem => {
+  const of = entry(about, over);
+  return {
+    id: of.id,
+    kind: "entry",
+    state: "open",
+    open: true,
+    title: of.title,
+    about,
+    dir: `${ROOT}/.orca/pi/health`,
+    entry: of,
+    seen: 1,
+  };
+};
+const listing = (items: HealthItem[]): HealthListing => ({
+  items,
+  open: items.filter((one) => one.open).length,
+  blocking: 0,
+  unread: [],
+});
+
+const facts = (
+  items: HealthItem[],
+  repository: ReportFacts["repository"],
+): ReportFacts => ({
+  listing: listing(items),
+  repository,
+  orca: {
+    version: "110263d of 2026-12-25",
+    root: "/Users/somebody/.pi/agent/git/github.com/somebody/orca.pi",
+  },
+  seenOn: () => ({ commit: "215fb4c", older: true }),
+});
+
+const signal: Signal = {
+  version: 3,
+  id: "S-20261225195700-0a1b2c3d",
+  at: "2026-12-25T19:57:00.000Z",
+  from: { kind: "agent", stage: "fix" },
+  objective: "20261225-100000-checkout-retries",
+  phase: "P3",
+  what: CAUSE,
+  count: 1,
+  last: "2026-12-25T19:57:00.000Z",
+};
+
+/** The nine files that changed: six the script was made from, five the checks, two of them both. */
+const nine = {
+  setup: [
+    ...both,
+    "package.json",
+    "bun.lock",
+    "packages/services/checkout/package.json",
+    "tools/bootstrap/install-everything.sh",
+  ],
+  checks: [
+    ...both,
+    "biome.json",
+    "vitest.config.ts",
+    "packages/services/checkout/tsconfig.json",
+  ],
+};
+
+const said = (pill: { level: Said["level"]; text: string; closed?: string }) =>
+  pill satisfies NoticeData;
+
+/** Every main notice of the fixture, by the chip it wears. */
+const notices: [string, NoticeSource, NoticeData][] = [
+  [
+    "/orca doctor",
+    ORCA,
+    doctorReport(
+      facts(
+        [
+          item("orca"),
+          item("project", {
+            id: "H-20261224101500-77aa01bc",
+            title: "The lint check reads a stale cache",
+          }),
+        ],
+        {
+          setup: setup(nine.setup),
+          checks: checks(nine.checks),
+          secrets: 2,
+        },
+      ),
+    ),
+  ],
+  [
+    "/orca doctor, nothing installed",
+    ORCA,
+    doctorReport(
+      facts([], {
+        setup: { state: "absent" },
+        checks: { state: "absent" },
+        secrets: undefined,
+      }),
+    ),
+  ],
+  ["/orca doctor <id>", ORCA, describeItem(item("orca"))],
+  [
+    "a pass that failed",
+    ORCA,
+    failedPass(
+      {
+        rc: 1,
+        seconds: 12,
+        clean: true,
+        dirty: [],
+        tail: "npm ERR! missing lockfile\nnpm ERR! code ENOLOCK",
+        checks: [],
+      } as never,
+      "make test",
+      2,
+      `${ROOT}/.orca/pi/doctor/report.md`,
+    ),
+  ],
+  [
+    "an install",
+    ORCA,
+    installedSays({
+      setup: true,
+      checks: [{ id: "e2e", run: "make e2e", timeout: 1800, gate: "final" }],
+      leftOut: [{ id: "lint", why: "failed on the main branch (exit code 1)" }],
+      alwaysRun: [],
+      secrets: ".npmrc\n.env.local",
+      secretsDir: `${ROOT}/.orca/secrets`,
+    }),
+  ],
+  [
+    "a live issue",
+    HEALTH,
+    said(
+      livePill(
+        [
+          { id: "setup", live: { state: "drifted", fix: "setup" } },
+          { id: "checks", live: { state: "drifted", fix: "setup" } },
+        ] as never,
+        { setup: setup(nine.setup), checks: checks(nine.checks) },
+      ),
+    ),
+  ],
+  ["a signal taken", HEALTH, said(takenPill(signal))],
+  [
+    "a problem found",
+    HEALTH,
+    said(
+      resultPill(
+        {
+          ...signal,
+          result: {
+            at: signal.at,
+            verdict: "confirmed",
+            summary: CAUSE,
+            entry: ID,
+            title: entry("orca").title,
+          },
+        } as Signal,
+        {
+          entry: entry("orca"),
+          file: `/Users/somebody/.orca/improvements/entries/${ID}.json`,
+          seen: 1,
+        },
+      ),
+    ),
+  ],
+  ["a signal lost", HEALTH, said(lostPill(CAUSE, "ENOSPC: no space left"))],
+];
+
+/** What names a state of the code, a field or a tag: never in what a person reads. */
+const INTERNAL =
+  /\b(drifted|derived|unstamped|unignored|rc|check_rc|generation|baseline unproven|fingerprint|live)\b|\b\w+=\S|\[[a-z-]+\]/;
+
+const rowsOf = (
+  source: NoticeSource,
+  data: NoticeData,
+  expanded: boolean,
+  width: number,
+) =>
+  renderNotice(plain, source, shownNotice(data, expanded))
+    .render(width)
+    .map((row) => row.trimEnd());
+
+/** The most rows a notice takes until it is opened. */
+const CLOSED_ROWS = { 60: 18, 100: 12 } as const;
+
+describe("what a notice says", () => {
+  for (const [name, source, data] of notices)
+    for (const width of [60, 100] as const)
+      for (const expanded of [false, true])
+        it(`${name}, ${expanded ? "opened" : "closed"} at ${width} columns`, () => {
+          const shown = shownNotice(data, expanded).text;
+          const rows = rowsOf(source, data, expanded, width);
+          for (const row of rows)
+            expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+          // No word of the code's own.
+          expect(shown).not.toMatch(INTERNAL);
+          // No word is cut in half: every one that was said is on a row, whole.
+          const drawn = new Set(rows.join(" ").split(/\s+/));
+          for (const word of shown.split(/\s+/).filter(Boolean))
+            if (visibleWidth(word) < width - 12)
+              expect(drawn, `${word} is cut`).toContain(word);
+          // No fact twice: no line, no path and no id is said again.
+          const lines = shown.split("\n").filter((line) => line.trim());
+          expect(new Set(lines).size).toBe(lines.length);
+          for (const fact of shown.match(/\S*\/\S+\.\w+|[HS]-\d{14}-\w+/g) ??
+            [])
+            if (!expanded)
+              expect(shown.split(fact), `${fact} twice`).toHaveLength(2);
+          // The first line is the finding: no path, no version.
+          expect(lines[0]).not.toMatch(/^\/|^\S+\/\S+\/|^Orca[: ]\S*\d/);
+          if (!expanded)
+            expect(rows.length).toBeLessThanOrEqual(CLOSED_ROWS[width]);
+        });
+
+  it("is, for the doctor, the finding and what to do, and under it the rest", () => {
+    const seven = {
+      setup: [...both, "package.json", "bun.lock", "tools/bootstrap.sh"],
+      checks: [...both, "biome.json", "vitest.config.ts"],
+    };
+    const report = doctorReport(
+      facts([item("orca")], {
+        setup: setup(seven.setup),
+        checks: checks(seven.checks),
+        secrets: 2,
+      }),
+    );
+    expect(rowsOf(ORCA, report, false, 100)).toEqual([
+      "  ORCA  ! Setup script and checks may be out of date · builds still work",
+      "          7 files they were made from have changed, including Makefile and ci.yml.",
+      "          /orca doctor setup remakes both, tests them, and asks before installing.",
+      "",
+      "          1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
+      "          Fix phases lost the end of long problem descriptions.",
+      `          /orca doctor ${ID} shows it.`,
+    ]);
+    expect(rowsOf(ORCA, report, true, 100).slice(7)).toEqual([
+      "",
+      "          Changed, and used for both:",
+      "            Makefile",
+      "            .github/workflows/ci.yml",
+      "          Changed, and used for the setup script:",
+      "            package.json",
+      "            bun.lock",
+      "            tools/bootstrap.sh",
+      "          Changed, and used for the checks:",
+      "            biome.json",
+      "            vitest.config.ts",
+      "",
+      "          Setup script: .orca/setup · 37 lines · tested 2026-12-20, which took 42 s",
+      "          Checks: .orca/checks.json · 2 checks (1 only at the end of a build) · made 2026-12-20",
+      "          Secrets folder: 2 files (.orca/secrets)",
+      "          Orca 110263d of 2026-12-25",
+      "          /Users/somebody/.pi/agent/git/github.com/somebody/orca.pi",
+    ]);
+  });
+
+  it("says that all is well in one line, and never beside something that is not", () => {
+    const current: ReportFacts["repository"] = {
+      setup: { ...setup([]), state: "current" } as SetupStatus,
+      checks: { ...checks([]), state: "current" } as ChecksStatus,
+      secrets: 0,
+    };
+    expect(rowsOf(ORCA, doctorReport(facts([], current)), false, 100)).toEqual([
+      "  ORCA  ✓ Setup and checks are up to date. No open problems.",
+    ]);
+    // What could not be read is no "up to date".
+    const unread = doctorReport({
+      ...facts([], undefined),
+      unread: "git did not answer",
+    });
+    expect(unread.level).toBe("warning");
+    expect(unread.text).not.toMatch(/up to date|No open problems/);
+    const records = doctorReport({
+      ...facts([], current),
+      listing: {
+        ...listing([]),
+        unread: [{ dir: "/h", version: 2, broken: 1 }],
+      },
+    });
+    expect(records.level).toBe("warning");
+    expect(records.text).not.toMatch(/up to date|No open problems/);
+    // A report seen on the Orca that runs says nothing of versions.
+    const here = doctorReport({
+      ...facts([item("orca")], current),
+      seenOn: () => "running",
+    });
+    expect(here.closed).toBe(
+      [
+        "1 saved report about Orca itself:",
+        "Fix phases lost the end of long problem descriptions.",
+        `/orca doctor ${ID} shows it.`,
+      ].join("\n"),
+    );
+  });
+});

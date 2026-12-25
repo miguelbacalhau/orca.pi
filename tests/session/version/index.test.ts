@@ -10,6 +10,7 @@ import type { Exec } from "../../../src/core/execution/api.ts";
 import { VERSION_STATUS } from "../../../src/core/footer/api.ts";
 import {
   describeVersion,
+  hasCommit,
   runningVersion,
   versionLabel,
 } from "../../../src/session/version/api.ts";
@@ -93,6 +94,28 @@ describe("which Orca runs", () => {
     expect(describeVersion(dirty)).toBe(
       `Orca: ${clean.commit} of ${date}, with uncommitted changes (${clone})`,
     );
+  });
+
+  it("says whether a commit is one the running Orca came after, and no where git does not", async () => {
+    const version = await readVersion(real, clone);
+    const first = git(clone, "rev-parse", "--short=7", "HEAD");
+    git(clone, "commit", "-q", "--allow-empty", "-m", "two");
+    expect(await hasCommit(real, version, first)).toBe(true);
+    // One it does not know, one that is no commit, and a git that fails.
+    expect(await hasCommit(real, version, "0123abc")).toBe(false);
+    expect(await hasCommit(real, version, "HEAD; rm -rf /")).toBe(false);
+    expect(
+      await hasCommit(
+        scripted({ "merge-base": new Error("spawn git ENOENT") }).exec,
+        version,
+        first,
+      ),
+    ).toBe(false);
+    // An Orca that is no checkout has no history to look in.
+    expect(await hasCommit(real, { root: clone, dirty: false }, first)).toBe(
+      false,
+    );
+    git(clone, "reset", "-q", "--hard", first);
   });
 
   it("takes no commit from a repository the copy merely lies in", async () => {

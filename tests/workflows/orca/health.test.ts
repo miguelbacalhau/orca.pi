@@ -60,6 +60,7 @@ const wait = { interval: 10 };
 const confirmed: HealthAnswer = {
   verdict: "confirmed",
   owner: "orca",
+  title: "A sleep counts as a failed retry",
   cause: "The retry counts a sleep as a failure",
   improvement: "Do not count it",
   size: "small",
@@ -121,7 +122,10 @@ async function setup(
   const lines = () =>
     f.pi.appendEntry.mock.calls
       .filter(([type]) => type === HEALTH_NOTICE)
-      .map(([, data]) => data as { id: string; text: string; level: string });
+      .map(
+        ([, data]) =>
+          data as { id: string; text: string; level: string; closed?: string },
+      );
   /** The pills of the signals, and apart the lines about live issues. */
   const pills = () => lines().filter((pill) => !pill.id.startsWith("live:"));
   const live = () => lines().filter((pill) => pill.id.startsWith("live:"));
@@ -196,14 +200,40 @@ describe("health in a session", () => {
     expect(readSignals(f.dir)[0].objective).toBeUndefined();
   });
 
+  it("tells the user alone of a signal that could not be saved", async () => {
+    const f = await setup();
+    // Where the signals go there is a file: nothing can be saved.
+    fs.mkdirSync(f.dir, { recursive: true });
+    fs.writeFileSync(path.join(f.dir, "signals"), "");
+    const result = await f.signal({ what: "the build stopped overnight" });
+    expect(result?.content).toEqual([
+      {
+        type: "text",
+        text: "Noted. Carry on: nothing about it comes back here.",
+      },
+    ]);
+    expect(f.pills()).toMatchObject([
+      {
+        level: "warning",
+        closed:
+          "Could not save a report of a possible problem, so nobody looks into it",
+        text: expect.stringContaining(
+          "What was noticed: the build stopped overnight",
+        ),
+      },
+    ]);
+  });
+
   it("validates in the Pi the user sits at, and tells its chat in pills that no model reads", async () => {
     const f = await setup();
     await f.emit("session_start");
     await f.signal({ what: "the build stopped overnight" });
     await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
     expect(f.pills().map((pill) => pill.text.split("\n")[0])).toEqual([
-      "Possible problem · the build stopped overnight",
-      "Confirmed · Orca · The retry counts a sleep as a failure",
+      "Checking a possible problem in the background",
+      expect.stringMatching(
+        /^Problem found in Orca itself: A sleep counts as a failed retry · \/orca doctor H-\S+$/,
+      ),
     ]);
     expect(f.sent).not.toHaveBeenCalled();
     const [request] = f.requests;
@@ -239,7 +269,7 @@ describe("health in a session", () => {
     enterRoom({} as Room);
     await f.signal({ what: "odd" });
     await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(f.health.footer()).toBe("health 2 new");
+    expect(f.health.footer()).toBe("health 2 new notices in the hub");
     leaveRoom();
     expect(f.health.footer()).toBeUndefined();
   });
@@ -249,10 +279,10 @@ describe("health in a session", () => {
     await f.emit("session_start");
     // A new repository opens with what it lacks: the first stops a build.
     await vi.waitFor(
-      () => expect(f.statuses.get("health")).toBe("! health 2"),
+      () => expect(f.statuses.get("health")).toBe("! health 2 open"),
       wait,
     );
-    expect(f.health.footer()).toBe("! health 2");
+    expect(f.health.footer()).toBe("! health 2 open");
     expect(f.health.ids()).toEqual(["checks", "setup"]);
     expect(healthBoard()?.listing.open).toBe(2);
     const followed = vi.fn();
@@ -260,7 +290,7 @@ describe("health in a session", () => {
     decide(f.dir, "setup", { state: "dismissed", bound: "absent" });
     f.health.look();
     await vi.waitFor(
-      () => expect(f.statuses.get("health")).toBe("! health 1"),
+      () => expect(f.statuses.get("health")).toBe("! health 1 open"),
       wait,
     );
     expect(followed).toHaveBeenCalled();
@@ -270,7 +300,9 @@ describe("health in a session", () => {
     enterRoom({} as Room);
     await f.signal({ what: "odd" });
     await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(f.health.footer()).toBe("! health 1 · 2 new");
+    expect(f.health.footer()).toBe(
+      "! health 1 open · 2 new notices in the hub",
+    );
     leaveRoom();
     await ready(f);
     f.health.look();
@@ -288,10 +320,13 @@ describe("health in a session", () => {
     await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
     expect(f.live()[0]).toMatchObject({
       level: "warning",
+      // One line until it is opened: the finding, and the command.
+      closed:
+        "Builds cannot start: this repository has no checks yet · /orca doctor says what to do",
       text: [
-        "No checks yet: a build cannot start",
-        "Not set up yet: new worktrees get tracked files only",
-        "h shows it · /orca doctor says how each is fixed",
+        "Builds cannot start: this repository has no checks yet · /orca doctor says what to do",
+        "There is no setup script either: new worktrees get only the files git tracks.",
+        "/orca doctor setup works out the checks and the setup script, tests them, and asks before installing.",
       ].join("\n"),
     });
     expect(f.sent).not.toHaveBeenCalled();
@@ -309,7 +344,7 @@ describe("health in a session", () => {
     fs.rmSync(setupFile(f.repo.root));
     await refreshHealth();
     expect(f.live().map((pill) => pill.text.split("\n")[0])).toEqual([
-      "Not set up yet: new worktrees get tracked files only",
+      "No setup script yet · builds still work · /orca doctor says what to do",
     ]);
     expect(f.live()[0].level).toBe("info");
   });

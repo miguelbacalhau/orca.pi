@@ -7,12 +7,14 @@ import {
   type Ownership,
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
+import { plainText } from "../../core/layout/api.ts";
 import {
   errorMessage,
   type NoticeLevel,
   type NoticeSource,
 } from "../../core/notice/api.ts";
 import { HEALTH_COLOR } from "../../core/theme/api.ts";
+import { atWords } from "./doctor-words.ts";
 import {
   type About,
   countFailure,
@@ -44,6 +46,9 @@ export const HEALTH: NoticeSource = { name: "health", color: HEALTH_COLOR };
 /** The entry type of a health pill. */
 export const HEALTH_NOTICE = "health:notice";
 
+/** The tool every session has to note a possible problem. */
+export const HEALTH_TOOL = "health_signal";
+
 /** The key of health's count in the footer of an objective's room. */
 export const HEALTH_STATUS = "health";
 
@@ -63,6 +68,8 @@ export const healthAnswerSchema = Type.Object(
       Type.Literal("user"),
       Type.Literal("none"),
     ]),
+    /** What goes wrong for the user, in a plain sentence: the line every surface shows. */
+    title: Type.String({ minLength: 1 }),
     cause: Type.String(),
     improvement: Type.String(),
     size: Type.Union([
@@ -94,17 +101,17 @@ export interface OpenEntry {
   cause: string;
 }
 
-/** One line for the chat. `id` is what it tells of, so no chat gets it twice. */
+/**
+ * A notice for the chat. `id` is what it tells of, so no chat gets it twice;
+ * `closed` is its one line until it is opened.
+ */
 export interface Pill {
   id: string;
   level: NoticeLevel;
   text: string;
+  closed?: string;
 }
 
-const line = (value: string, limit: number): string => {
-  const flat = value.replace(/\s+/g, " ").trim();
-  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
-};
 const who = (signal: Signal): string =>
   signal.from.kind === "orca"
     ? "Orca"
@@ -113,23 +120,63 @@ const who = (signal: Signal): string =>
       : "the conversation";
 const place = (signal: Signal): string =>
   [signal.objective, signal.phase].filter(Boolean).join(" ");
+/** What was noticed, as the opened notice says it: a model's words, never a headline. */
+const noticed = (signal: Signal): string => {
+  const of = place(signal);
+  return `Noticed by ${who(signal)}${of ? ` in ${of}` : ""}: ${atWords(signal.what, 400)}`;
+};
+/** A notice whose row is `headline` alone until it is opened. */
+const pill = (
+  id: string,
+  level: NoticeLevel,
+  headline: string,
+  more: readonly (string | undefined)[],
+): Pill => ({
+  id,
+  level,
+  closed: headline,
+  text: [headline, ...more.filter((line) => line !== undefined)].join("\n"),
+});
+
+/** Most words of a title: what a validator gave beyond them is left out. */
+const TITLE_WORDS = 10;
+/** A validator's title as one line of at most `TITLE_WORDS` words. */
+export function titleOf(title: string): string {
+  const words = plainText(title).split(/\s+/).filter(Boolean);
+  const kept = words.slice(0, TITLE_WORDS).join(" ");
+  return words.length > TITLE_WORDS
+    ? `${kept.replace(/[,;:.]+$/, "")}…`
+    : kept.replace(/\.$/, "");
+}
+
+/** Where a confirmed problem is to be fixed, as a notice says it. */
+const FOUND_IN: Record<About, string> = {
+  orca: "Orca itself",
+  project: "this repository",
+  environment: "this machine or its network",
+  user: "how Orca is used here",
+};
 
 /** The pill of a signal whose validation began. */
 export function takenPill(signal: Signal): Pill {
-  const of = place(signal);
-  return {
-    id: `${signal.id}:taken`,
-    level: "info",
-    text: `Possible problem · ${line(signal.what, 160)}\nNoticed by ${who(signal)}${of ? ` in ${of}` : ""} · a validator is looking into it`,
-  };
+  return pill(
+    `${signal.id}:taken`,
+    "info",
+    "Checking a possible problem in the background",
+    [noticed(signal)],
+  );
 }
 /** The pill of a signal that waits for its build to end. */
 export function earlyPill(signal: Signal): Pill {
-  return {
-    id: `${signal.id}:early`,
-    level: "quiet",
-    text: `Too early to tell · ${line(signal.what, 160)}\n${line(signal.early?.summary ?? "", 240)}${signal.early?.summary ? " · " : ""}looked at again once the build has stopped`,
-  };
+  return pill(
+    `${signal.id}:early`,
+    "quiet",
+    "Too early to tell whether something is wrong: checked again once the build has stopped",
+    [
+      noticed(signal),
+      signal.early?.summary ? atWords(signal.early.summary, 400) : undefined,
+    ],
+  );
 }
 /** The pill of an answered signal; `entry` is what it became or joined. */
 export function resultPill(
@@ -139,39 +186,50 @@ export function resultPill(
   const result = signal.result;
   if (!result) throw new Error(`Signal ${signal.id} has no result`);
   const id = `${signal.id}:result`;
-  const what = line(signal.what, 120);
   if (result.verdict === "confirmed" && entry) {
-    const { about, improvement, size } = entry.entry;
-    return {
+    const { about, title, improvement, size } = entry.entry;
+    const shows = `/orca doctor ${entry.entry.id}`;
+    return pill(
       id,
-      level: "warning",
-      text: [
-        `Confirmed · ${about === "orca" ? "Orca" : about} · ${line(result.summary, 300)}`,
-        `Signal: ${what}`,
+      "warning",
+      result.merged
+        ? `Seen again, ${entry.seen} times now: ${title} · ${shows}`
+        : `Problem found in ${FOUND_IN[about]}: ${title} · ${shows}`,
+      [
+        noticed(signal),
+        `What goes wrong: ${atWords(result.summary, 600)}`,
         improvement
-          ? `Suggested${size ? ` (${size})` : ""}: ${line(improvement, 300)}`
+          ? `Suggested change${size ? ` (${size})` : ""}: ${atWords(improvement, 400)}`
           : undefined,
-        result.merged
-          ? `Same cause as before, seen ${entry.seen} times · ${entry.file}`
-          : `Logged · ${entry.file}`,
-      ]
-        .filter((part) => part !== undefined)
-        .join("\n"),
-    };
+        `Saved in ${entry.file}`,
+      ],
+    );
   }
-  const label =
+  // Only a problem has a title: what was not one is in the opened row.
+  const headline =
     result.verdict === "confirmed"
-      ? "Confirmed"
+      ? `Problem found${result.title ? `: ${result.title}` : ""}`
       : result.verdict === "not-a-problem"
-        ? "Not a problem"
+        ? "Checked a possible problem, and nothing is wrong"
         : result.verdict === "too-early"
-          ? "Still too early to tell"
-          : "Could not tell";
-  return {
+          ? "Still too early to tell whether something is wrong"
+          : "Could not tell whether something is wrong";
+  return pill(
     id,
-    level: result.verdict === "not-a-problem" ? "quiet" : "info",
-    text: `${label} · ${what}\n${line(result.summary, 400)}`,
-  };
+    result.verdict === "not-a-problem" ? "quiet" : "info",
+    headline,
+    [noticed(signal), atWords(result.summary, 600)],
+  );
+}
+
+/** The pill of a signal that could not be saved, so that nobody will look into it. */
+export function lostPill(what: string, why: string): Pill {
+  return pill(
+    `lost:${Date.now()}`,
+    "warning",
+    "Could not save a report of a possible problem, so nobody looks into it",
+    [`Why: ${atWords(why, 300)}`, `What was noticed: ${atWords(what, 400)}`],
+  );
 }
 
 export interface RunnerDeps {
@@ -488,11 +546,17 @@ export class HealthRunner {
   private record(signal: Signal, answer: HealthAnswer, at: Date): Signal {
     const { dir, improvements } = this.deps;
     const summary = answer.cause.trim() || "The validator gave no reason";
+    const title = titleOf(answer.title);
     if (answer.verdict === "too_early") {
       // Once more after the build, and then it stays as answered.
       if (signal.early === undefined && signal.objective !== undefined)
         return putOff(dir, signal.id, summary, at);
-      return setVerdict(dir, signal.id, { verdict: "too-early", summary }, at);
+      return setVerdict(
+        dir,
+        signal.id,
+        { verdict: "too-early", ...(title ? { title } : {}), summary },
+        at,
+      );
     }
     if (answer.verdict !== "confirmed")
       return setVerdict(
@@ -503,6 +567,7 @@ export class HealthRunner {
             answer.verdict === "not_a_problem"
               ? "not-a-problem"
               : "cannot-tell",
+          ...(title ? { title } : {}),
           summary,
         },
         at,
@@ -527,6 +592,7 @@ export class HealthRunner {
         signal,
         {
           about,
+          title: title || "A problem the validator did not name",
           cause: summary,
           improvement: answer.improvement.trim(),
           ...(answer.size === "none" ? {} : { size: answer.size }),

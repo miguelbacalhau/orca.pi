@@ -81,11 +81,38 @@ export function versionLabel(version: RunningVersion): string {
   return version.release ?? "unknown";
 }
 
-/** The whole of it in one line, for a report. */
-export function describeVersion(version: RunningVersion): string {
-  const what = version.commit
+/** Which one it is, for a sentence: `110263d of 2026-12-25`. */
+export function versionSays(version: RunningVersion): string {
+  return version.commit
     ? `${version.commit}${version.date ? ` of ${version.date}` : ""}${version.dirty ? ", with uncommitted changes" : ""}`
     : // No checkout, or one whose git did not answer: which, nobody knows.
       `${version.release ?? "unknown version"}, commit unknown`;
-  return `Orca: ${what} (${version.root})`;
+}
+
+/** The whole of it in one line, for a report. */
+export function describeVersion(version: RunningVersion): string {
+  return `Orca: ${versionSays(version)} (${version.root})`;
+}
+
+/**
+ * Whether the Orca of `version` holds `commit` in its history: what was seen
+ * on that commit was seen on an older Orca. False wherever git does not say
+ * so, as for a commit it does not know.
+ */
+export async function hasCommit(
+  exec: Exec,
+  version: RunningVersion,
+  commit: string,
+): Promise<boolean> {
+  if (!version.commit || !/^[0-9a-f]{7,40}$/.test(commit)) return false;
+  try {
+    const result = await exec.exec(
+      "git",
+      ["-C", version.root, "merge-base", "--is-ancestor", commit, "HEAD"],
+      { timeout: TIMEOUT_MS },
+    );
+    return result.code === 0;
+  } catch {
+    return false;
+  }
 }

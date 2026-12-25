@@ -11,6 +11,13 @@ import { type CallGroups, ReplyCalls } from "../../../src/core/shell/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
 import { OBJECTIVE } from "../../../src/workflows/orca/notice.ts";
 import {
+  refusal,
+  refusals,
+  shownError,
+} from "../../../src/workflows/orca/refusals.ts";
+import {
+  doctorPresentation,
+  healthPresentation,
   hubPresentation,
   objectivePresentation,
   registerHubRows,
@@ -234,6 +241,59 @@ describe("a row that only read or loaded instructions", () => {
     expect(
       chatRow(tools.obj_start, {}, { text: "No plan waits", isError: true }),
     ).toEqual(["", "", "OBJECTIVE  Start", "", "No plan waits", ""]);
+  });
+
+  it("draws no row of a health signal, whose receipt is the model's", () => {
+    const signal = healthPresentation();
+    expect(chatRow(signal, { what: "odd" })).toEqual([]);
+    expect(
+      chatRow(signal, { what: "odd" }, { text: "Noted. Carry on." }),
+    ).toEqual([]);
+    expect(
+      chatRow(
+        signal,
+        { what: "odd" },
+        { text: "Noted. Carry on." },
+        { expanded: true },
+      ),
+    ).toEqual([]);
+  });
+
+  it("says a refusal in the user's words, and keeps the model's for the model", () => {
+    // What `obj_start` throws tells the model what to do next.
+    expect(refusal(refusals.planUnseen).message).toBe(
+      refusals.planUnseen.model,
+    );
+    const lines = chatRow(
+      tools.obj_start,
+      {},
+      { text: refusals.planUnseen.model, isError: true },
+      { expanded: true },
+    ).join(" ");
+    expect(lines).toContain("your message was not sent with this plan");
+    expect(lines).not.toContain("Do not try again");
+    expect(lines).not.toContain("obj_start");
+    // Every refusal has both, and none shows the model's instructions.
+    for (const one of Object.values(refusals)) {
+      expect(shownError(one.model)).toBe(one.user);
+      expect(one.user).not.toMatch(/obj_|orca_doctor|Do not try|this turn/);
+    }
+    // Any other failure is shown as it is.
+    expect(shownError("No plan waits")).toBe("No plan waits");
+    // The doctor's row is the repository's.
+    expect(
+      chatRow(
+        doctorPresentation(),
+        { reply: "install-both" },
+        { text: refusals.doctorUnseen.model, isError: true },
+      ).slice(2, -1),
+    ).toEqual([
+      "ORCA  Doctor",
+      "",
+      "Nothing was installed: your message was not sent with the",
+      "doctor's proposal in front of you. Look at it in the chat,",
+      "then reply again.",
+    ]);
   });
 
   it("shows a write once its arguments name one, and never before", () => {

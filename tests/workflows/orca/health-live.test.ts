@@ -58,7 +58,7 @@ describe("live health issues", () => {
       ["checks", "blocking", "setup"],
       ["setup", "warning", "setup"],
     ]);
-    expect(issues[1].title).toMatch(/^Not set up yet/);
+    expect(issues[1].title).toMatch(/^No setup script yet/);
   });
 
   it("blocks on checks that do not read or gate no phase, and only warns of drift", () => {

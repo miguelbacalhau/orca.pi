@@ -39,13 +39,17 @@ export const HUB: NoticeSource = { name: "hub", color: ORCA.color };
  */
 export const ORCA_NOTICE = "orca:notice";
 
-/** Records a lasting repository-level Orca outcome in the transcript. */
+/**
+ * Records a lasting repository-level Orca outcome in the transcript. `more`
+ * is what its row goes by: `closed`, the less it says until it is opened.
+ */
 export function orcaNotice(
   pi: ExtensionAPI,
   text: string,
   level: NoticeLevel = "info",
+  more: Pick<NoticeData, "closed"> = {},
 ): void {
-  announce(pi, ORCA_NOTICE, text, level);
+  announce(pi, ORCA_NOTICE, text, level, undefined, more);
 }
 
 /** The entry type of an objective's lasting outcomes in the transcript. */
