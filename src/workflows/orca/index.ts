@@ -1846,7 +1846,7 @@ export default function orcaExtension(
       name: "obj_settle",
       executionMode: "sequential",
       description:
-        "Decide what a running build waits for (`toDecide` in obj_context, by its id), once: one of its `options`, with the `finding` it is about where the option `needs` one, or an `answer` in words when it has no options. Say why in `reason`, and in `behavior` whether it changes something that a user of the product would notice. You decide as the user would; they are told, and may change it later. What is not among the options cannot be granted.",
+        "Decide what a running build waits for (`toDecide` in obj_context, by its id), once: one of its `options`, with the `finding` it is about where the option `needs` one, or an `answer` in words when it has no options. Say why in `reason`, and in `behavior` whether the product then behaves differently from what the spec or the approved plan lead the user to expect. You decide as the user would; they are told, and may change it later. What is not among the options cannot be granted.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1855,7 +1855,10 @@ export default function orcaExtension(
           answer: Type.Optional(Type.String({ maxLength: 4000 })),
           finding: Type.Optional(Type.String()),
           reason: Type.String({ minLength: 1, maxLength: 1000 }),
-          behavior: Type.Boolean(),
+          behavior: Type.Boolean({
+            description:
+              "True only where the product then behaves differently from what the spec or the approved plan lead the user to expect. False for whatever leaves it as it was: not fixing something, one more round of fixes, a check passed over.",
+          }),
         },
         { additionalProperties: false },
       ),

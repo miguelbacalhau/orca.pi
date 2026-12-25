@@ -152,7 +152,10 @@ export const decisionSchema = Type.Object(
             /** The one that builds the phase, by how it read the spec or judged the phase. */
             Type.Literal("agent"),
           ]),
-          /** It changes something that a user of the product would notice. */
+          /**
+           * The product behaves differently from what the spec or the approved
+           * plan lead the user to expect. Leaving something as it was is none.
+           */
           behavior: Type.Boolean(),
           /** The ways not taken. */
           instead: strings,
