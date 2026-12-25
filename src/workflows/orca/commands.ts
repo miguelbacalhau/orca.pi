@@ -12,6 +12,7 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
+import { ownedExec } from "../../core/execution/api.ts";
 import { openMenu, setSettings } from "../../core/menu/api.ts";
 import {
   confirm,
@@ -798,7 +799,7 @@ export function createObjCommand(
       // it waits, and is ended here as one that waits.
       if (recorded()?.state === "running")
         try {
-          const kept = await sweepSpikes(pi, repo, key);
+          const kept = await sweepSpikes(ownedExec, repo, key);
           if (kept.length) ctx.ui.notify(kept.join("\n"), "warning");
         } catch (error) {
           ctx.ui.notify(
@@ -808,7 +809,7 @@ export function createObjCommand(
         }
       const spike = recorded();
       if (spike?.state === "waiting") {
-        const ended = await spikes.end({ exec: pi, repo }, key, id);
+        const ended = await spikes.end({ exec: ownedExec, repo }, key, id);
         ctx.ui.notify(
           `Spike ${id} ended without a judgement${ended.outcome.problem ? `; its scratch worktree ${ended.spike.worktree} is kept (${ended.outcome.problem})` : ""}`,
           ended.outcome.problem ? "warning" : "info",

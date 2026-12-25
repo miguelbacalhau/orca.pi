@@ -622,9 +622,9 @@ the loaded objective and are named `obj_*`. Where things live:
   taken away at `session_shutdown`, and waits for that through `quitWait` only: no end of ours
   holds Pi longer than `QUIT_LIMIT_MS`, and none of an objective session longer than
   `QUIT_SESSION_MS`. Whatever spawns a detached child lists its group with `ownGroup` until its
-  exit, no longer (the gate's `scopedExec`, the process host's real system, the provisioning
-  envelope): what is still listed is killed with its descendants' groups by the quit's limits and
-  at the exit. A child outside every scope is given to `ownChild`, and a
+  exit, no longer (the gate's `scopedExec`, `ownedExec` where no scope is at hand, the process
+  host's real system, the provisioning envelope): what is still listed is killed with its
+  descendants' groups by the quit's limits and at the exit. A child outside every scope is given to `ownChild`, and a
   command Pi runs for the user's `!` is noted with `ownCommand` (`core/shell`), by which a quit
   finds Pi's own child: return nothing from `user_bash`, which other extensions answer. A git
   command that is cancelled gets TERM before KILL (`GIT_TERM_MS`), since a killed git leaves its

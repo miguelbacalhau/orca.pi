@@ -101,6 +101,7 @@ export {
   GIT_TERM_MS,
   gatedCommand,
   groupDrain,
+  ownedExec,
   scopedExec,
 } from "./process.ts";
 export {

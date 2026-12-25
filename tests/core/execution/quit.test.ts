@@ -11,6 +11,7 @@ import {
   GIT_TERM_MS,
   onQuit,
   ownCommand,
+  ownedExec,
   ownGroup,
   QUIT_EXIT_MS,
   QUIT_KILL_MS,
@@ -463,6 +464,56 @@ describe("a command Pi runs for the user in a shell", () => {
     expect([alike.pid, over.pid].map(groupAlive)).toEqual([true, true]);
   });
 
+  it("is not a program another started, though the user's command ends with its line", async () => {
+    ownCommand("ssh staging sleep 600", running);
+    ownCommand("PATH=/opt/tools:$PATH;ssh sleep 600", running);
+    const stranger = shell("exec sleep 600");
+    await vi.waitFor(() => {
+      const line = execFileSync("ps", ["-o", "args=", "-p", `${stranger.pid}`]);
+      expect(String(line).trim()).toBe("sleep 600");
+    }, wait);
+    beginQuit();
+    expect(groupAlive(stranger.pid)).toBe(true);
+  });
+
+  it("is ended at the exit when Pi started it after the quit began", async () => {
+    const file = path.join(temp(), "pid");
+    const quit = fileURLToPath(
+      new URL("../../../src/core/execution/quit.ts", import.meta.url),
+    );
+    // A process of its own: the exit of this one is not the test's to make.
+    const script = `
+      import { spawn } from "node:child_process";
+      const { beginQuit, ownCommand } = await import(${JSON.stringify(quit)});
+      const command = ${JSON.stringify(stays(file))};
+      ownCommand(command, () => false);
+      beginQuit();
+      spawn("/bin/sh", ["-c", command], { detached: true, stdio: "ignore" });
+      process.stdin.once("data", () => process.exit(0));
+    `;
+    const owner = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", script],
+      { stdio: ["pipe", "ignore", "ignore"] },
+    );
+    const over = closed(owner);
+    let pid: number | undefined;
+    try {
+      pid = await pidIn(file);
+      expect(groupAlive(pid)).toBe(true);
+      owner.stdin.write("go\n");
+      await over;
+      const late = pid;
+      await vi.waitFor(() => expect(groupAlive(late)).toBe(false), wait);
+    } finally {
+      try {
+        if (pid !== undefined) process.kill(-pid, "SIGKILL");
+      } catch {}
+      owner.kill("SIGKILL");
+      await over;
+    }
+  });
+
   it("is not looked for where the user ran none", () => {
     const kill = vi.spyOn(process, "kill");
     try {
@@ -473,6 +524,20 @@ describe("a command Pi runs for the user in a shell", () => {
     } finally {
       kill.mockRestore();
     }
+  });
+});
+
+describe("a command that no scope owns", () => {
+  it("is ended by a quit all the same", async () => {
+    const file = path.join(temp(), "pid");
+    const run = ownedExec.exec("/bin/sh", [
+      "-c",
+      `echo $$ > ${JSON.stringify(file)}; ${STUBBORN}`,
+    ]);
+    const pid = await pidIn(file);
+    beginQuit();
+    await run.catch(() => {});
+    expect(() => process.kill(pid, 0)).toThrow();
   });
 });
 

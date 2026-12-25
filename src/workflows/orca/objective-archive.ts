@@ -4,6 +4,7 @@ import {
   acquireOwnership,
   type Exec,
   OwnershipUnavailable,
+  ownedExec,
 } from "../../core/execution/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import type { Archive, Objective } from "./objective.ts";
@@ -275,7 +276,7 @@ async function remove(
     const git = integrationGit(exec, repo.commonDir);
     // Before anything is removed: a spike somebody still runs refuses the
     // archive, the others end here and leave no scratch worktree.
-    await sweepSpikes(exec, repo, objective.key, "refuse");
+    await sweepSpikes(ownedExec, repo, objective.key, "refuse");
     if ((await branchTip(exec, repo, objective)) !== inspection.tip)
       throw new Error(
         `${objective.branch} moved since the question; archive again`,

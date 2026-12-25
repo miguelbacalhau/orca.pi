@@ -4,7 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { signalGroup } from "./groups.ts";
 import { ownGroup } from "./quit.ts";
 import { ManualRecovery } from "./recovery.ts";
-import type { ExecutionScope } from "./scope.ts";
+import { ExecutionScope } from "./scope.ts";
 
 /** How long after its lifeline closed a gate's group may still have members. */
 export const GATE_GRACE_MS = 5000;
@@ -260,3 +260,20 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
       }
     });
 }
+
+/**
+ * An `Exec` for what no scope owns and yet may not outlive this process, as
+ * Pi's own does: each command has a scope of its own, drained before its
+ * result is handed on. So a quit ends it like any other owned command.
+ */
+export const ownedExec: { exec: ExtensionAPI["exec"] } = {
+  exec: async (command, args, options) => {
+    const scope = new ExecutionScope();
+    try {
+      return await scopedExec(scope)(command, args, options);
+    } finally {
+      scope.close();
+      await scope.drain();
+    }
+  },
+};

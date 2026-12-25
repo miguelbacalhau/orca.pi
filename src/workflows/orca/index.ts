@@ -10,6 +10,7 @@ import { takeAnswers } from "../../core/answers/api.ts";
 import {
   ExecutionScope,
   onQuit,
+  ownedExec,
   probeOwnership,
   QUIT_SESSION_MS,
   quitAtShutdown,
@@ -1510,7 +1511,12 @@ export default function orcaExtension(
         const key = requireObjective(repo, params.objective);
         const { question, minutes, judge, feedback, judgement } = params;
         const box = minutes === undefined ? {} : { minutes };
-        const run = snapshotAgent(ctx, repo, signal, id);
+        // What ends a spike runs outside its scope, and Pi's own exec would
+        // let it outlive a quit.
+        const run = {
+          ...snapshotAgent(ctx, repo, signal, id),
+          exec: ownedExec,
+        };
         // Which of the three it is, by what it names: nothing is guessed.
         if (params.spike === undefined) {
           if (feedback !== undefined || judgement !== undefined)

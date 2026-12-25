@@ -221,9 +221,10 @@ const COMMANDS = 32;
  * Nothing else is taken for one, whatever else started it.
  */
 export function ownCommand(command: string, over: () => boolean): void {
-  const { commands } = state();
-  commands.push({ command, at: Date.now(), over });
-  if (commands.length > COMMANDS) commands.shift();
+  const quit = state();
+  hook(quit);
+  quit.commands.push({ command, at: Date.now(), over });
+  if (quit.commands.length > COMMANDS) quit.commands.shift();
 }
 
 /** `text` with every run of blanks as one. */
@@ -233,13 +234,17 @@ const words = (text: string): string => text.trim().split(/\s+/).join(" ");
  * Whether a process with this command line is the shell that was handed
  * `command`: with something before it, as a prefix setting puts, or not. A
  * shell that has only one program to run becomes it, so the line of such a
- * command is the command itself, or its end, after what it set first.
+ * command is the command itself, or what comes after the variables it set
+ * first, or an `exec`. No other end of it will do: `ssh host server` is no local `server`.
  */
 function runs(line: string, command: string): boolean {
   if (line.endsWith(` -c ${command}`)) return true;
   if (line.includes(" -c ") && line.endsWith(`\n${command}`)) return true;
   const [said, asked] = [words(line), words(command)];
-  return said !== "" && (asked === said || asked.endsWith(` ${said}`));
+  if (said === "" || !asked.endsWith(said)) return false;
+  return /^(?:[A-Za-z_]\w*=[^\s;&|()<>`]* )*(?:exec )?$/.test(
+    asked.slice(0, -said.length),
+  );
 }
 
 /** The whole command line of process `pid`, or undefined when it is not said. */
@@ -302,6 +307,12 @@ function atExit(): void {
   }
   try {
     sweep("SIGKILL", () => true);
+  } catch {
+    // Nothing more can be done from here.
+  }
+  try {
+    // Once more: Pi may have started one since the quit began.
+    endCommands(quit);
   } catch {
     // Nothing more can be done from here.
   }
