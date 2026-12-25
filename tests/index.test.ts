@@ -39,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, answers, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, version, web, orca, discuss, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, answers, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, version, web, orca, discuss, git, obj mode, agents mode, health mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -165,6 +165,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "session_start"],
+      ["on", "session_start"],
       ["registerMarkdownTransformer", "user"],
       ["on", "session_start"],
       ["on", "session_before_switch"],
@@ -188,6 +189,10 @@ describe("orca.pi extension root entry", () => {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");
+    starts[14]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
+    expect(modeByName("health")?.entryKey).toBe("h");
   });
 
   it("keeps the session's children recording when /worktree init moves the log root and the switch is declined", async () => {

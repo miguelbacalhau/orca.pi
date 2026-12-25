@@ -21,7 +21,11 @@ import {
   sessionIdOf,
   spawnChoice,
 } from "../../session/agents/api.ts";
-import { runningVersion, versionLabel } from "../../session/version/api.ts";
+import {
+  describeVersion,
+  runningVersion,
+  versionLabel,
+} from "../../session/version/api.ts";
 import { checksFile } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import {
@@ -158,6 +162,8 @@ export function validatorTask(
  */
 interface Shown {
   board: Board | undefined;
+  /** Which Orca runs, as a report says it. */
+  version: string;
   /** Reads it again; with `live` the setup and the checks are asked of git too. */
   refresh(live: boolean): Promise<void>;
 }
@@ -167,6 +173,10 @@ const followers = new Set<() => void>();
 /** The health list as this session last read it; undefined before that, and where no terminal is. */
 export function healthBoard(): Board | undefined {
   return shown?.board;
+}
+/** Which Orca this session runs, as the list's first line says it. */
+export function healthVersion(): string | undefined {
+  return shown?.version;
 }
 /** Has `listener` called whenever the list was read again; returns the unsubscribe. */
 export function followHealth(listener: () => void): () => void {
@@ -329,10 +339,15 @@ export function registerHealth(
   };
 
   /** The list of `here`, read again and shown: in the footer, to whoever follows, and what is new in the chat. */
-  const board = (ctx: ExtensionContext, here: Place): Shown => {
+  const board = (
+    ctx: ExtensionContext,
+    here: Place,
+    version: string,
+  ): Shown => {
     let reading: Promise<void> = Promise.resolve();
     const mine: Shown = {
       board: undefined,
+      version,
       refresh: (live) => {
         const next = reading.then(async () => {
           if (shown !== mine) return;
@@ -511,7 +526,7 @@ export function registerHealth(
       taken: () => sweepEvidence(here.dir),
     });
     runner = mine;
-    const list = board(ctx, here);
+    const list = board(ctx, here, describeVersion(version));
     shown = list;
     // What the list was last read at: a few stats say whether to read again.
     let records = recordStamp(here);

@@ -11,6 +11,7 @@ import wireSkills from "./core/skills/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireDiscuss from "./modes/discuss/index.ts";
 import wireGit from "./modes/git/index.ts";
+import wireHealthMode from "./modes/health/index.ts";
 import wireObjMode from "./modes/obj/index.ts";
 import wireAgents from "./session/agents/index.ts";
 import wireGithub from "./session/github/index.ts";
@@ -61,5 +62,6 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireGit(pi);
   wireObjMode(pi);
   wireAgentsMode(pi);
+  wireHealthMode(pi);
   wireModal(pi);
 }
