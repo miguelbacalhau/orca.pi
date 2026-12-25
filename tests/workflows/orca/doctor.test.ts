@@ -787,32 +787,55 @@ describe("/orca doctor", () => {
   const reads = (id: string, run: string, paths: string[], gate = "final") =>
     ({ id, run, timeout: 30, gate, paths }) as RepoCheck;
 
-  it("proves a final check's paths on its inputs alone, and sends back those it cannot prove with why", async () => {
+  const NOTE = "Orca has not verified that the list is complete";
+
+  it("runs a final check with paths once, and offers it with them as the agent's finding", async () => {
+    const f = await setup();
+    const ran = path.join(f.bare.root, "ran.txt");
+    const narrow = reads("narrow", `echo ran >> '${ran}'`, ["README.md"]);
+    const { agent, requests } = doctorAgent(answer({ checks: [good, narrow] }));
+
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(fs.readFileSync(ran, "utf8")).toBe("ran\n");
+    const read = readChecks(f.bare.root);
+    if (read.state !== "valid") throw new Error(read.state);
+    expect(read.file.checks).toEqual([good, narrow]);
+    const [, document] = vi
+      .mocked(f.pi.appendEntry)
+      .mock.calls.find(([type]) => type === "orca:document") as [
+      string,
+      { summary: string },
+    ];
+    expect(document.summary).toContain(
+      `narrow (final, 30s, reads ["README.md"]): ${narrow.run}`,
+    );
+    expect(document.summary).toContain(
+      "A check's `paths` are what the doctor agent found it to read. Orca has not verified that the list is complete. Final acceptance may skip the check when neither they nor a fixed list of root manifests, lockfiles, task runner files and toolchain pins, and `.github/workflows`, changed.",
+    );
+    expect(document.summary).not.toContain("### Run in every final acceptance");
+  });
+
+  it("validates a final check's paths, and sends back those it refuses with why", async () => {
     const select = vi.fn(choose());
     const f = await setup({ select });
-    commitFile(f.bare.main, "notes.txt", "notes\n");
-    // The user's own paths, which are proven again like any.
+    // The user's own paths, which are validated like any.
     const own = reads("own", "test -f README.md", ["README.md"]);
     fs.mkdirSync(path.dirname(checksFile(f.bare.root)), { recursive: true });
     fs.writeFileSync(
       checksFile(f.bare.root),
       `${JSON.stringify({ provenance: { derivedAt: "2026-01-01T00:00:00.000Z", sources: {} }, checks: [good, own] })}\n`,
     );
-    const narrow = (paths: string[]) =>
-      reads(
-        "narrow",
-        "test -f notes.txt || { echo no notes >&2; exit 4; }",
-        paths,
-      );
     const { agent, requests } = doctorAgent(
       answer({
         checks: [
           good,
           own,
-          // A later entry of an id takes nothing from the first, and gives it nothing.
-          reads("own", "exit 9", ["README.md"], "phase"),
-          // It reads a file that its paths do not name.
-          narrow(["README.md"]),
           reads("absent", "true", ["nowhere/at/all"]),
           reads("glob", "true", ["*.md"]),
           reads("gated", "true", ["README.md"], "phase"),
@@ -822,7 +845,6 @@ describe("/orca doctor", () => {
         checks: [
           good,
           own,
-          narrow(["notes.txt"]),
           { ...good, id: "absent", run: "true", gate: "final" },
         ],
       }),
@@ -838,19 +860,12 @@ describe("/orca doctor", () => {
     expect(requests).toHaveLength(2);
     expect(JSON.parse(requests[0].prompt).currentChecks).toEqual([good, own]);
     const revision = JSON.parse(requests[1].prompt).revision;
-    // Each of the others is green as a check: only its paths are in doubt.
-    expect(revision.failingChecks).toEqual([
-      { id: "own", why: "repeats an earlier check's id" },
-    ]);
-    expect(revision.unprovenPaths).toEqual([
-      {
-        id: "narrow",
-        paths: ["README.md"],
-        why: "red on its inputs alone (rc 4)",
-        rc: 4,
-        seconds: expect.any(Number),
-        tail: expect.stringContaining("no notes"),
-      },
+    // Every check is green: the refused paths alone ask for the round.
+    expect(revision.failingChecks).toEqual([]);
+    expect(revision.instruction).toMatch(
+      /^Your candidate and your checks passed verification in a throwaway worktree, but a check in refusedPaths has paths that were refused/,
+    );
+    expect(revision.refusedPaths).toEqual([
       {
         id: "absent",
         paths: ["nowhere/at/all"],
@@ -874,10 +889,9 @@ describe("/orca doctor", () => {
     expect(read.file.checks).toEqual([
       good,
       own,
-      narrow(["notes.txt"]),
       { ...good, id: "absent", run: "true", gate: "final" },
     ]);
-    // The approval's diff has what each reads.
+    // The approval's diff has what each reads, and what that is worth.
     const [, document] = vi
       .mocked(f.pi.appendEntry)
       .mock.calls.find(([type]) => type === "orca:document") as [
@@ -885,34 +899,27 @@ describe("/orca doctor", () => {
       { summary: string },
     ];
     expect(document.summary).toContain(
-      '+ narrow (final, 30s, reads ["notes.txt"]): test -f notes.txt || { echo no notes >&2; exit 4; }',
-    );
-    expect(document.summary).toContain(
       'own (final, 30s, reads ["README.md"]): test -f README.md',
     );
-    // Why `absent` has no paths is the reason the round before had.
-    expect(document.summary).toMatch(
-      /### Run in every final acceptance: their paths are not proven\n\n- `absent` \(`nowhere\/at\/all`\): no inputs at the trunk: .* does not hold nowhere\/at\/all$/,
-    );
+    expect(document.summary).toContain("+ absent (final, 30s): true");
+    expect(document.summary).toContain(NOTE);
+    // The last answer had no refused paths: the diff shows what it gave up.
+    expect(document.summary).not.toContain("### Run in every final acceptance");
     expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
       level: "success",
-      text: expect.stringContaining(
-        "run in every final acceptance, their paths not proven: absent)",
-      ),
+      text: expect.not.stringContaining("run in every final acceptance"),
     });
-    const report = fs.readFileSync(
-      path.join(f.repo.storage, "doctor", "report.md"),
-      "utf8",
-    );
-    expect(report).toMatch(/### Check `narrow` on its inputs alone: rc=0 /);
   });
 
-  it("installs a check without the paths that the last round did not prove, and says that it always runs", async () => {
+  it("installs a check without the paths that the last round refused, and says that it always runs", async () => {
     const f = await setup();
     const { agent, requests } = doctorAgent(
       answer({
         checks: [
           good,
+          // A later entry of an id takes nothing from the first, and gives it nothing.
+          // Its refused paths are not the first entry's.
+          reads("readme", "exit 9", ["*.md"]),
           reads("absent", "true", ["nowhere"]),
           reads("gated", "true", ["README.md"], "phase"),
           // Not proven itself: left out as ever, whatever its paths.
@@ -928,6 +935,19 @@ describe("/orca doctor", () => {
     );
 
     expect(requests).toHaveLength(REPAIR_ROUNDS + 1);
+    const revision = JSON.parse(requests[1].prompt).revision;
+    expect(revision.failingChecks).toEqual([
+      { id: "readme", why: "repeats an earlier check's id" },
+      expect.objectContaining({ id: "red", why: "red on the trunk (rc 3)" }),
+    ]);
+    // Not `readme`: the first entry of the id has no paths to refuse.
+    expect(revision.refusedPaths.map((p: { id: string }) => p.id)).toEqual([
+      "absent",
+      "gated",
+    ]);
+    expect(revision.instruction).toMatch(
+      /^Your candidate or some of your checks failed verification .* A check in refusedPaths has paths that were refused/,
+    );
     const read = readChecks(f.bare.root);
     if (read.state !== "valid") throw new Error(read.state);
     expect(read.file.checks).toEqual([
@@ -940,102 +960,52 @@ describe("/orca doctor", () => {
       "utf8",
     );
     expect(report).toContain(
-      "### Run in every final acceptance: their paths are not proven",
+      "### Run in every final acceptance: their paths were refused",
     );
     expect(report).toMatch(
       /- `absent` \(`nowhere`\): no inputs at the trunk: .* does not hold nowhere\n- `gated` \(`README\.md`\): check gated has paths, which only a final check may have/,
     );
     expect(report).toContain("absent (final, 30s): true\n");
+    // No offered check has paths, so nothing is said of them.
+    expect(report).not.toContain(NOTE);
     expect(report).toContain(
       "`red` (`echo broken >&2; exit 3`): red on the trunk (rc 3)",
     );
     expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
       level: "success",
       text: expect.stringContaining(
-        "left out: red; run in every final acceptance, their paths not proven: absent, gated",
+        "left out: readme, red; run in every final acceptance, their paths refused: absent, gated",
       ),
     });
   });
 
-  it("says why a proven check's paths are not proven, and never hands them on", () => {
+  it("hands on a proven check's paths as they are, unless they were refused", () => {
     const check = reads("art", "make art", ["art"]);
-    const proof = {
-      id: "art",
-      rc: 0,
-      timedOut: false,
-      seconds: 1,
-      clean: true,
-      dirty: [],
-      tail: "",
-    };
-    const alone = (inputs?: object) =>
-      sortChecks([check], {
-        checks: [{ ...proof, ...(inputs ? { inputs } : {}) }],
-      } as never);
-    const run = { rc: 0, timedOut: false, seconds: 1, tail: "" };
-    expect(alone(run)).toEqual({ proven: [check], leftOut: [], alwaysRun: [] });
-    const { paths: _, ...plain } = check;
-    for (const [inputs, why] of [
-      [
-        undefined,
-        "no run on its inputs alone was possible: the throwaway worktree could not be reduced to them",
+    const verification = {
+      checks: [
+        {
+          id: "art",
+          rc: 0,
+          timedOut: false,
+          seconds: 1,
+          clean: true,
+          dirty: [],
+          tail: "",
+        },
       ],
-      [{ ...run, rc: 2 }, "red on its inputs alone (rc 2)"],
-      [
-        { ...run, rc: -1, timedOut: true },
-        "exceeded its 30s timeout on its inputs alone",
-      ],
-    ] as const)
-      expect(alone(inputs)).toEqual({
-        proven: [plain],
-        leftOut: [],
-        alwaysRun: [{ check, why }],
-      });
-    // Refused before anything ran, whatever a run would say.
-    expect(
-      sortChecks(
-        [check],
-        { checks: [{ ...proof, inputs: run }] } as never,
-        new Map([["art", "refused"]]),
-      ).alwaysRun,
-    ).toEqual([{ check, why: "refused" }]);
-    // A check without paths has nothing to prove.
-    expect(sortChecks([plain], { checks: [proof] } as never)).toEqual({
-      proven: [plain],
+    } as never;
+    expect(sortChecks([check], verification)).toEqual({
+      proven: [check],
       leftOut: [],
       alwaysRun: [],
     });
-  });
-
-  it("keeps why paths were not proven over a round whose provisioning failed", async () => {
-    const f = await setup();
-    commitFile(f.bare.main, "notes.txt", "notes\n");
-    const narrow = reads("narrow", "test -f notes.txt", ["README.md"]);
-    const { paths: _, ...plain } = narrow;
-    const { agent, requests } = doctorAgent(
-      answer({ checks: [good, narrow] }),
-      // The paths are given up, and the candidate is broken: nothing is proven.
-      answer({ checks: [good, plain], candidate: "exit 7\n" }),
-      answer({ checks: [good, plain] }),
-    );
-
-    await runDoctor(
-      f.ctx,
-      { pi: f.pi, agent, home: f.home },
-      { verb: "fix", id: "setup" },
-    );
-
-    expect(requests).toHaveLength(3);
-    expect(JSON.parse(requests[2].prompt).revision.unprovenPaths).toEqual([]);
-    const read = readChecks(f.bare.root);
-    if (read.state !== "valid") throw new Error(read.state);
-    expect(read.file.checks).toEqual([good, plain]);
+    const { paths: _, ...plain } = check;
     expect(
-      fs.readFileSync(path.join(f.repo.storage, "doctor", "report.md"), "utf8"),
-    ).toContain("- `narrow` (`README.md`): red on its inputs alone (rc 1)");
-    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
-      level: "success",
-      text: expect.stringContaining("their paths not proven: narrow)"),
+      sortChecks([check], verification, new Map([["art", "refused"]])),
+    ).toEqual({
+      proven: [plain],
+      leftOut: [],
+      alwaysRun: [{ check, why: "refused" }],
     });
   });
 

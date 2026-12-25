@@ -120,32 +120,39 @@ A \`final\` check may also say what it reads: \`paths\`, a list of files and
 directories from the repository's root. Final acceptance then leaves the check
 out of a build that changed none of them. Give paths only where it pays: the
 check is slow, and it reads a part of the repository only (an asset pipeline, a
-package of its own, a browser suite over one application). Their proof costs a
-second run of the check, so a fast check, or one that reads most of the
-repository, gets none.
+package of its own, a browser suite over one application). A fast check, or one
+that reads most of the repository, gets none.
+
+Nothing proves the paths. They are your finding of what the check depends on:
+the user reviews them with the check, and Orca only asks git whether they
+changed. A dependency you miss lets a build pass over a check it broke.
 
 - Look first at a CI \`paths:\` filter on the job that runs the check, then at
   what the command's script loads, imports and lists. A CI filter is where to
   begin, not the answer: it may be incomplete, as for a runner that loads every
   test module and so depends on all of them.
+- Follow what the check reaches indirectly: imports across packages, config
+  files, generated files and what they are generated from, how the runner
+  discovers its tests, and git history where the command reads it.
 - Write each path out, as git names it: no glob (a glob becomes its directory),
   no \`.\` or \`..\`, no trailing slash, and only what the trunk holds.
 - Orca always adds a fixed list of the root's manifests, lockfiles, task runner
   files and toolchain pins and \`.github/workflows\`. A manifest or lockfile
   elsewhere is yours to list.
-- When unsure, give more paths, or none at all: a check without \`paths\` always
-  runs, and a check that is wrongly left out is the worst outcome.
+- In any doubt about what the check depends on, give no paths: a check without
+  \`paths\` always runs, and a check that is wrongly left out is the worst
+  outcome.
 - A \`phase\` check has none.
 
-The controller proves them: after the check passed, it runs once more in the
-same worktree with every tracked file outside its inputs removed, and must exit
-0 in time. A check whose paths are not proven is in \`unprovenPaths\` of the next
-task message, with why (refused as written, what git said of them at the trunk, red or out of
-time on its inputs alone with that run's output, or no such run was possible).
-Correct the paths by that, or drop them: the user is then told that reason. Paths still unproven after the last
-revision are dropped for you, and the check runs every time. The user's own
-\`paths\` in \`currentChecks\` are their choice like the rest, and are proven
-again like any.
+The controller only validates them: how they are written, and that the trunk
+holds them. A check whose paths it refuses is in \`refusedPaths\` of the next
+task message, with why (refused as written, or what git said of them at the
+trunk). Correct the paths by that, or drop them and say why in
+\`report.checks\`. Paths still refused after the last revision are dropped for
+you, and the check runs every time. The user's own \`paths\` in
+\`currentChecks\` get the same rule: keep them where your own analysis of the
+check supports them. Where it does not, or you are in doubt, give the check
+none and say so in \`report.checks\`.
 
 ## Your answer
 
@@ -165,7 +172,8 @@ again like any.
   the install or the check reached for, so the user can add them to
   \`.orca/secrets/\`; you never write there. \`checks\` says what each check covers
   and names each command left out (red on the trunk, too slow, dirtying, or
-  interactive) and why.
+  interactive) and why. For each check with \`paths\` it says what you based
+  them on.
 
 When the task message carries a verification result, it is the evidence: the exit
 statuses, whether the tree stayed clean, and the output tail, plus

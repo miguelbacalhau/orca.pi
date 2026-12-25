@@ -21,7 +21,6 @@ import {
   checkInputs,
   countSecrets,
   installSetup,
-  pathsProven,
   proven,
   resolveTrunk,
   type SetupStatus,
@@ -125,9 +124,8 @@ export interface Diagnosis {
   /** The last answer's checks it could not prove: red, too slow, or dirtying. */
   leftOut: LeftOut[];
   /**
-   * The proven checks whose `paths` it could not prove, as answered in the
-   * last round that gave them. Each is in `proven` without them, so it runs
-   * in every final acceptance.
+   * The proven checks whose `paths` were refused (`refusedPaths`). Each is in
+   * `proven` without them, so it runs in every final acceptance.
    */
   alwaysRun: LeftOut[];
 }
@@ -146,27 +144,6 @@ export function unproven(
   return proven(proof) ? undefined : "unproven";
 }
 
-/**
- * Why the `paths` of a proven check are not proven, so that it has to run
- * every time; undefined when they are, or it has none. `refused` is what
- * was wrong with them before anything ran (`refusedPaths`).
- */
-export function unprovenPaths(
-  check: RepoCheck,
-  proof: CheckProof | undefined,
-  refused?: string,
-): string | undefined {
-  if (check.paths === undefined) return undefined;
-  if (refused !== undefined) return refused;
-  const alone = proof?.inputs;
-  if (alone === undefined)
-    return "no run on its inputs alone was possible: the throwaway worktree could not be reduced to them";
-  if (alone.timedOut)
-    return `exceeded its ${check.timeout}s timeout on its inputs alone`;
-  if (alone.rc !== 0) return `red on its inputs alone (rc ${alone.rc})`;
-  return proof !== undefined && pathsProven(proof) ? undefined : "unproven";
-}
-
 /** Why a later entry of an id is left out; it has no proof of its own. */
 const REPEATS = "repeats an earlier check's id";
 
@@ -181,8 +158,9 @@ function distinct(checks: readonly RepoCheck[]): RepoCheck[] {
  * anything runs: paths that cannot be (`pathsRefusal`, a phase check's among
  * them), and those whose inputs the trunk does not give, by which no check
  * could ever be left out. The reason is git's own answer: a path that the
- * trunk does not hold and a git that failed are told apart by it. Such paths
- * are not proven at all.
+ * trunk does not hold and a git that failed are told apart by it. Paths that
+ * pass are what the agent found the check to read: nothing verifies that the
+ * list is complete.
  */
 export async function refusedPaths(
   exec: Exec,
@@ -209,8 +187,8 @@ export async function refusedPaths(
 /**
  * Splits an answer's checks by the verification's proofs. A repeated id
  * keeps its first entry; the later ones are left out unrun. A proven check
- * whose paths are not is proven without them, and named in `alwaysRun`: no
- * unproven path leaves here in `proven`.
+ * whose paths are refused is in `proven` without them, and named in
+ * `alwaysRun`: no refused path leaves here in `proven`.
  */
 export function sortChecks(
   checks: readonly RepoCheck[],
@@ -235,28 +213,12 @@ export function sortChecks(
       result.leftOut.push({ check, why });
       continue;
     }
-    const always = unprovenPaths(check, proof, refused.get(check.id));
+    const refusal = refused.get(check.id);
     const { paths: _paths, ...plain } = check;
-    result.proven.push(always === undefined ? check : plain);
-    if (always !== undefined) result.alwaysRun.push({ check, why: always });
+    result.proven.push(refusal === undefined ? check : plain);
+    if (refusal !== undefined) result.alwaysRun.push({ check, why: refusal });
   }
   return result;
-}
-
-/**
- * `checks` (`distinct`) as the throwaway worktree runs them: each with its
- * paths, for the second run on those alone, unless they were refused.
- */
-function probes(
-  checks: readonly RepoCheck[],
-  refused: ReadonlyMap<string, string>,
-) {
-  return checks.map((check) => ({
-    id: check.id,
-    run: check.run,
-    timeoutMs: check.timeout * 1000,
-    ...(check.paths && !refused.has(check.id) ? { paths: check.paths } : {}),
-  }));
 }
 
 export interface DeriveOptions {
@@ -303,10 +265,11 @@ async function trunkWorktree(
  * worktree, green, within its timeout, the tree left clean, stdin closed —
  * and sends any failure back as a revision request, at most
  * `REPAIR_ROUNDS` times. Checks still unproven after that are left out and
- * named. A final check's `paths` are proven by a second run on its inputs
- * alone, and go back the same way; those still unproven after that are
- * dropped, and the check runs every time. The agent never executes anything, so the verification in the
- * result is our evidence, not its report. Installs nothing.
+ * named. A final check's `paths` are the agent's finding and are only
+ * validated (`refusedPaths`): refused ones go back the same way, and those
+ * still refused after that are dropped, so that the check runs every time.
+ * The agent never executes anything, so the verification in the result is
+ * our evidence, not its report. Installs nothing.
  */
 export async function deriveSetup(
   ctx: ExtensionContext,
@@ -347,9 +310,6 @@ export async function deriveSetup(
     };
     let revision: unknown;
     let verification: Verification | undefined;
-    // The paths that a round could not prove, each check (an id and a run)
-    // with its last reason, whatever the rounds since came to.
-    let unprovenBefore: LeftOut[] = [];
     for (let repairs = 0; ; repairs++) {
       scope.assertOpen();
       const prompt = JSON.stringify(
@@ -391,7 +351,11 @@ export async function deriveSetup(
       scope.assertOpen();
       verification = await verifySetup(exec, repo.root, answer.candidate, {
         check: answer.check,
-        checks: probes(first, refused),
+        checks: first.map((check) => ({
+          id: check.id,
+          run: check.run,
+          timeoutMs: check.timeout * 1000,
+        })),
         turn: async () => {
           const release = await takeCheckSlot(
             repo,
@@ -411,20 +375,6 @@ export async function deriveSetup(
         timeoutMs: options.timeoutMs,
       });
       const sorted = sortChecks(answer.checks, verification, refused);
-      // A check whose paths this round proved, or failed to prove anew, has
-      // no older reason. Any other keeps its own: a revision that gave the
-      // paths up answered the evidence and asks for no further round, and why
-      // the check runs every time is still that reason.
-      const same = (a: RepoCheck, b: RepoCheck) =>
-        a.id === b.id && a.run === b.run;
-      unprovenBefore = [
-        ...unprovenBefore.filter(
-          ({ check }) =>
-            !sorted.alwaysRun.some((a) => same(a.check, check)) &&
-            !sorted.proven.some((c) => same(c, check) && c.paths !== undefined),
-        ),
-        ...sorted.alwaysRun,
-      ];
       if (
         (verified(verification) &&
           sorted.leftOut.length === 0 &&
@@ -437,14 +387,21 @@ export async function deriveSetup(
           repairs,
           trunk,
           ...sorted,
-          // Of the checks that are offered, and so without their paths.
-          alwaysRun: unprovenBefore.filter(({ check }) =>
-            sorted.proven.some((c) => same(c, check) && c.paths === undefined),
-          ),
         };
+      const failed = !verified(verification) || sorted.leftOut.length > 0;
       revision = {
-        instruction:
-          "Your candidate or some of your checks failed verification in a throwaway worktree. Revise what this evidence shows to be wrong, or answer undetermined and explain in the report why the sources disagree with the repository. A check that is red on the trunk itself cannot gate anything: drop it and name it in report.checks. A check in unprovenPaths is itself proven, but its paths are not: widen or correct them by what its second run shows, or give it none, and it runs every time.",
+        instruction: [
+          ...(failed
+            ? [
+                "Your candidate or some of your checks failed verification in a throwaway worktree. Revise what this evidence shows to be wrong, or answer undetermined and explain in the report why the sources disagree with the repository. A check that is red on the trunk itself cannot gate anything: drop it and name it in report.checks.",
+              ]
+            : []),
+          ...(sorted.alwaysRun.length
+            ? [
+                `${failed ? "A" : "Your candidate and your checks passed verification in a throwaway worktree, but a"} check in refusedPaths has paths that were refused before anything ran; the check itself is proven. Correct its paths by the reason given, or give it none, and it runs every time.`,
+              ]
+            : []),
+        ].join(" "),
         previousCandidate: answer.candidate,
         previousCheck: answer.check,
         previousChecks: answer.checks,
@@ -467,19 +424,11 @@ export async function deriveSetup(
               : {}),
           };
         }),
-        unprovenPaths: sorted.alwaysRun.map(({ check, why }) => {
-          const alone = verification?.checks.find(
-            (p) => p.id === check.id,
-          )?.inputs;
-          return {
-            id: check.id,
-            paths: check.paths,
-            why,
-            ...(alone
-              ? { rc: alone.rc, seconds: alone.seconds, tail: alone.tail }
-              : {}),
-          };
-        }),
+        refusedPaths: sorted.alwaysRun.map(({ check, why }) => ({
+          id: check.id,
+          paths: check.paths,
+          why,
+        })),
         verification: {
           rc: verification.rc,
           checkRc: verification.checkRc ?? null,
@@ -635,7 +584,8 @@ function reportSections(answer: DoctorAnswer): string {
 
 /**
  * The checks section: the proven ones, as a diff against the installed
- * file's when there is one, then each check left out and why.
+ * file's when there is one, with what their `paths` are worth when one has
+ * any, then each check left out and why.
  */
 function renderChecks(
   diagnosis: Diagnosis,
@@ -654,14 +604,17 @@ function renderChecks(
         .map(({ check, why }) => `- \`${check.id}\` (\`${check.run}\`): ${why}`)
         .join("\n")
     : "None.";
+  const reviewed = proven.some((check) => check.paths !== undefined)
+    ? "\n\nA check's `paths` are what the doctor agent found it to read. Orca has not verified that the list is complete. Final acceptance may skip the check when neither they nor a fixed list of root manifests, lockfiles, task runner files and toolchain pins, and `.github/workflows`, changed."
+    : "";
   return [
     `## Checks: ${proven.length ? countChecks(proven) : "none"} proven`,
     `**Sources:** ${answer.checkSources.join(", ") || "none"}`,
-    `### Checks${installed === null || !proven.length ? "" : " (diff against the installed .orca/checks.json)"}\n\n${list}`,
+    `### Checks${installed === null || !proven.length ? "" : " (diff against the installed .orca/checks.json)"}\n\n${list}${reviewed}`,
     `### Left out, and why\n\n${left}`,
     ...(alwaysRun.length
       ? [
-          `### Run in every final acceptance: their paths are not proven\n\n${alwaysRun
+          `### Run in every final acceptance: their paths were refused\n\n${alwaysRun
             .map(
               ({ check, why }) =>
                 `- \`${check.id}\` (\`${(check.paths ?? []).join("`, `")}\`): ${why}`,
@@ -711,14 +664,10 @@ export function renderDiagnosis(
                 `### Left the tree dirty\n\n${verification.dirty.map((line) => `- \`${line}\``).join("\n")}`,
               ]
             : []),
-          ...verification.checks.flatMap((proof) => [
-            `### Check \`${proof.id}\`: rc=${proof.rc} seconds=${proof.seconds} clean=${proof.clean ? "yes" : "no"}${proof.timedOut ? " timed out" : ""}\n\n${fence("text", proof.tail || "(no output)")}`,
-            ...(proof.inputs
-              ? [
-                  `### Check \`${proof.id}\` on its inputs alone: rc=${proof.inputs.rc} seconds=${proof.inputs.seconds}${proof.inputs.timedOut ? " timed out" : ""}\n\n${fence("text", proof.inputs.tail || "(no output)")}`,
-                ]
-              : []),
-          ]),
+          ...verification.checks.map(
+            (proof) =>
+              `### Check \`${proof.id}\`: rc=${proof.rc} seconds=${proof.seconds} clean=${proof.clean ? "yes" : "no"}${proof.timedOut ? " timed out" : ""}\n\n${fence("text", proof.tail || "(no output)")}`,
+          ),
         ]
       : []),
   ].join("\n\n");
@@ -899,7 +848,7 @@ async function deepPass(
       });
       wrote.push("checks");
       lines.push(
-        `Installed ${checksFile(repo.root)} (${countChecks(diagnosis.proven)}${diagnosis.leftOut.length ? `; left out: ${diagnosis.leftOut.map((l) => l.check.id).join(", ")}` : ""}${diagnosis.alwaysRun.length ? `; run in every final acceptance, their paths not proven: ${diagnosis.alwaysRun.map((l) => l.check.id).join(", ")}` : ""}).`,
+        `Installed ${checksFile(repo.root)} (${countChecks(diagnosis.proven)}${diagnosis.leftOut.length ? `; left out: ${diagnosis.leftOut.map((l) => l.check.id).join(", ")}` : ""}${diagnosis.alwaysRun.length ? `; run in every final acceptance, their paths refused: ${diagnosis.alwaysRun.map((l) => l.check.id).join(", ")}` : ""}).`,
       );
     }
     say(deps.pi, lines.join("\n"), "success");

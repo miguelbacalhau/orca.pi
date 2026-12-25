@@ -997,9 +997,10 @@ objective's branch is built on, or as at a commit where the same command passed 
 acceptance of this objective. What it reads is the tree at its paths, and at a fixed list of root
 manifests, lockfiles, task runner files and toolchain pins and `.github/workflows` (`CHECK_PROBES`
 in `src/core/provision/setup.ts`). A dependency file that is not on that list belongs in the
-check's `paths`. In every doubt it runs: a path that the branch does not hold, git that does not
-answer, no sure base unless an earlier pass on the same inputs is there, an entry in `checks.json`
-that is no longer as the build read it. It also runs when a phase check or an acceptance command
+check's `paths`. The paths are a reviewed assumption, not a proven one: a check that reads
+something they do not name is left out wrongly. In every doubt it runs: a path that the branch
+does not hold, git that does not answer, no sure base unless an earlier pass on the same inputs
+is there, an entry in `checks.json` that is no longer as the build read it. It also runs when a phase check or an acceptance command
 runs the same line, when it is known red at the base, and, like every check, while the deliverable
 is unverified. A check that is left out is neither passed nor failed. The verifier is told so, and
 the report, the build's last message and `/obj status` name it under "Not run", with the reason.
@@ -1355,20 +1356,20 @@ sources the checks came from fingerprinted under `provenance`.
   finish within its timeout (in seconds), run with stdin closed, and leave `git status` and the
   tracked bytes untouched. A check still failing after the repair rounds is left out and named
   in the report.
-- The doctor gives a `final` check `paths` only where it pays: the check is slow and reads a
-  part of the repository. The proof costs a second run of the check, in the same worktree with
-  every tracked file outside its inputs removed, and it must pass there in time too. Paths
-  that are refused as written, that the trunk does not hold, or that are not proven go back in
-  the repair rounds, with why. A check whose paths the doctor then gave up, or that are still
-  unproven after the last round, is installed without `paths`, so it always runs, and the
-  approval and the report say so, with the reason. The doctor's agent is
-  told to keep your own `paths` in the installed file unless the evidence says otherwise, and
-  what is proven is what its answer has. The second run cannot show everything: a file that the check
-  only lists, a test that skips itself when a file is missing, or an ignored output that the
-  first run left behind all pass it. `paths` that you write by hand are not proven until the
-  doctor runs.
+- The doctor's agent gives a `final` check `paths` only where it pays: the check is slow and
+  reads a part of the repository. They are what the agent found the check to depend on, and in
+  any doubt it gives none. Nothing proves them: Orca checks only how they are written and that
+  the trunk holds them, and cannot tell whether the list is complete. You review them with the
+  check, and a dependency that is missing lets a final acceptance leave out a check that the
+  objective broke. The same holds for `paths` that you write by hand.
+- Paths that are refused as written, or that the trunk does not hold, go back in the repair
+  rounds, with why. A check whose paths are still refused after the last round is installed
+  without `paths`, so it always runs, and the approval and the report say so, with the reason.
+  The doctor's agent is told to keep your own `paths` in the installed file only where its own
+  analysis supports them: in doubt it gives the check none, and its report says so.
 - The approval shows both files, with the checks as a diff against the installed ones, each with
-  what it reads. You can approve both files, or either one on its own.
+  what it reads, and says that Orca has not verified the paths to be complete. The agent's
+  report says what it based them on. You can approve both files, or either one on its own.
 
 A phase still carries its own acceptance commands.
 
