@@ -2865,7 +2865,10 @@ describe("Orca objectives", () => {
       h.over();
       expect(announced()).toMatchObject([{ id: plan.question }]);
       // The draft of a pull request waits beside it, until it is settled.
-      const pi = { appendEntry: h.appendEntry } as unknown as ExtensionAPI;
+      const pi = {
+        appendEntry: h.appendEntry,
+        sendMessage: () => {},
+      } as unknown as ExtensionAPI;
       const draft = postDraft(pi, {
         cwd: h.ctx.cwd,
         repo: "o/r",

@@ -184,6 +184,7 @@ const draft = (): NoticeData => {
       appendEntry: (_type: string, data: NoticeData) => {
         posted = data;
       },
+      sendMessage: () => {},
     } as never,
     {
       cwd: `${ROOT}/orca-checkout-retries`,
