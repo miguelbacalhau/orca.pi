@@ -9,6 +9,7 @@ import { createConversationView } from "../../../src/core/conversation/api.ts";
 import { EntryFeed } from "../../../src/core/shell/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
 import {
+  headlineOnly,
   OBJ_NOTICE,
   objectiveLines,
 } from "../../../src/workflows/orca/notice.ts";
@@ -268,6 +269,42 @@ describe("a build's decisions in Pi's chat", () => {
       "  OBJECTIVE  ✓ P1 done · c0ffee1 · Phase 1",
       "  OBJECTIVE  D4 · P1: Repair once more · A round is left",
       "  OBJECTIVE  ✓ P2 done · c0ffee2 · Phase 2",
+    ]);
+  });
+});
+
+describe("a notice that says less until it is opened", () => {
+  it("is its first line for a plan, with the phases when opened, and whole in an older session", () => {
+    const c = chat();
+    const plan = objectiveLines.planInstalled(
+      "Two files",
+      2,
+      [
+        { id: "P1", title: "Create a" },
+        { id: "P2", title: "Create b" },
+      ],
+      true,
+    );
+    c.notice(plan, "success", OBJ_NOTICE, headlineOnly(plan));
+    expect(c.drawn()).toEqual([
+      "",
+      "  OBJECTIVE  ✓ Building plan 2 · 2 phases · Two files",
+    ]);
+    expect(c.drawn(true)).toEqual([
+      "",
+      "  OBJECTIVE  ✓ Building plan 2 · 2 phases · Two files",
+      "               P1 Create a · P2 Create b",
+    ]);
+    // One that was only saved, written before rows closed.
+    const saved = objectiveLines.planInstalled("Two files", 1, [
+      { id: "P1", title: "Create a" },
+    ]);
+    expect(headlineOnly("One line")).toEqual({});
+    c.notice(saved);
+    expect(c.drawn().slice(2)).toEqual([
+      "",
+      "  OBJECTIVE  ✓ Plan 1 installed · 1 phase · Two files",
+      "               P1 Create a",
     ]);
   });
 });

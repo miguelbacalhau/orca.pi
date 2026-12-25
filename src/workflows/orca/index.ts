@@ -59,7 +59,7 @@ import {
   notRunning,
   PLAN_CHANGED,
 } from "./loop.ts";
-import { objectiveLines, objNotice } from "./notice.ts";
+import { headlineOnly, objectiveLines, objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
   designId,
@@ -882,7 +882,8 @@ export default function orcaExtension(
   };
   /**
    * What the user's answer to the plan does. It is recorded first, and the chat
-   * says so; the conversation hears of it with the next message.
+   * says so, by the plan's row or its own; the conversation hears of it with the
+   * next message.
    */
   const answerPlan = async (
     ctx: ExtensionContext,
@@ -895,6 +896,14 @@ export default function orcaExtension(
     const say = (text: string, level: "warning" | "error", told = text) => {
       objNotice(pi, text, level);
       note(told);
+    };
+    // An answer that is the option's number alone is said by the plan's row,
+    // which follows it. Where none does, it is said after all, before what
+    // refused it. Words of the user's stay on screen in any case.
+    let unsaid = false;
+    const sayAnswer = () => {
+      if (unsaid) objNotice(pi, answerLine(question, answer));
+      unsaid = false;
     };
     let build: BuildRequest | undefined;
     try {
@@ -911,9 +920,13 @@ export default function orcaExtension(
           key,
           question.id,
           answer,
-          () => objNotice(pi, answerLine(question, answer)),
+          () => {
+            unsaid = true;
+            if (/\s/.test(answer.words)) sayAnswer();
+          },
         );
         if (outcome.status === "outdated") {
+          sayAnswer();
           say(
             "Nothing was installed or built: the objective, its decisions, a spike they cite, its branch or the checks changed since that plan was made. /obj start plans again.",
             "warning",
@@ -922,15 +935,17 @@ export default function orcaExtension(
           return;
         }
         const { plan, approval, problem } = outcome;
-        objNotice(
-          pi,
-          objectiveLines.planInstalled(
-            loadObjective(repo, key).title,
-            plan.proposal,
-            plan.phases,
-          ),
-          "success",
+        // "Building" only where a build was granted and is started next: what
+        // keeps it from starting is said right after.
+        const installed = objectiveLines.planInstalled(
+          loadObjective(repo, key).title,
+          plan.proposal,
+          plan.phases,
+          approval !== undefined,
         );
+        objNotice(pi, installed, "success", undefined, headlineOnly(installed));
+        // The plan's row said it.
+        unsaid = false;
         if (problem !== undefined) {
           say(
             `The plan is installed, but nothing is built: Orca failed right after: ${problem}. /obj start goes on with it.`,
@@ -955,6 +970,7 @@ export default function orcaExtension(
         }
       });
     } catch (error) {
+      sayAnswer();
       say(`The plan was not installed: ${errorMessage(error)}`, "error");
     } finally {
       if (build) loops.forget(key, build);

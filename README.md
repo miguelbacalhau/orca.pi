@@ -337,6 +337,10 @@ An objective's tool calls stay out of the way of the conversation:
   open or deferred. Several of them in one reply are said by id alone,
   `D2, D3, D4 decided · D6 open · R3 added`, with how many failed, and `ctrl+o` shows each in
   full.
+- A build is three rows, and the model's reply explains them. The plan you approved is one line,
+  `Building plan 2 · 4 phases · <title>` (`Plan 2 installed` when it was only saved), with its
+  phases when opened. An answer that is only the option's number has no row of its own; one with
+  words of yours keeps them on screen.
 - The phases a build finishes and the decisions it makes are one row that grows,
   `P2–P10 done · 3 decided`; opened, it has a line for each phase with its commit and each
   decision whole. What the model does to decide comes under it. A phase that is blocked keeps its
@@ -554,7 +558,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     there while the input stays yours, also over a restart. A message that starts with `1` starts one
     build of exactly what you reviewed; one that starts with `2` installs the plan for a later
     `/obj start`. Orca takes such a message (`1`, `2 for now`) itself, whatever the model is doing,
-    and the chat says what was recorded. Anything else is conversation: say what to change, and it is
+    and the chat says what was recorded: by the plan's row, or in a line of its own when your message
+    had more than the number or nothing was installed. Anything else is conversation: say what to change, and it is
     planned again with that. The model can approve nothing. When the objective, its decisions, its
     branch, the installed plan or the checks changed since the plan was made, your answer installs
     nothing: the chat says so, and `/obj start` plans again. A number counts only when you sent it

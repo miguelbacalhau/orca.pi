@@ -246,23 +246,25 @@ async function harness(agent: StageScript | StageRunner = research) {
     reached.push({ type: "message", message: written });
     begun[0]({ message: written });
   };
-  /** The notices in the chat, from the last answer on. */
-  const answerNotices = () => {
-    const notices = appendEntry.mock.calls
+  /** The objective's notices in the chat. */
+  const objNotices = () =>
+    appendEntry.mock.calls
       .filter(([type]) => type === "obj:notice")
       .map(([, value]) => (value as { text: string }).text);
-    const from = notices.findLastIndex((t) => t.startsWith("Your answer to"));
-    return from < 0 ? [] : notices.slice(from);
-  };
-  /** Answers the plan that waits, and waits for `said`, the last it leads to. */
+  /**
+   * Answers the plan that waits, and waits for `said`, the last it leads to.
+   * Returns what the chat was told since: an answer that is the number alone
+   * has no line of its own where the plan's row follows.
+   */
   const reply = async (text: string, said: string | RegExp) => {
     const before = appendEntry.mock.calls.length;
+    const from = objNotices().length;
     expect(await send(text)).toBe(true);
     await vi.waitFor(() => {
       expect(appendEntry.mock.calls.length).toBeGreaterThan(before);
-      expect(answerNotices().at(-1)).toMatch(said);
+      expect(objNotices().slice(from).at(-1)).toMatch(said);
     });
-    return answerNotices();
+    return objNotices().slice(from);
   };
   /** The plans posted in the chat, by the question they end with. */
   const posted = () =>
@@ -2783,11 +2785,13 @@ describe("Orca objectives", () => {
     expect(over).toBe(false);
     release();
     await stopped;
-    expect(h.notices().slice(-3)).toEqual([
-      expect.stringContaining("Your answer to “Build plan 1?”: 1 build it"),
-      expect.stringMatching(/^Plan 1 installed/),
+    // The plan's row says the answer, which was the number alone, and what
+    // kept the build from starting follows it.
+    expect(h.notices().slice(-2)).toEqual([
+      expect.stringMatching(/^Building plan 1 · /),
       expect.stringMatching(/^The plan is installed, but its build did not/),
     ]);
+    expect(h.notices().join("\n")).not.toContain("Your answer to");
     expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
     h.rewire();
     await h.start("reload");
@@ -2826,7 +2830,7 @@ describe("Orca objectives", () => {
       const before = h.told().length;
       expect(await h.send("1")).toBe(true);
       await vi.waitFor(() =>
-        expect(h.notices().at(-1)).toMatch(/^Plan 2 installed/),
+        expect(h.notices().at(-1)).toMatch(/^Building plan 2 · /),
       );
       expect(h.told()).toHaveLength(before);
       starts.resolve({} as never);
@@ -2990,6 +2994,26 @@ describe("Orca objectives", () => {
     } finally {
       release();
       h.ctx.sessionManager.buildContextEntries = buildContextEntries;
+      await h.stop();
+    }
+  });
+  it("leaves an answer that is the number alone to the plan's row, which is one line until it is opened", async () => {
+    const h = await waiting();
+    try {
+      expect(await h.reply("2", /^Plan 1 installed/)).toEqual([
+        "Plan 1 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
+      ]);
+      expect(
+        h.appendEntry.mock.calls.findLast(([type]) => type === "obj:notice"),
+      ).toEqual([
+        "obj:notice",
+        {
+          level: "success",
+          text: "Plan 1 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
+          closed: "Plan 1 installed · 2 phases · Two files",
+        },
+      ]);
+    } finally {
       await h.stop();
     }
   });
