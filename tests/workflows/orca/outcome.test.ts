@@ -13,9 +13,12 @@ import {
   decidedForYou,
   decidedLine,
   decidedLines,
+  decidedNow,
   type EndRecords,
+  endClosed,
   endMessage,
   endOf,
+  endRequest,
   lastBuildOf,
 } from "../../../src/workflows/orca/outcome.ts";
 import { decision, installed, phase, SHA } from "./objective-fixture.ts";
@@ -360,6 +363,14 @@ describe("checks that final acceptance did not run", () => {
     expect(lines).toContain(
       "Not run: art (inputs unchanged since the base 0123456789ab), docs (passed at ba9876543210 on the same inputs)",
     );
+    // The closed row counts them, and names them only once it is opened.
+    expect(
+      endClosed(lines.join("\n"), now, {
+        end: ends(now, "completed"),
+        reason: "Why it ended",
+        counted: true,
+      }),
+    ).toBe("Finished, 2 checks not run · Two files");
   });
   it("are not said of an acceptance that ran all, nor of a build that did not finish", () => {
     const other = records([done(1)], passed);
@@ -425,6 +436,94 @@ describe("a build's last message", () => {
       "feature/two-files at bbbbbbbbbbbb · built P1 and P2 · still to build: P4",
       "Why it ended",
     ]);
+  });
+  const closed = (
+    now: EndRecords,
+    cause: BuildEnd["cause"],
+    counted = true,
+    reason = "Why it ended",
+  ) =>
+    endClosed(message(now, cause, reason).join("\n"), now, {
+      end: ends(now, cause),
+      reason,
+      counted,
+    }).split("\n");
+  it("is how it ended and the title while its row is closed, whatever was decided", () => {
+    const now = records([done(1), done(2)], passed, {}, [
+      own(1, "finding", { behavior: true }),
+      own(2, "round"),
+    ]);
+    expect(closed(now, "completed")).toEqual(["Finished · Two files"]);
+    // Only where the chat lacks the row of one of them is their number said.
+    expect(closed(now, "completed", false)).toEqual([
+      "Finished · Two files",
+      "Decided for you: 1, and 1 more round of fixes",
+    ]);
+    expect(closed(records([done(1)], passed), "completed", false)).toEqual([
+      "Finished · Two files",
+    ]);
+  });
+  it("keeps what is wrong in the closed row: what is unverified and how to run it again, why it stopped", () => {
+    const unverified = records(
+      [done(1), done(2)],
+      failed,
+      judged,
+      [own(4, "check", { behavior: true })],
+      ["D1"],
+    );
+    expect(closed(unverified, "unverified")).toEqual([
+      "Finished, 2 checks and 1 point of the spec unverified · Two files",
+      "/obj start runs the final acceptance again",
+    ]);
+    const aside = records(
+      [done(1), phase(3, { state: "blocked", blockedOn: "D4" })],
+      pending,
+    );
+    expect(closed(aside, "blocked", true, "P3 is blocked on D4")).toEqual([
+      "Stopped: P3 set aside · Two files",
+      "P3 is blocked on D4",
+    ]);
+    const broken = records([phase(1, { state: "active" })], pending);
+    expect(
+      closed(
+        broken,
+        "failed",
+        true,
+        "P1 stopped: no model. /obj start resumes it",
+      ),
+    ).toEqual([
+      "Stopped by an error · Two files",
+      "P1 stopped: no model. /obj start resumes it",
+    ]);
+  });
+  it("has the model tell what was decided, where something was", () => {
+    expect(endRequest({ says: "Finished", level: "success" }, "All done")).toBe(
+      "The build ended: Finished. All done",
+    );
+    expect(
+      endRequest(
+        { says: "Finished", level: "success", decided: "2" },
+        "All done",
+      ),
+    ).toBe(
+      'The build ended: Finished. All done. It decided for the user (2), and the chat shows them only that number: in your next reply, tell them as "After a build ended" says',
+    );
+  });
+  it("counts as the build's own what still stands, was not told before and is no phase set aside", () => {
+    const now = records(
+      [done(1)],
+      passed,
+      {},
+      [
+        own(1, "finding"),
+        own(2, "round"),
+        own(3, "aside", { state: "open", decision: undefined }),
+        own(4),
+        decision({ id: "D5" }),
+      ],
+      ["D4"],
+    );
+    expect(ids(decidedNow(now))).toEqual(["D1", "D2"]);
   });
   it("cuts a long list and says how many are left", () => {
     const many = Array.from({ length: 13 }, (_, n) => own(n + 1));

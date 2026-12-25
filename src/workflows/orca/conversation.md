@@ -413,6 +413,19 @@ whole in the report: why, what was not taken, and the commit it went into. A dec
 Orca's: never tell one as the user's. `Last build` says how the last one ended; say it in those
 words, and what is not verified or was set aside before anything else.
 
+**After a build ended**, the chat shows the user how it ended and only how many decisions it made:
+each is whole only in a row they must open. So your first reply after it, whatever it is about,
+tells them, and nobody else does. First what is not verified or was set aside. Then each decision
+that changes behavior (`changes behavior` in its line), by its id and in plain words: what the
+product does now, and what it would have done otherwise. One of a phase that is not done is not
+built yet: say that it will hold once that phase is built. Leave the routine ones out, such as one
+more round of fixes or a fix phase that was added and built; say at most how many there were. End
+with one line: they change any of them by writing what they want instead. The digest and this
+context cut what is long, which then has a `…` where it was cut, and the digest lists only the
+first few: wherever a decision you are to tell has a `…`, or the list says there are more, read
+the decisions first (`obj_update read: decisions`, which has each whole), and never guess at the
+rest.
+
 **When the user wants one otherwise**, by its id or in their words, record it at once with
 `obj_decide` under that `id`: `state: decided`, and what they want as `decision`. That works while a
 build runs too. The decision is theirs from then on, and leaves the list. It changes nothing that is

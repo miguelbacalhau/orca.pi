@@ -345,7 +345,11 @@ An objective's tool calls stay out of the way of the conversation:
   `P2–P10 done · 3 decided`; opened, it has a line for each phase with its commit and each
   decision whole. What the model does to decide comes under it. A phase that is blocked keeps its
   own line, and your message begins another row.
-- A build's end is said once, by its own notice. The model is told too, without a second row.
+- A build's end is said once, by its own notice: how it ended and the title, and what is wrong
+  (`Finished, 2 checks unverified`, why it stopped and what goes on from there). Opened, it has
+  the branch, what is not verified, what was decided (the first ten, the rest in the report) and
+  where the report is. The model is told too, without a second row, and its next reply names the
+  decisions that change behavior.
 - A row's title names a model only when the call ran an agent: the planner's, a spike's, an
   investigation's.
 - A write the model got wrong and repeats by itself is one dim line, `Update failed · …`, with
@@ -915,11 +919,14 @@ the phase, else set the phase aside.
 change your spec, or publish. What needs something only you have, a secret or an
 account, it leaves out, and says so.
 
-*Where you read it:* the chat has a line for each decision of the conversation as it is made. What the
-agent that builds read into the plan by itself is told at the end. The last message of a build
+*Where you read it:* the chat counts each decision as it is made, in the row of the build's finished
+phases (`P1–P5 done · 4 decided`), which has each of them whole when opened (`ctrl+o`); what the agent
+that builds read into the plan by itself is among them. The last message of a build
 starts with what it came to (`Finished`, `Finished, 2 checks unverified`, `Stopped: P3 set aside`), and
-then has what is not verified and what was decided for you, what changes behavior first. One more
-round of fixes is only counted. The report opens with the same list under **Decided for you**, with
+opened it has what is not verified and what was decided for you, what changes behavior first. One more
+round of fixes is only counted. The model's reply after a build names the decisions that change
+behavior, in plain words. A decision changes behavior only where the product then does something else
+than the spec or the plan you approved say; leaving something as it was is none. The report opens with the same list under **Decided for you**, with
 why, what was not chosen and the commit it went into. `/obj status` and the `o` view have it too, and
 mark what an earlier build decided.
 

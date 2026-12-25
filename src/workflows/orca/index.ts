@@ -153,6 +153,7 @@ import {
   resetObjectives,
 } from "./objective-view.ts";
 import { type VisitDeps, Visits } from "./objective-visits.ts";
+import { endRequest } from "./outcome.ts";
 import { PhaseRows } from "./phase-rows.ts";
 import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
@@ -270,7 +271,7 @@ export default function orcaExtension(
       loadContext(
         ctx,
         repo,
-        `The build ended: ${outcome.ended.says}. ${outcome.reason}`,
+        endRequest(outcome.ended, outcome.reason),
         false,
         `Build · ${outcome.ended.says}`,
         "followUp",

@@ -6527,6 +6527,8 @@ describe("LoopExecutor", () => {
       s.pi.appendEntry.mock.calls.map(
         ([, data]) => data as { text: string; closed?: string },
       );
+    const ends = () =>
+      entries().filter(({ text }) => text.startsWith("Finished P1, as asked"));
     const [reading] = loadDecisions(s.repo, s.key).filter(
       (d) => d.source === "P1 (smaller scope)",
     );
@@ -6536,6 +6538,18 @@ describe("LoopExecutor", () => {
       id: toldAs(s.key, reading),
       decision: reading.id,
     });
+    // So the end's row says how it ended alone, until it is opened.
+    expect(ends().map(({ closed }) => closed)).toEqual([
+      "Finished P1, as asked · Two files",
+    ]);
+    // A chat that lacks the decision's row has its number in the end's.
+    s.ctx.sessionManager.getEntries = () => [];
+    await run(s);
+    expect(
+      entries()
+        .findLast(({ text }) => text.includes(" · Two files\n"))
+        ?.closed?.split("\n"),
+    ).toContain("Decided for you: 1");
   });
 
   it("records the commit a decision went into once, also when Orca crashed right after the commit", async () => {

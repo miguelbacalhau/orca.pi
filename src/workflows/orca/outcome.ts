@@ -393,3 +393,48 @@ export function endMessage(
       : []),
   ].join("\n");
 }
+
+/**
+ * What the last build decided that still stands and is no phase set aside,
+ * which its own line and the build's end name: each has a notice of its own
+ * in the chat that the build ran in.
+ */
+export const decidedNow = (records: EndRecords): Decision[] => {
+  const [{ listed, routine }] = byBuild(records);
+  return [...listed, ...routine].filter((d) => d.state !== "open");
+};
+/**
+ * What the row of a build's last message says until it is opened: its first
+ * line, which is how it ended, and what is wrong: why it stopped and what goes
+ * on from there, and how a failed final acceptance is run again. Nothing of
+ * what was decided but how much, and that only unless the rows of the
+ * decisions say it (`counted`). Whatever else `message` has is for the opened
+ * row.
+ */
+export function endClosed(
+  message: string,
+  records: EndRecords,
+  build: { end: BuildEnd; reason: string; counted: boolean },
+): string {
+  const { end, reason, counted: told } = build;
+  const [first = ""] = message.split("\n");
+  const aside = (records.plan?.phases ?? []).some((p) => p.state === "blocked");
+  const count = told ? undefined : decidedCount(byBuild(records)[0]);
+  return [
+    first,
+    // As `endMessage` says it: where it finished what it was to, the first line says all.
+    ...(first.startsWith("Stopped") || aside ? [reason] : []),
+    ...(isFinished(end) && records.verification.last?.passed === false
+      ? ["/obj start runs the final acceptance again"]
+      : []),
+    ...(count ? [`Decided for you: ${count}`] : []),
+  ].join("\n");
+}
+
+/**
+ * What the conversation is told as a build ended. The chat has how it ended
+ * and only how many decisions it made, so the model is to tell them
+ * (`conversation.md`, After a build ended).
+ */
+export const endRequest = ({ says, decided }: Ended, reason: string): string =>
+  `The build ended: ${says}. ${reason}${decided ? `. It decided for the user (${decided}), and the chat shows them only that number: in your next reply, tell them as "After a build ended" says` : ""}`;

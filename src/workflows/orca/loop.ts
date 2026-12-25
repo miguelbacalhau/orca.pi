@@ -59,7 +59,7 @@ import {
   type Made,
 } from "./decisions.ts";
 import { commandLine, commandRun } from "./documents.ts";
-import { objectiveLines, objNotice, objNoticed } from "./notice.ts";
+import { objectiveLines, objNotice, objNoticed, objShown } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
@@ -133,6 +133,8 @@ import {
   type BuildEnd,
   clip,
   decidedLine,
+  decidedNow,
+  endClosed,
   endMessage,
   endOf,
   phaseOf,
@@ -4443,21 +4445,36 @@ export class LoopExecutor {
             let told = false;
             try {
               if (this.deps.live?.(repo, key) !== false) {
+                const message = !read
+                  ? `${ending.says} · ${objective.title}\n${reason}`
+                  : endMessage(read, {
+                      end,
+                      ended: ending,
+                      title: objective.title,
+                      branch: objective.branch,
+                      tip,
+                      done,
+                      reason,
+                      report: path.join(objectiveDir(repo, key), "report.md"),
+                    });
+                // Its row says how it ended and what is wrong, and the rest
+                // once it is opened. How much was decided is in the rows of
+                // the decisions: where the chat lacks one, it is said here.
+                const closed = !read
+                  ? message
+                  : endClosed(message, read, {
+                      end,
+                      reason,
+                      counted: decidedNow(read).every((d) =>
+                        objShown(ctx, toldAs(key, d)),
+                      ),
+                    });
                 objNotice(
                   pi,
-                  !read
-                    ? `${ending.says} · ${objective.title}\n${reason}`
-                    : endMessage(read, {
-                        end,
-                        ended: ending,
-                        title: objective.title,
-                        branch: objective.branch,
-                        tip,
-                        done,
-                        reason,
-                        report: path.join(objectiveDir(repo, key), "report.md"),
-                      }),
+                  message,
                   ending.level,
+                  undefined,
+                  closed === message ? {} : { closed },
                 );
                 noticed = true;
                 told = read !== undefined;

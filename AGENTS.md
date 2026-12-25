@@ -304,9 +304,16 @@ the loaded objective and are named `obj_*`. Where things live:
   (`registerHubRows`), since its tools come only with a session and Pi draws a resumed chat
   before that.
 - A notice is an entry that never changes, so what several of them say together is worked out
-  when the chat is drawn: a build's finished phases are one row in the place of the first
-  (`phase-rows.ts`), which in Pi's own chat is the only one that returns a component, since Pi
-  keeps an empty row above whatever an entry's renderer returns. A context message that only
+  when the chat is drawn: a build's finished phases and its decisions (a notice with `decision`)
+  are one row in the place of the first (`phase-rows.ts`), which in Pi's own chat is the only one
+  that returns a component, since Pi keeps an empty row above whatever an entry's renderer
+  returns. What the model does by itself parts no such run (`EntryJoin.across` in a room); what
+  is put before the user does. A row that says less until it is opened keeps that in `closed`
+  beside the whole `text`, which every other reader of a notice takes (`onNotice`, a room's
+  lines): the plan's row and the build's end (`endClosed`) do. Add what a row goes by as a field
+  of the notice, never by reading its text; an entry of an older session has none and draws as
+  it did. Whatever a build decides is told by `tellDecision`, so that some closed row counts it;
+  the end's row says the number only where the chat lacks one of them. A context message that only
   repeats a notice is sent with `display: false`, as a build's end is, unless the notice was not
   written.
 - An agent's log is drawn as a chat would be, by that view alone (`claude-calls.ts`,
