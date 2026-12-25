@@ -19,6 +19,8 @@ import {
   DUPLEX_STDIO,
   GATED_STDIO,
   gatedCommand,
+  ownGroup,
+  quitting,
   signalGroup,
 } from "../../execution/api.ts";
 
@@ -76,6 +78,12 @@ export interface HostSystem {
   reap(child: SpawnedChild): void;
   /** Resolves once the child's group is gone, and rejects if it will not go. */
   stopped(child: SpawnedChild): Promise<void>;
+  /**
+   * Lists the group the child leads as one of this process, which ends them
+   * all as it quits (`ownGroup`); what it returns is called once the child
+   * exited. Absent where a child leads no real group.
+   */
+  own?(child: SpawnedChild, lasting: boolean): () => void;
 }
 
 // node's ChildProcess has overloaded `on` signatures that do not line up with
@@ -119,6 +127,7 @@ export function hostSystem(platform: string = process.platform): HostSystem {
       if (child.pid) signalGroup(child.pid, "SIGKILL");
     },
     stopped: (child) => assertProcessGroupStopped(child.pid),
+    own: (child, lasting) => ownGroup(child.pid, lasting),
   };
 }
 
@@ -199,6 +208,11 @@ export interface HostOptions {
   system: HostSystem;
   /** The owner's last word before a gate opens: throws to refuse the launch. */
   check?(): void;
+  /**
+   * Its processes are sessions of ours, which end their own children as this
+   * process quits and get the time for it (`QUIT_SESSION_MS`).
+   */
+  lasting?: boolean;
   onSpawn?(pid: number | undefined): void;
   onStderr?(lines: string[]): void;
   /** An error a running process survived, such as an undeliverable signal. */
@@ -271,7 +285,8 @@ export function createProcessHost(options: HostOptions): OwnedHost {
   }
 
   function start(spawnOptions: HostSpawnOptions): HostedProcess {
-    if (stopped) throw new LaunchCancelled();
+    // A process that quits starts nothing more.
+    if (stopped || quitting()) throw new LaunchCancelled();
     if (
       spawnOptions.cwd !== undefined &&
       path.resolve(spawnOptions.cwd) !== cwd
@@ -301,6 +316,9 @@ export function createProcessHost(options: HostOptions): OwnedHost {
     } catch (error) {
       throw new Error(spawnFailureMessage(command, error));
     }
+    const disown = system.gated
+      ? system.own?.(child, options.lasting === true)
+      : undefined;
 
     const lifeline = system.gated ? (child.stdin ?? null) : null;
     const protocol = !duplex
@@ -371,6 +389,8 @@ export function createProcessHost(options: HostOptions): OwnedHost {
     child.on("exit", () => {
       entry.exited = true;
       if (system.gated) system.reap(child);
+      // Its id may be another group's from here on.
+      disown?.();
     });
     child.on("close", (code: number | null) => {
       if (system.gated) system.reap(child);

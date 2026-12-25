@@ -14,7 +14,8 @@
  * the gate (including an owner crash mid-registration) executes nothing.
  * After that, the gate's stdin is the owner's lifeline: when the owner dies,
  * its watchdog sends TERM to the group and KILL 5 s later, so every owned
- * child dies within 5 s of its owner. The command reads /dev/null, or with
+ * child dies within 5 s of an owner that was killed; one that exits kills
+ * them itself (`quit.ts`). The command reads /dev/null, or with
  * `gatedCommand(…, { duplex: true })` a protocol pipe on fd 4, while fd 0
  * stays the permit and lifeline. When the command exits, the owner kills
  * whatever it left in its group. Cancellation terminates the group and drain
@@ -38,6 +39,14 @@
  * coordinate cooperative Orca callers on one host and are not OS-level
  * exclusion, a distributed lease, or a network-filesystem protocol.
  * `withLock(path, busy, act)` holds one for a brief synchronous `act`.
+ *
+ * `beginQuit()` says that the process ends now: `onQuit` listeners stop what
+ * they run in order, `quitWait` bounds every wait for that, and each group
+ * listed with `ownGroup`, as every gated child is, gets TERM and then KILL
+ * within half a second, with the groups its descendants made, and KILL at the
+ * exit whatever came before (`quit.ts`). `quitting()` shortens `withLock`'s
+ * wait, and a process host starts nothing more. A session that starts says
+ * with `quitOver()` that the process goes on after all.
  *
  * `withExecutionScope(scope, fn)` makes `scope` the ambient owner of
  * everything `fn` starts, through every `await`; `currentExecutionScope()`
@@ -66,6 +75,7 @@ export {
   readDurableLines,
   syncDirectory,
 } from "./durable.ts";
+export { descendantGroups, signalGroup } from "./groups.ts";
 export type {
   Holder,
   OwnerRecord,
@@ -86,14 +96,28 @@ export {
 export {
   assertProcessGroupStopped,
   DUPLEX_STDIO,
-  descendantGroups,
   GATE_GRACE_MS,
   GATED_STDIO,
   gatedCommand,
   groupDrain,
   scopedExec,
-  signalGroup,
 } from "./process.ts";
+export {
+  beginQuit,
+  onQuit,
+  ownChild,
+  ownGroup,
+  QUIT_EXIT_MS,
+  QUIT_KILL_MS,
+  QUIT_LIMIT_MS,
+  QUIT_SESSION_MS,
+  QUIT_TERM_MS,
+  quitAtShutdown,
+  quitOver,
+  quitting,
+  quitWait,
+  servesClient,
+} from "./quit.ts";
 export { ManualRecovery } from "./recovery.ts";
 export type { OwnedChild } from "./scope.ts";
 export { ExecutionScope } from "./scope.ts";

@@ -45,7 +45,7 @@ export default defineConfig({
     testTimeout: 120_000,
     hookTimeout: 120_000,
     globalSetup: ["tests/global-setup.ts"],
-    setupFiles: ["tests/setup.ts"],
+    setupFiles: ["tests/setup.ts", "tests/setup-hooks.ts"],
     exclude,
     // Transformed modules are kept under node_modules between runs, by their
     // content: a run of one file starts in half the time.

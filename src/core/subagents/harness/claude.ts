@@ -20,6 +20,7 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { ownChild } from "../../execution/api.ts";
 import type { TokenUsage } from "../events.ts";
 import type { ThinkingLevel } from "../types.ts";
 import { createClaudeNormalizer, totalTokens } from "./claude-events.ts";
@@ -184,15 +185,18 @@ function preflightVersion(
   const known = versions.get(key);
   if (known !== undefined) return Promise.resolve(known);
   return new Promise<string>((resolve, reject) => {
-    execFile(
-      file,
-      ["--version"],
-      { env, timeout: PROBE_TIMEOUT_MS, killSignal: "SIGKILL" },
-      (error, stdout) => {
-        if (error) return reject(error);
-        versions.set(key, String(stdout));
-        resolve(String(stdout));
-      },
+    // Its timeout is this process's: one that exits meanwhile ends it itself.
+    ownChild(
+      execFile(
+        file,
+        ["--version"],
+        { env, timeout: PROBE_TIMEOUT_MS, killSignal: "SIGKILL" },
+        (error, stdout) => {
+          if (error) return reject(error);
+          versions.set(key, String(stdout));
+          resolve(String(stdout));
+        },
+      ),
     );
   });
 }

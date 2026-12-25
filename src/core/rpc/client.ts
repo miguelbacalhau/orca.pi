@@ -117,6 +117,8 @@ export class RpcChild {
     const host = createProcessHost({
       cwd: options.cwd,
       system: hostSystem(),
+      // A Pi ends in order by itself once its input closes.
+      lasting: true,
       onStderr: (lines) => {
         this.stderr.push(...lines.map((line) => line.slice(0, STDERR_CHARS)));
         this.stderr.splice(0, this.stderr.length - STDERR_LINES);

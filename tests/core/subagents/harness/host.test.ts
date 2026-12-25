@@ -1,13 +1,20 @@
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  beginQuit,
+  QUIT_KILL_MS,
+  QUIT_SESSION_MS,
+} from "../../../../src/core/execution/api.ts";
+import {
   createProcessHost,
   hostSystem,
   injectedSystem,
   LaunchCancelled,
+  type SpawnedChild,
 } from "../../../../src/core/subagents/harness/host.ts";
 
 const directories: string[] = [];
@@ -170,6 +177,73 @@ describe.skipIf(process.platform === "win32")("a hosted process", () => {
     // Only that process was ended: the host still launches.
     const next = host.spawn({ command: "/bin/sh", args: ["-c", "exit 0"] });
     expect(await next.closed).toEqual({ code: 0 });
+  });
+
+  it("is ended as the process quits though nobody stopped it, a session of ours later, and nothing starts then", async () => {
+    const cwd = temp();
+    const stubborn = (lasting: boolean) => {
+      const ready = path.join(cwd, lasting ? "session" : "agent");
+      const host = createProcessHost({ cwd, system: hostSystem(), lasting });
+      const child = host.spawn({
+        command: "/bin/sh",
+        args: ["-c", `trap '' TERM; echo $$ > "$1"; sleep 600`, "sh", ready],
+      });
+      if (child.pid) leftovers.push(child.pid);
+      return { host, child, ready };
+    };
+    const agent = stubborn(false);
+    const session = stubborn(true);
+    const pids = await Promise.all(
+      [agent, session].map(({ ready }) => pidFrom(ready)),
+    );
+    const ended: string[] = [];
+    const ends = [
+      agent.child.closed.then(() => ended.push("agent")),
+      session.child.closed.then(() => ended.push("session")),
+    ];
+    const began = Date.now();
+    beginQuit();
+    // No TERM ends either: the first is killed at the limit of a child.
+    expect((await agent.child.closed).code).toBe(null);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(QUIT_KILL_MS - 50);
+    await Promise.all(ends);
+    expect(ended).toEqual(["agent", "session"]);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(QUIT_SESSION_MS - 50);
+    await Promise.all([agent.host.drain(), session.host.drain()]);
+    expect(pids.map(alive)).toEqual([false, false]);
+    expect(() =>
+      createProcessHost({ cwd, system: hostSystem() }).spawn({
+        command: "/bin/sh",
+        args: ["-c", "exit 0"],
+      }),
+    ).toThrow(LaunchCancelled);
+  });
+
+  it("is no group of this process to an injected system, whose pids are made up", async () => {
+    // Signals nobody, should the pid be listed after all.
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        // A pid that is surely somebody's.
+        pid: process.ppid,
+        stdin: { write() {}, end() {}, destroy() {}, on() {} },
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: () => true,
+      });
+      const host = createProcessHost({
+        cwd: temp(),
+        system: injectedSystem(() => child as unknown as SpawnedChild),
+      });
+      host.spawn({ command: "fake", args: [] });
+      vi.useFakeTimers();
+      beginQuit();
+      vi.advanceTimersByTime(QUIT_SESSION_MS);
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      kill.mockRestore();
+    }
   });
 
   it("never opens the gate when the owner refuses at the last check", async () => {

@@ -9,7 +9,7 @@
  */
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
-import { currentExecutionScope } from "../execution/api.ts";
+import { currentExecutionScope, quitting } from "../execution/api.ts";
 import type { HarnessEvent, SessionInput, TokenUsage } from "./events.ts";
 import { isPersisted, tokensOf } from "./events.ts";
 import {
@@ -365,6 +365,8 @@ function createLaunch(
     if (stopFailure !== undefined)
       return { status: "failed", error: errorText(stopFailure) };
     if (killRequested) return { status: "aborted" };
+    // Ended by the process that quits, with everything else: no failure of its.
+    if (quitting() && !outcome?.ok) return { status: "aborted" };
     if (outcome === undefined)
       return { status: "failed", error: errorText(thrown) };
     // A clean exit whose final reply errored is a failure first.

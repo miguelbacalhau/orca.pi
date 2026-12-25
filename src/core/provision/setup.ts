@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
-import { gatedCommand, signalGroup } from "../execution/api.ts";
+import { gatedCommand, ownGroup, signalGroup } from "../execution/api.ts";
 
 /**
  * Why a worktree is being provisioned, passed to the script as
@@ -164,6 +164,7 @@ export function runEnvelope(
       stdio: ["pipe", "pipe", "pipe"],
     });
     child.stdin.on("error", () => {});
+    const disown = ownGroup(child.pid);
     const output = tailBuffer();
     child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
@@ -191,6 +192,8 @@ export function runEnvelope(
     child.on("exit", () => {
       // The leader is gone; nothing it started may outlive it.
       if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
+      // Its id may be another group's from here on.
+      disown();
     });
     child.on("error", (error) => {
       if (settled) return;

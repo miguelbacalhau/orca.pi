@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { durableDirectory, syncDirectory } from "./durable.ts";
 import { bootId, ownStart, pidExists, sameValue, startOf } from "./identity.ts";
+import { QUIT_LOCK_MS, quitting } from "./quit.ts";
 
 /** How often a held lock's `owner.json` is touched. */
 export const BEAT_MS = 2000;
@@ -452,6 +453,8 @@ export function acquireOwnership(directory: string): Ownership {
  * Runs `act`, which is synchronous and brief, holding the lock at `directory`:
  * for a read, a change and a write that belong together. A holder in another
  * process is waited for, blocking, for `wait` ms at most; then it throws `busy`.
+ * A process that quits waits `QUIT_LOCK_MS` at most: nothing of it runs
+ * meanwhile, the limits of its quit least of all.
  */
 export function withLock<T>(
   directory: string,
@@ -459,7 +462,8 @@ export function withLock<T>(
   act: () => T extends Promise<unknown> ? never : T,
   wait = 5000,
 ): T {
-  const deadline = Date.now() + wait;
+  const deadline =
+    Date.now() + (quitting() ? Math.min(wait, QUIT_LOCK_MS) : wait);
   let lock: Ownership;
   for (;;) {
     try {
