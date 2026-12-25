@@ -1804,16 +1804,15 @@ describe("Orca objectives", () => {
           title: "Plan for Two files",
           source: "objective",
           summary: expect.stringMatching(
-            /^# Proposed plan 1\n[\s\S]*\*\*Build plan 1\?\*\* Write `1` build it, `2` just save it, or write what to change\.\n$/,
+            // Its phases, and nothing of the review or the uncited points.
+            /^P1 Create a\nP2 Create b\n\n\*\*Build plan 1\?\*\* Write `1` build it, `2` just save it, or write what to change\.\n$/,
           ),
-          details: expect.stringMatching(/or write what to change\.\n$/),
+          // Those are in the whole document.
+          details: expect.stringMatching(
+            /^# Proposed plan 1\n[\s\S]*\n## In the spec, in no phase\n[\s\S]*- G1: Endings\n[\s\S]*## Review\n[\s\S]*or write what to change\.\n$/,
+          ),
         }),
       ]);
-      // Collapsed, it still names the design point no phase cites: the user
-      // is not asked to approve what they were not shown.
-      expect(h.posted()[0].summary).toMatch(
-        /\n## In the spec, in no phase\n- G1: Endings(\n|$)/,
-      );
       const context = data(await h.call("obj_context", {}));
       expect(context.objective).toMatchObject({
         state: "planning",

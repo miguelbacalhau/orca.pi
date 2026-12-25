@@ -372,7 +372,7 @@ export function presentedPlan(
   );
   return {
     title: `Plan for ${objective.title}`,
-    summary: approvalSummary(details),
+    summary: approvalSummary(proposal),
     details,
   };
 }
@@ -802,7 +802,6 @@ function recorded(findings: Findings): Finding[] {
 function findingLine(finding: Finding): string {
   return `- ${finding.id} (${finding.severity}) ${finding.location}: ${finding.rationale}`;
 }
-const UNCITED = "## In the spec, in no phase";
 /**
  * What the user is shown: the proposal rendered as `phases.md` would
  * render it, then the review and what became of its findings.
@@ -826,29 +825,25 @@ export function approvalDocument(
   // Not a failure: the user decides whether the plan is missing something
   // or the point needs no work.
   const unbound = uncited.length
-    ? `\n\n${UNCITED}\n\nNo phase cites these design points, so no phase is held to them. That is fine if they need no work; otherwise write what is missing.\n\n${uncited.map((g) => `- ${g.id}: ${g.title}`).join("\n")}`
+    ? `\n\n## In the spec, in no phase\n\nNo phase cites these design points, so no phase is held to them. That is fine if they need no work; otherwise write what is missing.\n\n${uncited.map((g) => `- ${g.id}: ${g.title}`).join("\n")}`
     : "";
   return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}${unbound}\n\n## Review\n\n${review}\n`;
 }
 
 /**
- * What the approval shows before it is expanded: the document's title, its
- * phases, the findings that are critical or high, and the design points no
- * phase cites, which the user approves knowingly or not at all.
+ * What the chat shows of a plan before it is expanded: its phases, a line
+ * each, with the title as plain text, whatever it has in it. The review and
+ * everything else are in the whole document.
  */
-export function approvalSummary(document: string): string {
-  let uncited = false;
-  return document
-    .split("\n")
-    .filter((line) => {
-      if (line.startsWith("## ")) uncited = line === UNCITED;
-      return (
-        line.startsWith("# ") ||
-        line.startsWith("### ") ||
-        line.includes("critical") ||
-        line.includes("high") ||
-        (uncited && (line === UNCITED || line.startsWith("- ")))
-      );
+export function approvalSummary({ plan }: Pick<Proposal, "plan">): string {
+  return plan.phases
+    .map(({ id, title, state }) => {
+      // It is drawn as Markdown: nothing of a title may open what another closes.
+      const plain = title
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[\\`*_~\]<>|#$]/g, "\\$&");
+      return `${id} ${plain}${state === "done" ? " · done" : ""}`;
     })
     .join("\n");
 }

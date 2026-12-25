@@ -555,10 +555,12 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - **The plan.** The planner explores a read-only snapshot of the objective branch and writes the
     whole plan. Each phase is one reviewable commit, with its dependencies, files, acceptance
     commands, and the requirements, decisions and design points it realizes. A design point binds
-    only the phases that cite it, and the approval lists those that none does.
+    only the phases that cite it, and the whole plan lists those that none does.
   - A plan that fails validation goes back to the planner once. The plan review checks it against the
     objective, its decisions and the code; critical or high findings get one revision, which is final.
-  - **Your answer.** The plan is posted in the objective's chat (`ctrl+o` shows it whole), and waits
+  - **Your answer.** The plan is posted in the objective's chat as its phases, a line each; `ctrl+o`
+    and [the panel](#the-plan-and-the-spec-beside-the-chat) show it whole, with its review and the
+    design points that no phase cites. It waits
     there while the input stays yours, also over a restart. A message that starts with `1` starts one
     build of exactly what you reviewed; one that starts with `2` installs the plan for a later
     `/obj start`. Orca takes such a message (`1`, `2 for now`) itself, whatever the model is doing,

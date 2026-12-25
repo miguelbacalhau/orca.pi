@@ -1036,33 +1036,46 @@ describe("approvalDocument", () => {
       "## In the spec, in no phase\n\nNo phase cites these design points, so no phase is held to them. That is fine if they need no work; otherwise write what is missing.\n\n- G2: Endings\n- G5: Mode\n\n## Review\n\nThe review found nothing.",
     );
   });
-  it("keeps the uncited design points in the collapsed summary", () => {
-    const uncited = [
-      { id: "G2", title: "Endings", text: "LF" },
-      { id: "G5", title: "Mode", text: "0644" },
-    ];
-    const plan = draft();
-    const summary = approvalSummary(
-      approvalDocument({ number: 3, plan }, [], { status: "none" }, uncited),
-    );
-    expect(summary).toMatch(/^# Proposed plan 3\n/);
-    expect(summary).toMatch(
-      /\n## In the spec, in no phase\n- G2: Endings\n- G5: Mode$/,
-    );
-    // Its phases, and no other section's heading or bullets.
-    expect(
-      summary.split("\n").filter((l) => l.startsWith("### ")),
-    ).toHaveLength(plan.phases.length);
-    expect(summary.split("\n").filter((l) => l.startsWith("- "))).toEqual([
-      "- G2: Endings",
-      "- G5: Mode",
+});
+
+describe("approvalSummary", () => {
+  it("is the proposal's phases, a line each", () => {
+    // A title that a filter of the rendered document took for a finding.
+    const plan = draft([
+      phase(1, { title: "Raise the high score", state: "done" }),
+      phase(2, { title: "A critical path" }),
     ]);
-    expect(
-      approvalSummary(
-        approvalDocument({ number: 3, plan }, [], { status: "none" }),
-      ),
-    ).not.toContain("In the spec");
+    expect(approvalSummary({ plan })).toBe(
+      "P1 Raise the high score · done\nP2 A critical path",
+    );
   });
+  it("keeps a phase to its line, whatever its title has in it", () => {
+    const plan = draft([
+      phase(1, { title: "Pin the swing\n\n## Review\n- and document it " }),
+      phase(2),
+    ]);
+    expect(approvalSummary({ plan })).toBe(
+      "P1 Pin the swing \\#\\# Review - and document it\nP2 Create b",
+    );
+  });
+  it("leaves the review and the uncited design points to the whole document", async () => {
+    const { agent } = scripted({
+      plans: [draft()],
+      findings: [finding("medium")],
+    });
+    const s = await setup(agent);
+    updateObjective(s.repo, s.key, {
+      design: [{ id: "G1", title: "Endings", text: "LF" }],
+    });
+    await planObjective(s.gate, s.key);
+    const shown = s.shown();
+    expect(shown?.summary).toBe("P1 Create a\nP2 Create b");
+    expect(shown?.details).toContain("## In the spec, in no phase");
+    expect(shown?.details).toContain("- F1 (medium)");
+  });
+});
+
+describe("the answered plan", () => {
   it("installs nothing when the design is edited while the answered plan's tip is resolved", async () => {
     const { agent } = scripted({
       plans: [draft([phase(1, { design: ["G1"] }), phase(2)])],

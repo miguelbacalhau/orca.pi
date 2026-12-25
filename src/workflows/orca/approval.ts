@@ -73,7 +73,7 @@ function isDocumentData(data: unknown): data is DocumentData {
  * A document in the chat: its source's chip (ORCA unless it is an
  * objective's) and its title, then the Markdown
  * hung under the title's first column. Collapsed it shows the summary and
- * says how to see the rest; expanded, the full document.
+ * says how to see the rest, but under a question; expanded, the full document.
  */
 export function renderDocument(
   theme: Theme,
@@ -82,7 +82,9 @@ export function renderDocument(
   pad = 1,
 ): Component {
   const lead = `${chip(theme, data.source === "objective" ? OBJECTIVE : ORCA)} `;
-  const more = data.details !== undefined && !expanded;
+  // What asks a question shows only that: the key is the user's to know.
+  const more =
+    data.details !== undefined && !expanded && data.question === undefined;
   const head = new ChipLines(
     lead,
     theme.fg("text", theme.bold(data.title)),

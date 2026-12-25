@@ -13,6 +13,7 @@ import {
   registerDocuments,
   renderDocument,
 } from "../../../src/workflows/orca/approval.ts";
+import { approvalSummary } from "../../../src/workflows/orca/objective-planning.ts";
 import { answer, decline } from "./fixture.ts";
 
 const plain = (text: string) => text;
@@ -121,6 +122,60 @@ describe("document entry", () => {
     const expanded = renderDocument(theme, data, true).render(80).join("\n");
     expect(expanded).toContain("Requirement 50");
     expect(expanded).not.toContain("ctrl+o");
+  });
+
+  it("draws each title as the plain text it is, with no Markdown of one reaching the next", () => {
+    const titles = [
+      "Add `retry",
+      "Drop the old` path and *more",
+      "Keep a_b* and [x](y) <b> & ~~so~~",
+      "Read ![i](u), [a][b], \\[x\\] and \\(y\\) | # $z$",
+    ];
+    const plan = {
+      phases: titles.map((title, n) => ({ id: `P${n + 1}`, title })),
+    } as never;
+    const rows = renderDocument(
+      theme,
+      {
+        title: "Plan",
+        summary: approvalSummary({ plan }),
+        details: "",
+        question: "q1",
+      },
+      false,
+    ).render(80);
+    expect(rows.map((row) => row.trim()).filter(Boolean)).toEqual([
+      "ORCA  Plan",
+      ...titles.map((title, n) => `P${n + 1} ${title}`),
+    ]);
+  });
+  it("shows what asks a question as its summary alone, with no word of the key", () => {
+    const rows = renderDocument(
+      theme,
+      {
+        title: "Plan for Two files",
+        summary:
+          "P1 Create a\nP2 Create b\n\nBuild it, or tell me what to change.\n",
+        details,
+        source: "objective",
+        question: "q1",
+      },
+      false,
+    ).render(80);
+    expect(rows.map((row) => row.trimEnd())).toEqual([
+      "  OBJECTIVE  Plan for Two files",
+      "",
+      "             P1 Create a",
+      "             P2 Create b",
+      "",
+      "             Build it, or tell me what to change.",
+    ]);
+    // Any other document says how to read the rest of it.
+    expect(
+      renderDocument(theme, { title: "Spec", summary: "Short", details }, false)
+        .render(80)
+        .join("\n"),
+    ).toContain("ctrl+o expands the full document");
   });
 
   it("registers a renderer that skips malformed data", () => {
