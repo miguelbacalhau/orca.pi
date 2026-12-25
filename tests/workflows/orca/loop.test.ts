@@ -8035,6 +8035,46 @@ describe("final checks that say what they read", () => {
     expect(ran().filter((id) => id === "art").length).toBeGreaterThanOrEqual(2);
   });
 
+  it("goes by a pass of the acceptance that restored the deliverable", async () => {
+    const { log, ran } = logFile();
+    const { agent } = scripted();
+    const s = await setup(agent, {
+      final: [
+        logged(log, "e2e", ["a.txt"]),
+        logged(log, "docs", ["README.md"]),
+      ],
+    });
+    await run(s);
+    ran();
+    // A phase went on with something red, which an acceptance may restore.
+    objectiveStore.saveReport(s.repo, s.key, {
+      ...loadReport(s.repo, s.key),
+      deliverable: {
+        state: "unverified",
+        phase: "P1",
+        why: "committed with check lint red, accepted for the phase",
+        restorable: true,
+      },
+    });
+    const tip = commit(s, "a.txt", "P1\nrepaired\n");
+    // Every check runs, docs too, which reads what the base has.
+    expect((await again(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(ran()).toEqual(["e2e", "docs"]);
+    expect(loadReport(s.repo, s.key).deliverable).toMatchObject({
+      state: "verified",
+      restored: { by: tip },
+    });
+    commit(s, "notes.txt", "later\n");
+    expect((await again(s)).outcome.reason).toMatch(
+      new RegExp(
+        `Not run: e2e \\(passed at ${tip.slice(0, 12)} on the same inputs\\), docs \\(inputs unchanged since the base [0-9a-f]{12}\\)$`,
+      ),
+    );
+    expect(ran()).toEqual([]);
+  });
+
   /** `unchangedChecks` over a git that `answer` plays, for one final check `docs`. */
   const decide = (
     answer: (rev: string) => { code?: number; stdout?: string } | Error,
@@ -8134,6 +8174,7 @@ describe("final checks that say what they read", () => {
     // The deliverable is unverified, as after a phase that carried a check
     // red, under whatever id, or the baseline names it: only a run says
     // that it is green.
+    // What it reads at the tip is recorded all the same, for its pass.
     for (const more of [
       { base: { none: "no base" } },
       { phase: "docs" },
@@ -8141,8 +8182,13 @@ describe("final checks that say what they read", () => {
       { copy: true },
       { unverified: true },
       { baseline: "docs" },
-    ])
-      expect(await decide(() => entry("a"), more).decided).toEqual([]);
+    ]) {
+      const { decided, journaled } = decide(() => entry("a"), more);
+      expect(await decided).toEqual([]);
+      expect(journaled()).toEqual([
+        { inputs: { docs: expect.any(String) }, notRun: [] },
+      ]);
+    }
     // What is known of another check holds none back, and a check
     // without paths is not looked up as `constructor` of the paths.
     const asked: string[] = [];

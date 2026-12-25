@@ -2683,15 +2683,16 @@ export async function unchangedChecks(
   // Pairs, and own properties only: an id may be `constructor`.
   const inputs: Array<[string, string]> = [];
   const notRun: FinalInputs["notRun"] = [];
-  for (const check of report.deliverable.state === "unverified"
-    ? []
-    : options.finalChecks) {
+  const all = report.deliverable.state === "unverified";
+  for (const check of options.finalChecks) {
     const files = Object.hasOwn(paths, check.id) ? paths[check.id] : [];
-    if (!files.length || owed.has(check.id) || lines.has(commandRun(check)))
-      continue;
+    if (!files.length) continue;
     const now = await inputsAt(tip, files);
     if (now === undefined) continue;
+    // What it reads is recorded for one that has to run too: its pass
+    // counts for a later acceptance. Only leaving it out is held back.
     inputs.push([check.id, now]);
+    if (all || owed.has(check.id) || lines.has(commandRun(check))) continue;
     const passed = green.find(
       (g) => g.inputs === now && g.line === commandLine(check),
     );
