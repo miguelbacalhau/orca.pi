@@ -317,6 +317,21 @@ describe("the shell calls of Pi's chat, by reply", () => {
     expect(standing(attached(session), ["a", "b"])).toEqual(["2/1", "2/1*"]);
   });
 
+  it("lets a call go that was saved as one of another kind, and draws it", () => {
+    const session = new Session();
+    session.user();
+    const groups = attached(session);
+    groups.setRunning(true);
+    // As it streamed in it looked like one of these.
+    streamed(groups, "a", "other");
+    expect(standing(groups, ["a", "other"])).toEqual(["2/0w", "2/0*w"]);
+    session.reply(["a", ["other", "read"]]);
+    groups.ran("other");
+    expect(standing(groups, ["a", "other"])).toEqual(["1/0*w", "-"]);
+    // It was made, so its row is no leftover.
+    expect(groups.dropped("other")).toBe(false);
+  });
+
   it("keeps a call that ran, whatever the message saved after it holds", () => {
     const session = new Session();
     session.user();
@@ -374,7 +389,8 @@ describe("the shell calls of Pi's chat, by reply", () => {
     expect(standing(groups, ["a", "late"])).toEqual(["1/0*", "-"]);
     // Pi makes the chat anew at the same entry, with a shell row for it.
     groups.drawn("late", { expanded: false, waiting: false });
-    expect(standing(groups, ["a", "late"])).toEqual(["2/0", "2/0*"]);
+    // With what its saved result says of it.
+    expect(standing(groups, ["a", "late"])).toEqual(["2/1", "2/1*"]);
   });
 
   it("takes in a call whose row Pi makes only once its message is saved", () => {

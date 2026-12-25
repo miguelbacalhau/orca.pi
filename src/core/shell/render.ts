@@ -204,7 +204,14 @@ export function shellRenderers<R extends Renderers>(
         expanded: row.expanded,
         waiting: row.partial,
       });
-      const command = typeof args?.command === "string" ? args.command : "";
+      // Pi runs a number or a truth value as the text it makes.
+      const given: unknown = args?.command;
+      const command =
+        typeof given === "string"
+          ? given
+          : typeof given === "number" || typeof given === "boolean"
+            ? String(given)
+            : "";
       const lines = plainText(command.trim().replace(/\t/g, "  ")).split("\n");
       const timeout = args?.timeout
         ? theme.fg("muted", ` (timeout ${args.timeout}s)`)

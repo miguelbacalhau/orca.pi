@@ -25,6 +25,19 @@ describe("the shell calls of a conversation, by reply", () => {
     });
   });
 
+  it("gives the notes of a reply to its last call alone, and none where none was told", () => {
+    const replies = new ReplyCalls();
+    replies.call("a");
+    replies.call("b");
+    expect(replies.of("b", false)?.notes).toBeUndefined();
+    replies.note("a", "A");
+    replies.note("a", "A again");
+    expect(replies.of("a", false)?.notes).toBeUndefined();
+    expect(replies.of("b", false)?.notes).toEqual(["A again", undefined]);
+    replies.remove("a");
+    expect(replies.of("b", false)?.notes).toBeUndefined();
+  });
+
   it("begins another row after a message, and only the last reply works", () => {
     const replies = new ReplyCalls();
     replies.call("a");

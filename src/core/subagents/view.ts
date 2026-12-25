@@ -574,10 +574,12 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     const { parameters } = definition;
     try {
       if (Check(parameters, args)) return false;
-      // A chat's shell call is judged as Pi judges it before it runs: it
-      // takes a number as text, and a null for what was left out. Only that
-      // one: its row shows such arguments as they are, another tool's may not.
-      if (!options.chat || entry.name !== SHELL_TOOL) return true;
+      // A chat's shell call or read is judged as Pi judges it before it
+      // runs: it takes a number as text, and a null for what was left out.
+      // Only those: their rows show such arguments as they are, another
+      // tool's may not.
+      if (!options.chat) return true;
+      if (entry.name !== SHELL_TOOL && entry.name !== READ_TOOL) return true;
       validateToolArguments(
         { name: entry.name, description: "", parameters },
         {
@@ -991,9 +993,12 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         )
           calls.fail(entry.callId);
         else if (entry.result && !entry.partial)
+          // At least that it came: an old result may have lost its details.
           calls.note(
             entry.callId,
-            renderers?.grouped?.note?.(entry.result.details),
+            renderers?.grouped?.note
+              ? (renderers.grouped.note(entry.result.details) ?? "")
+              : undefined,
           );
       }
       if (

@@ -33,7 +33,7 @@ export class SessionCalls implements CallGroups {
   private running = false;
   /** The calls a row told of that no entry has yet: those of the message that streams. */
   private readonly heard = new Set<string>();
-  /** Saved calls that no shell row told of yet, with whether their reply was cut off. */
+  /** Saved calls that no row told of yet, with whether they failed or their reply was cut off. */
   private readonly unclaimed = new Map<string, boolean>();
   /** Calls a row told of that their message did not have in the end. */
   private readonly gone = new Set<string>();
@@ -77,7 +77,13 @@ export class SessionCalls implements CallGroups {
 
   /** A result's note as its row gets it, before the entry that holds it is read. */
   noted(callId: string, details: unknown): void {
-    this.replies.note(callId, this.kind.note?.(details));
+    this.replies.note(callId, this.noteOf(details));
+  }
+
+  /** What a result that came says of its call: at least that it came, where notes are kept. */
+  private noteOf(details: unknown): string | undefined {
+    const { note } = this.kind;
+    return note ? (note(details) ?? "") : undefined;
   }
 
   drawn(callId: string, row: { expanded: boolean; waiting: boolean }): void {
@@ -108,6 +114,9 @@ export class SessionCalls implements CallGroups {
    * row that waits when a reply is cut off.
    */
   ran(callId: string): void {
+    // First what its message came to hold: a call that turned out to be of
+    // another kind, as a read that loads a skill, is let go of there.
+    this.sync();
     this.heard.delete(callId);
   }
 
@@ -150,20 +159,21 @@ export class SessionCalls implements CallGroups {
       }
       // The message that streamed is this one: what it no longer has was
       // dropped on the way, as a retry drops what came before it.
+      const made = allCalls(entry);
       for (const callId of this.heard)
         if (!saved.includes(callId)) {
           this.replies.remove(callId);
-          this.gone.add(callId);
+          // Dropped on the way, or of another kind after all: that one is drawn.
+          if (!made.has(callId)) this.gone.add(callId);
         }
       this.heard.clear();
     } else if (message.role === "toolResult") {
-      // Of a call that is none of these, both do nothing.
-      if (message.isError) this.replies.fail(message.toolCallId);
-      else
-        this.replies.note(
-          message.toolCallId,
-          this.kind.note?.(message.details),
-        );
+      const callId = message.toolCallId;
+      // Of a call that is none of these, all of this does nothing.
+      if (message.isError) {
+        if (this.unclaimed.has(callId)) this.unclaimed.set(callId, true);
+        this.replies.fail(callId);
+      } else this.replies.note(callId, this.noteOf(message.details));
     }
   }
 
@@ -190,3 +200,20 @@ const parts = (entry: SessionEntry): boolean =>
   entry.type === "compaction" ||
   entry.type === "branch_summary" ||
   (entry.type === "message" && entry.message.role === "user");
+
+/** Every call a saved reply makes, of whatever tool. */
+function allCalls(entry: SessionEntry): Set<string> {
+  const content: unknown =
+    entry.type === "message" && entry.message.role === "assistant"
+      ? entry.message.content
+      : undefined;
+  return new Set(
+    Array.isArray(content)
+      ? content.flatMap((block) =>
+          block?.type === "toolCall" && typeof block.id === "string"
+            ? [block.id]
+            : [],
+        )
+      : [],
+  );
+}

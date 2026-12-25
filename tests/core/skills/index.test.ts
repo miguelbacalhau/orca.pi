@@ -22,6 +22,7 @@ import {
 import { type CallGroups, ReplyCalls } from "../../../src/core/shell/api.ts";
 import { skillReadRenderers } from "../../../src/core/skills/api.ts";
 import skillsExtension from "../../../src/core/skills/index.ts";
+import { readsFile } from "../../../src/core/skills/render.ts";
 import { plain, theme as plainTheme } from "../conversation/fixture.ts";
 
 /** The fixture's, with what a chip in a hue of its own draws through. */
@@ -219,6 +220,17 @@ describe("the SKILL chip", () => {
         ),
       );
     expect(states(read())).toEqual(states(createReadToolDefinition("/r")));
+  });
+
+  it("counts a file among its reply's reads, but no skill and no picture", () => {
+    expect(readsFile("read", { path: "src/a.ts" })).toBe(true);
+    expect(readsFile("read", {})).toBe(true);
+    expect(readsFile("bash", { path: "src/a.ts" })).toBe(false);
+    expect(readsFile("read", { path: ".claude/skills/x/SKILL.md" })).toBe(
+      false,
+    );
+    // Pi may draw it under the row, which then has to name it.
+    expect(readsFile("read", { path: "shot.PNG" })).toBe(false);
   });
 
   it("draws the files a reply read as one row, until one is opened", () => {

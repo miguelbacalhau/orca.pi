@@ -50,6 +50,8 @@ export interface CallGroups {
 interface Reply {
   calls: string[];
   failed: number;
+  /** How many of them have a note. */
+  noted: number;
   /** Its rows that are expanded. */
   expanded: number;
 }
@@ -77,7 +79,7 @@ export class ReplyCalls {
   /** A shell call of the current reply. One told of before stays where it is. */
   call(callId: string): void {
     if (this.members.has(callId)) return;
-    this.current ??= { calls: [], failed: 0, expanded: 0 };
+    this.current ??= { calls: [], failed: 0, noted: 0, expanded: 0 };
     const reply = this.current;
     this.members.set(callId, { reply, at: reply.calls.length, failed: false });
     reply.calls.push(callId);
@@ -95,7 +97,9 @@ export class ReplyCalls {
   /** What the call came to, in a line, for the row its reply's calls share. */
   note(callId: string, note: string | undefined): void {
     const member = this.members.get(callId);
-    if (member && note !== undefined) member.note = note;
+    if (!member || note === undefined) return;
+    if (member.note === undefined) member.reply.noted++;
+    member.note = note;
   }
 
   /** The call was never made after all: the others of its reply close up. */
@@ -106,6 +110,7 @@ export class ReplyCalls {
     this.members.delete(callId);
     reply.calls.splice(member.at, 1);
     if (member.failed) reply.failed--;
+    if (member.note !== undefined) reply.noted--;
     if (this.expanded.has(callId)) reply.expanded--;
     for (let at = member.at; at < reply.calls.length; at++) {
       const later = this.members.get(reply.calls[at] ?? "");
@@ -132,15 +137,16 @@ export class ReplyCalls {
     if (!member) return undefined;
     const { reply, at } = member;
     const last = at === reply.calls.length - 1;
-    const notes = reply.calls.map((id) => this.members.get(id)?.note);
     return {
       count: reply.calls.length,
       failed: reply.failed,
       last,
       working: running && reply === this.current,
       open: reply.expanded > 0,
-      // Only the row that says them needs them.
-      ...(last && notes.some((note) => note !== undefined) ? { notes } : {}),
+      // Only the row that says them needs them: no other pays for the walk.
+      ...(last && reply.noted > 0
+        ? { notes: reply.calls.map((id) => this.members.get(id)?.note) }
+        : {}),
     };
   }
 

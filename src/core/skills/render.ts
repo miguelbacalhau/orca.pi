@@ -62,9 +62,20 @@ function skillRead(args: unknown): string | undefined {
   );
 }
 
-/** Whether a `read` call reads a file for itself, and loads no skill. */
-export const readsFile = (name: string, args: unknown): boolean =>
-  name === "read" && skillRead(args) === undefined;
+/** Files Pi may draw as a picture under the row, which then has to name them. */
+const PICTURE = /\.(?:png|jpe?g|gif|webp)$/i;
+
+/**
+ * Whether a `read` call reads a file for itself, and so is one of its
+ * reply's: not one that loads a skill, nor one of a picture, which keeps a
+ * row of its own above what Pi draws of it.
+ */
+export function readsFile(name: string, args: unknown): boolean {
+  if (name !== "read" || skillRead(args) !== undefined) return false;
+  const { path: a, file_path: b } = (args ?? {}) as Record<string, unknown>;
+  const file = b ?? a;
+  return typeof file !== "string" || !PICTURE.test(file);
+}
 
 /** The file a call reads, in a line: its path, and the line it starts at. */
 function fileOf(args: unknown): string {
@@ -75,7 +86,10 @@ function fileOf(args: unknown): string {
   } = (args ?? {}) as Record<string, unknown>;
   const file = b ?? a;
   if (typeof file !== "string") return "";
-  return plainText(file) + (typeof offset === "number" ? `:${offset}` : "");
+  return (
+    plainText(file).replace(/\s+/g, " ") +
+    (typeof offset === "number" ? `:${offset}` : "")
+  );
 }
 
 /** What both parts of a read's row know of it, as Pi last told them. */
@@ -104,20 +118,34 @@ class ReadPart implements Component {
   constructor(
     private readonly row: Row,
     private readonly part: "call" | "result",
-    private readonly inner: Component | undefined,
-  ) {}
+    inner: Component | (() => Component | undefined) | undefined,
+  ) {
+    if (typeof inner === "function") this.make = inner;
+    else this.made = inner;
+  }
+
+  /** What `base` draws for the part: made when first drawn, where that costs. */
+  private make: (() => Component | undefined) | undefined;
+  private made: Component | undefined;
+  private get inner(): Component | undefined {
+    if (this.make) {
+      this.made = this.make();
+      this.make = undefined;
+    }
+    return this.made;
+  }
 
   private kept: { key: string; lines: string[] } | undefined;
 
   invalidate(): void {
     this.kept = undefined;
-    this.inner?.invalidate();
+    this.made?.invalidate();
   }
 
   /** A click on what `base` drew goes on to it, at its own place in the box. */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     const row = this.row;
-    const inner = this.inner;
+    const inner = this.made;
     if (row.skill !== undefined || !inner?.handleMouse) return undefined;
     if (row.self) {
       this.kept = undefined;
@@ -137,9 +165,7 @@ class ReadPart implements Component {
   render(width: number): string[] {
     const row = this.row;
     const group = row.groups?.of(row.callId);
-    // A read that turned out to load a skill is no file's, and is drawn.
-    if (!group && row.skill === undefined && row.groups?.dropped?.(row.callId))
-      return [];
+    if (!group && row.groups?.dropped?.(row.callId)) return [];
     const key = `${width} ${row.state?.readResult === true} ${JSON.stringify(group)}`;
     if (this.kept?.key !== key)
       this.kept = { key, lines: this.draw(width, group) };
@@ -149,7 +175,6 @@ class ReadPart implements Component {
   private draw(width: number, group: CallGroup | undefined): string[] {
     const row = this.row;
     const part = this.part;
-    const inner = this.inner;
     const { theme, skill } = row;
     const name = theme.fg("toolTitle", theme.bold(skill ?? "read"));
     // A skill that loaded is its name alone; opened or failed, all of it.
@@ -168,7 +193,7 @@ class ReadPart implements Component {
     }
     // Another extension's rows that draw themselves need no box of ours.
     if (skill === undefined && row.self)
-      return [...(inner?.render(width) ?? [])];
+      return [...(this.inner?.render(width) ?? [])];
     // A reply's reads are one row, until one of them is opened.
     if (skill === undefined && row.groups && !row.expanded && !group?.open)
       return part === "result"
@@ -180,7 +205,7 @@ class ReadPart implements Component {
     const shown =
       part === "call" && skill !== undefined
         ? new ChipLines(`${chip(theme, SKILL)} `, name)
-        : inner;
+        : this.inner;
     return boxRows(
       theme,
       row,
@@ -245,22 +270,21 @@ export function skillReadRenderers<R extends Renderers>(
     renderResult: (result, options, theme, context) => {
       if (context.state) context.state.readResult = true;
       const row = rowOf(theme, context);
+      const kept = { ...context, lastComponent: undefined };
       // A file of a reply's row is shown only once that is opened, and then
-      // whole, whichever of its rows was the one opened.
-      const whole = row.groups !== undefined && row.skill === undefined;
+      // whole, whichever of its rows was the one opened: laid out when it is
+      // first drawn, since coloring a file costs and most are never opened.
+      if (row.groups !== undefined && row.skill === undefined)
+        return new ReadPart(row, "result", () =>
+          base.renderResult?.(result, { ...options, expanded: true }, theme, {
+            ...kept,
+            expanded: true,
+          }),
+        );
       return new ReadPart(
         row,
         "result",
-        base.renderResult?.(
-          result,
-          whole ? { ...options, expanded: true } : options,
-          theme,
-          {
-            ...context,
-            ...(whole ? { expanded: true } : {}),
-            lastComponent: undefined,
-          },
-        ),
+        base.renderResult?.(result, options, theme, kept),
       );
     },
   };
