@@ -14,7 +14,7 @@ import {
   type GitPanel,
   type PullRequestIndex,
 } from "../../../src/modes/git/mode.ts";
-import { detail, index } from "./fixture.ts";
+import { detail, index, pullRequest } from "./fixture.ts";
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -78,10 +78,16 @@ function setup(prs: PullRequestIndex | undefined = undefined) {
     target: { deliver: vi.fn() },
     autocomplete: undefined,
   };
-  const send = (key: string) => def.handleInput(key, mode);
+  /** A key that comes before the frame its predecessor asked for. */
+  const fast = (key: string) => def.handleInput(key, mode);
   /** The screen at 100×40, its blank fill rows trimmed away. */
   const render = () =>
     def.renderScreen?.(100, 40, theme).join("\n").trimEnd() ?? "";
+  /** A key of somebody who saw the screen: a frame is drawn before it. */
+  const send = (key: string) => {
+    render();
+    fast(key);
+  };
   const enter = async () => {
     def.onEnter?.(mode);
     await flush();
@@ -90,6 +96,7 @@ function setup(prs: PullRequestIndex | undefined = undefined) {
     def,
     mode,
     send,
+    fast,
     render,
     enter,
     dispatch,
@@ -219,6 +226,50 @@ describe("git focus and actions", () => {
     t.send("d");
     expect(t.render()).not.toContain("›");
     expect(t.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("a key acts only on what a frame drew", () => {
+  it("acts on no worktree the cursor moved to since the last frame", async () => {
+    for (const key of ["\r", "d", "x"]) {
+      const t = setup();
+      await t.enter();
+      t.send("w");
+      // The frame has feature-x selected: the next two keys come before another.
+      expect(t.render()).toContain("› feature-x");
+      t.fast("j");
+      t.fast(key);
+      expect(t.dispatch).not.toHaveBeenCalled();
+      expect(t.render()).toContain("› main");
+      t.fast(key);
+      expect(t.dispatch).toHaveBeenCalledTimes(1);
+      expect(t.dispatch.mock.calls[0]?.[0]).toContain(" main");
+    }
+  });
+
+  it("opens and reviews no pull request the cursor moved to since the last frame", async () => {
+    const second = { ...pullRequest, number: 7, branch: "main" };
+    const t = setup({ prs: [pullRequest, second], ahead: new Map() });
+    await t.enter();
+    await flush();
+    const shown = () => stripTerminalSequences(t.render());
+    t.send("\t");
+    expect(shown()).toContain(`› #${pullRequest.number}`);
+    t.fast("j");
+    for (const key of ["\r", "o", "v"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.screens.depth).toBe(1);
+    expect(shown()).toContain("› #7");
+    t.fast("o");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #7 web");
+  });
+
+  it("acts on nothing before the first frame", async () => {
+    const t = setup(index());
+    await t.enter();
+    for (const key of ["w", "\r", "x", "o", "v"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.screens.depth).toBe(1);
   });
 });
 

@@ -311,6 +311,19 @@ export function createObjMode(
   let selectedAgent: string | undefined;
   let selectedObjective: string | undefined;
   /**
+   * What the last frame of the overview drew: the objective a key would act
+   * on, and where the cursor was. A key acts on that and on nothing else:
+   * not on a row the cursor moved to since, which no frame has shown.
+   */
+  let drawn:
+    | {
+        objective: string | undefined;
+        focus: Focus | undefined;
+        item: string | undefined;
+        agent: string | undefined;
+      }
+    | undefined;
+  /**
    * The selected agent's recording, replayed: its view, or none when the
    * recording could not be read. `stamp` is the listing it was read at, and
    * `behind` that it was to be read again while the user was scrolled up.
@@ -398,6 +411,7 @@ export function createObjMode(
     selectedItem = undefined;
     selectedAgent = undefined;
     selectedObjective = undefined;
+    drawn = undefined;
     closeStatus();
     closeReplay();
     tailPending = false;
@@ -1056,7 +1070,15 @@ export function createObjMode(
       }
       const view = panel.objective?.view;
       const on = view ?? selected();
-      if (on === undefined) return;
+      // Only what the last frame showed selected, where it showed it.
+      if (
+        on === undefined ||
+        drawn?.objective !== on.key ||
+        drawn.focus !== focus ||
+        drawn.item !== selectedItem ||
+        drawn.agent !== selectedAgent
+      )
+        return;
       // It asks nothing: it closes the session, or says in the chat why not.
       if (data === "x") return act(`/obj close ${on.key}`, mode);
       if (data === "a") return act(`/obj archive ${on.key}`, mode);
@@ -1092,6 +1114,15 @@ export function createObjMode(
       );
       // Once another screen is asked for, no status is to come.
       watch(opening() ? undefined : status);
+      drawn =
+        panel === undefined || opening() || lines.length === 0
+          ? undefined
+          : {
+              objective: panel.objective?.view.key ?? selected()?.key,
+              focus,
+              item: selectedItem,
+              agent: selectedAgent,
+            };
       return lines;
     },
   });

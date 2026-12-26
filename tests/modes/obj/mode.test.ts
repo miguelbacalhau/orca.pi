@@ -249,10 +249,16 @@ function setup(initial: OrcaPanel = panel()) {
     target: { deliver: (line) => dispatch(line) },
     autocomplete: undefined,
   };
-  const send = (key: string) => def.handleInput(key, mode);
+  /** A key that comes before the frame its predecessor asked for. */
+  const fast = (key: string) => def.handleInput(key, mode);
   /** The screen at 100×40, its blank fill rows trimmed away. */
   const render = () =>
     def.renderScreen?.(100, 40, theme).join("\n").trimEnd() ?? "";
+  /** A key of somebody who saw the screen: a frame is drawn before it. */
+  const send = (key: string) => {
+    render();
+    fast(key);
+  };
   const enter = async () => {
     def.onEnter?.(mode);
     await flush();
@@ -264,6 +270,7 @@ function setup(initial: OrcaPanel = panel()) {
     def,
     mode,
     send,
+    fast,
     render,
     enter,
     signal,
@@ -595,7 +602,7 @@ describe("obj mode cursor and screens", () => {
       if (key === "the wheel")
         t.def.scroller?.()?.({ rows: -3 }, { x: 0, y: 0 });
       else if (key === "PageUp") t.def.scroller?.()?.({ pages: -1 });
-      else t.send(key);
+      else t.fast(key);
       expect(t.render()).toContain("· scrolled");
       expect(t.render()).toContain("old ");
       expect(t.render()).not.toContain("new ");
@@ -812,6 +819,38 @@ describe("actions", () => {
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
       `/obj close ${RETRY_KEY}`,
     );
+  });
+
+  it("acts on no objective the cursor moved to since the last frame", async () => {
+    for (const key of ["x", "a", "\r", "d"]) {
+      const t = setup(objectiveList());
+      await t.enter();
+      expect(titles(t.render())[0]).toBe("› Retry");
+      const reads = t.readPanel.mock.calls.length;
+      // Both come before another frame: the second is for a row nobody saw selected.
+      t.fast("j");
+      t.fast(key);
+      expect(t.dispatch).not.toHaveBeenCalled();
+      expect(t.readPanel).toHaveBeenCalledTimes(reads);
+      expect(titles(t.render())[1]).toBe("› Two files");
+      if (key === "d") continue;
+      t.fast(key);
+      expect(t.dispatch.mock.calls[0]?.[0]).toContain(OBJECTIVE_KEY);
+    }
+  });
+
+  it("opens no phase or agent the cursor moved to since the last frame, and acts on nothing before the first", async () => {
+    const t = setup(objectivePanel({ loaded: false }));
+    await t.enter();
+    for (const key of ["x", "a", "\r"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("i");
+    t.render();
+    t.fast("j");
+    t.fast("\r");
+    expect(t.def.screens.depth).toBe(1);
+    t.send("\r");
+    expect(t.def.screens.depth).toBe(2);
   });
 
   it("does not go into the objective by an Enter meant for an agent that is gone", async () => {

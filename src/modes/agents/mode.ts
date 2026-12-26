@@ -108,6 +108,12 @@ export function createAgentsMode(
   let hideThinking = true;
   let lastWidth = 0;
   let tiling: Tiling | undefined;
+  /**
+   * What the last frame drew: the agent its keys were for, in which region,
+   * and the agents that had a pane. A key acts on that and on nothing
+   * else: not on a roster row no frame showed the cursor on.
+   */
+  let drawn: { region: typeof region; id: string | undefined } | undefined;
   let visit: ModeContext | undefined;
   let unsubscribe: (() => void) | undefined;
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -134,6 +140,7 @@ export function createAgentsMode(
     region = undefined;
     zoomed = false;
     tiling = undefined;
+    drawn = undefined;
   };
 
   // Also called by session_start: the registered definition outlives the
@@ -203,6 +210,14 @@ export function createAgentsMode(
   const target = (): string | undefined =>
     region === "roster" ? cursor : (focus ?? activePane());
 
+  /** That agent, if the last frame drew it as the one the keys are for. */
+  const subject = (): string | undefined => {
+    const id = target();
+    return id !== undefined && drawn?.region === region && drawn?.id === id
+      ? id
+      : undefined;
+  };
+
   const step = (
     ids: readonly string[],
     current: string | undefined,
@@ -250,7 +265,7 @@ export function createAgentsMode(
     } else if (by) {
       scroll(by);
     } else if (data === " ") {
-      const id = target();
+      const id = subject();
       const agent = agents.find((entry) => entry.id === id);
       if (agent === undefined) return;
       if (!isShown(agent)) show(agent.id);
@@ -270,15 +285,20 @@ export function createAgentsMode(
       );
       region = focus === undefined ? region : "panes";
     } else if (matchesKey(data, "enter")) {
-      if (region === "roster" && cursor !== undefined) {
+      if (region === "roster") {
+        if (cursor === undefined || subject() !== cursor) return;
         show(cursor);
         focus = cursor;
         zoomed = true;
         region = "panes";
       } else if (focus !== undefined) {
+        if (subject() !== focus) return;
         zoomed = !zoomed;
       } else if (shown[0] !== undefined) {
-        focus = activePane() ?? shown[0];
+        // The first pane, as the last frame had it.
+        const first = activePane() ?? tiling?.tiled[0];
+        if (first === undefined || !panes.has(first)) return;
+        focus = first;
         zoomed = true;
         region = "panes";
       }
@@ -291,7 +311,7 @@ export function createAgentsMode(
       for (const pane of panes.values())
         pane.view.setHideThinking(hideThinking);
     } else if (data === "x") {
-      const id = target();
+      const id = subject();
       const agent = agents.find((entry) => entry.id === id);
       if (agent === undefined || agent.status === "running") return;
       source.dismiss(agent.id);
@@ -330,6 +350,7 @@ export function createAgentsMode(
 
     if (agents.length === 0) {
       tiling = undefined;
+      drawn = undefined;
       closePanes();
       return centred(
         source === hub
@@ -433,6 +454,22 @@ export function createAgentsMode(
         body.push(...beside(blocks, paneHeight));
       });
     }
+    // A roster row is on screen with the roster, since its window is around
+    // the cursor; a pane's agent when it has a pane.
+    const id = target();
+    drawn = {
+      region,
+      id:
+        id === undefined
+          ? undefined
+          : region === "roster"
+            ? roster.length > 2 && rosterWidth > 2
+              ? id
+              : undefined
+            : tiled.has(id) && panes.has(id)
+              ? id
+              : undefined,
+    };
     return [
       ...beside([roster, body], height),
       hints(filled() ? PANE_HINT : LIST_HINT, width, theme),

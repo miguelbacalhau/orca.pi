@@ -148,7 +148,8 @@ function mount(
   (
     editor as unknown as { onAction(id: string, fn: () => void): void }
   ).onAction("app.exit", exit);
-  const send = (...keys: string[]) => {
+  /** Keys that come before the frame their predecessors asked for. */
+  const fast = (...keys: string[]) => {
     for (const key of keys) editor.handleInput(key);
   };
   const screen = () =>
@@ -159,7 +160,24 @@ function mount(
   /** The mode the editor's box names, read off its frame. */
   const active = () =>
     /AGENTS/.test(editor.render(width).join("")) ? "agents" : "other";
-  return { mode, editor, send, screen, text, active, exit, requestRender };
+  /** Keys of somebody who saw the screen: a frame is drawn before each. */
+  const send = (...keys: string[]) => {
+    for (const key of keys) {
+      if (active() === "agents") screen();
+      editor.handleInput(key);
+    }
+  };
+  return {
+    mode,
+    editor,
+    send,
+    fast,
+    screen,
+    text,
+    active,
+    exit,
+    requestRender,
+  };
 }
 
 /** Pane titles in the frame, left to right, top to bottom. */
@@ -256,7 +274,8 @@ describe("agents mode entry and empty states", () => {
     expect(text).toContain("(all agents hidden · space to show)");
     expect(text).toMatch(/○ plan/);
     expect(source.leased()).toEqual([]);
-    view.send(" ");
+    // The roster is up now, and its cursor is where the keys go.
+    view.send("j", " ");
     expect(paneNames(view.screen())).toEqual(["plan"]);
   });
 
@@ -362,6 +381,35 @@ describe("agents mode visibility", () => {
     view.mode.reset();
     view.send("a");
     expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+  });
+});
+
+describe("a key acts only on what a frame drew", () => {
+  it("hides, zooms and dismisses no agent the cursor moved to since the last frame", () => {
+    const source = new FakeSource();
+    source.agents = [
+      liveAgent("plan"),
+      liveAgent("done", { status: "failed", endedAt: 1000 }),
+    ];
+    const view = mount(source);
+    view.send("a", "j");
+    expect(view.text()).toMatch(/● plan/);
+    // The frame has the cursor on plan: these come before another one.
+    view.fast("j", " ", "x", ENTER);
+    expect(source.dismissed).toEqual([]);
+    expect(paneNames(view.screen())).toEqual(["plan", "done"]);
+    view.fast("x");
+    expect(source.dismissed).toEqual(["done"]);
+  });
+
+  it("acts on no roster row while the roster is not on screen", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan"), liveAgent("review")];
+    // Two panes above each other, and no room for the roster beside them.
+    const view = mount(source, 80, 30);
+    view.send("a", "j", " ", "x", ENTER);
+    expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+    expect(source.dismissed).toEqual([]);
   });
 });
 

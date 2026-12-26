@@ -230,6 +230,20 @@ export function createGitMode(
   let warming: AbortController | undefined;
   // The comment filter is a preference: it survives a visit.
   let showAll = false;
+  /**
+   * What the last frame drew: where the cursor was, and the pull request
+   * the screen was about. A key acts on that and on nothing else: not on a
+   * row the cursor moved to since, nor on what a read put in its place,
+   * which no frame has shown.
+   */
+  let drawn:
+    | {
+        focus: Focus | undefined;
+        path: string | undefined;
+        pr: number | undefined;
+        subject: number | undefined;
+      }
+    | undefined;
 
   const cancelWarm = (): void => {
     clearTimeout(warmTimer);
@@ -249,6 +263,7 @@ export function createGitMode(
     prs = undefined;
     prsPending = false;
     detail = undefined;
+    drawn = undefined;
   };
 
   /** Only the newest read in this visit and session may touch the view. */
@@ -277,10 +292,33 @@ export function createGitMode(
   });
   /** The pull request `v` and `o` act on; see `subjectPullRequest`. */
   const subjectPr = () => subjectPullRequest(panel?.snapshot, view());
-  const _activeName = () => {
-    const active = panel?.snapshot?.active;
-    return active === undefined ? undefined : path.basename(active);
+  /** Notes what a frame of `width` by `height` drew, for the keys that act. */
+  const draw = (width: number, height: number): void => {
+    drawn =
+      panel?.snapshot === undefined || width < 1 || height < 1
+        ? undefined
+        : {
+            focus,
+            path: selectedPath,
+            pr: selectedPr,
+            subject: subjectPr()?.number,
+          };
   };
+  /** Whether the cursor is where the last frame drew it. */
+  const cursorDrawn = (): boolean =>
+    drawn !== undefined &&
+    drawn.focus === focus &&
+    drawn.path === selectedPath &&
+    drawn.pr === selectedPr;
+  /** The pull request a key acts on: the subject, if the last frame was about it. */
+  const drawnPr = () => {
+    const pr = subjectPr();
+    return pr !== undefined && cursorDrawn() && drawn?.subject === pr.number
+      ? pr
+      : undefined;
+  };
+  /** The worktree a key acts on: the highlighted one, if the last frame drew it so. */
+  const drawnEntry = () => (cursorDrawn() ? highlighted() : undefined);
   /**
    * Warms the subject row's detail, debounced unless `immediate`, and
    * cancelling whatever was in flight. A detail that lands for a row the
@@ -413,7 +451,7 @@ export function createGitMode(
     } else if (data === "o") {
       // The keyboard path to the same place the number's OSC 8 link goes,
       // for terminals that swallow the escape rather than linking it.
-      const pr = subjectPr();
+      const pr = drawnPr();
       if (pr !== undefined) act(`/git pr #${pr.number} web`, mode);
     } else {
       return false;
@@ -430,6 +468,7 @@ export function createGitMode(
       shared(data, mode);
     },
     render(width, height, theme) {
+      draw(width, height);
       return renderReview(panel, view(), width, height, theme);
     },
   });
@@ -503,7 +542,7 @@ export function createGitMode(
       }
       if (shared(data, mode)) return;
       if (data === "v") {
-        if (subjectPr() !== undefined) {
+        if (drawnPr() !== undefined) {
           definition.screens.push(review(), mode);
         }
         return;
@@ -525,13 +564,13 @@ export function createGitMode(
       }
       if (focus === "prs") {
         // Selecting a pull request opens it, as clicking its number does.
-        const pr = subjectPr();
+        const pr = drawnPr();
         if (pr !== undefined && matchesKey(data, "enter")) {
           act(`/git pr #${pr.number} web`, mode);
         }
         return;
       }
-      const entry = highlighted();
+      const entry = drawnEntry();
       if (entry === undefined) return;
       if (matchesKey(data, "enter")) {
         act(`/git worktree switch ${entry.name}`, mode);
@@ -543,6 +582,7 @@ export function createGitMode(
       // Anything else is swallowed; Escape uses the separate modal hook.
     },
     render(width, height, theme) {
+      draw(width, height);
       return renderOverview(panel, view(), width, height, theme);
     },
   });
