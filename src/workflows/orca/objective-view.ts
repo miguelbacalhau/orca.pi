@@ -70,6 +70,7 @@ import {
 import type { Aside } from "./set-aside.ts";
 import {
   type Build,
+  buildLabel,
   outageLabel,
   type PhaseActivity,
   phaseActivity,
@@ -462,6 +463,27 @@ const sessionFacts = (session: ObjectiveSession): StandingFacts => ({
   planning: lockPresent(planningLock(session.repo, session.key)),
 });
 
+/**
+ * What ending the session of objective `key` stops, in a few words each, by
+ * what it is: the next build or turn is another one.
+ */
+export function endsWith(
+  repo: Repository,
+  key: string,
+  session: Pick<ObjectiveSession, "work" | "beside">,
+): Map<unknown, string> {
+  const ends = new Map<unknown, string>();
+  const build = runningBuild(repo, key);
+  if (build !== undefined) {
+    const shown = buildOf(repo, key);
+    ends.set(build, `its build${shown ? ` (${buildLabel(shown)})` : ""}`);
+  }
+  for (const { id, what, starts } of besideOf(session))
+    if (!starts || build === undefined) ends.set(id, what);
+  for (const work of session.work) ends.set(work, work.what);
+  return ends;
+}
+
 /** What needs the user in `session` now: what it asked, and a reply they have not read. */
 export function needsOf(session: ObjectiveSession): Need[] {
   const { reply } = session;
@@ -476,12 +498,16 @@ export function needsOf(session: ObjectiveSession): Need[] {
 /**
  * The objective's view, from its records and the journals its executors write.
  * `moved`: git is asked again only once a ref its answers rest on moved.
+ * `logs`: the log root, where its conversation is.
  */
 export async function objectiveView(
   exec: Exec,
   repo: Repository,
   key: string,
-  { moved = false }: { moved?: boolean } = {},
+  {
+    moved = false,
+    logs = logRoot(),
+  }: { moved?: boolean; logs?: string | undefined } = {},
 ): Promise<ObjectiveView> {
   const read = keep(
     `records ${objectiveDir(repo, key)}`,
@@ -491,7 +517,7 @@ export async function objectiveView(
   const git = answering(exec, repo, read.objective, moved);
   const { records, state } = await readAtTip(git, repo, read);
   const behind = await behindBase(git, repo, records.objective, state);
-  const reply = lastWords(repo, key).lastAnswer;
+  const reply = lastWords(key, logs).lastAnswer;
   return {
     ...buildView(repo, key, records, state, behind),
     ...(reply ? { lastReply: { ...reply, text: plainText(reply.text) } } : {}),
@@ -952,7 +978,8 @@ function written(file: string): string | null {
  * A digest of what the objective surfaces read: of every objective when its
  * records or its branch moved, who holds its locks and where its build is, of the sessions
  * this Pi hosts what they do, and of those in `details` the refs git is asked
- * about, the saved conversation, the journals
+ * about, the conversation (which file it is, by a stat of the log root, and how
+ * that file stands), the journals
  * of the active phases, which hold the references to their agents' sessions,
  * and each referenced recording under the log root `logs` that has not ended.
  * Stats only, and a plan or a journal only for what is built or in detail.
@@ -1028,7 +1055,7 @@ function detailSignature(
   // The discussion's agents are referenced by the objective's journal,
   // watched with the records.
   const sessions = new Set(discussionSessions(repo, key));
-  const parts: unknown[] = [refs, conversationStamp(repo, key)];
+  const parts: unknown[] = [refs, conversationStamp(key, logs)];
   for (const dir of openAttempts(repo, key, plan)) {
     parts.push(journalsStamp(dir), written(path.join(dir, "events.jsonl")));
     for (const session of attemptSessions(dir)) sessions.add(session);

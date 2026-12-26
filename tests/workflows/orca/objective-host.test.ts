@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RpcRecord } from "../../../src/core/rpc/api.ts";
 import { isHubPrompt } from "../../../src/workflows/orca/objective-child.ts";
+import { conversationsOf } from "../../../src/workflows/orca/objective-conversations.ts";
 import {
   lastLine,
   type ObjectiveSession,
@@ -12,15 +13,21 @@ import {
   sessionLock,
 } from "../../../src/workflows/orca/objective-owner.ts";
 import {
-  conversationFile,
   executorLock,
+  loadObjective,
+  loadPlan,
+  objectiveDir,
+  saveResearch,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
   alive,
+  ENTRY,
   type HostFixture,
   hostFixture,
   notified,
+  PI,
 } from "./host-fixture.ts";
+import { BASE } from "./objective-fixture.ts";
 
 /**
  * The host against real `pi --mode rpc` children. Each is started once and
@@ -236,6 +243,56 @@ describe("an objective's session", () => {
     }
   });
 
+  it("has what the user asked of it underway until it answered, but for what only reads", async () => {
+    const child = (
+      session as unknown as {
+        child: { request(command: { type: string }): Promise<unknown> };
+      }
+    ).child;
+    const real = child.request.bind(child);
+    /** The answers that are held back, by the request's type. */
+    const held = new Map<string, (answer: unknown) => void>();
+    const request = vi
+      .spyOn(child, "request")
+      .mockImplementation((command) =>
+        ["set_model", "compact", "abort"].includes(command.type)
+          ? new Promise((done) => held.set(command.type, done))
+          : real(command),
+      );
+    try {
+      expect(session.handing).toBe(false);
+      // A model whose check is slow, a compaction that is not heard to run yet.
+      const model = session.control("set_model", {
+        provider: "p",
+        modelId: "m",
+      });
+      expect(session.handing).toBe(true);
+      const compact = session.control("compact");
+      held.get("set_model")?.({});
+      await model;
+      expect(session.handing).toBe(true);
+      held.get("compact")?.({});
+      await compact;
+      expect(session.handing).toBe(false);
+      const abort = session.abort();
+      expect(session.handing).toBe(true);
+      held.get("clear_queue")?.({});
+      held.get("abort")?.({});
+      await abort;
+      expect(session.handing).toBe(false);
+      // What only reads cuts nothing off.
+      const read = session.control("get_commands");
+      expect(session.handing).toBe(false);
+      await read;
+      // One that failed is over too.
+      request.mockRejectedValueOnce(new Error("No such model"));
+      await expect(session.control("cycle_model")).rejects.toThrow("No such");
+      expect(session.handing).toBe(false);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it("ends a slash command with its handler, and fails it when that threw", async () => {
     await expect(session.fromUser("/boom")).rejects.toThrow("It broke");
     await expect(session.fromUser("/obj status")).resolves.toBe("handled");
@@ -243,7 +300,7 @@ describe("an objective's session", () => {
   });
 
   it("stays where it is and on its objective, each refusal one line", async () => {
-    const file = conversationFile(f.repo, key);
+    const file = f.conversation(key);
     const other = await f.objective("Other thing");
     for (const line of [
       "/worktree switch main",
@@ -413,7 +470,7 @@ describe("an objective's session", () => {
   });
 
   it("says that a hub's message was delivered only once it is saved, and fails one the session ends before", async () => {
-    const file = conversationFile(f.repo, key);
+    const file = f.conversation(key);
     await session.fromHub("Is it there?");
     expect(fs.readFileSync(file, "utf8")).toContain("Is it there?");
     await vi.waitFor(
@@ -589,6 +646,106 @@ describe("an objective's session", () => {
     await first.ready;
     await first.fromUser("/obj status");
     await first.stop();
+  });
+
+  it("starts anew on another conversation, the one before kept, and goes on from the records", async () => {
+    const key = await f.objective("Files in twos", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    const mine = f.hub();
+    const idle = (of: ObjectiveSession) =>
+      vi.waitFor(() => expect(of.busy || of.handing).toBe(false), wait);
+    const chat = async (of: ObjectiveSession) =>
+      JSON.stringify((await of.entries()).entries);
+    // This hub created it: its first session begins with the research.
+    mine.host.created(f.repo, key);
+    const first = mine.open(key);
+    await first.ready;
+    await vi.waitFor(
+      async () => expect(await chat(first)).toContain("call obj_research"),
+      wait,
+    );
+    await idle(first);
+    // A plan waits for the user.
+    await first.fromUser(call(["obj_plan", { objective: key }]));
+    await vi.waitFor(() => expect(first.asked).toHaveLength(1), wait);
+    const [question] = first.asked;
+    await idle(first);
+    const old = f.conversation(key);
+    const pid = f.pid(key);
+
+    const next = mine.host.renew(
+      {
+        repo: f.repo,
+        key,
+        hub: f.bare.main,
+        logs: f.logs,
+        entry: ENTRY,
+        pi: PI,
+      },
+      loadObjective(f.repo, key).worktree,
+    );
+    // The file is there at once, and the one before is the old session's.
+    const file = f.conversation(key);
+    expect(conversationsOf(f.logs, key)).toEqual([old, file]);
+    expect([next === first, first.over, mine.open(key)]).toEqual([
+      false,
+      true,
+      next,
+    ]);
+    await next.ready;
+    // The lease passed on: the one ended before the other took it.
+    expect(first.stopped).toBe(true);
+    expect([alive(pid), f.pid(key) === pid]).toEqual([false, false]);
+    expect(String(next.owned.from) >= String(first.owned.to)).toBe(true);
+    expect(await f.hub().open(key).ready.catch(String)).toContain(
+      `is owned by another Pi session (pid ${f.pid(key)}`,
+    );
+    // The old chat is as it was left, and the new one has nothing of it:
+    // no research begins again, and the plan that waits is asked in it.
+    const left = fs.readFileSync(old, "utf8");
+    expect(left).toContain("call obj_research");
+    await vi.waitFor(() => expect(next.asked).toEqual([question]), wait);
+    const begun = await chat(next);
+    expect(begun).not.toContain("obj_research");
+    expect(begun).toContain(question.id);
+    expect(next.busy).toBe(false);
+    expect(next.reply).toBeUndefined();
+    // There the user's word approves it, with it before them.
+    await next.fromUser(
+      call(["obj_start", { objective: key }]),
+      undefined,
+      question.id,
+    );
+    await vi.waitFor(
+      () => expect(loadPlan(f.repo, key)?.proposal).toBe(2),
+      wait,
+    );
+    await vi.waitFor(
+      () => expect(f.journal(key)).toContain("executor-started"),
+      wait,
+    );
+    await next.stop();
+    // Opened again, it goes on in the new one, and makes no third.
+    const again = mine.open(key);
+    await again.ready;
+    expect(await chat(again)).toContain(question.id);
+    expect(conversationsOf(f.logs, key)).toEqual([old, file]);
+    expect(fs.readFileSync(old, "utf8")).toBe(left);
+    await again.stop();
+  });
+
+  it("begins no objective in an empty conversation that its records say was researched", async () => {
+    const key = await f.objective("Researched thing");
+    saveResearch(f.repo, key, { status: "failed", commit: BASE, detail: "x" });
+    const mine = f.hub();
+    mine.host.created(f.repo, key);
+    const session = mine.open(key);
+    await session.ready;
+    await session.fromUser("Hello");
+    await vi.waitFor(() => expect(session.reply?.says).toBe("ok"), wait);
+    const { entries } = await session.entries();
+    expect(JSON.stringify(entries)).not.toContain("call obj_research");
+    await session.stop();
   });
 
   it("is refused for what no session could run in", async () => {

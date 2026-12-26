@@ -30,6 +30,8 @@ export interface EvidenceSources {
   signal: Signal;
   /** The records directory of the signal's objective. */
   records?: string;
+  /** That objective's conversation: the latest session of its orchestrator. */
+  conversation?: string;
   /** The recordings of that objective's agents, and of the session that signalled. */
   recordings: readonly string[];
   /** The project's provisioning script, `.orca/setup`. */
@@ -286,7 +288,7 @@ async function fill(
     );
     const rest = noted(done.cut, done.left);
     layout.push(
-      `${target}/: Orca's records of the objective: journal.jsonl, conversation.jsonl (its session's chat), objective.json, plan.json, decisions.json, loop/<phase>/<attempt>/ (events.jsonl, manifest.json, workflow/, reviews/, verification/), loop/final/${rest ? ` (${rest})` : ""}`,
+      `${target}/: Orca's records of the objective: journal.jsonl, objective.json, plan.json, decisions.json, loop/<phase>/<attempt>/ (events.jsonl, manifest.json, workflow/, reviews/, verification/), loop/final/${rest ? ` (${rest})` : ""}`,
     );
   }
 
@@ -321,21 +323,31 @@ async function fill(
   }
 
   stopped();
-  const conversation = signal.from.conversation;
-  if (
-    conversation &&
-    !(sources.records && conversation.startsWith(sources.records + path.sep))
-  ) {
+  const noticer = signal.from.conversation;
+  // The objective's own session may be who signalled: its chat is one file.
+  for (const [file, name, what] of [
+    [
+      sources.conversation === noticer ? undefined : sources.conversation,
+      "objective-conversation.jsonl",
+      "the objective's chat, the latest session of its orchestrator",
+    ],
+    [
+      noticer,
+      "noticer-conversation.jsonl",
+      "the chat of the session that signalled",
+    ],
+  ] as const) {
+    if (file === undefined) continue;
     try {
-      const stat = await fs.promises.stat(conversation);
+      const stat = await fs.promises.stat(file);
       const done = await copyBounded(
-        conversation,
-        path.join(folder, "noticer-conversation.jsonl"),
+        file,
+        path.join(folder, name),
         stat.size,
         CONVERSATION_CAP,
       );
       layout.push(
-        `noticer-conversation.jsonl: the chat of the session that signalled${done.cut ? " (cut to head and tail)" : ""}`,
+        `${name}: ${what}${done.cut ? " (cut to head and tail)" : ""}`,
       );
     } catch {
       // The session never saved, or its file is gone.

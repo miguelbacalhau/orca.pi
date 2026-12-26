@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +6,6 @@ import {
   getAgentDir,
   hasTrustRequiringProjectResources,
   ProjectTrustStore,
-  SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -18,7 +16,10 @@ import {
 import { readSnapshot } from "../../core/worktree/api.ts";
 import type { Objective } from "./objective.ts";
 import { BEGIN_FLAG, OBJECTIVE_FLAG } from "./objective-child.ts";
-import { conversationFile } from "./objective-store.ts";
+import {
+  conversationFile,
+  newConversation,
+} from "./objective-conversations.ts";
 import { type Repository, repository } from "./store.ts";
 
 /** The entry of the Orca this code is part of. */
@@ -128,23 +129,6 @@ async function otherExtensions(
 }
 
 /**
- * The file of the objective's conversation, made when there is none yet. Pi
- * creates one only with the first message, and what is kept in it before,
- * like the discuss switch, would be gone when the session is opened again. It is
- * Pi that writes the header, into an empty file. Only under `holdLaunch`.
- */
-function conversation(repo: Repository, { key, worktree }: Objective): string {
-  const file = conversationFile(repo, key);
-  if (!fs.existsSync(file)) {
-    const draft = `${file}.${randomUUID()}.tmp`;
-    fs.writeFileSync(draft, "", { flag: "wx" });
-    SessionManager.open(draft, undefined, worktree);
-    fs.renameSync(draft, file);
-  }
-  return file;
-}
-
-/**
  * Why no objective's session can run the Orca at `entry`; undefined when one
  * can. In a worktree of the repository itself it would run code that it, or
  * another session, is changing.
@@ -196,6 +180,8 @@ export async function sessionArgs(
     entry: string;
     /** The directory the hub runs in. */
     hub: string;
+    /** The log root, where the objective's conversations are. */
+    logs: string;
     /** The objective is new: an empty conversation starts with its research. */
     begin?: boolean;
     scope: ExecutionScope;
@@ -232,6 +218,8 @@ export async function sessionArgs(
     objective.key,
     ...(options.begin ? [`--${BEGIN_FLAG}`] : []),
     "--session",
-    conversation(repo, objective),
+    // The latest, or a first one: only under `holdLaunch`.
+    conversationFile(options.logs, objective.key) ??
+      newConversation(options.logs, objective.key, worktree),
   ];
 }

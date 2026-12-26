@@ -64,6 +64,7 @@ import {
 } from "./health-store.ts";
 import { type HealthItem, healthCount } from "./health-view.ts";
 import { hostedObjective } from "./objective-child.ts";
+import { conversationFile } from "./objective-conversations.ts";
 import { runningBuild } from "./objective-owner.ts";
 import { findObjective, objectiveAtPath } from "./objective-session.ts";
 import { objectiveDir } from "./objective-store.ts";
@@ -444,12 +445,17 @@ export function registerHealth(
           : []),
         ...(signal.from.session ? [signal.from.session] : []),
       ];
+      const conversation =
+        repo && signal.objective
+          ? conversationFile(logs, signal.objective)
+          : undefined;
       const evidence = await buildEvidence({
         dir,
         signal,
         ...(repo && signal.objective
           ? { records: objectiveDir(repo, signal.objective) }
           : {}),
+        ...(conversation === undefined ? {} : { conversation }),
         recordings:
           logs === undefined
             ? []

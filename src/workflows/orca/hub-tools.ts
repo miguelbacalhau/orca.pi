@@ -149,8 +149,8 @@ function find(repo: Repository, ref: string): Objective {
 }
 
 /** What its session said last, and in a line what of the hub's came after. */
-function saidLast(repo: Repository, key: string): LastWords {
-  const { unanswered, ...words } = lastWords(repo, key);
+function saidLast(key: string): LastWords {
+  const { unanswered, ...words } = lastWords(key);
   return {
     ...words,
     ...(unanswered === undefined ? {} : { unanswered: line(unanswered, 200) }),
@@ -327,7 +327,7 @@ export function hubTools(
           session: does,
           ...build(key),
           digest: cut(await liveDigest(pi, repo, key), DIGEST),
-          ...saidLast(repo, key),
+          ...saidLast(key),
           ...(session?.queued.length
             ? { queued: session.queued.map((said) => line(said, 200)) }
             : {}),

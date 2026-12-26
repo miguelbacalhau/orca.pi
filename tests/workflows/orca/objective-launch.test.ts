@@ -9,6 +9,7 @@ import {
 } from "../../../src/core/execution/api.ts";
 import { RpcChild } from "../../../src/core/rpc/api.ts";
 import { readAnnouncement } from "../../../src/workflows/orca/objective-child.ts";
+import { conversationFile } from "../../../src/workflows/orca/objective-conversations.ts";
 import {
   BUILTIN_EXTENSIONS,
   ORCA_ENTRY,
@@ -16,7 +17,6 @@ import {
 } from "../../../src/workflows/orca/objective-launch.ts";
 import { ObjectiveOwner } from "../../../src/workflows/orca/objective-owner.ts";
 import {
-  conversationFile,
   loadObjective,
   objectiveDir,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -56,6 +56,7 @@ async function argsFor(key: string, hub: string = f.bare.main, entry = ENTRY) {
   const args = await sessionArgs(f.repo, loadObjective(f.repo, key), {
     entry,
     hub,
+    logs: f.logs,
     scope: new ExecutionScope(),
     problem: (message) => problems.push(message),
   });
@@ -267,7 +268,7 @@ describe("the arguments of an objective's session", () => {
       reason: "Stopped before it started",
     });
     expect(alive(Number(fs.readFileSync(ran, "utf8")))).toBe(false);
-    expect(fs.existsSync(conversationFile(f.repo, key))).toBe(false);
+    expect(conversationFile(f.logs, key)).toBeUndefined();
   });
 
   it("let go of the launch and end it, even when what looked for them will not go", async () => {
@@ -346,7 +347,8 @@ describe("the arguments of an objective's session", () => {
   it("make a session that finds its objective taken end before it reads input or writes", async () => {
     const key = await f.objective("Two files");
     const { args } = await argsFor(key);
-    const file = conversationFile(f.repo, key);
+    const file = f.conversation(key);
+    expect(args.at(-1)).toBe(file);
     // A conversation in which something was said.
     const talk = f.hub().open(key);
     await talk.ready;

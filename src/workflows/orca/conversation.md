@@ -464,6 +464,8 @@ it is over.
 Each objective has a session of its own, in its worktree, which has it loaded and owns it.
 The user goes into another one with `/obj open` (or picks from a list); `/obj status` prints
 this one's digest without a model turn. Starting Pi or switching into an objective's worktree
-(`/worktree switch orca-<slug>`) loads that objective too. `/new`, `/resume`, `/fork`,
-`/reload` or a switch elsewhere unloads it; its records stay on disk. Loading never moves the session: the objective's worktree is reached only by
+(`/worktree switch orca-<slug>`) loads that objective too. In a Pi of its own, `/new`, `/resume`,
+`/fork`, `/reload` or a switch elsewhere unloads it; its records stay on disk. In a session a hub
+hosts, `/new` starts another session of the same objective with an empty chat, which loads it
+from its records, and the others are refused there. Loading never moves the session: the objective's worktree is reached only by
 explicit navigation. Do not load objectives conversationally; point to `/obj open`.

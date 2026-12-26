@@ -48,6 +48,7 @@ import {
   objectiveHost,
   type Reply,
   type SessionState,
+  type Work,
 } from "../../../src/workflows/orca/objective-host.ts";
 import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
 import type { ChatQuestion } from "../../../src/workflows/orca/objective-questions.ts";
@@ -152,6 +153,11 @@ class FakeSession {
   reply: Reply | undefined;
   ending: Reply | undefined;
   busy = false;
+  /** What it does, as a hub hears of it. */
+  work: Work[] = [];
+  handing = false;
+  /** What it says of itself when asked. */
+  says = { running: false, compacting: false, pending: 0 };
   stopped = false;
   readonly generation = 1;
   readonly notes: Notes = {
@@ -200,7 +206,7 @@ class FakeSession {
     entries: this.said.slice(this.said.findIndex((e) => e.id === since) + 1),
     leafId: (this.said.at(-1)?.id as string | undefined) ?? null,
   });
-  facts = async () => ({ pending: 0, streaming: false });
+  facts = async () => this.says;
 }
 
 /** A host of fakes: `sessions` is what runs, `change` what a child would do. */
@@ -218,13 +224,30 @@ function fakeHost() {
     all: () => [...sessions.values()],
     get: (_repo: unknown, key: string) => sessions.get(key),
     open: ({ key }: { key: string }) => {
+      const last = sessions.get(key);
+      if (last && !last.over) return last;
       const session = new FakeSession(key);
       sessions.set(key, session);
       return session;
     },
+    // As the real one: the last is stopped, and another is launched.
+    renew: (request: { key: string }, worktree: string) => {
+      const last = sessions.get(request.key) as FakeSession;
+      renewed.push(worktree);
+      last.stopped = true;
+      last.state = { name: "exited", reason: "Stopped" };
+      const next = host.open(request as never);
+      tell(last, { type: "state" });
+      return next;
+    },
   } as unknown as ObjectiveHost;
+  /** The worktrees a new conversation was made for. */
+  const renewed: string[] = [];
   return {
     host,
+    renewed,
+    /** What a session that is no longer the objective's says. */
+    tell,
     session: (key: string) => sessions.get(key) as FakeSession,
     change(key: string, state: SessionState) {
       const session = sessions.get(key) as FakeSession;
@@ -410,7 +433,6 @@ describe("an objective the user is in", () => {
       "/orca doctor setup",
       "/orca doctor H-20261225100000-ab12cd34",
       "/worktree switch main",
-      "/new",
       "/settings",
       "/model",
       "/nope",
@@ -455,6 +477,205 @@ describe("an objective the user is in", () => {
     expect(screen()).toContain("· waits for a prompt");
     // It is where the user is: the hub is not told as well.
     expect(h.told).toEqual([]);
+  });
+
+  it("starts a new session with /new, in the same room and an empty chat, and only while nothing would be cut off", async () => {
+    const h = start();
+    h.visits.enter(f.repo, a);
+    const own = room();
+    const fresh = () => room().send("/new", "prompt");
+    // Not of one that is not up, nor of one that ended.
+    expect(await fresh()).toEqual({
+      refused: expect.stringContaining("still starting"),
+    });
+    h.change(a, { name: "ready" });
+    await vi.waitFor(() => expect(screen()).toContain("waits for a prompt"));
+    const first = h.session(a);
+    first.said.push({
+      type: "message",
+      id: "m1",
+      parentId: null,
+      message: { role: "user", content: "An old question" },
+    });
+    h.say(a, { type: "message_end", message: { role: "user" } });
+    room().say("info", "Something the hub said", true);
+    await vi.waitFor(() => expect(screen()).toContain("An old question"));
+    room().input.draft = "half a thought";
+
+    // It takes no words, whatever runs: they go back to the input.
+    expect(await room().send("/new and then this", "prompt")).toEqual({
+      refused: expect.stringMatching(/^\/new takes no words: /),
+    });
+    // While the worktree is set up the session can be talked to, not ended.
+    first.state = { name: "provisioning" };
+    expect(await fresh()).toEqual({
+      refused:
+        "/new would cut off the setup of its worktree: wait until it is over, or stop it first",
+    });
+    first.state = { name: "ready" };
+    // A refusal is seen from wherever the chat was scrolled to.
+    for (let n = 2; n < 60; n++)
+      first.said.push({
+        type: "message",
+        id: `m${n}`,
+        parentId: `m${n - 1}`,
+        message: { role: "user", content: `Line ${n}` },
+      });
+    h.say(a, { type: "message_end", message: { role: "user" } });
+    await vi.waitFor(() => expect(screen()).toContain("Line 59"));
+    room().scroll("start");
+    expect(screen()).not.toContain("Line 59");
+    const words = await room().send("/new now", "prompt");
+    room().say("warning", (words as { refused: string }).refused, false);
+    expect(screen()).toContain("/new takes no words");
+
+    // Each thing that its end would cut off, in one line that names it.
+    const turn: Work = { kind: "agent", what: "the turn it is in" };
+    const build = acquireOwnership(executorLock(f.repo, a));
+    const refusals: [Partial<FakeSession>, string][] = [
+      [{}, "its build"],
+      [{ work: [turn] }, "its build and the turn it is in"],
+    ];
+    for (const [over, what] of refusals) {
+      Object.assign(first, over);
+      expect(await fresh(), what).toEqual({
+        refused: `/new would cut off ${what}: wait until it is over, or stop it first`,
+      });
+    }
+    build.release();
+    first.work = [];
+    for (const [over, what] of [
+      [{ work: [turn] }, "the turn it is in"],
+      [
+        { work: [{ kind: "compaction", what: "its compaction" }] },
+        "its compaction",
+      ],
+      [{ work: [{ kind: "command", what: "/obj start" }] }, "/obj start"],
+      [{ beside: [{ id: "p", what: "the planning" }] }, "the planning"],
+      [
+        {
+          beside: [
+            { id: "i", what: "an investigation" },
+            { id: "s", what: "spike S1: Does it work?" },
+            { id: "r", what: "the research" },
+          ],
+        },
+        "an investigation and spike S1: Does it work? and the research",
+      ],
+      [
+        { queued: ["Go on"] },
+        "a message of the hub's that it has not read yet",
+      ],
+      [{ handing: true }, "what was just sent to it"],
+      // What the hub has not heard of yet, the session says itself.
+      [
+        { says: { running: true, compacting: false, pending: 0 } },
+        "the turn it is in",
+      ],
+      [
+        { says: { running: false, compacting: false, pending: 1 } },
+        "the turn it is in",
+      ],
+      [
+        { says: { running: false, compacting: true, pending: 0 } },
+        "its compaction",
+      ],
+    ] as [Partial<FakeSession>, string][]) {
+      const before = { ...first };
+      Object.assign(first, over);
+      expect(await fresh(), what).toEqual({
+        refused: `/new would cut off ${what}: wait until it is over, or stop it first`,
+      });
+      Object.assign(first, before);
+    }
+    expect(room().send("!sleep 600", "prompt")).toBeUndefined();
+    expect(await fresh()).toEqual({
+      refused: expect.stringContaining("/new would cut off !sleep 600"),
+    });
+    await vi.waitFor(() => expect(screen()).not.toContain("Running sleep"));
+    expect([h.renewed, h.session(a), first.stopped]).toEqual([
+      [],
+      first,
+      false,
+    ]);
+    expect(screen()).toContain("Line 59");
+
+    // Nothing runs: the session is another, and the room is the same.
+    expect(await fresh()).toBeUndefined();
+    const next = h.session(a);
+    expect(next).not.toBe(first);
+    expect(h.renewed).toEqual([loadObjective(f.repo, a).worktree]);
+    expect([first.stopped, room(), room().input.draft]).toEqual([
+      true,
+      own,
+      "half a thought",
+    ]);
+    // Nothing of the old chat is drawn, its end and the hub's lines included.
+    for (const gone of ["Line 59", "takes no words", "Something the", "ended"])
+      expect(screen(), gone).not.toContain(gone);
+    expect(screen()).toContain("Starting the session…");
+    expect(room().send("hi", "prompt")).toEqual({
+      refused: expect.stringContaining("still starting"),
+    });
+    // What the old session still says is none of this conversation.
+    h.tell(first, {
+      type: "record",
+      record: { type: "agent_start" },
+    });
+    first.said.push({
+      type: "message",
+      id: "m2",
+      parentId: "m1",
+      message: { role: "user", content: "A late word" },
+    });
+    h.tell(first, { type: "activity" });
+    next.said.push({
+      type: "message",
+      id: "n1",
+      parentId: null,
+      message: { role: "user", content: "A new question" },
+    });
+    h.change(a, { name: "ready" });
+    await vi.waitFor(() => expect(screen()).toContain("A new question"));
+    expect(screen()).not.toContain("A late word");
+    expect(screen()).not.toContain("An old question");
+    expect(screen()).toContain("· waits for a prompt");
+    expect(await room().send("hi", "prompt")).toBeUndefined();
+    expect([first.calls.includes("steer: hi"), next.calls]).toEqual([
+      false,
+      ["steer: hi"],
+    ]);
+    // The swap is no news, and nobody is called for it.
+    expect(h.told).toEqual([]);
+    expect(h.waiting()).toBeUndefined();
+    leaveRoom();
+    expect(h.told).toEqual([]);
+    expect(h.waiting()).toBeUndefined();
+  });
+
+  it("launches nothing through a host from before an update, and goes on with what that runs", async () => {
+    const fake = fakeHost();
+    // As a reload leaves it: the object of the load before, without `renew`.
+    const old = fake.host;
+    (old as { renew?: unknown }).renew = undefined;
+    const running = old.open({ key: b } as never) as unknown as FakeSession;
+    running.state = { name: "ready" };
+    const h = start({ host: old });
+    h.visits.enter(f.repo, a);
+    await vi.waitFor(() =>
+      expect(screen()).toContain("The session did not start: Restart Pi first"),
+    );
+    expect(() => h.visits.run(f.repo, a)).toThrow("Restart Pi first");
+    expect(old.all()).toEqual([running]);
+    // The one that runs is gone into, talked to, and not replaced.
+    h.visits.enter(f.repo, b);
+    expect(h.visits.run(f.repo, b)).toBe(running);
+    expect(await room().send("hi", "prompt")).toBeUndefined();
+    expect(running.calls).toEqual(["steer: hi"]);
+    expect(await room().send("/new", "prompt")).toEqual({
+      refused: expect.stringContaining("Restart Pi first"),
+    });
+    expect([old.all(), running.stopped]).toEqual([[running], false]);
   });
 
   it("tells a failed launch, and how to try again", async () => {
@@ -1159,6 +1380,63 @@ describe("/obj in a hub", () => {
       expect(alive(pid)).toBe(false);
       expect(pi.errors).toEqual([]);
     } finally {
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  });
+
+  it("starts a new session of the objective the user is in with /new, who stays there", async () => {
+    const key = await f.objective("Fresh start");
+    const pi = await hub(ENTRY);
+    try {
+      await pi.say(`/obj open ${loadObjective(f.repo, key).slug}`);
+      const own = room();
+      await vi.waitFor(() =>
+        expect(own.send("Remember this", "prompt")).resolves.toBeUndefined(),
+      );
+      await vi.waitFor(
+        () => expect(screen()).toMatch(/Remember this[\s\S]*ok/),
+        { interval: 20 },
+      );
+      const old = f.conversation(key);
+      const pid = f.pid(key);
+      // Refused while the turn is not over yet, by the session's own word.
+      await vi.waitFor(
+        async () => expect(await own.send("/new", "prompt")).toBeUndefined(),
+        { interval: 20 },
+      );
+      expect(room()).toBe(own);
+      expect(screen()).not.toContain("Remember this");
+      await vi.waitFor(() => expect(f.pid(key)).not.toBe(pid), {
+        interval: 20,
+      });
+      expect(alive(pid)).toBe(false);
+      const file = f.conversation(key);
+      expect(file).not.toBe(old);
+      await vi.waitFor(
+        async () =>
+          expect(await own.send("Once more", "prompt")).toBeUndefined(),
+        { interval: 20 },
+      );
+      await vi.waitFor(() => expect(screen()).toMatch(/Once more[\s\S]*ok/), {
+        interval: 20,
+      });
+      expect(screen()).not.toContain("Remember this");
+      expect(screen()).not.toContain("The session ended");
+      const [before, after] = [old, file].map((at) =>
+        fs.readFileSync(at, "utf8"),
+      );
+      expect([
+        before.includes("Remember this"),
+        before.includes("Once more"),
+        after.includes("Remember this"),
+        after.includes("Once more"),
+      ]).toEqual([true, false, false, true]);
+      // The hub's chat hears nothing of the swap.
+      expect(pi.said()).toEqual([]);
+      expect(pi.errors).toEqual([]);
+    } finally {
+      leaveRoom();
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }

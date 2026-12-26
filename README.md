@@ -205,7 +205,9 @@ Code saves a session of its own for it, so neither offers one to resume. `ccusag
 agents from their recordings, and works out the price: they are under Pi's sessions, in
 `~/.pi/agent/sessions/orca/` (with another agent directory, there, and `ccusage pi` takes it as
 `--pi-agent-dir`), so they show as Pi's, with the project `orca`. The interactive session's own
-recording is not counted there, since Pi's session file already is.
+recording is not counted there, since Pi's session file already is. The
+[sessions of an objective](#going-in-and-out-of-an-objective) are in the same directory and are
+counted as they are: they are Pi's own session files.
 
 A log reads like the chat, whichever harness ran the agent. Claude Code's calls have the rows of
 Pi's own tools, folded the same way; an edit shows the replaced text without line numbers, which
@@ -218,6 +220,11 @@ The name is the repository's and a short id, such as `my-project-3fa9c1`. Linked
 the directory, and no checkout ever holds a log, so `/commit` cannot pick one up. Pi's `/resume`
 does not list the recordings.
 
+The chats of the objectives are there too, one Pi session file for each session of an objective:
+`<objective key>-<YYYYMMDD-HHMMSS>.jsonl`, by when it began (UTC), which only Pi writes. A
+recording is named `<YYYYMMDD-HHMMSS>-<agent>-<id>.jsonl`. `/resume` does not list those either:
+an objective's chat is opened by opening the objective.
+
 The repository remembers the name in `<git-common-dir>/orca/log-root` (`.git` in an ordinary
 clone, `.bare` in the bare layout), so it keeps its recordings when you move or rename it, and
 over `/worktree init`. A copy of the repository records into the same directory as the original
@@ -226,8 +233,8 @@ kept apart from `.git` (`git init --separate-git-dir`, where Git cannot tell a l
 where the main checkout is), nothing is written there, and the id comes from the path: such a
 directory starts a new one when it is moved.
 
-Deleting a repository leaves its recordings: remove its directory under `sessions/orca/`
-yourself. Should Pi's agent directory lie inside a checkout of the repository, the recordings go
+Deleting a repository leaves its recordings and its objectives' chats: remove its directory under
+`sessions/orca/` yourself. Should Pi's agent directory lie inside a checkout of the repository, the recordings go
 to `<git-common-dir>/orca/logs/` instead, or to `~/.orca/logs/<hash>/` when a checkout could
 stage that too, and `ccusage` does not find them there. Directories are private to you (`0700`), files `0600`. Objectives and workflow
 journals refer to a recording by its session id.
@@ -404,7 +411,8 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 The Pi you start is the hub: a conversation of its own, tied to no objective. Each objective has
 its own session, a Pi in the background in the objective's worktree. `/obj new <idea>` and
 `/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
-place of the chat. The first row says which objective it is and what it does (needs you, building, working, waits for a prompt).
+place of the chat. The session is only the objective's chat: the objective itself is its records,
+and every session loads it from them. The first row says which objective it is and what it does (needs you, building, working, waits for a prompt).
 **`esc`** in normal mode or **`:hub`** goes back out; from any other mode `esc` leads to normal mode first. Going out stops nothing
 and answers nothing; only `:abort` interrupts. [`o`](#the-o-view) or `:obj open <slug>` goes straight from one objective to another.
 
@@ -417,6 +425,7 @@ Inside, the input talks to the objective and to nothing else:
 | `:abort` | the objective: interrupts it, and puts what was queued back into the input |
 | `/obj …`, `/commit`, `/pr`, skills, prompt templates | the objective |
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
+| `/new` | the hub, which ends the objective's session and starts a new one with an empty chat; you stay where you are |
 | `!command`, `!!command` | a shell in the objective's worktree |
 | `@file`, a pasted image, the external editor | the draft you are in; files are those of the worktree |
 | `/obj open`, `/obj new`, `/obj close`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
@@ -436,6 +445,18 @@ Inside, the input talks to the objective and to nothing else:
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
   `esc` leaves it open and goes out, where `o` works, and `ctrl+c` cancels it. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
+- **`/new`** starts a new session of the objective you are in, as it does a new chat in any Pi.
+  The objective goes on where it stands: its spec, its decisions, its plan and what is built are in
+  its records, and a plan that waits for you is asked again in the new chat. What was only said in
+  the old chat, the new one does not know. It is refused, with a line that says what runs, while a
+  turn, a build, a planning pass, an investigation, a spike's turn, the research, a command or
+  the worktree's setup runs: wait for it, or stop it first. It takes no words: say them in the
+  new chat. The draft and the input history stay.
+- Each session's chat is a file of its own beside the [recordings](#live-agents-on-a),
+  `~/.pi/agent/sessions/orca/<name>/<objective key>-<time>.jsonl`. Opening an objective goes on in
+  the latest one, by the time in its name; the earlier ones stay there to be read, and nothing
+  opens them again. Delete them all and the objective begins a new chat the next time it is
+  opened. `/obj archive` leaves them where they are.
 - When a session ends or crashes, its conversation stays on screen with the reason, and
   `:obj open <slug>` starts it again. Nothing restarts by itself. After a crash the objective can
   be opened again only after about 15 seconds, and the screen says so.
@@ -1234,7 +1255,7 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
 - **Who validates.** One Pi per repository: the hub, or whichever Pi you sit at when there is
   none. An objective's own session never does. The validator is a read-only agent on the
   `health` row, without a shell, with five minutes. It works in a throwaway folder of copies:
-  the objective's records and its agents' recordings, the chat of the session that
+  the objective's records, its chat and its agents' recordings, the chat of the session that
   signalled, `.orca/setup` and `.orca/checks.json`, the source of the Orca that runs, and on a Mac when the
   machine slept and woke, from 24 hours before the signal. Large files are copied as their head and
   tail. The folder is removed when the validation ends.

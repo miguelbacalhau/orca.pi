@@ -23,7 +23,6 @@ import * as planning from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
-  conversationFile,
   createObjective,
   executorLock,
   installPlan,
@@ -67,7 +66,13 @@ import {
   exec as realExec,
 } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
-import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
+import {
+  BASE,
+  conversationAt,
+  draft,
+  phase,
+  SHA,
+} from "./objective-fixture.ts";
 
 /** Git is asked only once every phase is done; few of these get there. */
 const exec = {
@@ -570,41 +575,57 @@ describe("what an objective does now", () => {
     const repo = repository();
     const key = objective(repo);
     const at = "2026-11-06T12:00:00.000Z";
+    const logs = logsOf(repo);
+    const first = conversationAt(logs, key);
+    let file = first;
+    const view = () => objectiveView(exec, repo, key, { logs });
+    const signature = () => objectiveSignature(repo, [key], logs);
     const reply = (text: string) =>
       fs.appendFileSync(
-        conversationFile(repo, key),
+        file,
         `${JSON.stringify({ type: "message", timestamp: at, message: { role: "assistant", content: [{ type: "text", text }] } })}\n`,
       );
-    expect(await objectiveView(exec, repo, key)).not.toHaveProperty(
-      "lastReply",
-    );
-    const all = objectiveSignature(repo);
-    const detail = objectiveSignature(repo, [key]);
+    expect(await view()).not.toHaveProperty("lastReply");
+    const all = objectiveSignature(repo, [], logs);
+    const detail = signature();
     reply("Done.\u001b[2J\nNext?");
-    expect(objectiveSignature(repo)).toBe(all);
-    expect(objectiveSignature(repo, [key])).not.toBe(detail);
-    expect((await objectiveView(exec, repo, key)).lastReply).toEqual({
-      at,
-      text: "Done.\nNext?",
-    });
+    expect(objectiveSignature(repo, [], logs)).toBe(all);
+    expect(signature()).not.toBe(detail);
+    expect((await view()).lastReply).toEqual({ at, text: "Done.\nNext?" });
     // Another file in its place, as long and as old.
-    const file = conversationFile(repo, key);
-    const written = objectiveSignature(repo, [key]);
+    const written = signature();
     const then = new Date("2026-11-06T12:00:00.000Z");
     fs.utimesSync(file, then, then);
-    const old = objectiveSignature(repo, [key]);
+    const old = signature();
     expect(old).not.toBe(written);
     fs.copyFileSync(file, `${file}.new`);
     fs.utimesSync(`${file}.new`, then, then);
     fs.renameSync(`${file}.new`, file);
-    expect(objectiveSignature(repo, [key])).not.toBe(old);
+    expect(signature()).not.toBe(old);
+    // A new session of the objective is its conversation from then on: the
+    // one before says nothing more, whatever is written to it.
+    const before = signature();
+    file = conversationAt(logs, key, "20261106-120001");
+    const renewed = signature();
+    expect(renewed).not.toBe(before);
+    expect(await view()).not.toHaveProperty("lastReply");
+    fs.appendFileSync(first, "{}\n");
+    expect(signature()).toBe(renewed);
+    reply("Anew.");
+    expect(signature()).not.toBe(renewed);
+    expect((await view()).lastReply).toEqual({ at, text: "Anew." });
+    // Without a log root there is no conversation to say anything.
+    expect(await objectiveView(exec, repo, key)).not.toHaveProperty(
+      "lastReply",
+    );
     // `/obj status` says none of it, and does not look at it.
     const open = vi.spyOn(builtin, "openSync");
     syncBuiltinESMExports();
     try {
       await liveDigest(exec, repo, key);
       expect(open.mock.calls.map(([name]) => name)).not.toContain(file);
-      await objectiveView(exec, repo, key);
+      reply("Once more.");
+      await view();
       expect(open.mock.calls.map(([name]) => name)).toContain(file);
     } finally {
       open.mockRestore();
@@ -904,7 +925,10 @@ describe("what an objective says of its base and the others", () => {
     /** The view, and whether git was asked for it. */
     const look = async (moved = true) => {
       asked = 0;
-      const view = await objectiveView(counting, s.repo, s.key, { moved });
+      const view = await objectiveView(counting, s.repo, s.key, {
+        moved,
+        logs: logsOf(s.repo),
+      });
       return { view, git: asked > 0 };
     };
     const final = path.join(loopDir(s.repo, s.key), "final", "abc-1");
@@ -918,7 +942,7 @@ describe("what an objective says of its base and the others", () => {
 
     // A recording that grows, a reply: nothing of the sort is looked at.
     child.write({ type: "notice", level: "stderr", lines: ["working"] });
-    fs.writeFileSync(conversationFile(s.repo, s.key), "{}\n");
+    fs.appendFileSync(conversationAt(logsOf(s.repo), s.key), "{}\n");
     const grown = await look();
     expect(grown.git).toBe(false);
     expect(grown.view.overlaps).toBe(first.view.overlaps);

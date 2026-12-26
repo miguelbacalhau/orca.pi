@@ -59,6 +59,11 @@ describe("health evidence", () => {
     write(path.join(logs, "session-1.jsonl"), "{}\n");
     const conversation = path.join(root, "sessions", "chat.jsonl");
     write(conversation, '{"type":"message"}\n');
+    const chat = path.join(
+      logs,
+      "20260102-100000-two-files-20260102-100500.jsonl",
+    );
+    write(chat, '{"type":"session"}\n');
     const checks = path.join(root, "checks.json");
     write(checks, '{"checks":[]}\n');
     const script = path.join(root, "setup");
@@ -84,6 +89,7 @@ describe("health evidence", () => {
       dir,
       signal,
       records,
+      conversation: chat,
       recordings: [
         path.join(logs, "20260102-agent-a.jsonl"),
         path.join(logs, "session-1.jsonl"),
@@ -129,7 +135,14 @@ describe("health evidence", () => {
       "20260102-agent-a.jsonl",
       "session-1.jsonl",
     ]);
-    expect(fs.existsSync(at("noticer-conversation.jsonl"))).toBe(true);
+    // The objective's chat is no record of it: it is copied from the log root.
+    expect(fs.readFileSync(at("objective-conversation.jsonl"), "utf8")).toBe(
+      '{"type":"session"}\n',
+    );
+    expect(fs.readFileSync(at("noticer-conversation.jsonl"), "utf8")).toBe(
+      '{"type":"message"}\n',
+    );
+    expect(evidence.layout.join("\n")).not.toContain("conversation.jsonl (");
     expect(fs.existsSync(at("checks.json"))).toBe(true);
     expect(fs.readFileSync(at("setup"), "utf8")).toBe("npm ci\n");
     expect(fs.existsSync(at("orca", "src", "index.ts"))).toBe(true);
@@ -142,6 +155,7 @@ describe("health evidence", () => {
       "signal.json",
       "objective/20260102-100000-two-files/",
       "recordings/*.jsonl",
+      "objective-conversation.jsonl",
       "noticer-conversation.jsonl",
       "setup",
       "checks.json",
@@ -173,6 +187,24 @@ describe("health evidence", () => {
     // The copies are the owner's alone.
     expect(fs.statSync(evidence.folder).mode & 0o077).toBe(0);
     expect(evidence.layout).toHaveLength(2);
+    // The objective's own session signalled: its chat is copied once.
+    const chat = path.join(root, "chat.jsonl");
+    write(chat, "{}\n");
+    const own = await buildEvidence({
+      dir,
+      signal: fileSignal(dir, {
+        from: { kind: "session", conversation: chat },
+        what: "odd too",
+      }),
+      conversation: chat,
+      recordings: [],
+      orca: path.join(root, "no-package"),
+      platform: "linux",
+    });
+    expect(fs.readdirSync(own.folder).sort()).toEqual([
+      "noticer-conversation.jsonl",
+      "signal.json",
+    ]);
     sweepEvidence(dir);
     expect(fs.existsSync(evidenceRoot(dir))).toBe(false);
     expect(fs.existsSync(path.join(dir, "signals"))).toBe(true);

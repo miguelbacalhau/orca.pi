@@ -178,17 +178,33 @@ the loaded objective and are named `obj_*`. Where things live:
   with reason `quit`), or with it, through the gate. A session's code reaches the host only by `objectiveHost()` and sets its one
   listener again at each `session_start`. `core/rpc` is the client of any Pi over RPC and knows
   nothing of objectives. The lease alone says who owns an objective: the session claims it itself
-  and announces each step (`announce`), and the host keeps no record of its own. Its conversation
-  is `conversation.jsonl` in the records directory (`conversationFile`), which Pi alone writes.
+  and announces each step (`announce`), and the host keeps no record of its own. A session is
+  only the objective's chat: the objective is its records, from which every session loads it.
+  Each session is a Pi session file of its own in the log root, `<key>-<YYYYMMDD-HHMMSS>.jsonl`
+  (`objective-conversations.ts`), which Pi alone writes, and the latest by that name is the
+  objective's conversation (`conversationFile`): opening continues it, and with none a new one
+  is made. Nothing in the records names one, a name is matched whole, and a file counts only
+  when it begins as a session of Pi's, so neither another key's file nor a recording is taken
+  for one. Whoever reads it on a tick asks `conversationFile`, which lists the log root only
+  when a stat says it changed. `/new` in a room is `ObjectiveHost.renew`: the new file is made
+  first, the session is stopped in order and the next launch waits for its end, as after any
+  stop, so the lease is never two sessions'; `Visits.renew` refuses it while anything runs that
+  the end would cut off (`endsWith`, the worktree's setup, what is on its way to the session,
+  which is every request of the user's that changes it (`handing`), and the session's own
+  word), and takes no words. Pi never replaces the session inside the process: `HOSTED_REFUSAL` stays for that.
+  Whatever a new chat must be told is told from the records, never because an older chat had it.
   A hub holds the `launch` lock until that claim, so two never start on one conversation, and
   sends nothing before the session owns its objective and its Pi has answered a request.
   Nothing restarts a session, and opening one starts nothing but the research of an objective
-  this hub created (`ObjectiveHost.created`), while its conversation is empty (`beginsObjective`).
+  this hub created (`ObjectiveHost.created`), while its conversation is empty (`beginsObjective`),
+  the records hold no research and no `/new` gave it that conversation. That first turn is part
+  of `beside` from when it is due until Pi has it (`firstTurn`).
   The host is the object, and so the code, of the load that made it, which a `/reload` after an
   update does not replace: it says which Orca that was (`orca`), and a session that can host asks
   first of all as it starts (`tellStaleHost`) and tells the user to restart Pi. Never replace a
   host: its sessions run. What a newer load calls on it may be missing there, so use nothing of it
-  before that.
+  before that. One without `renew` keeps conversations where this Orca does not read them:
+  `Visits.run` launches nothing through it and follows what it runs.
 - The input talks to one conversation: the hub's, or that of the room the user is in
   (`core/modal/room.ts`, which knows nothing of objectives). What is typed leaves the input only
   through a `Target`, taken when the key is pressed: what comes of it later goes there, wherever the

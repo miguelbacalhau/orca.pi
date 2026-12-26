@@ -2,7 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { vi } from "vitest";
+import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
+import { conversationFile } from "../../../src/workflows/orca/objective-conversations.ts";
 import {
   type HostEvent,
   ObjectiveHost,
@@ -68,6 +70,8 @@ export async function hostFixture() {
   vi.stubEnv("PI_CODING_AGENT_DIR", agent.dir);
   vi.stubEnv("PI_OFFLINE", "1");
   const repo = await repository(exec, bare.main);
+  // As a hub's session resolves it, which this process then reads it from too.
+  const logs = await refreshLogRoot(exec, bare.main);
   // Written before any plan: a plan is validated against them.
   fs.mkdirSync(path.dirname(checksFile(repo.root)), { recursive: true });
   fs.writeFileSync(
@@ -94,6 +98,7 @@ export async function hostFixture() {
           key,
           entry: ENTRY,
           hub: bare.main,
+          logs,
           pi: PI,
           ...options,
         }),
@@ -103,6 +108,14 @@ export async function hostFixture() {
     bare,
     agentDir: agent.dir,
     repo,
+    /** The log root, where the objectives' conversations are. */
+    logs,
+    /** The conversation of objective `key`, which has one. */
+    conversation(key: string): string {
+      const file = conversationFile(logs, key);
+      if (file === undefined) throw new Error(`${key} has no conversation`);
+      return file;
+    },
     hub,
     /** An objective with its worktree and, `planned`, a plan ready to build. */
     async objective(idea: string, planned = false): Promise<string> {

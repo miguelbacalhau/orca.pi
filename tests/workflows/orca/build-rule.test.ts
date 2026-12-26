@@ -286,3 +286,58 @@ it("refuses one in the turn a new objective's session starts by itself, until th
   await pi.say("Build it");
   expect(start).toHaveBeenCalledTimes(1);
 });
+
+it("counts the first turn of a new objective's session as running until Pi has it", async () => {
+  await pi.dispose();
+  selectObjective(repo, null);
+  /** What the first turn looks up is held, and says that it was reached. */
+  const held = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  let due = false;
+  pi = await startPi({
+    cwd: loadObjective(repo, key).worktree,
+    wire: (api) => {
+      const hosted = Object.assign(Object.create(api), {
+        getFlag: (name: string) =>
+          ({ [OBJECTIVE_FLAG]: key, [BEGIN_FLAG]: true })[name],
+        // The turn is started from there, once the session's own start is over.
+        on: (event: string, handler: (...args: unknown[]) => unknown) =>
+          api.on(event as "resources_discover", (...args) => {
+            if (event === "resources_discover") due = true;
+            return handler(...args) as never;
+          }),
+        exec: async (...args: Parameters<typeof api.exec>) => {
+          if (due) {
+            reached.resolve();
+            await held.promise;
+          }
+          return api.exec(...args);
+        },
+      });
+      wireOrigin(hosted);
+      wireOrca(hosted);
+    },
+  });
+  const said = (status: string) =>
+    pi.ui.setStatus.mock.calls.flatMap(([name, text]) =>
+      name === status && typeof text === "string" ? [JSON.parse(text)] : [],
+    );
+  const beside = () =>
+    said("orca.pi/beside").map((all: { what: string }[]) =>
+      all.map(({ what }) => what),
+    );
+  const turns = () =>
+    pi.session.messages.filter((message) => message.role === "custom").length;
+  pi.script(say());
+  // Its lookup is under way: the session is idle, and its hub knows better.
+  await reached.promise;
+  expect(said("orca.pi/objective").map(({ state }) => state)[0]).toBe("owned");
+  expect([turns(), pi.session.isStreaming, beside()]).toEqual([
+    0,
+    false,
+    [["its first turn"]],
+  ]);
+  held.resolve();
+  await vi.waitFor(() => expect(beside().at(-1)).toEqual([]));
+  expect(turns()).toBe(1);
+});

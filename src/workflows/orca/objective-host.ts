@@ -31,6 +31,7 @@ import {
   readAsked,
   readBeside,
 } from "./objective-child.ts";
+import { newConversation } from "./objective-conversations.ts";
 import { ORCA_ENTRY, sessionArgs } from "./objective-launch.ts";
 import { holdLaunch, ownedElsewhere, sessionLock } from "./objective-owner.ts";
 import type { ChatQuestion } from "./objective-questions.ts";
@@ -39,8 +40,8 @@ import type { Repository } from "./store.ts";
 
 /**
  * The objective sessions of a hub: one background `pi --mode rpc` per
- * objective, in the objective's worktree, with its own saved conversation.
- * They belong to the process, not to the session that opened them, so the host
+ * objective, in the objective's worktree, on the objective's conversation,
+ * the latest of its session files in the log root. They belong to the process, not to the session that opened them, so the host
  * is anchored on `globalThis` and they go on over `/reload`, `/new`, `/resume`
  * and `/fork`; only quitting ends them. It knows nothing of the hub's current
  * session but its one listener, which each `session_start` replaces.
@@ -79,6 +80,8 @@ export interface OpenObjective {
    * session, where they stored none for its worktree.
    */
   hub: string;
+  /** The log root of the repository, where the objective's conversations are. */
+  logs: string;
   /** For tests, in place of this Orca, the Pi on `PATH` and `START_MS`. */
   entry?: string;
   pi?: string;
@@ -86,6 +89,8 @@ export interface OpenObjective {
 }
 
 /** Pi's own controls a user has over a session (`control`). */
+/** Those of them that only read: ending the session cuts nothing of them off. */
+const READS: readonly string[] = ["get_commands", "get_last_assistant_text"];
 const CONTROLS = [
   "clear_queue",
   "bash",
@@ -393,13 +398,14 @@ export class ObjectiveSession {
 
   /** The arguments of its Pi. What this ran is gone once it returns or throws. */
   private async arguments(objective: Objective): Promise<string[]> {
-    const { repo, hub, begin, entry = ORCA_ENTRY } = this.request;
+    const { repo, hub, logs, begin, entry = ORCA_ENTRY } = this.request;
     const scope = new ExecutionScope();
     this.preparing = scope;
     try {
       return await sessionArgs(repo, objective, {
         entry,
         hub,
+        logs,
         begin,
         scope,
         problem: (message) => this.problem(message),
@@ -608,6 +614,24 @@ export class ObjectiveSession {
 
   /** What the user sends, one after the other up to where each is on its way to Pi. */
   private typed: Promise<unknown> = Promise.resolve();
+  /** How much was sent to it that its Pi has not said it took. */
+  private underway = 0;
+  /**
+   * Whether something it was sent is still on its way: what comes of that is
+   * heard only afterwards, so nobody knows yet what it does.
+   */
+  get handing(): boolean {
+    return this.underway > 0;
+  }
+  /** `sent`, underway until it settled. */
+  private hand<T>(sent: Promise<T>): Promise<T> {
+    this.underway++;
+    const over = () => {
+      this.underway--;
+    };
+    sent.then(over, over);
+    return sent;
+  }
   /**
    * The last send that said a question first, while Pi has not taken its
    * words: until then the next ones say first what they were sent with, were
@@ -652,8 +676,8 @@ export class ObjectiveSession {
       );
     });
     this.typed = sent.catch(() => {});
-    await sent;
-    const done = taken as ReturnType<RpcChild["prompt"]>;
+    await this.hand(sent);
+    const done = this.hand(taken as ReturnType<RpcChild["prompt"]>);
     return text.startsWith("/") ? this.working(text, done) : done;
   }
 
@@ -665,7 +689,9 @@ export class ObjectiveSession {
     type: (typeof CONTROLS)[number],
     options: Record<string, unknown> = {},
   ): Promise<unknown> {
-    const done = this.running.request({ ...options, type });
+    const sent = this.running.request({ ...options, type });
+    // What changes it is underway until it answered: a model's check may be slow.
+    const done = READS.includes(type) ? sent : this.hand(sent);
     return type === "bash" ? this.working(`!${options.command}`, done) : done;
   }
 
@@ -708,7 +734,7 @@ export class ObjectiveSession {
     const id = randomUUID();
     try {
       if (planning) this.planning.set(id, planning);
-      await this.running.prompt(hubPrompt(id, { asked }));
+      await this.hand(this.running.prompt(hubPrompt(id, { asked })));
       const answer = this.answered.get(id);
       if (!answer)
         throw new Error("The session ended or was reloaded before it answered");
@@ -769,7 +795,7 @@ export class ObjectiveSession {
 
   /** Ends the run in progress; resolves with the messages that were queued. */
   async abort(): ReturnType<RpcChild["abort"]> {
-    return this.running.abort();
+    return this.hand(this.running.abort());
   }
 
   /** The conversation as it is saved, or what came after the entry `since`. */
@@ -808,7 +834,8 @@ export class ObjectiveHost {
   visiting: string | undefined;
   /**
    * The objectives created here. Every launch of one is told so, and starts
-   * the first turn while there is none, however the launch before went.
+   * the first turn while there is none, however the launch before went, until
+   * `renew` gives it another conversation.
    */
   private readonly beginning = new Set<string>();
   /** The last entry of the conversation the hub had, as it left it. */
@@ -838,7 +865,8 @@ export class ObjectiveHost {
 
   /**
    * The session of an objective: the one that runs, or a new launch, which
-   * restores its conversation and starts nothing. Its `ready` says when, or why
+   * goes on in its conversation, the latest of its sessions' files or a first
+   * one, and starts nothing. Its `ready` says when, or why
    * not. Nothing is ever launched again on its own.
    */
   open(request: OpenObjective): ObjectiveSession {
@@ -860,6 +888,25 @@ export class ObjectiveHost {
     );
     this.sessions.set(at, session);
     return session;
+  }
+
+  /**
+   * `/new` for an objective: ends its session in order and launches another
+   * on a new conversation, made here for the objective's `worktree`. The one
+   * before keeps its file. The lease passes as with any stop: the next is
+   * launched only once nothing of the last runs. The new file is there first,
+   * so it is the conversation whatever comes of this launch; and it is empty
+   * for good reason, so nothing begins the objective in it again.
+   */
+  renew(request: OpenObjective, worktree: string): ObjectiveSession {
+    const at = objectiveDir(request.repo, request.key);
+    newConversation(request.logs, request.key, worktree);
+    this.beginning.delete(at);
+    this.sessions
+      .get(at)
+      ?.stop()
+      .catch(() => {});
+    return this.open(request);
   }
 
   /** What is noted of objective `key`, whether or not a session of it ran. */

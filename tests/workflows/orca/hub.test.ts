@@ -422,6 +422,7 @@ describe("the hub's tools", () => {
       repo: f.repo,
       key: planned,
       hub: f.bare.main,
+      logs: f.logs,
       entry: ENTRY,
       pi: PI,
     }).ready;
@@ -554,6 +555,7 @@ describe("the hub's tools", () => {
         repo: f.repo,
         key: planned,
         hub: f.bare.main,
+        logs: f.logs,
         entry: ENTRY,
         pi: PI,
       });
@@ -730,6 +732,7 @@ describe("the hub's tools", () => {
       repo: f.repo,
       key,
       hub: f.bare.main,
+      logs: f.logs,
       entry: ENTRY,
       pi: PI,
     });
@@ -757,6 +760,7 @@ describe("the hub's tools", () => {
       repo: f.repo,
       key,
       hub: f.bare.main,
+      logs: f.logs,
       entry: ENTRY,
       pi: PI,
     });
@@ -786,6 +790,7 @@ describe("the hub's tools", () => {
       repo: f.repo,
       key,
       hub: f.bare.main,
+      logs: f.logs,
       entry: ENTRY,
       pi: PI,
     });

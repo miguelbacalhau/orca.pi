@@ -1329,15 +1329,14 @@ export function validateJournalEvent(
   return entry;
 }
 
+/** `now` as a name has it: `<YYYYMMDD-HHMMSS>`, UTC. */
+export const timeStamp = (now: Date): string =>
+  now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+
 /** The key an objective created at `now` gets: `<YYYYMMDD-HHMMSS>-<slug>`, UTC. */
 export function objectiveKey(slug: string, now: Date): string {
   validate(slugSchema, slug, "objective slug");
-  const stamp = now
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace("T", "-")
-    .slice(0, 15);
-  return `${stamp}-${slug}`;
+  return `${timeStamp(now)}-${slug}`;
 }
 /** `n` of `<prefix><n>`. */
 export function idNumber(id: string): number {

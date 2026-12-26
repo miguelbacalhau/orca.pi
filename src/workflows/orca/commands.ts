@@ -57,7 +57,6 @@ import {
   ALREADY_RUNNING,
   askStopMode,
   type BuildRequest,
-  buildOf,
   type LoopExecutor,
   NO_PLAN,
   notRunning,
@@ -78,7 +77,7 @@ import {
 } from "./objective-archive.ts";
 import { newObjective } from "./objective-checkout.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
-import { besideOf, type ObjectiveSession } from "./objective-host.ts";
+import type { ObjectiveSession } from "./objective-host.ts";
 import type { InvestigationRunner } from "./objective-investigations.ts";
 import {
   type ObjectiveOwner,
@@ -94,10 +93,10 @@ import {
 } from "./objective-session.ts";
 import { type SpikeRunner, sweepSpikes } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
-import { liveDigest, objectiveListing } from "./objective-view.ts";
+import { endsWith, liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
 import { loadedObjective } from "./selection.ts";
-import { buildLabel, standingText } from "./status.ts";
+import { standingText } from "./status.ts";
 import type { Repository } from "./store.ts";
 
 /** What the verbs need from the wiring function's locals. */
@@ -689,27 +688,6 @@ export function createObjCommand(
     },
   };
   /**
-   * What ending the session of objective `key` stops, in a few words each,
-   * by what it is: the next build or turn is another one.
-   */
-  const stops = (
-    repo: Repository,
-    key: string,
-    session: Pick<ObjectiveSession, "work" | "beside">,
-  ): Map<unknown, string> => {
-    const ends = new Map<unknown, string>();
-    const build = runningBuild(repo, key);
-    if (build !== undefined) {
-      const shown = buildOf(repo, key);
-      ends.set(build, `its build${shown ? ` (${buildLabel(shown)})` : ""}`);
-    }
-    for (const { id, what, starts } of besideOf(session))
-      if (!starts || build === undefined) ends.set(id, what);
-    for (const work of session.work) ends.set(work, work.what);
-    return ends;
-  };
-
-  /**
    * `/obj close`: ends the session this Pi hosts for an objective, and asks
    * first when something stops with it.
    */
@@ -746,7 +724,7 @@ export function createObjCommand(
       }
       /** `agreed` is what a Yes was given for: nothing that began since. */
       const end = async (agreed: ReadonlyMap<unknown, string>) => {
-        const ends = stops(repo, key, running);
+        const ends = endsWith(repo, key, running);
         if ([...ends.keys()].every((what) => agreed.has(what))) {
           await running.stop();
           // Inside it, the conversation says that it ended.

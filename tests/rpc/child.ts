@@ -15,6 +15,7 @@ import {
 import wireMentions from "../../src/core/mentions/index.ts";
 import { input, pick, runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
+import { ensureLogRoot } from "../../src/session/agents/api.ts";
 import wireAgents from "../../src/session/agents/index.ts";
 import wireOrigin from "../../src/session/origin/index.ts";
 import wireWorktrees from "../../src/session/worktrees/index.ts";
@@ -119,6 +120,7 @@ export default function child(pi: ExtensionAPI): void {
           key,
           entry,
           hub: ctx.cwd,
+          logs: await ensureLogRoot(pi, ctx.cwd),
           pi: process.argv[1],
         });
         await session.ready;

@@ -7,8 +7,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lastWords } from "../../../src/workflows/orca/last-words.ts";
 import { HUB_MESSAGE } from "../../../src/workflows/orca/objective-child.ts";
-import { conversationFile } from "../../../src/workflows/orca/objective-store.ts";
-import type { Repository } from "../../../src/workflows/orca/store.ts";
+import { conversationAt, SESSION_HEAD } from "./objective-fixture.ts";
 
 const KEY = "20261106-120000-two-files";
 const at = "2026-11-06T12:00:00.000Z";
@@ -28,16 +27,18 @@ const hub = (summary?: string) =>
     details: { summary },
   });
 
-let repo: Repository;
+/** The log root, and the objective's conversation in it. */
+let logs: string;
 let file: string;
 beforeEach(() => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "orca-words-"));
-  repo = { root, commonDir: root, storage: root };
-  file = conversationFile(repo, KEY);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  logs = fs.mkdtempSync(path.join(os.tmpdir(), "orca-words-"));
+  file = conversationAt(logs, KEY);
 });
-afterEach(() => fs.rmSync(repo.root, { recursive: true, force: true }));
-const words = () => lastWords(repo, KEY);
+afterEach(() => fs.rmSync(logs, { recursive: true, force: true }));
+const words = () => lastWords(KEY, logs);
+/** Writes the conversation anew: Pi's header, and then `lines`. */
+const write = (lines: string, at = file) =>
+  fs.writeFileSync(at, SESSION_HEAD + lines);
 const answer = (text: string) => ({ lastAnswer: { at, text } });
 
 /** How many bytes `act` has read into buffers. */
@@ -76,17 +77,15 @@ describe("the last words of a conversation", () => {
       expect(words()).toEqual(expected);
       // Read whole, by another name, it comes to the same.
       const other = `${KEY}-whole`;
-      fs.mkdirSync(path.dirname(conversationFile(repo, other)), {
-        recursive: true,
-      });
-      fs.rmSync(conversationFile(repo, other), { force: true });
-      fs.copyFileSync(file, conversationFile(repo, other));
-      expect(lastWords(repo, other)).toEqual(expected);
+      const copy = conversationAt(logs, other);
+      fs.rmSync(copy);
+      fs.copyFileSync(file, copy);
+      expect(lastWords(other, logs)).toEqual(expected);
     }
   });
 
   it("are read on from where the file ended, a line in the middle of its writing too", () => {
-    fs.writeFileSync(file, says("One") + user("x".repeat(100_000)));
+    write(says("One") + user("x".repeat(100_000)));
     expect(readBy(words)).toBeGreaterThan(100_000);
     expect(readBy(words)).toBe(0);
     fs.appendFileSync(file, user("More"));
@@ -105,21 +104,33 @@ describe("the last words of a conversation", () => {
   });
 
   it("are read anew from a file that was cut, written over or replaced", () => {
-    fs.writeFileSync(file, says("One") + says("Two"));
+    write(says("One") + says("Two"));
     expect(words()).toEqual(answer("Two"));
-    fs.truncateSync(file, Buffer.byteLength(says("One")));
+    fs.truncateSync(file, Buffer.byteLength(SESSION_HEAD + says("One")));
     expect(words()).toEqual(answer("One"));
     // In the same file, and longer than it was.
-    fs.writeFileSync(file, user("Another conversation, with no answer yet"));
+    write(user("Another conversation, with no answer yet"));
     expect(words()).toEqual({});
-    fs.writeFileSync(file, says("Three"));
+    write(says("Three"));
     expect(words()).toEqual(answer("Three"));
     // Another file, which begins as the last did.
-    fs.writeFileSync(`${file}.new`, says("Three") + says("Four"));
+    write(says("Three") + says("Four"), `${file}.new`);
     fs.renameSync(`${file}.new`, file);
     expect(words()).toEqual(answer("Four"));
     fs.rmSync(file);
     expect(words()).toEqual({});
+  });
+
+  it("are those of the latest session, once the objective has another", () => {
+    write(says("Old"));
+    expect(words()).toEqual(answer("Old"));
+    const next = conversationAt(logs, KEY, "20261106-120001");
+    expect(words()).toEqual({});
+    write(says("New"), next);
+    expect(words()).toEqual(answer("New"));
+    // Whoever deletes it is back in the one before.
+    fs.rmSync(next);
+    expect(words()).toEqual(answer("Old"));
   });
 
   it("keep no more in memory than they are, of so many conversations", () => {
@@ -133,13 +144,11 @@ describe("the last words of a conversation", () => {
     const [first, second] = keys as [string, string];
     const before = used();
     for (const key of keys) {
-      const at = conversationFile(repo, key);
-      fs.mkdirSync(path.dirname(at), { recursive: true });
-      fs.writeFileSync(at, says(`${key} ${"x".repeat(1_000_000)}`));
-      expect(lastWords(repo, key).lastAnswer?.text).toHaveLength(3001);
+      write(says(`${key} ${"x".repeat(1_000_000)}`), conversationAt(logs, key));
+      expect(lastWords(key, logs).lastAnswer?.text).toHaveLength(3001);
     }
     expect(used() - before).toBeLessThan(10_000_000);
-    expect(readBy(() => lastWords(repo, second))).toBe(0);
-    expect(readBy(() => lastWords(repo, first))).toBeGreaterThan(1_000_000);
+    expect(readBy(() => lastWords(second, logs))).toBe(0);
+    expect(readBy(() => lastWords(first, logs))).toBeGreaterThan(1_000_000);
   });
 });

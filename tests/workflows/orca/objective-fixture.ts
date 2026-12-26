@@ -224,3 +224,21 @@ export async function loadedObjectiveBuilding(exec: Exec, cwd: string) {
     unload: clearSelection,
   };
 }
+
+/** How a session file of Pi's begins. */
+export const SESSION_HEAD = `${JSON.stringify({ type: "session", version: 3, id: "s", timestamp: "2026-11-06T12:00:00.000Z", cwd: "/w" })}\n`;
+
+/**
+ * A conversation of objective `key` under the log root `logs`, begun at
+ * `time`, as Pi makes one: its header and nothing else. Returns its file.
+ */
+export function conversationAt(
+  logs: string,
+  key: string,
+  time = "20261106-120000",
+): string {
+  const file = path.join(logs, `${key}-${time}.jsonl`);
+  fs.mkdirSync(logs, { recursive: true });
+  fs.writeFileSync(file, SESSION_HEAD);
+  return file;
+}

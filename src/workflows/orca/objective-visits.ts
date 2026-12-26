@@ -41,6 +41,7 @@ import {
 import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
+import { logRoot } from "../../session/agents/api.ts";
 import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
 import { isDoctorMark } from "./doctor-fix.ts";
 import { HEALTH_STATUS } from "./health-runner.ts";
@@ -61,6 +62,7 @@ import {
   objectiveDir,
 } from "./objective-store.ts";
 import {
+  endsWith,
   needsOf,
   objectiveStanding,
   refreshObjectives,
@@ -82,6 +84,10 @@ import type { Repository } from "./store.ts";
 /** Pi's own commands that a room runs, on the objective's session or the hub. */
 const BUILTINS: SlashCommand[] = [
   { name: "compact", description: "Compact this conversation" },
+  {
+    name: "new",
+    description: "Start a new session of this objective; this one is kept",
+  },
   { name: "model", description: "Use another model here: <provider>/<id>" },
   { name: "reload", description: "Reload the hub; the sessions go on" },
 ];
@@ -90,6 +96,10 @@ const REPOSITORY = ["worktree"];
 
 /** The status of who waits for the user. */
 const WAITING = "objectives";
+
+/** Why a host of an Orca from before an update launches nothing new. */
+const STALE_HOST =
+  "Restart Pi first: it still hosts the sessions with the Orca from before its update, which keeps an objective's conversation elsewhere. The sessions that run go on";
 
 const ANSWER = "Answer";
 const DISMISS = "Dismiss";
@@ -106,8 +116,9 @@ interface Visit {
   session?: ObjectiveSession;
   /** The session its conversation was attached to. */
   attached?: ObjectiveSession;
-  readonly conversation: Conversation;
-  readonly view: ConversationView;
+  /** Of the session it follows: `/new` brings another, and an empty one. */
+  conversation: Conversation;
+  view: ConversationView;
   readonly room: Room;
   /** The questions that are asked here, by Pi's request, and how to withdraw them. */
   readonly asked: Map<string, AbortController>;
@@ -172,7 +183,7 @@ export interface VisitDeps {
   /** Completes the arguments of `/orca`. */
   completeOrca?(prefix: string): Promise<AutocompleteItem[]>;
   /** For tests, how sessions are launched. */
-  launch?: Pick<OpenObjective, "entry" | "pi" | "startMs">;
+  launch?: Pick<OpenObjective, "entry" | "pi" | "startMs"> & { logs?: string };
   /** What health says in a room's footer: the pills that wait in the hub's chat. */
   health?(): string | undefined;
 }
@@ -263,11 +274,28 @@ export class Visits {
    * where they are. Its worktree is there.
    */
   run(repo: Repository, key: string): ObjectiveSession {
-    const { host, ctx, launch } = this.deps;
-    const session = host.open({ repo, key, hub: ctx.cwd, ...launch });
+    const { host } = this.deps;
+    // A host from before an update, which a reload does not replace, would
+    // launch it on a conversation that this Orca does not read. What it runs
+    // goes on, and is followed.
+    const running = host.get(repo, key);
+    if ((!running || running.over) && typeof host.renew !== "function")
+      throw new Error(STALE_HOST);
+    const session = host.open(this.request(repo, key));
     const visit = this.visits.get(objectiveDir(repo, key));
     if (visit && visit.session !== session) this.follow(visit, session);
     return session;
+  }
+
+  /** What a session of objective `key` is launched with. */
+  private request(repo: Repository, key: string): OpenObjective {
+    const { ctx, launch } = this.deps;
+    const logs = launch?.logs ?? logRoot();
+    if (logs === undefined)
+      throw new Error(
+        "This Pi has no place for an objective's conversation: no log root outside every checkout",
+      );
+    return { repo, key, hub: ctx.cwd, ...launch, logs };
   }
 
   private async launch(
@@ -311,20 +339,7 @@ export class Visits {
     const objective = loadObjective(repo, key);
     const input: RoomInput = host.inputs.get(at) ?? { draft: "", history: [] };
     host.inputs.set(at, input);
-    const redraw = () => {
-      if (currentRoom()?.id === at) renderRoom();
-    };
-    const conversation = new Conversation({
-      cwd: objective.worktree,
-      onChange: redraw,
-    });
-    const view = createConversationView(conversation, {
-      requestRender: redraw,
-      renderers: objectiveRenderers(),
-      toolsExpanded: this.expanded,
-      ...this.settings,
-      hideThinking: this.hideThinking,
-    });
+    const { conversation, view } = this.chat(at, objective.worktree);
     // Asked for on every key, and made again as the commands become known.
     let completer: { of: SlashCommand[]; by: CombinedAutocompleteProvider };
     const complete = () => {
@@ -360,14 +375,14 @@ export class Visits {
             complete().shouldTriggerFileCompletion(...args),
         },
         send: (text, how, question) => this.send(visit, text, how, question),
-        asking: () => shownQuestion(conversation),
+        asking: () => shownQuestion(visit.conversation),
         drew: () => {
-          const asked = lastQuestion(conversation);
-          return asked !== undefined && view.drew(asked.item);
+          const asked = lastQuestion(visit.conversation);
+          return asked !== undefined && visit.view.drew(asked.item);
         },
         // A plan counts as asked once the session says so and the chat shows it.
         presents: objectivePresents(() => {
-          const shown = shownQuestion(conversation);
+          const shown = shownQuestion(visit.conversation);
           const { session } = visit;
           const asked =
             session &&
@@ -384,17 +399,36 @@ export class Visits {
         render: (width, height, theme) =>
           this.render(visit, width, height, theme),
         scroll(by) {
-          if (by === "start") view.toStart();
-          else if (by === "end") view.follow();
-          else view.scrollBy(by);
+          if (by === "start") visit.view.toStart();
+          else if (by === "end") visit.view.follow();
+          else visit.view.scrollBy(by);
         },
         say: (level, text, hub) =>
-          conversation.say(level, hub ? `Hub: ${text}` : text, hub),
+          visit.conversation.say(level, hub ? `Hub: ${text}` : text, hub),
       },
     };
     objectives.set(visit.room, { repo, key });
     this.visits.set(at, visit);
     return visit;
+  }
+
+  /** An empty conversation of the room `at`, and its view. */
+  private chat(
+    at: string,
+    cwd: string,
+  ): { conversation: Conversation; view: ConversationView } {
+    const redraw = () => {
+      if (currentRoom()?.id === at) renderRoom();
+    };
+    const conversation = new Conversation({ cwd, onChange: redraw });
+    const view = createConversationView(conversation, {
+      requestRender: redraw,
+      renderers: objectiveRenderers(),
+      toolsExpanded: this.expanded,
+      ...this.settings,
+      hideThinking: this.hideThinking,
+    });
+    return { conversation, view };
   }
 
   // What the sessions do.
@@ -714,8 +748,9 @@ export class Visits {
       return {
         refused: "The session is still starting: send it once it is up",
       };
-    // What comes of it is at the end.
+    // What comes of it is at the end, a refusal too.
     visit.view.follow();
+    if (name === "new") return this.renew(visit, session, args);
     if (text.startsWith("!")) return this.runShell(visit, session, text);
     // With the question the user had before them, if the session still asks it.
     const asked = askedOf(session).find(({ id }) => id === question);
@@ -726,6 +761,78 @@ export class Visits {
     return send(how === "followUp" ? "followUp" : "steer").then(
       () => undefined,
     );
+  }
+
+  /**
+   * `/new`: another session of the objective, on a new conversation, in place
+   * of `session`, whose file stays. The user stays in the room, whose chat is
+   * empty until the new session tells its own: nothing of the old one is
+   * drawn as its. It takes no words. Refused in one line while anything runs
+   * that the session's end would cut off, the setup of its worktree included, by what the hub heard and by the session's own word,
+   * since what it just began is heard of a moment later. The objective is in
+   * its records, from which the new session loads it.
+   */
+  private async renew(
+    visit: Visit,
+    session: ObjectiveSession,
+    args: string,
+  ): Promise<Sent> {
+    const { host } = this.deps;
+    const { repo, objective } = visit;
+    const { key } = objective;
+    // Refused, so the words go back into the input: a new chat takes none.
+    if (args !== "")
+      return {
+        refused:
+          "/new takes no words: it starts a new session of this objective, and what you want to say goes into its chat afterwards",
+      };
+    // A host from before an update, which a reload does not replace.
+    if (typeof host.renew !== "function") return { refused: STALE_HOST };
+    /** What its end would cut off, by what was heard of it. */
+    const heard = () => [
+      // Its end may leave a setup that was cut off journaled as one that ran.
+      ...(session.state.name === "provisioning"
+        ? ["the setup of its worktree"]
+        : []),
+      ...(visit.shell === undefined ? [] : [`!${visit.shell}`]),
+      ...endsWith(repo, key, session).values(),
+      ...(session.queued.length > 0
+        ? ["a message of the hub's that it has not read yet"]
+        : []),
+      ...(session.handing ? ["what was just sent to it"] : []),
+    ];
+    const refusal = (running: string[]): Sent => ({
+      refused: `/new would cut off ${[...new Set(running)].join(" and ")}: wait until it is over, or stop it first`,
+    });
+    if (heard().length > 0) return refusal(heard());
+    let running: string[];
+    try {
+      const said = await session.facts();
+      running = [
+        ...heard(),
+        ...(said.running || said.pending > 0 ? ["the turn it is in"] : []),
+        ...(said.compacting ? ["its compaction"] : []),
+      ];
+    } catch (error) {
+      return { refused: errorMessage(error) };
+    }
+    if (running.length > 0) return refusal(running);
+    if (this.closed || visit.session !== session || !usable(session))
+      return { refused: "That session has ended meanwhile: once more, please" };
+    let next: ObjectiveSession;
+    try {
+      next = host.renew(this.request(repo, key), objective.worktree);
+    } catch (error) {
+      return { refused: errorMessage(error) };
+    }
+    visit.view.dispose();
+    Object.assign(visit, this.chat(visit.at, objective.worktree));
+    visit.attached = undefined;
+    visit.commands = BUILTINS;
+    this.follow(visit, next);
+    viewerChanged();
+    renderRoom();
+    return undefined;
   }
 
   /** Runs `!command`, or `!!command`, which the model is not told of. */

@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
 import { parseSessionEntries } from "@earendil-works/pi-coding-agent";
+import { logRoot } from "../../session/agents/api.ts";
 import { HUB_MESSAGE } from "./objective-child.ts";
-import { conversationFile } from "./objective-store.ts";
-import type { Repository } from "./store.ts";
+import { conversationFile } from "./objective-conversations.ts";
 
 /** The most of a session's last answer that is kept: its end, where it asks. */
 const ANSWER = 3000;
@@ -11,7 +11,7 @@ const ANSWER = 3000;
 const copied = (text: string): string =>
   Buffer.from(text, "utf16le").toString("utf16le");
 
-/** What the session of an objective said last, by its saved conversation. */
+/** What the session of an objective said last, by its conversation as it is saved. */
 export interface LastWords {
   lastAnswer?: { at: string; text: string };
   /** The summary of the hub's last message, when that came after. */
@@ -75,13 +75,19 @@ const fileOf = ({ dev, ino }: fs.Stats) => `${dev}:${ino}`;
 const stampOf = (stat: fs.Stats) =>
   `${fileOf(stat)}:${stat.size}:${stat.mtimeMs}`;
 
-/** Another once `lastWords` may say something else; null without a conversation. */
+/**
+ * Another once `lastWords` may say something else; null without a
+ * conversation. Which file it is costs a stat of the log root `logs`, which
+ * is listed only when it changed.
+ */
 export function conversationStamp(
-  repo: Repository,
   key: string,
+  logs: string | undefined = logRoot(),
 ): string | null {
+  const file = conversationFile(logs, key);
+  if (file === undefined) return null;
   try {
-    return stampOf(fs.statSync(conversationFile(repo, key)));
+    return stampOf(fs.statSync(file));
   } catch {
     return null;
   }
@@ -93,13 +99,19 @@ function readAt(fd: number, from: number, to: number): Buffer {
 }
 
 /**
- * What the session of objective `key` said last, from its saved conversation,
- * whether or not it runs, and the hub's last message when that came after.
- * One that has not moved since the last look is not opened, and of one that
- * grew only what is new is read.
+ * What the session of objective `key` said last, from its conversation under
+ * the log root `logs`, the latest of its sessions, whether or not it runs,
+ * and the hub's last message when that came after. One that has not moved
+ * since the last look is not opened, and of one that grew only what is new
+ * is read.
  */
-export function lastWords(repo: Repository, key: string): LastWords {
-  const at = conversationFile(repo, key);
+export function lastWords(
+  key: string,
+  logs: string | undefined = logRoot(),
+): LastWords {
+  const at = conversationFile(logs, key);
+  // It has said nothing yet.
+  if (at === undefined) return {};
   let fd: number | undefined;
   try {
     const last = reads.get(at);

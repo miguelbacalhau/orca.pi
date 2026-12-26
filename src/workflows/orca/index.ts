@@ -1165,6 +1165,12 @@ export default function orcaExtension(
    * plans. Resolves with the build, or with nothing once a plan waits for the
    * user; what it throws says how far it came.
    */
+  /**
+   * The first turn of a new objective's session, from when it is due until Pi
+   * has it or it failed: the session is idle meanwhile, and its end would
+   * leave the objective without its research.
+   */
+  let firstTurn: { key: string } | undefined;
   /** What runs here beside the conversation, builds aside: this session's end stops it. */
   const beside = (): {
     one: object;
@@ -1172,6 +1178,9 @@ export default function orcaExtension(
     what: string;
     starts?: true;
   }[] => [
+    ...(firstTurn
+      ? [{ one: firstTurn, key: firstTurn.key, what: "its first turn" }]
+      : []),
     ...[...loops.starting].map(([key, one]) => ({
       one,
       key,
@@ -2239,7 +2248,12 @@ export default function orcaExtension(
           }
         }
         const { title, branch } = loadObjective(repo, key);
-        if (beginsObjective(pi, ctx))
+        // The records say whether it was researched: an empty chat may be a
+        // new one, or the one of a hub that created it and never got so far.
+        firstTurn = undefined;
+        if (beginsObjective(pi, ctx) && loadResearch(repo, key) === undefined) {
+          const due = { key };
+          firstTurn = due;
           begin = () =>
             loadContext(
               ctx,
@@ -2247,8 +2261,15 @@ export default function orcaExtension(
               "New objective: call obj_research with its key, then discuss it in this conversation.",
               true,
               `Objective created · ${branch}`,
-            ).catch((error) => tell(ctx, errorMessage(error), "error"));
-        else
+            )
+              .catch((error) => tell(ctx, errorMessage(error), "error"))
+              .finally(() => {
+                if (firstTurn !== due) return;
+                firstTurn = undefined;
+                // Once the turn has begun, which the hub hears of first.
+                sayBesideSoon(ctx);
+              });
+        } else
           await loadContext(
             ctx,
             repo,
@@ -2260,8 +2281,10 @@ export default function orcaExtension(
         if (hosted !== undefined) {
           const { owner: lease } = probeOwnership(sessionLock(repo, key));
           announce(ctx, { state: "owned", token: lease?.token ?? "" });
-          // It begins with that: what was asked as the objective was loaded.
+          // It begins with that: what was asked as the objective was loaded,
+          // and the first turn that is due.
           sayAsked(ctx);
+          sayBeside(ctx);
           settleIn(ctx, repo, key).catch((error) => {
             if (!ended) failed(errorMessage(error));
           });
@@ -2345,8 +2368,10 @@ export default function orcaExtension(
   // A loop executes inside this session instance, so a switch, fork,
   // /new or /resume would kill it. Refuse those while one executes; /reload
   // and quitting cannot be refused and still stop it in shutdown.
-  // An objective session has one conversation in one worktree, so none of
-  // them is for it, a worktree switch included.
+  // An objective session stays on the file and in the worktree it was
+  // launched with, so none of them is for it, a worktree switch included:
+  // another conversation of its objective is another session, which its hub
+  // launches (`ObjectiveHost.renew`).
   /** "the planning of Two files", for what `beside` lists. */
   const ofTitle = ({ key, what }: { key: string; what: string }) => {
     try {
