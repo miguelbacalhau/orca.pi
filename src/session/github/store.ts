@@ -8,6 +8,7 @@ import {
   type PullRequest,
   type PullRequestDetail,
   probe,
+  pullRequestsOn,
   pullRequestTarget,
   type RepoRef,
   resolvePullRequest,
@@ -202,10 +203,10 @@ export async function freshRepository(
 /**
  * The one look before anything is drafted, published or marked ready: the
  * repository probed again (`freshRepository`), a list GitHub gave just now,
- * and the pull request of the worktree's branch, or the one `number` names.
- * Whatever does not answer is `unknown`, and so is a branch with several
- * open pull requests when none was named: which one is meant is not ours
- * to choose.
+ * and the pull request of the worktree's branch, asked for by that name, or
+ * the one `number` names. Whatever does not answer is `unknown`, and so is
+ * a branch with several open pull requests when none was named: which one
+ * is meant is not ours to choose.
  */
 export async function freshPullRequest(
   exec: Exec,
@@ -225,16 +226,24 @@ export async function freshPullRequest(
       index: { prs, fetchedAt: Date.now() },
       lastFailure: undefined,
     });
-    const several = prs.filter((pr) => pr.branch === target.branch);
-    if (opts.number === undefined && several.length > 1)
+    // Asked for the branch by name, whatever the list holds: that is one
+    // page, on which one of two pull requests of a branch may be missing.
+    const mine = await pullRequestsOn(exec, repo, target.branch);
+    if (opts.number === undefined && mine.length > 1)
       return {
         kind: "unknown",
-        reason: `${target.branch} has ${several.length} open pull requests (${several.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /pr ${several[0]?.number} ready`,
+        reason: `${target.branch} has ${mine.length} open pull requests (${mine.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /pr ${mine[0]?.number} ready`,
       };
     const resolution = await resolvePullRequest(
       exec,
       snapshot,
-      { prs, repo },
+      {
+        prs: [
+          ...mine,
+          ...prs.filter((pr) => !mine.some((own) => own.number === pr.number)),
+        ],
+        repo,
+      },
       opts,
     );
     return resolution.kind === "unknown"

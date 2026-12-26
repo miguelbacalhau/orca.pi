@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ask,
   askedNow,
   showQuestion,
   toTell,
@@ -757,11 +758,7 @@ describe("runPrCommand", () => {
     const outcome = await answerDraft(exec, ctx, "open", {}, true, saw);
     expect(outcome).toMatchObject({ level: "success", told: true });
     expect(published(exec).map((call) => call.args)).toEqual([
-      [
-        "push",
-        "git@github.com:o/r.git",
-        `${"c".repeat(40)}:refs/heads/feature/x`,
-      ],
+      ["push", "origin", `${"c".repeat(40)}:refs/heads/feature/x`],
       [
         "pr",
         "create",
@@ -941,7 +938,7 @@ describe("runPrCommand", () => {
       question: draftOf(exec).id,
     });
     expect(published(exec).map((call) => call.args)).toMatchObject([
-      ["push", "git@github.com:o/r.git", `${tip}:refs/heads/feature/x`],
+      ["push", "origin", `${tip}:refs/heads/feature/x`],
       {
         11: `why it changed\n\nFinal acceptance: not passed at ${tip} (stale)`,
       },
@@ -1185,11 +1182,7 @@ describe("runPrCommand", () => {
     });
     expect(outcome).toMatchObject({ level: "error", told: true });
     expect(published(exec).map((call) => call.args)).toEqual([
-      [
-        "push",
-        "git@github.com:o/r.git",
-        `${"c".repeat(40)}:refs/heads/feature/x`,
-      ],
+      ["push", "origin", `${"c".repeat(40)}:refs/heads/feature/x`],
     ]);
   });
 
@@ -1203,7 +1196,7 @@ describe("runPrCommand", () => {
     const outcome = await answerDraft(exec, ctx, "open", {}, true, saw);
     expect(outcome).toMatchObject({ level: "error", told: true });
     expect(outcome.model).toMatch(
-      /^The pull request was not opened: .*Validation failed\. feature\/x is pushed to origin\. No pull request is open\. The draft is asked again below: a new reply tries again\. This reply is used up, so stop here\.$/s,
+      /^The publication did not go through: .*Validation failed\. feature\/x is pushed to origin, and no pull request is open\. The draft is asked again below: a new reply tries again\. This reply is used up, so stop here\.$/s,
     );
     const texts = () =>
       exec.appendEntry.mock.calls.map(
@@ -1213,7 +1206,7 @@ describe("runPrCommand", () => {
       level: "error",
       settles: first.id,
       text: expect.stringMatching(
-        /^The pull request was not opened: .*Validation failed\. feature\/x is pushed to origin\. No pull request is open\. The draft is asked again below: a new reply tries again\.$/s,
+        /^The publication did not go through: .*Validation failed\. feature\/x is pushed to origin, and no pull request is open\. The draft is asked again below: a new reply tries again\.$/s,
       ),
     });
     // The same reply opens nothing more, in the same turn or later.
@@ -1226,12 +1219,12 @@ describe("runPrCommand", () => {
     );
     expect(published(exec)).toHaveLength(2);
     expect(texts().at(-1)?.text.split("\n")[0]).toBe(
-      "Pull request drafted for feature/x → main (2 commits). feature/x is pushed to origin already, and no pull request is open: reply to open it, or say what to change.",
+      "Pull request drafted for feature/x → main (2 commits). feature/x is pushed to origin, and no pull request is open: reply to open it, or say what to change.",
     );
     // Dropped now, it says what is public.
     await answerDraft(exec, ctx, "decline", {}, true, { question: second.id });
     expect(texts().at(-1)?.text).toBe(
-      "Pull request draft for feature/x dropped. No pull request was opened, and feature/x stays pushed to origin; /pr create drafts a new one.",
+      "Pull request draft for feature/x dropped. feature/x is pushed to origin, and no pull request is open; /pr create drafts a new one.",
     );
   });
 
@@ -1407,7 +1400,7 @@ describe("runPrCommand", () => {
       question: first.id,
     });
     expect(outcome.model).toMatch(
-      /^The pull request was not opened: .*hung up unexpectedly\. feature\/x may have been pushed to origin: GitHub did not say\. No pull request is open\. The draft is asked again below/s,
+      /^The publication did not go through: .*hung up unexpectedly\. feature\/x may be pushed to origin, which GitHub did not say, and no pull request is open\. The draft is asked again below/s,
     );
     expect(outcome.model).not.toMatch(/nothing was pushed/i);
     expect(draftOf(exec)).toEqual({
@@ -1421,9 +1414,129 @@ describe("runPrCommand", () => {
       question: draftOf(exec).id,
     });
     expect(again.model).toContain(
-      "GitHub has no feature/x: nothing was pushed.",
+      "GitHub has no feature/x: nothing was pushed, and no pull request is open.",
     );
     expect(draftOf(exec).pushed).toBeUndefined();
+  });
+
+  it("keeps apart that a pull request may be open when GitHub answers nothing after a failed opening, through a new draft and its decline", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const first = draftOf(exec);
+    // The opening fails, with a password in what gh prints, and the look after it too.
+    const run = exec.exec.bind(exec);
+    let created = false;
+    exec.exec = async (command, args, options) => {
+      if (command === "gh" && args[1] === "create") {
+        created = true;
+        return {
+          stdout: "",
+          stderr: "error connecting to https://bot:ghp_secret@github.com/o/r",
+          code: 1,
+          killed: false,
+          truncated: false,
+        };
+      }
+      if (created && command === "gh" && args[1] === "list")
+        return {
+          stdout: "",
+          stderr: "HTTP 502",
+          code: 1,
+          killed: false,
+          truncated: false,
+        };
+      return run(command, args, options);
+    };
+    const outcome = await answerDraft(exec, ctx, "open", {}, true, {
+      question: first.id,
+    });
+    // Nothing claims that no pull request was opened, and no password is said.
+    expect(outcome.model).toMatch(
+      /^The publication did not go through: .*error connecting to https:\/\/github\.com\/o\/r\. feature\/x may be pushed to origin, which GitHub did not say, and a pull request may be open, which \/pr refresh shows\. The draft is asked again below/s,
+    );
+    expect(JSON.stringify(exec.appendEntry.mock.calls)).not.toContain(
+      "ghp_secret",
+    );
+    const second = draftOf(exec);
+    expect(second).toMatchObject({ pushed: "unknown", opened: "unknown" });
+    await answerDraft(exec, ctx, "decline", {}, true, { question: second.id });
+    expect(
+      (exec.appendEntry.mock.calls.at(-1)?.[1] as { text: string } | undefined)
+        ?.text,
+    ).toBe(
+      "Pull request draft for feature/x dropped. feature/x may be pushed to origin, which GitHub did not say, and a pull request may be open, which /pr refresh shows; /pr create drafts a new one.",
+    );
+  });
+
+  it("publishes nothing for a run that was stopped while GitHub was asked, and stops at what was done when it is stopped later", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const draft = draftOf(exec);
+    const stopped = new AbortController();
+    const run = exec.exec.bind(exec);
+    // Stopped while the fresh list is on its way: before anything is used up.
+    exec.exec = async (command, args, options) => {
+      if (command === "gh" && args[1] === "list") stopped.abort();
+      return run(command, args, options);
+    };
+    const outcome = await answerDraft(
+      exec,
+      ctx,
+      "open",
+      {},
+      true,
+      { question: draft.id },
+      stopped.signal,
+    );
+    expect(outcome.user).toBe(
+      "Nothing opened, and nothing pushed: you stopped the run before anything was published. The draft still waits: reply again to open it.",
+    );
+    expect(published(exec)).toEqual([]);
+    expect(waitingDraft()).toEqual(draft);
+    // Stopped during the push: no pull request is opened after it.
+    const later = new AbortController();
+    exec.exec = async (command, args, options) => {
+      if (command === "git" && args[0] === "push") later.abort();
+      return run(command, args, options);
+    };
+    const cut = await answerDraft(
+      exec,
+      ctx,
+      "open",
+      {},
+      true,
+      { question: draft.id },
+      later.signal,
+    );
+    expect(cut.model).toMatch(
+      /^The publication did not go through: the run was stopped before the pull request was opened\. feature\/x is pushed to origin, and no pull request is open\./,
+    );
+    expect(published(exec).map((call) => call.args[0])).toEqual(["push"]);
+    expect(draftOf(exec).pushed).toBe(true);
+  });
+
+  it("says which question takes replies when a later one stands over the draft, and how to bring the draft back", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const draft = draftOf(exec);
+    // Another question is put in the chat after it: every reply is that one's.
+    const later = Date.now() + 2;
+    ask("doctor-later", later);
+    const outcome = await answerDraft(exec, ctx, "open", {}, true, {
+      question: "doctor-later",
+    });
+    expect(outcome.user).toBe(
+      "Nothing opened: another question came into the chat after this draft and takes your replies now. Answer or decline that one first, or run /pr create, which drafts again and puts the draft last.",
+    );
+    expect(waitingDraft()).toEqual(draft);
+    // As it says: drafted again, the draft is the last and takes the reply.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later + 1);
+    await runPrCommand(exec, ctx, "create");
+    clock.mockRestore();
+    expect(askedNow()).toBe(draftOf(exec).id);
   });
 
   it("looks at GitHub for a publication that a session's end cut off, and asks again with what is public", async () => {
@@ -1457,7 +1570,7 @@ describe("runPrCommand", () => {
       {
         level: "error",
         settles: first.id,
-        text: "The publication of the pull request for feature/x was cut off before its end. feature/x is pushed to origin. No pull request is open. The draft is asked again below: a new reply tries again.",
+        text: "The publication of the pull request for feature/x was cut off before its end. feature/x is pushed to origin, and no pull request is open. The draft is asked again below: a new reply tries again.",
       },
       { question: waitingDraft()?.id, draft: { pushed: true } },
     ]);
@@ -1485,12 +1598,17 @@ describe("runPrCommand", () => {
 
   it("marks none ready where the branch has several open pull requests and none was named", async () => {
     const exec = pi((command, args) => {
+      // The page of all of them has one; asked for the branch, GitHub has two.
       if (command === "gh" && args[1] === "list")
         return {
-          stdout: JSON.stringify([
-            prRow({ isDraft: true }),
-            prRow({ isDraft: true, number: 131, baseRefName: "release" }),
-          ]),
+          stdout: JSON.stringify(
+            args.includes("--head")
+              ? [
+                  prRow({ isDraft: true }),
+                  prRow({ isDraft: true, number: 131, baseRefName: "release" }),
+                ]
+              : [prRow({ isDraft: true })],
+          ),
         };
       if (command === "gh" && args[1] === "view")
         return { stdout: JSON.stringify({ headRefOid: "aaa111" }) };

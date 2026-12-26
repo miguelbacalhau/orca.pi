@@ -86,6 +86,7 @@ export function registerPrTool(pi: ExtensionAPI): void {
         },
         userBehind(),
         userSaw(),
+        signal,
       );
       return {
         content: [{ type: "text", text: outcome.model }],

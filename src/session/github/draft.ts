@@ -61,6 +61,32 @@ export interface PullRequestDraft {
    * there, or nobody could tell whether it is.
    */
   pushed?: true | "unknown";
+  /** Nobody could tell whether that earlier reply opened a pull request. */
+  opened?: "unknown";
+}
+
+/**
+ * What an earlier reply to `draft` left on GitHub, or may have: undefined
+ * when nothing. The push and the opening are said apart, since either may
+ * be the one that GitHub did not answer for.
+ */
+export function leftPublic(draft: PullRequestDraft): string | undefined {
+  const { branch, pushed, opened } = draft;
+  const parts = [
+    ...(pushed === true ? [`${branch} is pushed to origin`] : []),
+    ...(pushed === "unknown"
+      ? [`${branch} may be pushed to origin, which GitHub did not say`]
+      : []),
+    ...(opened === "unknown"
+      ? ["a pull request may be open, which /pr refresh shows"]
+      : pushed
+        ? ["no pull request is open"]
+        : []),
+  ];
+  if (parts.length === 0) return undefined;
+  const said = parts.join(", and ");
+  // A branch's name begins it as it is spelled.
+  return pushed ? said : `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
 }
 
 /**
@@ -102,6 +128,7 @@ function draftDigest(draft: Omit<PullRequestDraft, "id">): string {
             ]
           : null,
         draft.pushed ?? null,
+        draft.opened ?? null,
       ]),
     )
     .digest("hex")
@@ -127,7 +154,14 @@ function wellFormed(value: unknown): value is PullRequestDraft {
     "title",
     "body",
   ];
-  const known = new Set([...texts, "commits", "ready", "delivery", "pushed"]);
+  const known = new Set([
+    ...texts,
+    "commits",
+    "ready",
+    "delivery",
+    "pushed",
+    "opened",
+  ]);
   if (Object.keys(one).some((key) => !known.has(key))) return false;
   if (texts.some((key) => typeof one[key] !== "string")) return false;
   if (typeof one.commits !== "number" || typeof one.ready !== "boolean")
@@ -138,6 +172,7 @@ function wellFormed(value: unknown): value is PullRequestDraft {
     one.pushed !== "unknown"
   )
     return false;
+  if (one.opened !== undefined && one.opened !== "unknown") return false;
   const { delivery } = one;
   if (delivery === undefined) return true;
   if (typeof delivery !== "object" || delivery === null) return false;
@@ -232,11 +267,7 @@ function draftSays(draft: PullRequestDraft): { text: string; closed: string } {
       : `${commits} commit${commits === 1 ? "" : "s"}`;
   const kind = ready ? "ready for review" : "as a draft";
   const lines = [
-    draft.pushed === true
-      ? `Pull request drafted for ${branch} → ${base} (${count}). ${branch} is pushed to origin already, and no pull request is open: reply to open it, or say what to change.`
-      : draft.pushed === "unknown"
-        ? `Pull request drafted for ${branch} → ${base} (${count}). ${branch} may be pushed to origin already, which GitHub did not say: reply to open it, or say what to change.`
-        : `Pull request drafted for ${branch} → ${base} (${count}). Nothing is pushed yet: reply to open it, or say what to change.`,
+    `Pull request drafted for ${branch} → ${base} (${count}). ${leftPublic(draft) ?? "Nothing is pushed yet"}: reply to open it, or say what to change.`,
     `Title: ${plainText(draft.title)}`,
     ...(delivery && delivery.verdict !== "verified"
       ? [
@@ -291,7 +322,7 @@ export function postDraft(
 function draftContext(draft: PullRequestDraft): string {
   const appended = acceptanceLine(draft);
   return [
-    `The draft of a pull request for ${draft.branch} into ${draft.base}, which /pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${draft.pushed === true ? `${draft.branch} is pushed to origin already, and no pull request is open.` : draft.pushed === "unknown" ? `${draft.branch} may be pushed to origin already, which GitHub did not say.` : "Nothing is pushed and nothing is opened."}`,
+    `The draft of a pull request for ${draft.branch} into ${draft.base}, which /pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${leftPublic(draft) ?? "Nothing is pushed and nothing is opened"}.`,
     "It is theirs to answer. When their next message clearly says to open it, call pr_open with reply `open`. When it says what to change, call pr_open with reply `change` and the whole new `title` and/or `body`: the changed draft is shown to them again, and nothing is opened. When they clearly do not want it, reply `decline`. For anything else, a question about it included, answer them and call nothing.",
     ...(appended
       ? [

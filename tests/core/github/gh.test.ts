@@ -2,16 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   createPullRequest,
   fetchDetail,
-  findPullRequestForBranch,
   foldCheckRollup,
   listChecks,
   listOpenPullRequests,
   parseRemoteUrl,
   probe,
+  pullRequestsOn,
   pushBranch,
   pushDestinations,
   remoteHead,
   resolveRepo,
+  withoutCredentials,
 } from "../../../src/core/github/gh.ts";
 import type { RepoRef } from "../../../src/core/github/types.ts";
 import { detailPayload, prRow, readyRepo, stubExec } from "./fixture.ts";
@@ -262,15 +263,17 @@ describe("listOpenPullRequests", () => {
   });
 });
 
-describe("findPullRequestForBranch", () => {
-  it("asks for one branch by name, so a capped index is not the last word", async () => {
-    const exec = stubExec(() => ({ stdout: JSON.stringify([prRow()]) }));
-    const pr = await findPullRequestForBranch(exec, repo, "feature/x");
-    expect(pr?.number).toBe(128);
+describe("pullRequestsOn", () => {
+  it("asks for one branch by name, and for enough to see that it has several", async () => {
+    const exec = stubExec(() => ({
+      stdout: JSON.stringify([prRow(), prRow({ number: 131 })]),
+    }));
+    const prs = await pullRequestsOn(exec, repo, "feature/x");
+    expect(prs.map((pr) => pr.number)).toEqual([128, 131]);
     const args = exec.calls[0]?.args ?? [];
     expect(args).toContain("--head");
     expect(args).toContain("feature/x");
-    expect(args.slice(args.indexOf("--limit"))[1]).toBe("1");
+    expect(Number(args.slice(args.indexOf("--limit"))[1])).toBeGreaterThan(1);
   });
 });
 
@@ -393,25 +396,37 @@ describe("the writing calls", () => {
 
   it("pushes the named commit and no other, and names the command and its stderr when that fails", async () => {
     const ok = stubExec(() => ({}));
-    const url = "git@github.com:o/r.git";
-    await pushBranch(ok, "/r/feature-x", url, "feature/x", "abc123", {
+    await pushBranch(ok, "/r/feature-x", "feature/x", "abc123", {
       track: true,
     });
-    // To the URL that was checked, never to whatever origin names by then.
+    // By name: no address is in an argument, and git resolves it once.
     expect(ok.calls.map((call) => call.args)).toEqual([
-      ["push", url, "abc123:refs/heads/feature/x"],
-      ["update-ref", "refs/remotes/origin/feature/x", "abc123"],
+      ["push", "origin", "abc123:refs/heads/feature/x"],
       ["branch", "--set-upstream-to=origin/feature/x", "feature/x"],
     ]);
-    const exec = stubExec(() => ({ code: 1, stderr: "rejected" }));
-    await expect(
-      pushBranch(exec, "/r/feature-x", url, "feature/x", "abc123", {
-        track: true,
-      }),
-    ).rejects.toThrow(
-      /git push git@github\.com:o\/r\.git abc123:refs\/heads\/feature\/x failed \(exit 1\): rejected/,
+    // What git prints of an address never leaves with its password.
+    const exec = stubExec(() => ({
+      code: 1,
+      stderr:
+        "remote: denied\nfatal: unable to access 'https://bot:ghp_secret@github.com/o/r.git/': 403",
+    }));
+    const failure = await pushBranch(
+      exec,
+      "/r/feature-x",
+      "feature/x",
+      "abc123",
+    ).catch((error: Error) => error.message);
+    expect(failure).toBe(
+      "git push origin abc123:refs/heads/feature/x failed (exit 1): remote: denied\nfatal: unable to access 'https://github.com/o/r.git/': 403",
     );
     expect(exec.calls).toHaveLength(1);
+    expect(
+      withoutCredentials(
+        "to https://x-access-token:abc@ghe.example/o/r and ssh://git@host/o/r, git@github.com:o/r.git",
+      ),
+    ).toBe(
+      "to https://ghe.example/o/r and ssh://host/o/r, git@github.com:o/r.git",
+    );
   });
 
   it("reads where a push to origin goes from git, each time, and what GitHub has for a branch", async () => {
@@ -423,14 +438,8 @@ describe("the writing calls", () => {
           : undefined,
     );
     expect(
-      (await pushDestinations(exec, "/r/feature-x")).map((to) => [
-        to.url,
-        to.repo?.slug,
-      ]),
-    ).toEqual([
-      ["git@github.com:o/r.git", "o/r"],
-      ["/tmp/elsewhere", undefined],
-    ]);
+      (await pushDestinations(exec, "/r/feature-x")).map((to) => to?.slug),
+    ).toEqual(["o/r", undefined]);
     expect(exec.calls[0]?.args).toEqual([
       "remote",
       "get-url",

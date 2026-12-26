@@ -13,7 +13,7 @@ import {
   type WorktreeEntry,
   type WorktreeSnapshot,
 } from "../worktree/api.ts";
-import { countAhead, findPullRequestForBranch, INDEX_LIMIT } from "./gh.ts";
+import { countAhead, INDEX_LIMIT, pullRequestsOn } from "./gh.ts";
 import type {
   PrResolution,
   PullRequest,
@@ -31,12 +31,13 @@ export {
   listOpenPullRequests,
   markReady,
   openInBrowser,
-  type PushDestination,
   probe,
   pullRequestHead,
+  pullRequestsOn,
   pushBranch,
   pushDestinations,
   remoteHead,
+  withoutCredentials,
 } from "./gh.ts";
 export type {
   Capability,
@@ -163,7 +164,7 @@ export async function resolvePullRequest(
     opts.number === undefined &&
     prs.length >= INDEX_LIMIT
   ) {
-    pr = await findPullRequestForBranch(exec, index.repo, branch);
+    pr = pullRequestFor(await pullRequestsOn(exec, index.repo, branch), branch);
   }
 
   if (pr === undefined) {

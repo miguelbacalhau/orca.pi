@@ -592,13 +592,18 @@ the loaded objective and are named `obj_*`. Where things live:
   Its title and text are normalized once, as it is posted (`normalized`), before they are hashed.
   Whatever drafts, opens or marks ready first takes the one fresh look (`freshPullRequest` of the
   store): the repository probed again, what was cached of another one dropped, a list GitHub gave
-  just now, and no choice among several pull requests of a branch. Right before the push
-  everything must have answered: where origin pushes to, that no pull request is open, the
-  objective's delivery. The recorded commit is what is pushed, to the very URLs that were checked
-  and never to `origin` by name, and the reply is used up once publishing begins: `beginDraft`
-  says so in the chat before the push. Whatever then ends without an open pull request, a
-  session's end included (`restoreDraft` finds the entry), is said from a look at GitHub
-  (`afterCut`): what it does not say is "may have been pushed", never "nothing was".
+  just now, the branch's own pull requests asked for by its name, and no choice among several
+  of them. Right before the push everything must have answered: that no pull request is open,
+  the objective's delivery, and last of all, after every call to the network, where origin
+  pushes to. The recorded commit is what is pushed, to `origin` by name, so that no address is
+  in an argument or an error, and whatever a failed git or gh call says loses the credentials of
+  its URLs before it leaves `core/github` (`withoutCredentials`). The reply is used up once
+  publishing begins: `beginDraft` says so in the chat before the push, and a run stopped before
+  that publishes nothing and leaves the draft waiting (the tool's `signal`). Whatever then ends
+  without an open pull request, a session's end included (`restoreDraft` finds the entry), is
+  said from a look at GitHub (`afterCut`), in words that claim nothing before it: what GitHub
+  does not say is "may be pushed" or "may be open" (`leftPublic`, kept in the next draft and its
+  decline), never "nothing was".
   What the model hears of a question in the chat (a draft, the doctor's) goes with `ask`
   (`core/answers`' `tells`), handed over once as its next run begins and only while the question
   still waits; never queue it in Pi, where nothing takes it back. Final acceptance runs for a pull

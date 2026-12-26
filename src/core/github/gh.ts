@@ -24,7 +24,7 @@ const PUSH_TIMEOUT_MS = 60000;
 /**
  * How many open pull requests one index holds. A repository with more than
  * this has pull requests the index cannot see, which callers must not read
- * as "no pull request" — see `findPullRequestForBranch`.
+ * as "no pull request" — see `pullRequestsOn`.
  */
 export const INDEX_LIMIT = 100;
 
@@ -84,6 +84,14 @@ const FAILING_STATES = new Set([
 const PASSING_STATES = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
 
 /**
+ * `text` without the user and password of any URL in it: what git or gh
+ * printed, or a command line, before it is shown, stored or given to a model.
+ */
+export function withoutCredentials(text: string): string {
+  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1");
+}
+
+/**
  * A subprocess that failed in a way no caller expected, named with its
  * arguments and whatever it wrote to stderr. `pushBranch` throws it too:
  * it is this module's one `git` call, and a push failure reads the same way.
@@ -95,8 +103,11 @@ class GhError extends Error {
     result: { stderr: string; code: number },
   ) {
     const detail = result.stderr.trim();
+    // Whatever a remote's address carried never leaves here with it.
     super(
-      `${command} ${args.join(" ")} failed (exit ${result.code})${detail === "" ? "" : `: ${detail}`}`,
+      withoutCredentials(
+        `${command} ${args.join(" ")} failed (exit ${result.code})${detail === "" ? "" : `: ${detail}`}`,
+      ),
     );
     this.name = "GhError";
   }
@@ -370,20 +381,23 @@ export async function listOpenPullRequests(
   );
 }
 
+/** How many pull requests of one branch are asked for: enough to see that there are several. */
+const BRANCH_LIMIT = 10;
+
 /**
- * The one open pull request whose head is `branch`, asked for by name. The
+ * The open pull requests whose head is `branch`, asked for by name. The
  * index is capped, so a repository busy enough to fill it can hide the very
- * branch the session is on; this is the targeted question that tells "no
- * pull request" apart from "not on this page", and it is asked only when
- * that ambiguity is real.
+ * branch the session is on, or one of two pull requests it has; this is the
+ * targeted question that tells "no pull request" apart from "not on this
+ * page", and one from several.
  */
-export async function findPullRequestForBranch(
+export async function pullRequestsOn(
   exec: Exec,
   repo: RepoRef,
   branch: string,
   signal?: AbortSignal,
-): Promise<PullRequest | undefined> {
-  const rows = readPrList(
+): Promise<PullRequest[]> {
+  return readPrList(
     await ghJson(
       exec,
       [
@@ -396,14 +410,13 @@ export async function findPullRequestForBranch(
         "--head",
         branch,
         "--limit",
-        "1",
+        String(BRANCH_LIMIT),
         "--json",
         PR_FIELDS,
       ],
       signal,
     ),
-  );
-  return rows[0];
+  ).filter((pr) => pr.branch === branch);
 }
 
 /**
@@ -667,24 +680,22 @@ export async function openInBrowser(
 }
 
 /**
- * Pushes the commit `tip` to `branch` at `url`, and no other: whatever the
- * branch came to hold since is not sent. It goes to the URL that was checked
- * (`pushDestinations`), not to `origin` by name, which may be another place
- * by the time git resolves it. A push to a URL moves no remote-tracking
- * branch, so origin's is set to what was pushed, as a push to origin would
- * have, and with `track` the branch is pointed at it, as `-u` would have.
- * It is git rather than `gh`, and `/pr` needs it, so it lives here instead
- * of reaching into `core/worktree`.
+ * Pushes the commit `tip` to `branch` on origin, and no other: whatever the
+ * branch came to hold since is not sent. By name, so that git resolves the
+ * address once, by its own rules, and no address is in an argument or an
+ * error. `git push -u` sets no upstream for a commit, so with `track` the
+ * branch is pointed at what was pushed afterwards, as `-u` would have. It
+ * is git rather than `gh`, and `/pr` needs it, so it lives here instead of
+ * reaching into `core/worktree`.
  */
 export async function pushBranch(
   exec: Exec,
   cwd: string,
-  url: string,
   branch: string,
   tip: string,
   opts: { track?: boolean } = {},
 ): Promise<void> {
-  const args = ["push", url, `${tip}:refs/heads/${branch}`];
+  const args = ["push", "origin", `${tip}:refs/heads/${branch}`];
   const result = await exec.exec("git", args, {
     cwd,
     timeout: PUSH_TIMEOUT_MS,
@@ -693,9 +704,6 @@ export async function pushBranch(
     throw new GhError("git", args, result);
   }
   // The push went through: a branch that tracks nothing is no failure of it.
-  await exec.exec("git", ["update-ref", `refs/remotes/origin/${branch}`, tip], {
-    cwd,
-  });
   if (opts.track)
     await exec.exec(
       "git",
@@ -704,22 +712,17 @@ export async function pushBranch(
     );
 }
 
-/** Where a push to origin goes: the URL git would use, and the repository it names. */
-export interface PushDestination {
-  url: string;
-  /** Undefined for a URL that names no repository on GitHub. */
-  repo: RepoRef | undefined;
-}
-
 /**
- * Every place a push to origin from `cwd` goes to, as git resolves it now:
- * `pushurl` where one is set, `insteadOf` applied. Asked afresh, since a
- * cached remote says nothing of where the next push lands.
+ * Every repository a push to origin from `cwd` goes to, as git resolves it
+ * now: `pushurl` where one is set, `insteadOf` applied. Asked afresh, since
+ * a cached remote says nothing of where the next push lands. One that does
+ * not parse is undefined. Only the repository is kept of an address, which
+ * may hold a password.
  */
 export async function pushDestinations(
   exec: Exec,
   cwd: string,
-): Promise<PushDestination[]> {
+): Promise<(RepoRef | undefined)[]> {
   const args = ["remote", "get-url", "--push", "--all", "origin"];
   const result = await exec.exec("git", args, { cwd });
   if (result.code !== 0) throw new GhError("git", args, result);
@@ -727,7 +730,7 @@ export async function pushDestinations(
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "")
-    .map((url) => ({ url, repo: parseRemoteUrl(url) }));
+    .map(parseRemoteUrl);
 }
 
 /**
