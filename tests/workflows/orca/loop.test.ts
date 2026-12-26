@@ -8025,7 +8025,7 @@ describe("LoopExecutor", () => {
     const { agent } = scripted();
     const s = await setup(agent, { checks: false });
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      /This repository has no checks yet.*\/orca doctor setup/,
+      /This repository has no checks yet.*\/health setup/,
     );
     fs.writeFileSync(checksFile(s.repo.root), JSON.stringify(CHECKS));
     fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");

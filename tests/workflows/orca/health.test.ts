@@ -324,8 +324,8 @@ describe("health in a session", () => {
     // Dismissing one is the doctor's own line, to where the key was pressed.
     unset?.dismiss?.(mode);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      "orca",
-      "/orca doctor dismiss setup",
+      "health",
+      "/health dismiss setup",
       mode.target,
     );
     // A look that finds the list as it was tells whoever follows the board,

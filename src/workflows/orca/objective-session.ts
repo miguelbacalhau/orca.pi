@@ -247,11 +247,11 @@ export async function provisionObjective(
 
 /** What a person is told of a worktree whose setup did not run to its end. */
 export const setupCutOff = (name: string, why?: string): string =>
-  `The setup of ${name} did not run to its end${why ? ` (${why})` : ""}, so it may lack dependencies. /orca doctor says whether the setup script is at fault.`;
+  `The setup of ${name} did not run to its end${why ? ` (${why})` : ""}, so it may lack dependencies. /health status says whether the setup script is at fault.`;
 
 /** The same of one that failed in a session before this one, whose output is not at hand. */
 export const setupFailedBefore = (name: string): string =>
-  `The setup of ${name} failed when it ran, so it may lack dependencies. /orca doctor says whether the setup script is at fault.`;
+  `The setup of ${name} failed when it ran, so it may lack dependencies. /health status says whether the setup script is at fault.`;
 
 /** Whether `feature/<slug>` is in the trunk: the `landed` question. */
 export async function mergedIntoTrunk(

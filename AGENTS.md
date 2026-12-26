@@ -134,10 +134,12 @@ sequence through a recording `pi` stub; extend it whenever a wiring line is adde
 ## Orca workflow
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
-is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `close`, `start`, `stop`,
-`status`, `spike`, `archive`); no verb belongs to both. The conversation tools work on
-the loaded objective and are named `obj_*`. Where things live:
+is the objective. It registers three commands, split by one rule: `/orca` is about the repository
+(`init`, `config`), `/health` about what is wrong with its setup (`status`, `setup`, `fix`,
+`done`, `dismiss`, `reopen`; bare it opens the `h` view), `/obj` about an objective (`new`,
+`open`, `close`, `start`, `stop`, `status`, `spike`, `archive`). A
+tool is an agent's way to a command and begins with its name: the conversation tools work on
+the loaded objective and are named `obj_*`, health's `health_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
   gate's rules, pure), `documents.ts` (the Markdown, pure), `objective-store.ts` (the only
@@ -424,7 +426,7 @@ the loaded objective and are named `obj_*`. Where things live:
   message can become; it makes every check, and says whether it plans or builds. It cannot know who
   is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
   lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
-  publishing. A tool that passes the user's reply on (`obj_start`, `orca_doctor`,
+  publishing. A tool that passes the user's reply on (`obj_start`, `health_answer`,
   `pr_open`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
   `newsOf` adds to it, and `lose` what failed after a tool returned. What of it is the user's is taken in up
@@ -444,7 +446,7 @@ the loaded objective and are named `obj_*`. Where things live:
   that it changes nothing, in the repository or in a tracker, is its prompt's rule
   (`agents/research.ts`), not the tool list's. Give it no `edit` or `write`, and no other kind a
   shell.
-- Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `doctor`
+- Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `setup`
   that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own lock taken under the
   records lock. Its scratch worktree is created exclusively under a random name with its identity
   recorded; cleanup removes that directory and registration and no other. `sweepSpikes` settles what
@@ -719,7 +721,7 @@ the loaded objective and are named `obj_*`. Where things live:
   repository (`doctor-question.ts`) and an entry in the user's own chat, never in a hosted
   session's: `core/answers` shows it beside an objective's question (`ask`, `withdraw`; the one
   put last is before the user, and two at once are none), it is asked again from the record
-  (`askDoctorAgain`), and `orca_doctor` passes a reply on under the rules of `obj_start`
+  (`askDoctorAgain`), and `health_answer` passes a reply on under the rules of `obj_start`
   (`userBehind`, `userSaw` of that very id). An install takes the script and the checks from the
   record alone, so what is installed is what was shown, and refuses a proposal that is out of date
   (`proposalOutdated`). The record's id ends in a digest of what it shows and installs
@@ -748,10 +750,22 @@ the loaded objective and are named `obj_*`. Where things live:
   git has not come through whole (`owed`). The `h` mode and the `health` source of the
   notifications (`healthNotifications`: every open item, by its `subject` and its cause, until
   it is open no more) read that and nothing else; whoever changes a record calls the `look`
-  that `registerHealth` returns. A row is dismissed by the doctor's line and no other way.
-- The doctor (`runDoctor`, a `DoctorRequest`) is the only thing that acts on a health item,
-  and only by the user's command: every action is an argument of `/orca doctor`, and no
-  other verb, tool or timer starts one. `fixOf` (`doctor-fix.ts`) alone says which fix an
+  that `registerHealth` returns. A row is dismissed by the line `/health dismiss` and no other way.
+- The doctor (`runDoctor`, a `DoctorRequest`) is the only thing that acts on a health item:
+  every action is a verb of `/health`, and only the user's command starts one or, on their
+  word, its tool; never a timer. `health_look` reads, in any turn, and says nothing in the
+  chat (`silent`): its answer has every id (`lookList`) and one item as `lookItem` words it,
+  and a name it does not find is no failed row. `health_fix` and `health_mark` run the verb's own code (`asTool` in
+  `index.ts`, which answers with what the verb said: `heard`) only while `userBehind`, without
+  asking again, and a fix in the hub only (`asHub`), where it moves the user nowhere and
+  makes no objective: for an entry that one fixes it hands the idea to the model, whose
+  `hub_new` makes it (`handsOn`). None of them answers a question: what a fix
+  proposes waits for the user's reply, which `health_answer` passes on. "Doctor" is a name of
+  the code alone (the `doctor*.ts` files, `.orca/pi/doctor/`, the name its checks queue
+  under): nothing a person or a model reads says it, the row of `/orca config` is `setup`,
+  and `words.test.ts` reads `src/` for it and for the old names. A renamed tool keeps a
+  renderer under its old name (`OLD_ANSWER_TOOL` in `renderers.ts`), so a chat from before
+  still draws. `fixOf` (`doctor-fix.ts`) alone says which fix an
   item has; the fixes share the four steps it names and no engine. What it goes by never
   changes for an item (`mergeEntry` refuses a signal that names another fix), so what a
   screen showed is what a key runs: keep it so. A mark asks `live` first, so no command of a
@@ -761,10 +775,11 @@ the loaded objective and are named `obj_*`. Where things live:
   goes into an objective's idea as JSON after the line that calls it data, and never into a
   command line. An entry about Orca is in every repository's list, so nothing of one
   repository fixes or sets it up. An automatic `done` gives way to what the user decided
-  meanwhile (`decide`'s `was`). In a room only the marks pass (`objective-visits.ts`).
+  meanwhile (`decide`'s `was`). In a room the bare command opens the view and only the marks
+  pass (`objective-visits.ts`).
 - The `h` mode (`src/modes/health/`) decides nothing and reads nothing: a key gives a
-  `/orca doctor` line with the selected item's id to `mode.target`, and acts on no item but
-  the one selected on screen. It has no host on `globalThis`: it needs no `pi`. A record's
+  `/health` line with the selected item's id to `mode.target`, and acts on no item but
+  the one selected on screen; `s` gives `/health setup`, which is about none. It has no host on `globalThis`: it needs no `pi`. A record's
   text is a model's, so it is drawn through `plainText`.
 - `noteSetupFailure` (`health-provision.ts`) wraps every `provisionWorktree` of the
   workflow: a new caller goes through it too.
@@ -796,7 +811,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
 
 1. The first line is the finding and what to do about it, never a version, a path or an id.
 2. Plain words. No name of a state or an enum of the code, no `key=value`, no fingerprint, no
-   `[rule]` tag. Commands are spelled as typed: `/orca …`, `/obj …`, `/worktree …`, `/pr …`.
+   `[rule]` tag. Commands are spelled as typed: `/orca …`, `/obj …`, `/health …`, `/worktree …`, `/pr …`.
 3. A fact is said once per message. A list of more than three is a count with an example, and the
    whole list is in the opened text (`closed` beside `text`). Nothing is cut in the middle of a word
    (`atWords`, `wordsCapped` and, by a row's columns, `wordsWithin` of `core/layout`: add no

@@ -168,7 +168,7 @@ export function provisionSays(
 ): string | undefined {
   const { setup } = result;
   const after = [
-    "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+    "The worktree exists but may lack dependencies. /health setup makes the script again.",
   ];
   const output = (): string[] => {
     const lines = lastLines(setup.tail ?? "");

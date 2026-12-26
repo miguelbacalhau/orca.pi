@@ -106,7 +106,7 @@ export interface SetupFinding {
   lines: string[];
 }
 
-const SETUP_COMMAND = "/orca doctor setup";
+const SETUP_COMMAND = "/health setup";
 
 /**
  * The one finding about `.orca/setup` and `.orca/checks.json`, which the same
@@ -279,10 +279,10 @@ const BY_ROUTE = {
   manual: "shows it",
 } as const;
 
-/** What `/orca doctor <id>` does for `item`, as the line under it says. */
+/** What `/health status <id>` does for `item`, as the line under it says. */
 function shows(item: HealthItem): string {
   const fix = fixOf(item);
-  return `/orca doctor ${item.id} ${fix ? BY_ROUTE[fix.route] : "shows it"}.`;
+  return `/health fix ${item.id} ${fix ? BY_ROUTE[fix.route] : "shows it"}.`;
 }
 
 /** The saved reports of one kind: how many, the title of each or of the newest, and the command. */
@@ -349,7 +349,7 @@ export function unreadLines(listing: HealthListing): string[] {
   ]);
 }
 
-/** What `/orca doctor` reports from. */
+/** What `/health status` reports from. */
 export interface ReportFacts {
   listing: HealthListing;
   /** The repository's own facts; undefined outside one. */
@@ -383,7 +383,7 @@ export function hiddenIssues(listing: HealthListing): Set<string> {
 }
 
 /**
- * `/orca doctor`: what is wrong and what to do, what blocks a build first.
+ * `/health status`: what is wrong and what to do, what blocks a build first.
  * Closed it is that alone; opened it adds the changed files, the installed
  * files, the secrets folder and which Orca runs. It says that all is well
  * only when nothing blocks a build and everything could be read.
@@ -448,8 +448,8 @@ export function doctorReport(facts: ReportFacts): Said {
     ...(facts.waits
       ? [
           facts.waits === "here"
-            ? "A proposal of the doctor waits in this chat for your reply."
-            : "A proposal of the doctor waits for your reply in the chat outside this objective.",
+            ? "A question about the setup waits in this chat for your reply."
+            : "A question about the setup waits for your reply in the chat outside this objective.",
         ]
       : []),
   ];
@@ -466,7 +466,7 @@ export function doctorReport(facts: ReportFacts): Said {
             sentence(
               dismissedFinding.headline.replace(/ · builds still work$/, ""),
             ),
-            `/orca doctor reopen ${[...hidden].find((id) => id === "setup" || id === "checks")} shows it again.`,
+            `/health reopen ${[...hidden].find((id) => id === "setup" || id === "checks")} shows it again.`,
           ]
         : [
             repository
@@ -485,7 +485,7 @@ export function doctorReport(facts: ReportFacts): Said {
       : []),
     ...(dismissed.length
       ? [
-          `Dismissed by you: ${listed(dismissed)}. /orca doctor reopen and the name shows one again.`,
+          `Dismissed by you: ${listed(dismissed)}. /health reopen and the name shows one again.`,
         ]
       : []),
     `Orca ${facts.orca.version}`,
@@ -606,7 +606,7 @@ export function installedSays(facts: InstalledFacts): Said {
     ...(usable
       ? []
       : [
-          'Add a check with "gate": "phase" to .orca/checks.json, or run /orca doctor setup again, before starting a build.',
+          'Add a check with "gate": "phase" to .orca/checks.json, or run /health setup again, before starting a build.',
         ]),
     ...(checks && unproven.length
       ? [
@@ -656,12 +656,12 @@ export function describeItem(item: HealthItem): Said {
   // The id once: the other mark is the same line with another word.
   const marks =
     item.kind === "live"
-      ? `Orca takes it off the list once it is fixed. To hide it until something changes: /orca doctor dismiss ${item.id}`
+      ? `Orca takes it off the list once it is fixed. To hide it until something changes: /health dismiss ${item.id}`
       : `${
           item.about === "orca"
             ? "Nothing in this repository changes Orca. Once your Orca has the fix"
             : "Once you fixed it"
-        }: /orca doctor done ${item.id} (with dismiss in place of done it is hidden instead)`;
+        }: /health done ${item.id} (with dismiss in place of done it is hidden instead)`;
   const evidence = (live?.evidence ?? entry?.evidence ?? []).map(
     (one) => `  ${flat(one)}`,
   );
@@ -681,6 +681,90 @@ export function describeItem(item: HealthItem): Said {
       ...whole,
       ...(evidence.length ? ["What shows it:", ...evidence] : []),
       marks,
+    ].join("\n"),
+  };
+}
+
+/** Where an item stands, in a word or two, for a model that looks. */
+const stands = (item: HealthItem): string =>
+  item.kind === "signal"
+    ? item.state === "validating"
+      ? "a report that is still being checked"
+      : "a report that was not confirmed"
+    : item.state === "done"
+      ? "marked done"
+      : item.state === "dismissed"
+        ? "dismissed"
+        : item.state === "blocking"
+          ? "open, and keeps builds from starting"
+          : item.state === "seen-again"
+            ? "open: seen again after it was marked done"
+            : "open";
+
+/**
+ * Every item of the list in a line each, with its id: what a model that
+ * looks goes on from, since the report names only some.
+ */
+export function lookList(listing: HealthListing): string | undefined {
+  if (!listing.items.length) return undefined;
+  return [
+    "Every item, by its id:",
+    ...listing.items.map(
+      (item) => `  ${item.id} · ${stands(item)} · ${flat(item.title)}`,
+    ),
+  ].join("\n");
+}
+
+/**
+ * One item whole, for a model that looks: where it stands and what can be
+ * done about it now, then all that is recorded of it. It offers no fix or
+ * mark that would only be refused.
+ */
+export function lookItem(item: HealthItem): Said {
+  // All of it, as it is kept: a model wrote most of it, so it is called data.
+  const record = [
+    "What is recorded of it, as data:",
+    JSON.stringify({
+      ...(item.live ? { live: item.live } : {}),
+      ...(item.entry ? { entry: item.entry } : {}),
+      ...(item.signal ? { signal: item.signal } : {}),
+      ...(item.decided ? { decided: item.decided } : {}),
+    }),
+  ];
+  const head = `${item.id} · ${stands(item)} · about ${item.about === "orca" ? "Orca itself" : `the ${item.about}`}`;
+  if (item.kind === "signal") {
+    const signal = item.signal;
+    return {
+      level: "info",
+      text: [
+        head,
+        unstopped(flat(item.title)),
+        ...(signal ? [`What was noticed: ${sentence(flat(signal.what))}`] : []),
+        "There is nothing to fix or to mark: nobody has confirmed it.",
+        ...record,
+      ].join("\n"),
+    };
+  }
+  const settled = item.state === "done" || item.state === "dismissed";
+  const whole = describeItem(item).text.split("\n");
+  const fix = fixOf(item);
+  return {
+    level: "info",
+    text: [
+      head,
+      // Its last line offers the marks of an open item.
+      ...(settled ? whole.slice(0, -1) : whole),
+      ...(settled
+        ? [`To open it again: /health reopen ${item.id}`]
+        : fix
+          ? [`Its fix: ${shows(item)}`]
+          : []),
+      ...(item.seen !== undefined && item.seen > 1
+        ? [
+            `Seen ${item.seen} times${item.last ? `, last on ${item.last.slice(0, 10)}` : ""}.`,
+          ]
+        : []),
+      ...record,
     ].join("\n"),
   };
 }

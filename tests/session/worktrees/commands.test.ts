@@ -412,7 +412,7 @@ describe("runWorktreeCommand", () => {
     );
     expect(notify).toHaveBeenCalledWith(
       expect.stringMatching(
-        /^Set up topic-p in \d+ s, with a setup script that was edited by hand: \/orca doctor says more$/,
+        /^Set up topic-p in \d+ s, with a setup script that was edited by hand: \/health status says more$/,
       ),
       "info",
     );
@@ -424,7 +424,7 @@ describe("runWorktreeCommand", () => {
         "The setup script failed in topic-q (exit code 3).",
         "Its last output:",
         "  broken",
-        "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+        "The worktree exists but may lack dependencies. /health setup makes the script again.",
       ].join("\n"),
       "warning",
     );

@@ -27,7 +27,7 @@ import { canonicalModel, type Stage } from "./contracts.ts";
  */
 export type AgentKind =
   | Exclude<Stage, "spec">
-  | "doctor"
+  | "setup"
   | "planner"
   | "spike"
   | "health";
@@ -38,7 +38,7 @@ const agents: Record<AgentKind, AgentDefinition> = {
   implement: implementAgent,
   "code-review": codeReviewAgent,
   verify: verifyAgent,
-  doctor: doctorAgent,
+  setup: doctorAgent,
   planner: plannerAgent,
   spike: spikeAgent,
   health: healthAgent,

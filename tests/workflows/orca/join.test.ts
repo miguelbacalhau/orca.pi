@@ -16,8 +16,8 @@ import {
   shownError,
 } from "../../../src/workflows/orca/refusals.ts";
 import {
-  doctorPresentation,
   healthPresentation,
+  healthToolPresentation,
   hubPresentation,
   objectivePresentation,
   registerHubRows,
@@ -276,24 +276,37 @@ describe("a row that only read or loaded instructions", () => {
     // Every refusal has both, and none shows the model's instructions.
     for (const one of Object.values(refusals)) {
       expect(shownError(one.model)).toBe(one.user);
-      expect(one.user).not.toMatch(/obj_|orca_doctor|Do not try|this turn/);
+      expect(one.user).not.toMatch(/obj_|health_answer|Do not try|this turn/);
     }
     // Any other failure is shown as it is.
     expect(shownError("No plan waits")).toBe("No plan waits");
-    // The doctor's row is health's.
+    // The row of a reply to the proposed setup is health's.
     expect(
       chatRow(
-        doctorPresentation(),
+        healthToolPresentation("health_answer"),
         { reply: "install-both" },
         { text: refusals.doctorUnseen.model, isError: true },
       ).slice(2, -1),
     ).toEqual([
-      "HEALTH  Doctor",
+      "HEALTH  Answer",
       "",
       "Nothing was installed: your message was not sent with the",
-      "doctor's proposal in front of you. Look at it in the chat,",
+      "proposed setup in front of you. Look at it in the chat,",
       "then reply again.",
     ]);
+    // A look leaves no row, a fix and a mark one each.
+    expect(
+      chatRow(healthToolPresentation("health_look"), {}, { text: "{}" }),
+    ).toEqual([]);
+    expect(
+      chatRow(healthToolPresentation("health_fix"), { id: "setup" })[2],
+    ).toBe("HEALTH  Fix");
+    expect(
+      chatRow(healthToolPresentation("health_mark"), {
+        mark: "done",
+        id: "H-1",
+      })[2],
+    ).toBe("HEALTH  Mark");
   });
 
   it("shows a write once its arguments name one, and never before", () => {
@@ -392,6 +405,10 @@ describe("the hub's tools", () => {
     expect(chatRow(resolver?.("hub_start", none), {})[2]).toBe(
       "OBJECTIVE  Start",
     );
+    // What a chat from before the reply's tool was renamed has of it draws as it did.
+    expect(
+      chatRow(resolver?.("orca_doctor", none), { reply: "decline" })[2],
+    ).toBe("ORCA  Doctor");
     // Another tool, and one that is registered, are left alone.
     expect(resolver?.("bash", none)).toBeUndefined();
     const own = {};

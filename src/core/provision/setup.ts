@@ -728,7 +728,7 @@ export async function installSetup(
       "# orca setup — provisions a fresh worktree; run by Orca on every arrival.",
       "# Machine-local, never committed. The body is yours to edit; the provenance",
       "# lines below are read by the drift check, so a change that should",
-      "# re-baseline it goes back through the doctor's install step.",
+      "# re-baseline it goes back through the install of /health setup.",
       `# derived-from: ${options.sources.length ? options.sources.join(" ") : "-"}`,
       `# fingerprint: ${print}`,
       `# inspected: ${inspected || "-"}`,

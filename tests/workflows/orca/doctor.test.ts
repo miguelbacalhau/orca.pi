@@ -16,6 +16,10 @@ import {
 } from "../../../src/core/answers/api.ts";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import {
+  attachRoomHost,
+  detachRoomHost,
+} from "../../../src/core/modal/room.ts";
+import {
   parseHeader,
   setupFile,
   setupStatus,
@@ -33,7 +37,10 @@ import {
   type RepoCheck,
   readChecks,
 } from "../../../src/workflows/orca/checks.ts";
-import { createOrcaCommand } from "../../../src/workflows/orca/commands.ts";
+import {
+  createHealthCommand,
+  createOrcaCommand,
+} from "../../../src/workflows/orca/commands.ts";
 import {
   answerDoctor,
   askDoctorAgain,
@@ -117,7 +124,7 @@ function doctorAgent(...answers: DoctorAnswer[]) {
     request: AgentRequest<T>,
   ): Promise<Static<T>> => {
     requests.push(request);
-    if (request.stage !== "doctor")
+    if (request.stage !== "setup")
       throw new Error(`Unexpected stage ${request.stage}`);
     const next = answers[Math.min(requests.length, answers.length) - 1];
     return structuredClone(next) as Static<T>;
@@ -209,7 +216,7 @@ async function pass(
 }
 
 // Each case runs real git and a provisioning script; the 5s default is too tight under load.
-describe("/orca doctor", () => {
+describe("/health status", () => {
   it("installs beside a build's checks, and waits for them before it runs its own", async () => {
     const f = await setup();
     const installing = path.join(f.repo.root, "installing");
@@ -229,7 +236,7 @@ describe("/orca doctor", () => {
     );
     await vi.waitFor(() =>
       expect(f.notify).toHaveBeenCalledWith(
-        "The doctor waits for the checks of 20261106-120000-other to finish",
+        "Working out the setup waits for the checks of 20261106-120000-other to finish",
         "info",
       ),
     );
@@ -298,7 +305,7 @@ describe("/orca doctor", () => {
     expect(f.documents()[0].summary).not.toMatch(/rc=|check_rc|clean=/);
     expect(askedNow()).toBe(question.id);
     // The model is told, with their next message, what the chat asks.
-    expect(toTell()).toEqual([expect.stringContaining("orca_doctor")]);
+    expect(toTell()).toEqual([expect.stringContaining("health_answer")]);
     expect(toTell()).toEqual([]);
     // A message that was not sent with it before them installs nothing.
     for (const saw of [undefined, { question: "another", words: "yes" }])
@@ -409,7 +416,7 @@ describe("/orca doctor", () => {
       level: "warning",
       closed: expect.stringMatching(
         new RegExp(
-          `^Nothing installed: the new setup script still fails after 2 attempts to repair it\\nThe script failed with exit code 1 after \\d+ s, so the command that tests it never ran\\.\\n/orca doctor setup tries again\\. The full report is in ${report.replace(/[.]/g, "\\.")}$`,
+          `^Nothing installed: the new setup script still fails after 2 attempts to repair it\\nThe script failed with exit code 1 after \\d+ s, so the command that tests it never ran\\.\\n/health setup tries again\\. The full report is in ${report.replace(/[.]/g, "\\.")}$`,
         ),
       ),
       text: expect.stringContaining("Its last output:\n  no lockfile\n"),
@@ -463,7 +470,7 @@ describe("/orca doctor", () => {
     );
     // Their words, not the model's, go to the next pass, beside the conversation.
     expect(await reply(f, deps, "again", "we run make deps")).toEqual({
-      summary: "The doctor runs again with what you wrote",
+      summary: "Orca works the setup out again with what you wrote",
       told: false,
     });
     await vi.waitFor(() =>
@@ -550,7 +557,7 @@ describe("/orca doctor", () => {
     const held = acquireOwnership(lock);
     try {
       expect(() => withdrawDoctorQuestion(f.repo, second?.id ?? "")).toThrow(
-        "The doctor's question is being written by another Pi: try again",
+        "The setup's question is being written by another Pi: try again",
       );
     } finally {
       held.release();
@@ -594,7 +601,7 @@ describe("/orca doctor", () => {
     await expect(
       reply(f, { pi: racing, agent, home: f.home }, "install-both"),
     ).rejects.toThrow(
-      "Only the setup script was installed: the installed checks (.orca/checks.json) changed while the proposal was installed. The proposal is over; /orca doctor setup makes a new one.",
+      "Only the setup script was installed: the installed checks (.orca/checks.json) changed while the proposal was installed. The proposal is over; /health setup makes a new one.",
     );
     expect(raced).toBe(true);
     expect(fs.readFileSync(checksFile(f.bare.root), "utf8")).toBe(
@@ -621,7 +628,7 @@ describe("/orca doctor", () => {
     await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
     commitFile(f.bare.main, "package.json", '{"scripts":{}}\n');
     await expect(reply(f, deps, "install-both")).rejects.toThrow(
-      "Nothing was installed: since this proposal was shown, the files it was made from changed on the main branch. /orca doctor setup makes a new one.",
+      "Nothing was installed: since this proposal was shown, the files it was made from changed on the main branch. /health setup makes a new one.",
     );
     expect(installed()).toEqual([false, false]);
     // That proposal is over: it does not wait for another reply.
@@ -722,7 +729,7 @@ describe("/orca doctor", () => {
     expect(f.said().at(-1)).toEqual({
       level: "quiet",
       text: expect.stringMatching(
-        /^The doctor's proposal of \d{4}-\d\d-\d\d was dropped: the files it was made from changed on the main branch since\. \/orca doctor setup makes a new one\.$/,
+        /^The proposed setup of \d{4}-\d\d-\d\d was dropped: the files it was made from changed on the main branch since\. \/health setup makes a new one\.$/,
       ),
     });
     // A record of another version waits for nobody.
@@ -754,13 +761,13 @@ describe("/orca doctor", () => {
     expect(before).toBe(2);
     expect(askedNow()).toBe(question?.id);
     expect(f.said().at(-1)?.text).toContain(
-      "A proposal of the doctor waits in this chat for your reply.",
+      "A question about the setup waits in this chat for your reply.",
     );
     // A session of an objective cannot answer it, and says where it can be.
     await runDoctor(other, { ...deps, asks: () => false }, { verb: "list" });
     expect(f.documents()).toHaveLength(before);
     expect(f.said().at(-1)?.text).toContain(
-      "A proposal of the doctor waits for your reply in the chat outside this objective.",
+      "A question about the setup waits for your reply in the chat outside this objective.",
     );
   });
 
@@ -809,7 +816,7 @@ describe("/orca doctor", () => {
     // One quiet line says what became of it, and nothing after it.
     expect(f.pi.appendEntry).toHaveBeenLastCalledWith("health:notice", {
       level: "quiet",
-      text: "Declined: the doctor's proposal. Nothing was installed.",
+      text: "Declined: the proposed setup. Nothing was installed.",
     });
     expect(
       vi
@@ -834,11 +841,11 @@ describe("/orca doctor", () => {
     const closed = [
       "Builds cannot start: this repository has no checks yet",
       "There is no setup script either: new worktrees get only the files git tracks.",
-      "/orca doctor setup works out the checks and the setup script, tests them, and asks before installing.",
+      "/health setup works out the checks and the setup script, tests them, and asks before installing.",
       "",
       "1 saved report about your project:",
       "The lint check reads a stale cache.",
-      `/orca doctor ${entry.id} starts an objective that fixes it, and marks the report done.`,
+      `/health fix ${entry.id} starts an objective that fixes it, and marks the report done.`,
       "",
       "1 possible problem is being checked in the background.",
     ].join("\n");
@@ -867,7 +874,7 @@ describe("/orca doctor", () => {
     // Both dismissed: one of them still keeps every build from starting.
     await runDoctor(f.ctx, deps, { verb: "dismiss", id: "checks" });
     expect(f.notify).toHaveBeenLastCalledWith(
-      "Hidden: checks. It still keeps builds from starting, and /orca doctor goes on saying so.",
+      "Hidden: checks. It still keeps builds from starting, and /health status goes on saying so.",
       "info",
     );
     await runDoctor(f.ctx, deps, { verb: "dismiss", id: "setup" });
@@ -875,7 +882,7 @@ describe("/orca doctor", () => {
     expect(f.said().at(-1)).toMatchObject({
       level: "warning",
       closed:
-        "Builds are still blocked: this repository has no checks yet. You dismissed this warning.\n/orca doctor setup works out the checks, tests them, and asks before installing.",
+        "Builds are still blocked: this repository has no checks yet. You dismissed this warning.\n/health setup works out the checks, tests them, and asks before installing.",
     });
     expect(f.notices().join("\n")).not.toMatch(
       /Nothing to fix|No open problems/,
@@ -887,7 +894,7 @@ describe("/orca doctor", () => {
     await runDoctor(f.ctx, deps, { verb: "dismiss", id: "setup" });
     await runDoctor(f.ctx, deps, { verb: "list" });
     expect(f.said().at(-1)?.closed).toBe(
-      "No open problems, apart from a warning you dismissed:\nNo setup script yet.\n/orca doctor reopen setup shows it again.",
+      "No open problems, apart from a warning you dismissed:\nNo setup script yet.\n/health reopen setup shows it again.",
     );
     fs.rmSync(checksFile(f.bare.root));
     // With both installed and nothing open it says so, in one line.
@@ -921,7 +928,7 @@ describe("/orca doctor", () => {
     await runDoctor(f.ctx, deps, { verb: "init" });
     expect(requests).toHaveLength(1);
     expect(f.notices().at(-1)).toBe(
-      "Nothing to set up: the setup script and the checks are up to date. /orca doctor setup makes them again anyway.",
+      "Nothing to set up: the setup script and the checks are up to date. /health setup makes them again anyway.",
     );
   });
 
@@ -949,7 +956,7 @@ describe("/orca doctor", () => {
     await runDoctor(f.ctx, deps, { verb: "done", id: "setup" });
     expect(state("setup")).toBeUndefined();
     expect(f.notify).toHaveBeenLastCalledWith(
-      '"setup" cannot be marked done: Orca reads it from the repository, and takes it off the list once it is fixed.\nTo hide it until something changes: /orca doctor dismiss setup',
+      '"setup" cannot be marked done: Orca reads it from the repository, and takes it off the list once it is fixed.\nTo hide it until something changes: /health dismiss setup',
       "warning",
     );
     await runDoctor(f.ctx, deps, { verb: "dismiss", id: "setup" });
@@ -959,7 +966,7 @@ describe("/orca doctor", () => {
     });
     await runDoctor(f.ctx, deps, { verb: "done", id: "H-none" });
     expect(f.notify).toHaveBeenLastCalledWith(
-      "/orca doctor: nothing in the list is called H-none. /orca doctor shows the list.",
+      "/health: nothing in the list is called H-none. /health status shows the list.",
       "error",
     );
     expect(requests).toEqual([]);
@@ -1115,7 +1122,7 @@ describe("/orca doctor", () => {
     await reply(f, deps, "install-both");
     expect(readMarks(f.dir).get(entry.id)?.decided).toMatchObject({
       state: "done",
-      note: "the doctor installed .orca/setup",
+      note: "/health setup installed .orca/setup",
     });
   });
 
@@ -1137,7 +1144,7 @@ describe("/orca doctor", () => {
     const mine = writeEntry(f.dir, signal, { ...problem, about: "user" });
 
     await runDoctor(f.ctx, deps, { verb: "fix", id: orca.id });
-    const marks = `Nothing in this repository changes Orca. Once your Orca has the fix: /orca doctor done ${orca.id} (with dismiss in place of done it is hidden instead)`;
+    const marks = `Nothing in this repository changes Orca. Once your Orca has the fix: /health done ${orca.id} (with dismiss in place of done it is hidden instead)`;
     expect(f.said().at(-1)).toEqual({
       level: "info",
       closed: ["The lint check reads a stale cache", marks].join("\n"),
@@ -1152,7 +1159,7 @@ describe("/orca doctor", () => {
     });
     await runDoctor(f.ctx, deps, { verb: "fix", id: mine.id });
     expect(f.notices().at(-1)).toContain(
-      `Once you fixed it: /orca doctor done ${mine.id} (with dismiss in place of done it is hidden instead)`,
+      `Once you fixed it: /health done ${mine.id} (with dismiss in place of done it is hidden instead)`,
     );
     // The mark of an entry about Orca is where that entry is.
     await runDoctor(f.ctx, deps, { verb: "done", id: orca.id });
@@ -1297,7 +1304,7 @@ describe("/orca doctor", () => {
     await expect(
       answerDoctor(f.ctx, deps, f.repo, "install-both", saw, later),
     ).rejects.toThrow(
-      "Nothing was installed: the run was stopped. The proposal is over; /orca doctor setup makes a new one.",
+      "Nothing was installed: the run was stopped. The proposal is over; /health setup makes a new one.",
     );
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
     expect(readDoctorQuestion(f.repo)).toBeUndefined();
@@ -1384,7 +1391,7 @@ describe("/orca doctor", () => {
       `narrow (final, 30s, reads ["README.md"]): ${narrow.run}`,
     );
     expect(document.summary).toContain(
-      "The files a check `reads` are what the doctor's agent found it to read. Orca has not verified that the list is complete. At the end of a build, such a check is skipped when neither those files nor a fixed list of root manifests, lockfiles, task runner files and toolchain pins, and `.github/workflows`, changed.",
+      "The files a check `reads` are what the setup agent found it to read. Orca has not verified that the list is complete. At the end of a build, such a check is skipped when neither those files nor a fixed list of root manifests, lockfiles, task runner files and toolchain pins, and `.github/workflows`, changed.",
     );
     expect(document.summary).not.toContain("### Run at the end of every build");
   });
@@ -1637,7 +1644,7 @@ describe("/orca doctor", () => {
           level: "warning",
           text: [
             "Installed 1 check (1 only at the end of a build). Builds still need a check that runs after each phase",
-            'Add a check with "gate": "phase" to .orca/checks.json, or run /orca doctor setup again, before starting a build.',
+            'Add a check with "gate": "phase" to .orca/checks.json, or run /health setup again, before starting a build.',
           ].join("\n"),
         });
       else expect(f.said().at(-1)?.level).toBe("success");
@@ -1705,7 +1712,7 @@ describe("/orca doctor", () => {
   });
 });
 
-describe("/orca doctor's arguments", () => {
+describe("/health status's arguments", () => {
   function command() {
     const doctor = vi.fn(
       async (_ctx: ExtensionContext, _request: DoctorRequest) => {},
@@ -1717,28 +1724,48 @@ describe("/orca doctor's arguments", () => {
         throw new Error("not asked");
       },
       doctor,
-      healthIds: async () => ["H-1", "H-2"],
       rowChoices: async () => ({ models: [], thinking: [] }),
     });
-    const run = (args: string) =>
-      orca.handler(args, { ui: { notify } } as never);
-    return { orca, doctor, notify, run };
+    const health = createHealthCommand({
+      doctor,
+      healthIds: async () => ["H-1", "H-2", "H-1"],
+    });
+    const run = (args: string, mode = "tui") =>
+      health.handler(args, { mode, ui: { notify } } as never);
+    const init = () => orca.handler("init", { ui: { notify } } as never);
+    return { orca, health, doctor, notify, run, init };
   }
+  const editor = {
+    insert() {},
+    requestRender() {},
+    atRest: () => true,
+    covered: () => false,
+    busy: () => undefined,
+    quit() {},
+    reload() {},
+    open: vi.fn((_name: string) => true),
+  };
+  afterEach(() => {
+    detachRoomHost(editor);
+    editor.open.mockReset().mockReturnValue(true);
+  });
 
-  it("lists bare, fixes one id, and marks with a word before the id", async () => {
+  it("gives each verb its request, and a fix or a mark the id of one item", async () => {
     const c = command();
-    await c.run("init");
-    await c.run("doctor");
-    await c.run("doctor setup");
-    await c.run("doctor H-1");
-    await c.run("doctor done H-1");
-    await c.run("doctor dismiss setup");
-    await c.run("doctor reopen H-2");
+    await c.init();
+    await c.run("status");
+    await c.run("setup");
+    await c.run("fix H-1");
+    await c.run("fix checks");
+    await c.run("done H-1");
+    await c.run("dismiss setup");
+    await c.run("reopen H-2");
     expect(c.doctor.mock.calls.map(([, request]) => request)).toEqual([
       { verb: "init" },
       { verb: "list" },
       { verb: "fix", id: "setup" },
       { verb: "fix", id: "H-1" },
+      { verb: "fix", id: "checks" },
       { verb: "done", id: "H-1" },
       { verb: "dismiss", id: "setup" },
       { verb: "reopen", id: "H-2" },
@@ -1746,32 +1773,84 @@ describe("/orca doctor's arguments", () => {
     expect(c.notify).not.toHaveBeenCalled();
   });
 
-  it("refuses a mark without its id and anything beyond two words", async () => {
+  it("opens the view when typed bare, and does nothing else", async () => {
     const c = command();
-    for (const args of ["doctor done", "doctor done H-1 H-2", "doctor H-1 now"])
-      await c.run(args);
+    attachRoomHost(editor);
+    await c.run("");
+    expect(editor.open.mock.calls).toEqual([["health"]]);
     expect(c.doctor).not.toHaveBeenCalled();
-    expect(c.notify).toHaveBeenCalledTimes(3);
+    expect(c.notify).not.toHaveBeenCalled();
+
+    // Over a question or a half typed line nothing opens, and it says so.
+    editor.open.mockReturnValue(false);
+    await c.run("");
+    expect(c.doctor).not.toHaveBeenCalled();
+    expect(c.notify.mock.calls).toEqual([
+      [
+        "The health view cannot open over what is on screen now. /health status says the same in the chat.",
+        "warning",
+      ],
+    ]);
+  });
+
+  it("says the status when typed bare where there is no terminal", async () => {
+    const c = command();
+    attachRoomHost(editor);
+    await c.run("", "rpc");
+    expect(editor.open).not.toHaveBeenCalled();
+    expect(c.doctor.mock.calls.map(([, request]) => request)).toEqual([
+      { verb: "list" },
+    ]);
+  });
+
+  it("refuses a fix or a mark without its id, more than one, and words after a verb that takes none", async () => {
+    const c = command();
+    const wrong = [
+      "fix",
+      "done",
+      "done H-1 H-2",
+      "fix H-1 now",
+      "status all",
+      "setup now",
+      // The old way to fix one, and an old name: no verb of this command.
+      "H-1",
+      "doctor",
+    ];
+    for (const args of wrong) await c.run(args);
+    expect(c.doctor).not.toHaveBeenCalled();
+    expect(c.notify).toHaveBeenCalledTimes(wrong.length);
     expect(c.notify.mock.calls.every(([, level]) => level === "error")).toBe(
       true,
     );
   });
 
-  it("completes the marks and the ids", async () => {
-    const { orca } = command();
+  it("has no doctor verb left in /orca, which answers with its own verbs", async () => {
+    const c = command();
+    await c.orca.handler("doctor setup", { ui: { notify: c.notify } } as never);
+    expect(c.doctor).not.toHaveBeenCalled();
+    expect(c.notify.mock.calls).toEqual([
+      ['Unknown verb "doctor". Verbs: init, config, help', "error"],
+    ]);
+  });
+
+  it("completes the verbs and, after one that takes an id, the ids", async () => {
+    const { health } = command();
     const values = async (prefix: string) =>
-      (await orca.getArgumentCompletions(prefix)).map((item) => item.label);
-    expect(await values("doctor ")).toEqual([
+      (await health.getArgumentCompletions(prefix)).map((item) => item.label);
+    expect(await values("")).toEqual([
+      "status",
       "setup",
+      "fix",
       "done",
       "dismiss",
       "reopen",
-      "H-1",
-      "H-2",
+      "help",
     ]);
-    expect(await values("doctor d")).toEqual(["done", "dismiss"]);
-    expect(await values("doctor done H-")).toEqual(["H-1", "H-2"]);
-    expect(await values("doctor H-1 ")).toEqual([]);
+    expect(await values("d")).toEqual(["done", "dismiss"]);
+    expect(await values("fix ")).toEqual(["H-1", "H-2"]);
+    expect(await values("done H-")).toEqual(["H-1", "H-2"]);
+    expect(await values("done H-1 ")).toEqual([]);
+    expect(await values("setup ")).toEqual([]);
   });
 });
 
@@ -1904,9 +1983,9 @@ describe("readinessLine", () => {
     );
   });
 
-  it("warns and points at /orca doctor when either one is not current", () => {
+  it("warns and points at /health status when either one is not current", () => {
     expect(readinessLine({ state: "absent" }, current)).toMatch(
-      /^! Worktree setup: no setup script yet, so new worktrees get only the files git tracks · Checks: up to date .*\. \/orca doctor says what to do\.$/,
+      /^! Worktree setup: no setup script yet, so new worktrees get only the files git tracks · Checks: up to date .*\. \/health status says what to do\.$/,
     );
     expect(readinessLine({ state: "unstamped", lines: 2 }, current)).toMatch(
       /^! Worktree setup: the script was edited by hand/,
@@ -1934,10 +2013,10 @@ describe("readinessLine", () => {
         },
       }),
     ).toBe(
-      "! Worktree setup: up to date (tested 2026-09-24) · Checks: none runs after each phase, so no build can start. /orca doctor says what to do.",
+      "! Worktree setup: up to date (tested 2026-09-24) · Checks: none runs after each phase, so no build can start. /health status says what to do.",
     );
     expect(readinessLine(setup, { state: "absent" })).toBe(
-      "! Worktree setup: up to date (tested 2026-09-24) · Checks: none yet, so no build can start. /orca doctor says what to do.",
+      "! Worktree setup: up to date (tested 2026-09-24) · Checks: none yet, so no build can start. /health status says what to do.",
     );
     expect(
       readinessLine(setup, {
@@ -1947,7 +2026,7 @@ describe("readinessLine", () => {
         current: "d1",
       }),
     ).toMatch(
-      /Checks: may be out of date, 1 file they were made from changed\. \/orca doctor says what to do\.$/,
+      /Checks: may be out of date, 1 file they were made from changed\. \/health status says what to do\.$/,
     );
     expect(
       readinessLine(setup, { state: "invalid", reason: "not JSON" }),

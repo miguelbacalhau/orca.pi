@@ -52,7 +52,7 @@ Answer with:
   from another cause is not the same.
 - \`fix\`: \`setup\` when the cause lies in the repository's provisioning
   script (\`.orca/setup\`) or its checks (\`.orca/checks.json\`), which Orca's
-  doctor derives anew and proves; \`none\` for every other cause, as when
+  setup agent derives anew and proves; \`none\` for every other cause, as when
   the script is right and the network, a registry or the machine failed.
 
 Do not agree with the guess because it is there. Before you answer, look for

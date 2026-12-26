@@ -182,7 +182,7 @@ function locked<T>(
   fs.mkdirSync(directory, { recursive: true });
   return withLock(
     path.join(directory, "question.lock"),
-    "The doctor's question is being written by another Pi: try again",
+    "The setup's question is being written by another Pi: try again",
     body,
   );
 }
@@ -209,7 +209,7 @@ export function writeDoctorQuestion(
   question: DoctorQuestion,
 ): DoctorQuestion | undefined {
   if (!Check(doctorQuestionSchema, question) || !bound(question))
-    throw new Error("Invalid doctor question");
+    throw new Error("Invalid question about the setup");
   return locked(repo, () => {
     const before = readDoctorQuestion(repo);
     atomicText(

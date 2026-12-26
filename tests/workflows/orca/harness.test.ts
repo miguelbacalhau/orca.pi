@@ -193,7 +193,7 @@ describe("resolveModels across harnesses", () => {
       "code-review.model": "large",
       "code-review.thinking": "low",
       "verify.harness": "scripted",
-      "doctor.harness": "bare",
+      "setup.harness": "bare",
     });
     const resolved = resolveModels(context, r);
     expect(resolved.models.implement).toEqual({
@@ -212,7 +212,7 @@ describe("resolveModels across harnesses", () => {
       model: "small",
       thinking: "high",
     });
-    expect(resolved.tools.doctor).toEqual({
+    expect(resolved.tools.setup).toEqual({
       harness: "bare",
       model: null,
       thinking: "high",
@@ -222,12 +222,12 @@ describe("resolveModels across harnesses", () => {
       expect.arrayContaining([
         "implement    pi · fake/other · high",
         "code-review  scripted · large · low",
-        "doctor       bare · (no default model) · high",
+        "setup        bare · (no default model) · high",
       ]),
     );
     // A harness that names no default needs an explicit model to freeze.
-    expect(() => concreteChoice("doctor", resolved.tools.doctor)).toThrow(
-      "No doctor model on bare: choose one with /orca config",
+    expect(() => concreteChoice("setup", resolved.tools.setup)).toThrow(
+      "No setup model on bare: choose one with /orca config",
     );
     expect(Check(stageConfigSchema, resolved.models["code-review"])).toBe(true);
     expect(
@@ -268,7 +268,6 @@ describe("/orca config across harnesses", () => {
       pi: {} as ExtensionAPI,
       getRepo: async () => r,
       doctor: async () => {},
-      healthIds: async () => [],
       rowChoices: async (rows, harness) =>
         rowChoices(ctx(r.root).context, r, rows, harness),
     });
@@ -401,7 +400,7 @@ describe("/orca config across harnesses", () => {
       (s) => s !== "code-review" && s !== "verify",
     ))
       expect(refused).toContain(`${row}: unknown model "small" on pi`);
-    expect(refused).toContain('doctor: unknown model "small" on pi');
+    expect(refused).toContain('setup: unknown model "small" on pi');
     expect(refused).not.toContain("code-review:");
     expect(refused).not.toContain("verify:");
     expect(refused).toContain("Nothing was saved.");
@@ -409,7 +408,7 @@ describe("/orca config across harnesses", () => {
     // With the harness named, every row moves to it and takes the model.
     await command(r).handler("config all scripted small", context);
     const after = stored(r);
-    for (const row of [...stages, "doctor"]) {
+    for (const row of [...stages, "setup"]) {
       expect(after[`${row}.harness`]).toBe("scripted");
       expect(after[`${row}.model`]).toBe("small");
     }
@@ -434,8 +433,8 @@ describe("/orca config across harnesses", () => {
       "verify.model": "gone/model",
     };
     store(r, pins);
-    await command(r).handler("config doctor fake/model", wide);
-    expect(stored(r)).toEqual({ ...pins, "doctor.model": "fake/model" });
+    await command(r).handler("config setup fake/model", wide);
+    expect(stored(r)).toEqual({ ...pins, "setup.model": "fake/model" });
     expect(said(notify)).toContain("code-review  pi · azure/gpt-5 · high");
     expect(said(notify)).not.toContain("Reset to their defaults");
     expect(said(notify)).toContain(

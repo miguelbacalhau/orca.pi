@@ -69,9 +69,9 @@ TypeScript directly.
 2. **Adopt the bare layout.** In a repository, `/worktree init` says what the conversion does
    and `/worktree init --convert` does it in place, or run `/worktree init <url> [<path>]` to
    clone a repository straight into the layout.
-3. **Set the repository up.** `/orca init` checks the layout and goes to the doctor for the
-   first thing that is missing. The doctor derives a worktree provisioning script and the
-   repository's checks, proves them in a throwaway worktree, and asks for your approval.
+3. **Set the repository up.** `/orca init` checks the layout and works out the first
+   thing that is missing: a setup agent derives a worktree provisioning script and the
+   repository's checks, Orca proves them in a throwaway worktree, and asks for your approval.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, and takes you into the objective's own session, which researches
    the code and starts the discussion. `/hub` goes back to where you were.
@@ -114,7 +114,7 @@ obj mode), `h` [what is wrong](#health), and `n` [what waits for you](#notificat
 No command of Orca's takes the input to ask you something. One that says enough is done, and
 says what it did. Where something would be lost it refuses, says what, and prints the exact
 command that goes ahead (`/worktree remove <name> --discard`, `/obj close <slug> --stop`). A real
-question, such as a plan, what the doctor would install or the draft of a pull request, is an
+question, such as a plan, a setup to install or the draft of a pull request, is an
 entry in the chat that [waits there](#objective-verbs): you answer it with an ordinary message,
 whenever you like. A list opened by a command you typed (`/obj open`, `/obj archive --undo`,
 `/worktree`) is the one thing that takes the input, in pick mode (labelled PICK): `enter` picks
@@ -366,7 +366,7 @@ skill, run `/reload`.
 
 Orca's agents on the pi harness load none of the extensions Pi would find, so Orca names them
 the project's `.claude/skills` itself, and never your own: the agents of an objective (research,
-planning, reviews, the build, spikes) and the doctor's, where they have a tool to read a file
+planning, reviews, the build, spikes) and the setup agent, where they have a tool to read a file
 with. The drafters of `/commit` and `/pr create` get none.
 
 ### Notifications on `n`
@@ -412,7 +412,7 @@ for what is only to know.
 - **A row of health** names what it is about (the checks, the setup, Orca itself, your project)
   and then what is wrong, and that it was seen again when it was. `enter` opens the health view
   with that item under the cursor, which settles nothing: the keys under the list there say what
-  fixes it. `x` is the doctor's `dismiss`. Health is the repository's: every Pi in it has
+  fixes it. `x` is `/health dismiss`. Health is the repository's: every Pi in it has
   these rows.
 - **A failed agent** opens in the `a` view, on its transcript, also from inside an objective. An
   objective's own session has no such list: its chat says it, in an `AGENTS` line.
@@ -449,8 +449,8 @@ stays on the Orca it was started with, so this one is on older code until Pi is 
 running Orca is the short commit of the checkout its code was loaded from, read once as the
 extension loads, so again after `/reload`. A `+` follows it when tracked files there differ from
 that commit (`orca 6db4b9f+`); a copy whose commit cannot be read, as one that is no git
-checkout, shows the package's version instead. `/orca doctor` begins with the running Orca in
-full: the commit, its day and the directory.
+checkout, shows the package's version instead. `/health status` says the running Orca in full when
+its row is opened: the commit, its day and the directory.
 
 What waits for you is one status, last on the left side, and no line in the chat:
 
@@ -479,8 +479,8 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
 
 - `OBJECTIVE` on an objective's context lines and its tool calls, a plan put to you or
   installed, a phase done or blocked, a build's end, and an archive.
-- `HEALTH` on what sets the repository up and fixes it: the doctor's report, what it asks and
-  what came of it, `/orca init` included.
+- `HEALTH` on what sets the repository up and fixes it: the status, what a fix asks and
+  what came of it, `/orca init` included, and the model's own fixes and marks.
 - `ORCA` on a Pi that hosts objectives with an older Orca than the one that is loaded, and on
   the setup's lines of a chat from before health had a chip.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
@@ -555,13 +555,16 @@ is the **objective**:
 - a worktree `orca-<slug>` beside yours
 - records that track the work as it goes: outcome, decisions, phases, report
 
-Two commands split the work: **`/orca` is about the repository, `/obj` is about an objective.**
+Three commands split the work: **`/orca` is about the repository, `/health` about what is
+wrong with its setup, `/obj` about an objective.**
 
-- `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
+- `/orca` sets a repository up and configures it: `init`, `config`.
+- `/health` says what is wrong and fixes it: `status`, `setup`, `fix`, `done`, `dismiss`,
+  `reopen`. Typed alone it opens the [health view](#health), as `h` does.
 - `/obj` is for one objective at a time: `new`, `open`, `close`, `start`, `stop`, `status`,
   `spike`, `archive`.
 
-No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
+A verb given to a command that lacks it gets the usual unknown-verb line.
 
 - A bare `/orca` prints its verbs.
 - A bare `/obj` prints the objective's status inside one. In the hub it opens the
@@ -851,17 +854,25 @@ are said to the objective itself: go in first, or
 - `/orca init` sets a repository up for Orca.
   - It checks the layout, pointing at `/worktree init` outside it.
   - It shows the provisioning and checks state.
-  - When the setup or the checks are missing, hand-written or drifted, it runs the doctor's
-    deep pass for that, without asking first: what gets installed is what you approve. With
-    both current it says so and runs nothing.
-- `/orca doctor` is how anything of [health](#health) gets fixed, and only ever because you
-  asked.
-  - Alone it says which Orca answers and the state of the setup, the checks and the secrets,
-    then lists what there is to fix, each with its id.
-  - `/orca doctor setup` runs the deep pass, also when nothing is wrong. See
-    [Worktree provisioning and checks](#worktree-provisioning-and-checks).
-  - `/orca doctor <id>` runs the fix of that item. An id may be shortened while it names one.
-  - `/orca doctor done <id>`, `dismiss <id>` and `reopen <id>` record what you decided.
+  - When the setup or the checks are missing, hand-written or drifted, it does what
+    `/health setup` does for that, without asking first: what gets installed is what you
+    approve. With both current it says so and runs nothing.
+- `/health` is how anything of [health](#health) gets fixed, and only ever because you asked.
+  - Alone it opens the health view, as `h` does, inside an objective too. Without a terminal
+    it says the status instead.
+  - `/health status` says in the chat what is wrong and what fixes it, then, when its row is
+    opened, the state of the setup, the checks and the secrets and which Orca answers. Of
+    many saved reports it names the newest: the view has them all.
+  - `/health setup` works out the setup script and the checks anew, also when nothing is
+    wrong. See [Worktree provisioning and checks](#worktree-provisioning-and-checks).
+  - `/health fix <id>` runs the fix of that item. A report's id may be shortened while it
+    names one.
+  - `/health done <id>`, `dismiss <id>` and `reopen <id>` record what you decided.
+  - The session's model has these as tools. It may read the status whenever it likes
+    (`health_look`). It fixes (`health_fix`, in the hub only) and marks (`health_mark`) only
+    when you ask it to in a message of yours, and then without asking again. What a fix
+    proposes still waits in the chat for your reply, and for a report that an objective
+    fixes the model creates that objective with its own tool.
 - `/orca config` opens the configuration menu.
   - General sets the default worktree, the same setting as `/worktree default`, and **Checks at
     once**: how many objectives may run [the repository's checks](#checks-of-parallel-builds)
@@ -888,7 +899,7 @@ are said to the objective itself: go in first, or
   | `plan-review` | the review of a proposed plan, before you approve it, and audits of a plan |
   | `implement`, `code-review` | phase work: the implementer, which also fixes what its reviews find, and the reviewer |
   | `verify` | final acceptance |
-  | `doctor` | the setup agent |
+  | `setup` | the setup agent |
   | `spike` | a spike's experiment |
   | `health` | the validator of a [health](#health) signal |
 
@@ -1301,7 +1312,7 @@ checks.
   - the checks of each review round, those of ad hoc phases included
   - a check run again at the objective's base
   - final acceptance, also when `/pr` starts it
-  - the checks `/orca doctor` proves
+  - the checks `/health setup` proves
   - a phase's commit, when the repository has a `pre-commit` hook, as a file or in Git's
     configuration
 - These do not: `.orca/setup`, which
@@ -1397,7 +1408,7 @@ ended by itself. Having one on screen here answers and reads nothing.
 
 ### Stopping and recovery
 
-`/obj start` requires a valid `.orca/checks.json` with a phase check. Use `/orca doctor setup` to
+`/obj start` requires a valid `.orca/checks.json` with a phase check. Use `/health setup` to
 derive checks. Each agent runs in its own Pi process with restricted tools. These tools do
 not provide an operating-system sandbox.
 
@@ -1510,7 +1521,7 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
   written into a repository or sent anywhere. A record that another version of Orca wrote
   in an older format is not read, converted or removed: the list counts those.
 
-Health says what is wrong; the doctor is how you fix it.
+Health says what is wrong; `/health` is how you fix it.
 
 **What is wrong right now.** Beside the entries, the list holds what Orca works out from the
 repository as it is, and stores nowhere:
@@ -1526,7 +1537,7 @@ notifications, in every Pi of the repository; one that was dismissed stays away 
 
 Orca also files a signal when `.orca/setup` looks current and yet fails or runs out of time
 where a worktree is really provisioned. The validator reads the script too, and when the
-script or the checks are the cause, the entry's fix is the doctor's deep pass.
+script or the checks are the cause, the entry's fix is what `/health setup` does.
 
 **The list, on `h`.** From normal mode `h` fills the screen with the list under the Orca that
 runs: what stops a build, what warns, the open entries of this repository and those about
@@ -1537,10 +1548,11 @@ or was not confirmed.
 | --- | --- |
 | `j` `k` `g` `G` | move |
 | `enter` | the item whole: cause, where to fix it, the evidence, the suggested improvement and its size, how often it was seen, the noticer's guess and whether it held, and the Orca that ran |
-| `f` | fix it: `/orca doctor <id>` |
-| `d` | mark it done: `/orca doctor done <id>` |
-| `x` | dismiss it: `/orca doctor dismiss <id>` |
-| `u` | take that back: `/orca doctor reopen <id>` |
+| `f` | fix it: `/health fix <id>` |
+| `d` | mark it done: `/health done <id>` |
+| `x` | dismiss it: `/health dismiss <id>` |
+| `u` | take that back: `/health reopen <id>` |
+| `s` | work out the setup script and the checks anew: `/health setup`, whatever is listed |
 | `r` | read everything again |
 | `esc` | back |
 
@@ -1550,7 +1562,7 @@ after that. One that is dismissed stays so. A live issue cannot be marked done, 
 goes when it is fixed; dismissing it hides it as it is now, and it is back when its state
 changes.
 
-**The doctor.** Every fix takes the same four steps: it proposes, it proves, you approve, it
+**A fix.** Every fix takes the same four steps: it proposes, it proves, you approve, it
 applies. What they are depends on the item, and `enter` shows them:
 
 - The setup or the checks, and an entry whose cause they are: the
@@ -1560,16 +1572,16 @@ applies. What they are depends on the item, and `enter` shows them:
   evidence and the suggestion as its idea. Its research, plan and reviews prove it, you
   approve its plan, and its build applies it. The entry is marked done, with the objective's
   name, and shows again if the cause is seen after that.
-- An entry about Orca: the doctor shows the suggestion. Nothing here changes Orca; mark it
+- An entry about Orca: the fix shows the suggestion. Nothing here changes Orca; mark it
   done once your Orca has it.
-- An entry about the machine or about how Orca is used: the doctor shows what to do, and you
-  mark it done. An old lock: the doctor says what to remove, and it goes from the list with
-  that.
+- An entry about the machine or about how Orca is used: the fix shows what to do, and you
+  mark it done. An old lock: it says what to remove, and it goes from the list with that.
 
-The doctor never starts by itself, and nothing of health takes the input. What the doctor asks
-(what it could not work out, or whether to install what it proved) waits in the chat, and an
-ordinary message of yours answers it. Inside an objective, `d`, `x` and `u` work as in the hub. A fix is the hub's to
-run: `esc` goes there.
+No fix starts by itself, and nothing of health takes the input. What a fix asks (what it
+could not work out, or whether to install what it proved) waits in the chat, and an ordinary
+message of yours answers it. Inside an objective, `d`, `x` and `u` work as in the hub, and so
+do `/health done`, `dismiss` and `reopen`. The status and a fix are the hub's to run: `esc`
+goes there.
 
 ### Worktree provisioning and checks
 
@@ -1605,11 +1617,10 @@ in the objective's worktree, is removed however its work ends.
 One that could not be removed, or whose session died, is tried again before each later snapshot. It
 stays while something works in it, a shell of yours too.
 
-Setup must leave tracked files unchanged and the worktree clean. Run `/orca doctor setup`
+Setup must leave tracked files unchanged and the worktree clean. Run `/health setup`
 when setup or checks drift from their sources; the [health list](#health) says when they do.
 
-`/orca doctor setup` first says which Orca answers, then the state of the setup, the checks
-and the secrets. It is the repository's setup agent, the doctor's deep pass:
+`/health setup` has the repository's setup agent work, in a deep pass:
 
 1. A read-only agent reads the repository's own evidence: an existing setup script, the
    devcontainer, CI, lockfiles, package scripts, the README.
@@ -1618,7 +1629,7 @@ and the secrets. It is the repository's setup agent, the doctor's deep pass:
 3. Only a verified candidate is offered, as a diff against the installed script. Only your
    approval writes `.orca/setup`, with its provenance header.
 
-The doctor never writes into `.orca/secrets/`; its report names the files the install expects.
+The pass never writes into `.orca/secrets/`; its report names the files the install expects.
 
 The same pass derives the repository's checks, `<root>/.orca/checks.json`. This file is also
 machine-local and never committed. It holds a list of `{ id, run, timeout, gate }`, with the
@@ -1636,7 +1647,7 @@ sources the checks came from fingerprinted under `provenance`.
   finish within its timeout (in seconds), run with stdin closed, and leave `git status` and the
   tracked bytes untouched. A check still failing after the repair rounds is left out and named
   in the report.
-- The doctor's agent gives a `final` check `paths` only where it pays: the check is slow and
+- The setup agent gives a `final` check `paths` only where it pays: the check is slow and
   reads a part of the repository. They are what the agent found the check to depend on, and in
   any doubt it gives none. Nothing proves them: Orca checks only how they are written and that
   the trunk holds them, and cannot tell whether the list is complete. You review them with the
@@ -1645,7 +1656,7 @@ sources the checks came from fingerprinted under `provenance`.
 - Paths that are refused as written, or that the trunk does not hold, go back in the repair
   rounds, with why. A check whose paths are still refused after the last round is installed
   without `paths`, so it always runs, and the approval and the report say so, with the reason.
-  The doctor's agent is told to keep your own `paths` in the installed file only where its own
+  The setup agent is told to keep your own `paths` in the installed file only where its own
   analysis supports them: in doubt it gives the check none, and its report says so.
 - The approval shows both files, with the checks as a diff against the installed ones, each with
   what it reads, and says that Orca has not verified the paths to be complete. The agent's

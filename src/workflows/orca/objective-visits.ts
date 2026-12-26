@@ -30,6 +30,7 @@ import {
   leaveRoom,
   now,
   onRoomChange,
+  openMode,
   pick,
   type Room,
   type RoomInput,
@@ -104,6 +105,8 @@ const BUILTINS: SlashCommand[] = [
 ];
 /** What is the repository's, not an objective's: the hub's to do. */
 const REPOSITORY = ["worktree"];
+/** The view a bare `/health` opens: the `h` mode's name. */
+const HEALTH_VIEW = "health";
 
 /** Why a host of an Orca from before an update launches nothing new. */
 const STALE_HOST =
@@ -201,6 +204,10 @@ export interface VisitDeps {
   orca(args: string): void;
   /** Completes the arguments of `/orca`. */
   completeOrca?(prefix: string): Promise<AutocompleteItem[]>;
+  /** Runs `/health` with these arguments in the hub, as `obj` does `/obj`. */
+  health(args: string): void;
+  /** Completes the arguments of `/health`. */
+  completeHealth?(prefix: string): Promise<AutocompleteItem[]>;
   /**
    * The repository the hub is in, once that is known. The host has the
    * sessions of every repository this process was in: only this one's
@@ -687,6 +694,9 @@ export class Visits {
             ...(name === "orca" && this.deps.completeOrca
               ? { getArgumentCompletions: this.deps.completeOrca }
               : {}),
+            ...(name === "health" && this.deps.completeHealth
+              ? { getArgumentCompletions: this.deps.completeHealth }
+              : {}),
           })),
       ];
     } catch {
@@ -946,15 +956,34 @@ export class Visits {
     }
     if (name === "orca") {
       // The settings are the repository's, and nobody has to go out for
-      // them, nor for what they decide about a health item: neither says
-      // anything in the hub's chat. A fix does, and its approval is there.
-      const [verb, mark] = words(args);
-      if (verb !== "config" && !(verb === "doctor" && isDoctorMark(mark)))
+      // them: they say nothing in the hub's chat.
+      if (words(args)[0] !== "config")
         return {
           refused:
-            "Only /orca config and marking a health item work here: esc goes to the hub, which runs the rest",
+            "Only /orca config works here: esc goes to the hub, which runs the rest",
         };
       this.deps.orca(args);
+      return undefined;
+    }
+    if (name === "health") {
+      // The view opens here as its key opens it, and what the user decides
+      // about an item says nothing in the hub's chat. The status and a fix
+      // do, and what a fix asks is answered there.
+      const [verb] = words(args);
+      if (verb === undefined) {
+        if (!openMode(HEALTH_VIEW))
+          return {
+            refused:
+              "The health view cannot open over what is on screen now: h opens it",
+          };
+        return undefined;
+      }
+      if (!isDoctorMark(verb))
+        return {
+          refused:
+            "Only /health done, dismiss and reopen work here: esc goes to the hub, which runs the rest",
+        };
+      this.deps.health(args);
       return undefined;
     }
     if (name !== undefined && REPOSITORY.includes(name))

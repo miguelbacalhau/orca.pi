@@ -63,32 +63,44 @@ export const refusals = {
   /** The doctor's question, answered by nobody. */
   doctorNotAsked: {
     model:
-      "Nothing done: only the user answers the doctor's question, and this turn did not come from them. Do not try again now. Say in a line that the doctor's document in the chat waits for their reply.",
-    user: "Nothing was installed: the doctor's question is yours to answer, and this did not come from a message of yours.",
+      "Nothing done: only the user answers the question about the setup, and this turn did not come from them. Do not try again now. Say in a line that the setup's document in the chat waits for their reply.",
+    user: "Nothing was installed: the question about the setup is yours to answer, and this did not come from a message of yours.",
   },
   /** No question of the doctor waits. */
   doctorNothingWaits: {
     model:
-      "Nothing done: no question of the doctor waits any more. It was answered, declined or replaced by a newer one. Do not try again in this turn. Tell the user that /orca doctor setup makes a new proposal.",
-    user: "Nothing was installed: no proposal of the doctor waits for an answer any more. /orca doctor setup makes a new one.",
+      "Nothing done: no question about the setup waits any more. It was answered, declined or replaced by a newer one. Do not try again in this turn. Tell the user that /health setup makes a new proposal.",
+    user: "Nothing was installed: no proposed setup waits for an answer any more. /health setup makes a new one.",
   },
   /** The doctor's question waits, and the message was not sent with it before the user. */
   doctorUnseen: {
     model:
-      "Nothing installed, and nothing decided: the doctor's question waits in the chat, and the message this turn answers was not sent with it before the user. It came before the document did, while another question was the last in the chat, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the doctor's document in the chat and to reply to it.",
-    user: "Nothing was installed: your message was not sent with the doctor's proposal in front of you. Look at it in the chat, then reply again.",
+      "Nothing installed, and nothing decided: the question about the setup waits in the chat, and the message this turn answers was not sent with it before the user. It came before the document did, while another question was the last in the chat, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the setup's document in the chat and to reply to it.",
+    user: "Nothing was installed: your message was not sent with the proposed setup in front of you. Look at it in the chat, then reply again.",
   },
   /** The doctor's question waits under one that was put in the chat later, which takes every reply. */
   doctorUnder: {
     model:
-      "Nothing installed, and nothing decided: another question was put in the chat after the doctor's, and the user's replies go to that one now. Do not try again in this turn. Tell them in a line to answer or decline the later question first: their next message after that is for the doctor's.",
-    user: "Nothing was installed: another question came into the chat after the doctor's and takes your replies now. Answer or decline that one first; your next message is then for the doctor's.",
+      "Nothing installed, and nothing decided: another question was put in the chat after the one about the setup, and the user's replies go to that one now. Do not try again in this turn. Tell them in a line to answer or decline the later question first: their next message after that is for the setup's.",
+    user: "Nothing was installed: another question came into the chat after the one about the setup and takes your replies now. Answer or decline that one first; your next message is then for the setup's.",
   },
   /** The run was stopped before the reply to the doctor's question was used up. */
   doctorStopped: {
     model:
-      "Nothing installed, and nothing decided: the run was stopped before the reply was used. The doctor's question still waits.",
-    user: "Nothing was installed: you stopped the run before anything was written. The doctor's question still waits: reply again.",
+      "Nothing installed, and nothing decided: the run was stopped before the reply was used. The question about the setup still waits.",
+    user: "Nothing was installed: you stopped the run before anything was written. The question about the setup still waits: reply again.",
+  },
+  /** A fix or a mark of a health item that nobody asked for. */
+  healthNotAsked: {
+    model:
+      "Nothing done: a health item is fixed or marked only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line what you would do, and wait: once they tell you to, do it without asking again.",
+    user: "Nothing was done: a health item is fixed or marked only when you ask for it, and this did not come from a message of yours.",
+  },
+  /** A fix asked for inside an objective, whose chat shows no question of the repository. */
+  healthFixInHub: {
+    model:
+      "Nothing done: a fix is started in the hub only, the Pi that hosts the objectives, where what it asks is put before the user. Do not try again here. Tell the user in a line to type /health setup, or /health fix and the id, there; from an objective, esc goes there.",
+    user: "No fix started: a fix runs in the hub only, where what it asks is put before you. From an objective, esc goes there.",
   },
   /** A stop of a build that does not say when. What follows says the phase it is at. */
   stopUnsaid: {

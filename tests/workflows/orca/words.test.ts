@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
@@ -197,7 +200,7 @@ const draft = (): NoticeData => {
 /** Every main notice of the fixture, by the chip it wears. */
 const notices: [string, NoticeSource, NoticeData][] = [
   [
-    "/orca doctor",
+    "/health status",
     HEALTH,
     doctorReport(
       facts(
@@ -217,7 +220,7 @@ const notices: [string, NoticeSource, NoticeData][] = [
     ),
   ],
   [
-    "/orca doctor, nothing installed",
+    "/health status, nothing installed",
     HEALTH,
     doctorReport(
       facts([], {
@@ -227,7 +230,7 @@ const notices: [string, NoticeSource, NoticeData][] = [
       }),
     ),
   ],
-  ["/orca doctor <id>", HEALTH, describeItem(item("orca"))],
+  ["/health fix <id>", HEALTH, describeItem(item("orca"))],
   [
     "a pass that failed",
     HEALTH,
@@ -335,7 +338,7 @@ const rowsOf = (
     .map((row) => row.trimEnd());
 
 /** The most rows a notice takes until it is opened. */
-const CLOSED_ROWS = { 60: 19, 100: 12 } as const;
+const CLOSED_ROWS = { 60: 18, 100: 12 } as const;
 
 describe("what a notice says", () => {
   for (const [name, source, data] of notices)
@@ -483,11 +486,11 @@ describe("what a notice says", () => {
     expect(rowsOf(HEALTH, report, false, 100)).toEqual([
       "  HEALTH  ! Setup script and checks may be out of date · builds still work",
       "            7 files they were made from have changed, including Makefile and ci.yml.",
-      "            /orca doctor setup remakes both, tests them, and asks before installing.",
+      "            /health setup remakes both, tests them, and asks before installing.",
       "",
       "            1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
       "            Fix phases lost the end of long problem descriptions.",
-      `            /orca doctor ${ID} shows it.`,
+      `            /health fix ${ID} shows it.`,
     ]);
     expect(rowsOf(HEALTH, report, true, 100).slice(7)).toEqual([
       "",
@@ -531,9 +534,9 @@ describe("what a notice says", () => {
     expect(report.closed?.split("\n")).toEqual([
       "2 saved reports about your project:",
       "Fix phases lost the end of long problem descriptions.",
-      "  /orca doctor H-20261224101500-77aa01bc starts an objective that fixes it, and marks the report done.",
+      "  /health fix H-20261224101500-77aa01bc starts an objective that fixes it, and marks the report done.",
       "The lint check reads a stale cache.",
-      "  /orca doctor H-20261224101600-77aa01bd starts an objective that fixes it, and marks the report done.",
+      "  /health fix H-20261224101600-77aa01bd starts an objective that fixes it, and marks the report done.",
     ]);
   });
 
@@ -569,7 +572,7 @@ describe("what a notice says", () => {
       "An older Orca left a lock on 20261225-100000-checkout-retries: its build cannot start. You dismissed this warning",
       "Once no Pi with an older Orca runs on this repository, delete the folder /x/executor.",
       "",
-      "A proposal of the doctor waits for your reply in the chat outside this objective.",
+      "A question about the setup waits for your reply in the chat outside this objective.",
     ]);
     expect(report.text).not.toMatch(/No open problems|up to date\./);
   });
@@ -610,8 +613,48 @@ describe("what a notice says", () => {
       [
         "1 saved report about Orca itself:",
         "Fix phases lost the end of long problem descriptions.",
-        `/orca doctor ${ID} shows it.`,
+        `/health fix ${ID} shows it.`,
       ].join("\n"),
     );
+  });
+});
+
+describe("the names of commands and tools", () => {
+  const root = fileURLToPath(new URL("../../../src", import.meta.url));
+  const files = (fs.readdirSync(root, { recursive: true }) as string[])
+    .filter((name) => /\.(ts|md)$/.test(name))
+    .map((name) => ({
+      name,
+      text: fs.readFileSync(path.join(root, name), "utf8"),
+    }));
+  /** The lines of `text` that are no comment: what runs, and what is said. */
+  const said = (text: string) =>
+    text.split("\n").filter((line) => !/^\s*(\/\/|\/?\*)/.test(line));
+
+  it("has no old name left in what ships, but where a chat from before is drawn", () => {
+    expect(files.length).toBeGreaterThan(100);
+    const old = /\/orca doctor|orca_doctor/;
+    const found = files.flatMap(({ name, text }) =>
+      text
+        .split("\n")
+        .filter((line) => old.test(line))
+        .map((line) => `${name}: ${line.trim()}`),
+    );
+    expect(found).toEqual([
+      'workflows/orca/renderers.ts: const OLD_ANSWER_TOOL = "orca_doctor";',
+    ]);
+  });
+
+  it("calls nothing the doctor in what a person or a model reads", () => {
+    const found = files.flatMap(({ name, text }) =>
+      said(text)
+        .filter((line) =>
+          /\b[Tt]he doctor\b|\bdoctor's|\bdoctor question|"Doctor"/.test(line),
+        )
+        .map((line) => `${name}: ${line.trim()}`),
+    );
+    expect(found).toEqual([
+      'workflows/orca/renderers.ts: toolPresentation("Doctor", { source: ORCA });',
+    ]);
   });
 });

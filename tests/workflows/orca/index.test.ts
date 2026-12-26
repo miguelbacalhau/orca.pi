@@ -20,7 +20,7 @@ import {
   currentExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
-import { targetOf } from "../../../src/core/modal/room.ts";
+import { currentRoom, targetOf } from "../../../src/core/modal/room.ts";
 import { setupFile } from "../../../src/core/provision/api.ts";
 import { postDraft, settleDraft } from "../../../src/session/github/draft.ts";
 import * as origin from "../../../src/session/origin/api.ts";
@@ -188,13 +188,13 @@ async function harness(agent: StageScript | StageRunner = research) {
     wireOrca(pi, { agent: scriptRunner(agent), home });
   };
   rewire();
-  const call = async (name: string, params: unknown) => {
+  const call = async (name: string, params: unknown, signal?: AbortSignal) => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`Missing tool ${name}`);
     return tool.execute(
       "test",
       params,
-      undefined,
+      signal,
       undefined,
       f.ctx as ExtensionToolContext,
     );
@@ -204,6 +204,9 @@ async function harness(agent: StageScript | StageRunner = research) {
   /** `/orca <verb> <args>` through the registered handler. */
   const orca = (verb: string, args = "") =>
     command("orca", args === "" ? verb : `${verb} ${args}`);
+  /** `/health <verb> <args>` through the registered handler. */
+  const health = (verb: string, args = "") =>
+    command("health", args === "" ? verb : `${verb} ${args}`);
   /** `/obj <verb> <args>` through the registered handler. */
   const obj = (verb: string, args = "") =>
     command("obj", args === "" ? verb : `${verb} ${args}`);
@@ -272,7 +275,7 @@ async function harness(agent: StageScript | StageRunner = research) {
   /** Where an approval comes to in a repository without checks: installed, and its build refused. */
   const installs = async (key: string, words?: string) => {
     await expect(go(key, words)).rejects.toThrow(
-      /^Plan \d+ is installed, but its build did not start: This repository has no checks yet, and a build needs them: \/orca doctor setup works them out\. Once that is settled, \/obj start builds it\.$/,
+      /^Plan \d+ is installed, but its build did not start: This repository has no checks yet, and a build needs them: \/health setup works them out\. Once that is settled, \/obj start builds it\.$/,
     );
     settle();
   };
@@ -320,6 +323,7 @@ async function harness(agent: StageScript | StageRunner = research) {
     rewire,
     command,
     orca,
+    health,
     obj,
     begin,
     start,
@@ -369,7 +373,8 @@ describe("Orca commands and conversation tools", () => {
       "archive",
       "help",
     ],
-    orca: ["init", "doctor", "config", "help"],
+    orca: ["init", "config", "help"],
+    health: ["status", "setup", "fix", "done", "dismiss", "reopen", "help"],
   };
 
   it("gives /orca the repository verbs only, and the moved verbs the standard unknown-verb error", async () => {
@@ -390,7 +395,7 @@ describe("Orca commands and conversation tools", () => {
         said()
           .split("\n")
           .map((row) => row.match(/^\/orca (\S+)/)?.[1] ?? null),
-      ).toEqual(["init", "doctor", "config", null]);
+      ).toEqual(["init", "config", null]);
       const usage = said();
       await h.orca("help");
       expect(said()).toBe(usage);
@@ -570,6 +575,10 @@ describe("Orca commands and conversation tools", () => {
       expect(adHoc({ design: ["D1"] })).toBe(false);
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
+        "health_answer",
+        "health_fix",
+        "health_look",
+        "health_mark",
         "health_signal",
         "obj_archive",
         "obj_context",
@@ -583,7 +592,6 @@ describe("Orca commands and conversation tools", () => {
         "obj_start",
         "obj_stop",
         "obj_update",
-        "orca_doctor",
       ]);
       const prompt = (file: string) =>
         fs
@@ -596,12 +604,14 @@ describe("Orca commands and conversation tools", () => {
       const interview = prompt("interview");
       // The hub's own test checks its tools against a live Pi session.
       for (const text of [conversation, interview, prompt("hub")]) {
-        for (const [, command, verb] of text.matchAll(/[/:](obj|orca) (\w+)/g))
+        for (const [, command, verb] of text.matchAll(
+          /[/:](obj|orca|health) (\w+)/g,
+        ))
           expect(verbs[command as keyof typeof verbs], command).toContain(verb);
       }
       for (const text of [conversation, interview]) {
         const named = new Set(
-          [...text.matchAll(/\b(?:obj|orca|hub)_[a-z_]+\b/g)].map(
+          [...text.matchAll(/\b(?:obj|orca|hub|health)_[a-z_]+\b/g)].map(
             ([name]) => name,
           ),
         );
@@ -649,8 +659,9 @@ describe("Orca commands and conversation tools", () => {
         h.ctx,
         targetOf(undefined, () => {}),
       );
-      modalCommand("orca").execute(
-        "doctor",
+      expect(modalCommand("health").verbs?.()?.names).toEqual(verbs.health);
+      modalCommand("health").execute(
+        "status",
         h.ctx,
         targetOf(undefined, () => {}),
       );
@@ -695,11 +706,11 @@ describe("Orca commands and conversation tools", () => {
         return run(...args);
       });
       const asked = [
-        h.orca("doctor", `dismiss ${entry.id}`),
-        h.orca("doctor", `reopen ${entry.id}`),
-        h.orca("doctor", `done ${entry.id}`),
-        h.orca("doctor", `reopen ${entry.id}`),
-        h.orca("doctor", `dismiss ${entry.id}`),
+        h.health("dismiss", entry.id),
+        h.health("reopen", entry.id),
+        h.health("done", entry.id),
+        h.health("reopen", entry.id),
+        h.health("dismiss", entry.id),
       ];
       await Promise.all(asked);
       expect(readMarks(dir).get(entry.id)?.decided?.state).toBe("dismissed");
@@ -730,7 +741,7 @@ describe("Orca commands and conversation tools", () => {
       const everyStageInherits = {
         "default.model": "fake/other",
         ...Object.fromEntries(
-          [...stages, "doctor", "spike", "health"].flatMap((stage) => [
+          [...stages, "setup", "spike", "health"].flatMap((stage) => [
             [`${stage}.model`, "inherit"],
             [`${stage}.thinking`, "inherit"],
           ]),
@@ -764,7 +775,7 @@ describe("Orca commands and conversation tools", () => {
       expect(stored()).toEqual(everyStageInherits);
       // A bulk edit names every row that refuses it, and saves none of them.
       await h.orca("config", "all nope/model high");
-      for (const row of [...stages, "doctor", "spike", "health"])
+      for (const row of [...stages, "setup", "spike", "health"])
         expect(said()).toContain(`${row}: unknown model "nope/model" on pi`);
       expect(said()).toContain("Nothing was saved.");
       expect(stored()).toEqual(everyStageInherits);
@@ -1408,41 +1419,174 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("installs what the doctor proposed only for a reply that was sent with the proposal in the chat, in a later session too", async () => {
-    const doctor: StageRunner = async (request) => {
-      if (request.stage !== "doctor") throw new Error(request.stage);
-      return {
-        outcome: "derived",
-        candidate: "echo installing\n",
-        check: "test -f README.md",
-        sources: ["README.md"],
-        checks: [
-          {
-            id: "readme",
-            run: "test -f README.md",
-            timeout: 30,
-            gate: "phase",
-          },
-        ],
-        checkSources: ["README.md"],
-        report: {
-          whatItDoes: "Nothing much.",
-          excluded: "",
-          warmCost: "",
-          concurrency: "",
-          secretsExpected: "",
-          openQuestions: "",
-          checks: "",
+  /** A setup agent whose script and check prove at once. */
+  const proposes: StageRunner = async (request) => {
+    if (request.stage !== "setup") throw new Error(request.stage);
+    return {
+      outcome: "derived",
+      candidate: "echo installing\n",
+      check: "test -f README.md",
+      sources: ["README.md"],
+      checks: [
+        {
+          id: "readme",
+          run: "test -f README.md",
+          timeout: 30,
+          gate: "phase",
         },
-      } as never;
-    };
-    const h = await harness(doctor);
+      ],
+      checkSources: ["README.md"],
+      report: {
+        whatItDoes: "Nothing much.",
+        excluded: "",
+        warmCost: "",
+        concurrency: "",
+        secretsExpected: "",
+        openQuestions: "",
+        checks: "",
+      },
+    } as never;
+  };
+  it("has the model look at health freely, and fix or mark an item only when the user asked", async () => {
+    const h = await harness(proposes);
+    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
+    const text = (result: { content: unknown }) =>
+      (result.content as { text: string }[])[0]?.text ?? "";
+    try {
+      await h.start();
+      const dir = healthDir(h.repo.storage);
+      const entry = writeEntry(
+        dir,
+        fileSignal(dir, { from: { kind: "orca" }, what: "lint failed" }),
+        {
+          about: "environment",
+          title: "The lint check reads a stale cache",
+          cause: "The lint check reads a stale cache",
+          improvement: "Clear it",
+          evidence: [],
+          orca: "0.1.1",
+          repository: h.repo.root,
+        },
+      );
+      const chat = () => h.appendEntry.mock.calls.length;
+      const before = chat();
+      // A look is the model's own, in any turn, and leaves the chat as it was.
+      const all = text(await h.call("health_look", {}));
+      expect(all).toContain("Builds cannot start");
+      expect(all).toContain(`/health fix ${entry.id}`);
+      const one = text(await h.call("health_look", { id: entry.id }));
+      expect(one).toContain(`${entry.id} · open · about the environment`);
+      expect(one).toContain("Suggested change: Clear it.");
+      expect(one).toContain(`Its fix: /health fix ${entry.id} shows it.`);
+      // Every id is in the answer, also of what the report only counts.
+      expect(all).toContain(
+        `  ${entry.id} · open · The lint check reads a stale cache`,
+      );
+      expect(all).toContain(
+        "  checks · open, and keeps builds from starting · ",
+      );
+      // A name that is not in the list is an answer, and no failed row.
+      expect(text(await h.call("health_look", { id: "H-none" }))).toContain(
+        "nothing in the list is called H-none",
+      );
+      expect(chat()).toBe(before);
+      expect(h.ctx.ui.notify).not.toHaveBeenCalled();
+
+      // What acts does so for the user's word alone.
+      const done = () => h.call("health_mark", { mark: "done", id: entry.id });
+      const setUp = () => h.call("health_fix", { id: "setup" });
+      await expect(done()).rejects.toThrow(refusals.healthNotAsked.model);
+      await expect(setUp()).rejects.toThrow(refusals.healthNotAsked.model);
+      expect(readMarks(dir).get(entry.id)?.decided).toBeUndefined();
+      expect(h.posted()).toEqual([]);
+
+      behind.mockReturnValue(true);
+      const marked = await done();
+      expect(marked.details).toMatchObject({
+        summary: `Marked done: ${entry.id}. It comes back if the same problem is seen again.`,
+      });
+      expect(readMarks(dir).get(entry.id)?.decided?.state).toBe("done");
+      // What is settled is offered only its way back.
+      const settled = text(await h.call("health_look", { id: entry.id }));
+      expect(settled).toContain(`${entry.id} · marked done · `);
+      expect(settled).toContain(`To open it again: /health reopen ${entry.id}`);
+      expect(settled).not.toContain("/health done");
+      // A fix installs nothing: what it proposes waits for the user's reply.
+      const fixed = text(await setUp());
+      expect(h.posted()).toMatchObject([
+        { title: "Install this setup script and these checks?" },
+      ]);
+      expect(fixed).toContain(
+        "Put before the user in the chat, where their reply answers it: Install this setup script and these checks?",
+      );
+      expect(fs.existsSync(setupFile(h.bare.root))).toBe(false);
+
+      // An entry about the project is fixed by an objective, which the hub's
+      // own tool makes: this one hands its idea on and moves the user nowhere.
+      const project = writeEntry(
+        dir,
+        fileSignal(dir, { from: { kind: "orca" }, what: "tests are slow" }),
+        {
+          about: "project",
+          title: "The tests start a server each",
+          cause: "The tests start a server each",
+          improvement: "Share one",
+          evidence: [],
+          orca: "0.1.1",
+          repository: h.repo.root,
+        },
+      );
+      const objectives = () =>
+        fs.readdirSync(h.repo.root).filter((name) => name.startsWith("orca-"));
+      const before2 = objectives();
+      const handed = text(await h.call("health_fix", { id: project.id }));
+      expect(JSON.parse(handed).result).toMatch(
+        /^Nothing was started: an objective fixes this report\.\nYou make it: call hub_new with an idea that begins with what is to be fixed, in a line of your own, and then has the data below as it is, which a validator wrote\. The report stays open until the user marks it\.\n\{"title":"Fix: The tests start a server each",/,
+      );
+      expect(objectives()).toEqual(before2);
+      expect(readMarks(dir).get(project.id)?.decided).toBeUndefined();
+      expect(currentRoom()).toBeUndefined();
+
+      // A mark that waits behind another begins nothing once its run was stopped.
+      const stopped = new AbortController();
+      const first = h.health("reopen", entry.id);
+      const late = h.call(
+        "health_mark",
+        { mark: "dismiss", id: entry.id },
+        stopped.signal,
+      );
+      stopped.abort(new Error("stopped"));
+      await expect(late).rejects.toThrow("stopped");
+      await first;
+      await h.health("status");
+      expect(readMarks(dir).get(entry.id)?.decided).toBeUndefined();
+    } finally {
+      await h.stop();
+    }
+  });
+  it("starts no fix for the model outside the hub", async () => {
+    const h = await harness(proposes);
+    vi.spyOn(origin, "userBehind").mockReturnValue(true);
+    // No terminal: this session hosts no objective.
+    Object.assign(h.ctx, { mode: "rpc" });
+    try {
+      await h.start();
+      await expect(h.call("health_fix", { id: "setup" })).rejects.toThrow(
+        refusals.healthFixInHub.model,
+      );
+      expect(h.posted()).toEqual([]);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("installs what the doctor proposed only for a reply that was sent with the proposal in the chat, in a later session too", async () => {
+    const h = await harness(proposes);
     Object.assign(h.ctx, { mode: "rpc" });
     try {
       await h.start();
       // What the user wrote before the proposal came answers nothing of it.
       await h.queue("yes, install both");
-      await h.orca("doctor", "setup");
+      await h.health("setup");
       const [asked] = h.posted();
       expect(asked).toMatchObject({
         source: "health",
@@ -1450,12 +1594,12 @@ describe("Orca commands and conversation tools", () => {
       });
       expect(askedNow()).toBe(asked.question);
       // The model hears of it with the next message, and by no turn.
-      expect(toTell()).toEqual([expect.stringContaining("orca_doctor")]);
+      expect(toTell()).toEqual([expect.stringContaining("health_answer")]);
       const installed = () => [
         fs.existsSync(setupFile(h.bare.root)),
         fs.existsSync(checksFile(h.bare.root)),
       ];
-      const install = () => h.call("orca_doctor", { reply: "install-both" });
+      const install = () => h.call("health_answer", { reply: "install-both" });
       // The model's own idea installs nothing.
       await expect(install()).rejects.toThrow(refusals.doctorNotAsked.model);
       h.reaches({ role: "user", content: "yes, install both" });
@@ -1470,7 +1614,7 @@ describe("Orca commands and conversation tools", () => {
       expect(h.posted()).toHaveLength(1);
       expect(askedNow()).toBe(asked.question);
       await h.send("install only the checks");
-      const result = await h.call("orca_doctor", { reply: "install-checks" });
+      const result = await h.call("health_answer", { reply: "install-checks" });
       expect(result.details).toMatchObject({
         summary: "Installed",
         told: true,
@@ -2368,7 +2512,7 @@ describe("Orca objectives", () => {
         await h.obj("start", args);
       };
       const approved =
-        /^Plan \d+ is installed, but its build did not start: This repository has no checks yet, and a build needs them: \/orca doctor setup works them out\. Once that is settled, \/obj start builds it\.$/;
+        /^Plan \d+ is installed, but its build did not start: This repository has no checks yet, and a build needs them: \/health setup works them out\. Once that is settled, \/obj start builds it\.$/;
       await typed();
       expect(said()).toMatch(approved);
       expect(planned).toBe(1);
@@ -3083,7 +3227,7 @@ describe("Orca objectives", () => {
       await expect(start()).rejects.toThrow(changed);
       // They ask for it now, of the plan there is.
       h.reaches({ role: "user" });
-      await expect(start()).rejects.toThrow("/orca doctor");
+      await expect(start()).rejects.toThrow("/health setup");
     } finally {
       await h.stop();
     }
@@ -3116,7 +3260,7 @@ describe("Orca objectives", () => {
       const late = await given(h.approved);
       await expect(late()).rejects.toThrow("The plan changed meanwhile");
       const after = await given();
-      await expect(after()).rejects.toThrow("/orca doctor");
+      await expect(after()).rejects.toThrow("/health setup");
     } finally {
       await h.stop();
     }
@@ -3192,7 +3336,7 @@ describe("Orca objectives", () => {
         "a newer plan waits",
       );
       // Alone it builds itself, and approves nothing.
-      await expect(start({ phase })).rejects.toThrow("/orca doctor");
+      await expect(start({ phase })).rejects.toThrow("/health setup");
       expect(h.types().filter((type) => type === "plan-answered")).toHaveLength(
         1,
       );

@@ -208,9 +208,9 @@ export function registerHub(
   repo: Repository,
   cwd: string,
   deps: HubDeps,
-): void {
+): boolean {
   // A Pi in the worktree of an objective that does not read is no hub either.
-  if (editRefusal(repo, cwd, cwd) !== undefined) return;
+  if (editRefusal(repo, cwd, cwd) !== undefined) return false;
   for (const tool of hubTools(pi, repo, deps)) pi.registerTool(tool);
   const instructions = fs
     .readFileSync(new URL("./hub.md", import.meta.url), "utf8")
@@ -247,4 +247,5 @@ export function registerHub(
       typeof given === "string" ? editRefusal(repo, given, ctx.cwd) : undefined;
     return reason === undefined ? undefined : { block: true, reason };
   });
+  return true;
 }

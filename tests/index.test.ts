@@ -37,7 +37,10 @@ describe("orca.pi extension root entry", () => {
     const renderers = objectiveRenderers();
     expect([...renderers.messages.keys()].sort()).toEqual(messages.sort());
     expect([...renderers.entries.keys()].sort()).toEqual(entries.sort());
-    expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
+    // And the old names of tools that were renamed, whose rows a chat from then has.
+    expect(Object.keys(renderers.tools).sort()).toEqual(
+      [...tools, "orca_doctor"].sort(),
+    );
   });
 
   it("wires footer, header, answers, mentions, rules, skills, shell, thinking, claude provider, notifications, then worktrees, github, agents, origin, version, web, spawn, orca, discuss, git, obj mode, agents mode, health mode, notifications mode, and modal last", () => {
@@ -178,9 +181,13 @@ describe("orca.pi extension root entry", () => {
       ["on", "resources_discover"],
       ["on", "input"],
       ["on", "session_shutdown"],
-      ["registerTool", "orca_doctor"],
+      ["registerTool", "health_answer"],
+      ["registerTool", "health_look"],
+      ["registerTool", "health_fix"],
+      ["registerTool", "health_mark"],
       ["registerCommand", "orca"],
       ["registerCommand", "obj"],
+      ["registerCommand", "health"],
       ["registerTool", "obj_investigate"],
       ["registerTool", "obj_spike"],
       ["registerTool", "obj_interview"],

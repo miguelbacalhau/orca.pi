@@ -41,13 +41,13 @@ const session: HealthSource = {
   version: healthVersion,
   follow: followHealth,
   refresh: refreshHealth,
-  act: (line, mode) => dispatch("orca", line, mode.target),
+  act: (line, mode) => dispatch("health", line, mode.target),
 };
 
 /**
  * The `health` mode: entered with `h` from normal mode, it fills the screen
  * with what is wrong, the worst first, and `enter` shows one item whole. It
- * decides nothing: a key that acts gives a `/orca doctor` line with the
+ * decides nothing: a key that acts gives a `/health` line with the
  * item's id to the conversation, and the verb refuses what may not be. A
  * key acts only on the item that is selected on screen. The list is the
  * session's and is read there; the mode reads nothing and polls nothing,
@@ -86,9 +86,15 @@ export function createHealthMode(
 
   /** The keys that act, on the list and in an item's details alike. */
   const acts = (data: string, mode: ModeContext): boolean => {
+    if (data === "s") {
+      // The setup and the checks anew, whatever is listed and selected.
+      source.act("/health setup", mode);
+      mode.switchTo("normal");
+      return true;
+    }
     const verb =
       data === "f"
-        ? ""
+        ? "fix "
         : data === "d"
           ? "done "
           : data === "x"
@@ -100,9 +106,9 @@ export function createHealthMode(
     const item = subject();
     // A signal has nothing to fix or to mark, and the verb would only say so.
     if (item === undefined || item.kind === "signal") return true;
-    source.act(`/orca doctor ${verb}${item.id}`, mode);
+    source.act(`/health ${verb}${item.id}`, mode);
     // A fix talks in the chat, and may ask there: the screen makes way.
-    if (verb === "") mode.switchTo("normal");
+    if (verb === "fix ") mode.switchTo("normal");
     return true;
   };
 

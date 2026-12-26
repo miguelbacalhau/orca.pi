@@ -150,7 +150,7 @@ function nameOf(
   { who, trouble }: Place,
   asking: string,
 ): string {
-  let name = who === DOCTOR ? "/orca doctor" : who;
+  let name = who === DOCTOR ? "/health setup" : who;
   try {
     if (who !== DOCTOR)
       name = plainText(loadObjective(repo, who).title).replace(/\s+/g, " ");

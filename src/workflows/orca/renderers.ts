@@ -478,10 +478,32 @@ export const objectivePresentation = (
     writes && { groups: writes, counts: (args) => WRITES.counts(name, args) },
   );
 
-/** The repository's tool for what the doctor asks in the chat, and how its rows draw. */
-export const DOCTOR_TOOL = "orca_doctor";
-export const doctorPresentation = () =>
-  toolPresentation("Doctor", { source: HEALTH });
+/**
+ * Health's tools for the session's model, each the way to a verb of
+ * `/health`, and how their rows draw. A look leaves none: what it found is
+ * in the reply.
+ */
+const HEALTH_TOOLS = {
+  health_look: { label: "Look", hidden: () => true, brief: true },
+  health_fix: { label: "Fix" },
+  health_mark: { label: "Mark" },
+  health_answer: { label: "Answer" },
+} as const satisfies Record<string, RowOptions & { label: string }>;
+export type HealthTool = keyof typeof HEALTH_TOOLS;
+export const healthToolLabel = (name: HealthTool): string =>
+  HEALTH_TOOLS[name].label;
+export const healthToolPresentation = (name: HealthTool) => {
+  const { label, ...options } = HEALTH_TOOLS[name];
+  return toolPresentation(label, { ...options, source: HEALTH });
+};
+
+/**
+ * What `health_answer` was called before: no tool any more, but a chat from
+ * then has its rows, which draw as they did, under Orca's chip.
+ */
+const OLD_ANSWER_TOOL = "orca_doctor";
+const oldAnswerPresentation = () =>
+  toolPresentation("Doctor", { source: ORCA });
 
 /**
  * How a `health_signal` call draws: not at all. Its receipt is written for
@@ -513,7 +535,9 @@ export function registerHubRows(
       next() ??
       (Object.hasOwn(HUB_TOOL_LABELS, name)
         ? hubPresentation(name as HubTool)
-        : undefined),
+        : name === OLD_ANSWER_TOOL
+          ? oldAnswerPresentation()
+          : undefined),
   );
 }
 
@@ -621,7 +645,16 @@ export function objectiveRenderers(): ConversationRenderers {
       [SPAWN_AGENT]: spawnPresentation(),
       // In a room it draws nothing either, by the view's own rule.
       [HEALTH_TOOL]: { ...healthPresentation(), hidden: () => true },
-      [DOCTOR_TOOL]: doctorPresentation(),
+      ...Object.fromEntries(
+        (Object.keys(HEALTH_TOOLS) as HealthTool[]).map((name) => [
+          name,
+          {
+            ...healthToolPresentation(name),
+            ...(name === "health_look" ? { hidden: () => true } : {}),
+          },
+        ]),
+      ),
+      [OLD_ANSWER_TOOL]: oldAnswerPresentation(),
       [PR_TOOL]: prPresentation(),
     },
     new Map([[OBJ_NOTICE, PHASE_JOIN]]),

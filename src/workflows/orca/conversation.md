@@ -135,7 +135,7 @@ session has ended, the next change made here takes it over: read the records aga
   starts without an approval, builds that one phase and stops: the phases planned before
   it stay pending, unless `until` names a later phase to go on to. It is refused while a
   phase is active: resume that one and let it finish first. The tool returns at launch.
-  Summarize progress from the digest. Missing checks require `/orca doctor setup`.
+  Summarize progress from the digest. Missing checks require `/health setup`.
 
 - `obj_stop {objective, mode?, after?}`: stops the running build; the objective stays.
   `after` lets the current phase commit, then stops (`after: P<n>` stops once that
@@ -160,7 +160,7 @@ started this session in the worktree, with the objective loaded; provisioning th
 the background. Call `obj_research` first. Its result carries `provisioning`: when
 `worktree` is a warning, or `readiness` starts with `!`, mention it once, early, in
 one line (the worktree may lack dependencies, or `.orca/setup` / `.orca/checks.json`
-need `/orca doctor setup`). It never blocks the discussion. When research failed, say so
+need `/health setup`). It never blocks the discussion. When research failed, say so
 once and continue from the idea. Its `approaches` are ways the idea could be built here, each
 with its trade-offs. The research saw the idea alone: read them against the spec and the
 decisions as they stand, and put before the user only a fork those leave open, as the fork

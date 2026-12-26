@@ -329,6 +329,7 @@ function start(deps: Partial<VisitDeps> = {}) {
   /** What the hub was called to do. */
   const obj = vi.fn(async (_args: string) => {});
   const orca = vi.fn((_args: string) => {});
+  const health = vi.fn((_args: string) => {});
   visits = new Visits({
     ctx: t.ctx,
     repo: () => f.repo,
@@ -336,9 +337,10 @@ function start(deps: Partial<VisitDeps> = {}) {
     obj,
     archive: async () => true,
     orca,
+    health,
     ...deps,
   });
-  return { ...t, ...fake, obj, orca, visits };
+  return { ...t, ...fake, obj, orca, health, visits };
 }
 /** In objective `key`, whose session is ready. */
 async function inside(h: ReturnType<typeof start>, key: string) {
@@ -531,8 +533,9 @@ describe("an objective the user is in", () => {
       busy: () => busy,
       reload: vi.fn(),
       quit() {},
-      open: () => false,
+      open: vi.fn((_name: string) => opens),
     };
+    let opens = true;
     let busy: string | undefined = "A paste is on its way";
     attachRoomHost(editor);
     expect(room().send("/reload", "prompt")).toEqual({ refused: busy });
@@ -540,22 +543,31 @@ describe("an objective the user is in", () => {
     busy = undefined;
     expect(await to("/reload")).toEqual([]);
     expect(editor.reload).toHaveBeenCalledOnce();
+    // The health view opens here as its key opens it, and nothing is sent.
+    expect(await to("/health")).toEqual([]);
+    expect(editor.open.mock.calls).toEqual([["health"]]);
+    opens = false;
+    expect(await to("/health")).toEqual({
+      refused:
+        "The health view cannot open over what is on screen now: h opens it",
+    });
+    expect(h.health).not.toHaveBeenCalled();
     detachRoomHost(editor);
     // The settings are the repository's: the hub has them, asked from here.
     expect(await to("/orca config research fake/model")).toEqual([]);
     // So is what the user decides about a health item, which says nothing in the hub's chat.
-    expect(await to("/orca doctor dismiss setup")).toEqual([]);
-    expect(h.orca.mock.calls).toEqual([
-      ["config research fake/model"],
-      ["doctor dismiss setup"],
-    ]);
+    expect(await to("/health dismiss setup")).toEqual([]);
+    expect(h.orca.mock.calls).toEqual([["config research fake/model"]]);
+    expect(h.health.mock.calls).toEqual([["dismiss setup"]]);
     h.orca.mockClear();
+    h.health.mockClear();
     // Neither, a fix least of all: its proposal and approval are in the hub.
     for (const line of [
       "/orca",
-      "/orca doctor",
-      "/orca doctor setup",
-      "/orca doctor H-20261225100000-ab12cd34",
+      "/orca init",
+      "/health status",
+      "/health setup",
+      "/health fix H-20261225100000-ab12cd34",
       "/worktree switch main",
       "/settings",
       "/model",
@@ -569,7 +581,12 @@ describe("an objective the user is in", () => {
       "/Users/me/notes",
     ])
       expect(await to(line), line).toEqual({ refused: expect.any(String) });
-    expect([calls, h.obj.mock.calls, h.orca.mock.calls]).toEqual([[], [], []]);
+    expect([
+      calls,
+      h.obj.mock.calls,
+      h.orca.mock.calls,
+      h.health.mock.calls,
+    ]).toEqual([[], [], [], []]);
   });
 
   it("interrupts it, and takes back what was queued", async () => {
@@ -832,6 +849,7 @@ describe("an objective the user is in", () => {
       obj: h.obj,
       archive: async () => true,
       orca: h.orca,
+      health: h.health,
     });
     visits.resume();
     expect([...room().statuses]).toEqual(said);
@@ -1117,6 +1135,7 @@ describe("a reply the user has not read", () => {
       obj: h.obj,
       archive: async () => true,
       orca: h.orca,
+      health: h.health,
     });
     visits.resume();
     return visits;
@@ -1247,6 +1266,7 @@ describe("which objectives wait for the user, among the notifications", () => {
       obj: h.obj,
       archive: async () => true,
       orca: h.orca,
+      health: h.health,
     });
     visits.resume();
     return visits;
@@ -1957,6 +1977,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
     obj: h.obj,
     archive: async () => true,
     orca: () => {},
+    health: () => {},
   });
   visits.resume();
   await settled();
@@ -1975,6 +1996,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
     obj: h.obj,
     archive: async () => true,
     orca: () => {},
+    health: () => {},
   });
   visits.resume();
   expect(currentRoom()).toBeUndefined();
@@ -1992,6 +2014,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
     obj: async () => {},
     archive: async () => true,
     orca: () => {},
+    health: () => {},
   });
   host.created(f.repo, a);
   visits.enter(f.repo, a);

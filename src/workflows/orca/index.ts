@@ -61,6 +61,7 @@ import {
 import { type DocumentData, ORCA_DOCUMENT, postDocument } from "./approval.ts";
 import {
   asObjContext,
+  createHealthCommand,
   createObjCommand,
   createOrcaCommand,
   requireUI,
@@ -77,7 +78,7 @@ import {
   readinessSummary,
   runDoctor,
 } from "./doctor.ts";
-import { isDoctorMark } from "./doctor-fix.ts";
+import { DOCTOR_MARKS, isDoctorMark } from "./doctor-fix.ts";
 import { readDoctorQuestion } from "./doctor-question.ts";
 import { refreshHealth, registerHealth } from "./health.ts";
 import { registerHub, tellStaleHost } from "./hub.ts";
@@ -199,8 +200,8 @@ import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { refusal, refusals } from "./refusals.ts";
 import {
-  DOCTOR_TOOL,
-  doctorPresentation,
+  healthToolLabel,
+  healthToolPresentation,
   type ObjectiveTool,
   objectivePresentation,
   registerHubRows,
@@ -550,6 +551,8 @@ export default function orcaExtension(
   let currentRepo: Repository | undefined;
   /** The way in and out of the objectives' sessions, in a hub's terminal. */
   let visits: Visits | undefined;
+  /** Whether this session is a hub: a terminal that hosts the objectives' sessions, outside their worktrees. */
+  let asHub = false;
   // Completion has no context of its own; the session's last one stands in.
   let currentCtx: ExtensionContext | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
@@ -762,7 +765,7 @@ export default function orcaExtension(
   const inRoom = (text: string): string =>
     hostedObjective(pi) === undefined
       ? text
-      : `${text}\nesc goes to the hub, where /orca doctor runs.`;
+      : `${text}\nesc goes to the hub, where /health status runs.`;
   const provision = (repo: Repository, objective: Objective) => {
     assertLive();
     const release = owner.hold(repo, objective.key, "provisioning");
@@ -1481,15 +1484,13 @@ export default function orcaExtension(
     // An objective's session shows its user nothing: its hub's chat asks.
     asks: () => hostedObjective(pi) === undefined,
   });
-  const doctorFor = (ctx: ExtensionContext, request: DoctorRequest) =>
-    runDoctor(ctx, doctorDeps(ctx), request);
   pi.registerTool({
-    name: DOCTOR_TOOL,
-    label: "Doctor",
-    ...doctorPresentation(),
+    name: "health_answer",
+    label: healthToolLabel("health_answer"),
+    ...healthToolPresentation("health_answer"),
     executionMode: "sequential",
     description:
-      "Passes on the user's reply to what Orca's doctor asks them in the chat: its proposal of a setup script and checks for this repository, or what it could not work out. Call it only when their message clearly answers that document: `install-both`, `install-setup` or `install-checks` when they say to install, `again` when they say what to change or answer its open questions (the doctor runs again with their own words), `decline` when they clearly do not want it. It is refused unless that message was sent with the document in the chat before them, and it installs exactly what the document showed. Never call it for a question about the proposal or a yes with a condition.",
+      "Passes on the user's reply to what /health setup asks them in the chat: its proposal of a setup script and checks for this repository, or what it could not work out. Call it only when their message clearly answers that document: `install-both`, `install-setup` or `install-checks` when they say to install, `again` when they say what to change or answer its open questions (Orca works it out again with their own words), `decline` when they clearly do not want it. It is refused unless that message was sent with the document in the chat before them, and it installs exactly what the document showed. Never call it for a question about the proposal or a yes with a condition.",
     parameters: Type.Object(
       {
         reply: Type.Union(DOCTOR_ANSWERS.map((one) => Type.Literal(one))),
@@ -1520,17 +1521,136 @@ export default function orcaExtension(
   });
   /** The marks of health items, one after the other: keys pressed in a row end in their order. */
   let marking: Promise<void> = Promise.resolve();
+  /** `/orca init` and every verb of `/health`, for a command and for a tool alike. */
+  const doctor = (
+    ctx: ExtensionContext,
+    request: DoctorRequest,
+    more: Pick<DoctorCommandDeps, "heard" | "silent" | "handsOn"> = {},
+    /** The run that asked, for a tool: one that was stopped begins nothing. */
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const run = async () => {
+      // A mark waits for those before it, and its turn may be over by then.
+      signal?.throwIfAborted();
+      return runDoctor(ctx, { ...doctorDeps(ctx), ...more }, request);
+    };
+    if (!isDoctorMark(request.verb)) return run();
+    const mine = marking.then(run);
+    marking = mine.catch(() => {});
+    return mine;
+  };
+  /**
+   * What a tool answers with after it ran a verb of `/health`: the lines the
+   * verb said, which the user has in the chat as after their own command.
+   */
+  const asTool = async (
+    ctx: ExtensionContext,
+    request: DoctorRequest,
+    signal: AbortSignal | undefined,
+    silent = false,
+  ) => {
+    signal?.throwIfAborted();
+    const said: string[] = [];
+    let failed = false;
+    const ran = doctor(
+      ctx,
+      request,
+      {
+        heard: (text, level) => {
+          said.push(text);
+          failed ||= level === "error";
+        },
+        ...(silent ? { silent } : {}),
+        // An objective is the hub's own tool's to make.
+        handsOn: true,
+      },
+      signal,
+    );
+    // A stop ends the turn, not what was begun: as after the user's command,
+    // the chat says what comes of it.
+    await (signal
+      ? Promise.race([
+          ran,
+          new Promise<never>((_resolve, reject) => {
+            const stop = () => reject(signal.reason);
+            if (signal.aborted) stop();
+            else signal.addEventListener("abort", stop, { once: true });
+            void ran.then(
+              () => signal.removeEventListener("abort", stop),
+              () => signal.removeEventListener("abort", stop),
+            );
+          }),
+        ])
+      : ran);
+    const text = said.join("\n\n") || "Nothing to say.";
+    // A look that found nothing by that name is no failure to show the user.
+    if (failed && !silent) throw new Error(text);
+    // The row says what came of it: the last line said, not the first.
+    return toolResult(
+      { result: text },
+      said.at(-1)?.split("\n")[0] ?? "Nothing to say",
+    );
+  };
+  pi.registerTool({
+    name: "health_look",
+    label: healthToolLabel("health_look"),
+    ...healthToolPresentation("health_look"),
+    description:
+      "Reads what is wrong with Orca's setup in this repository, as /health status says it: what blocks a build first, then the saved reports with their ids. With `id`, one item whole, with what fixes it. It only reads, and puts nothing in the chat.",
+    parameters: Type.Object(
+      { id: Type.Optional(Type.String({ minLength: 1 })) },
+      { additionalProperties: false },
+    ),
+    execute: (_id, params, signal, _update, ctx) =>
+      asTool(
+        ctx,
+        params.id === undefined
+          ? { verb: "list" }
+          : { verb: "show", id: params.id },
+        signal,
+        true,
+      ),
+  });
+  pi.registerTool({
+    name: "health_fix",
+    label: healthToolLabel("health_fix"),
+    ...healthToolPresentation("health_fix"),
+    executionMode: "sequential",
+    description:
+      "Runs the fix of a health item, as /health setup and /health fix <id> do, and only when the user asks for it: it is refused in a turn that did not come from them, and is not asked about again. `setup` works out the setup script and the checks anew, which takes minutes; an id from health_look runs that item's fix. It installs nothing: what it proposes is put before the user in the chat, and their reply decides (health_answer). For a report that an objective fixes it starts nothing and answers with the data for hub_new. In the hub only.",
+    parameters: Type.Object(
+      { id: Type.String({ minLength: 1 }) },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      if (!asHub) throw refusal(refusals.healthFixInHub);
+      if (!userBehind()) throw refusal(refusals.healthNotAsked);
+      return asTool(ctx, { verb: "fix", id: params.id }, signal);
+    },
+  });
+  pi.registerTool({
+    name: "health_mark",
+    label: healthToolLabel("health_mark"),
+    ...healthToolPresentation("health_mark"),
+    executionMode: "sequential",
+    description:
+      "Records what the user decided about one health item, as /health done, dismiss and reopen do, and only when they say so: it is refused in a turn that did not come from them, and is not asked about again. `done` says it is fixed, `dismiss` hides it, `reopen` takes either back.",
+    parameters: Type.Object(
+      {
+        mark: Type.Union(DOCTOR_MARKS.map((one) => Type.Literal(one))),
+        id: Type.String({ minLength: 1 }),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      if (!userBehind()) throw refusal(refusals.healthNotAsked);
+      return asTool(ctx, { verb: params.mark, id: params.id }, signal);
+    },
+  });
   const orca = createOrcaCommand({
     pi,
     getRepo,
-    doctor: (ctx, request) => {
-      const run = () => doctorFor(ctx, request);
-      if (!isDoctorMark(request.verb)) return run();
-      const mine = marking.then(run);
-      marking = mine.catch(() => {});
-      return mine;
-    },
-    healthIds: async () => health.ids(),
+    doctor,
     rowChoices: async (rows, harness) => {
       const ctx = currentCtx;
       if (!ctx) return { models: [], thinking: [] };
@@ -1538,6 +1658,10 @@ export default function orcaExtension(
       const repo = currentRepo ?? (await getRepo(ctx).catch(() => undefined));
       return rowChoices(ctx, repo, rows, harness);
     },
+  });
+  const healthCommand = createHealthCommand({
+    doctor,
+    healthIds: async () => health.ids(),
   });
   /**
    * The command that runs as the user gave it, and the question that was in
@@ -1623,7 +1747,7 @@ export default function orcaExtension(
    * which key it was, and so whether the user went on since (`movable`).
    */
   const run = async (
-    command: typeof orca | typeof obj,
+    command: typeof orca | typeof obj | typeof healthCommand,
     args: string,
     question?: string,
   ): Promise<void> => {
@@ -1638,7 +1762,7 @@ export default function orcaExtension(
       tell(ctx, errorMessage(error), "error");
     }
   };
-  for (const command of [orca, obj])
+  for (const command of [orca, obj, healthCommand])
     pi.registerCommand(command.name, {
       description: command.description,
       // Through Pi it comes from a hub, which says what it hands on, or from
@@ -1655,10 +1779,17 @@ export default function orcaExtension(
     });
   registerSlashAlias(pi, {
     name: "orca",
-    description: "Orca: /orca [init|doctor|config] …",
+    description: "Orca: /orca [init|config] …",
     verbs: { names: orca.verbs },
     // As `/obj`: a fix that goes into an objective knows the key that asked.
     run: (args, question) => void run(orca, args, question),
+  });
+  registerSlashAlias(pi, {
+    name: "health",
+    description:
+      "Health: /health [status|setup|fix|done|dismiss|reopen] …, bare for the view",
+    verbs: { names: healthCommand.verbs },
+    run: (args, question) => void run(healthCommand, args, question),
   });
   registerSlashAlias(pi, {
     name: "obj",
@@ -2424,9 +2555,11 @@ export default function orcaExtension(
             },
           ),
         orca: (args) => void run(orca, args),
+        health: (args) => void run(healthCommand, args),
         repo: () => currentRepo,
         completeObj: obj.getArgumentCompletions,
         completeOrca: orca.getArgumentCompletions,
+        completeHealth: healthCommand.getArgumentCompletions,
         launch: deps.sessions,
       });
       visits.resume();
@@ -2523,10 +2656,10 @@ export default function orcaExtension(
         visits &&
         !(await liesIn(pi, repo, deps.sessions?.entry)) &&
         !ended
-      )
+      ) {
         // Only here: an objective's own conversation has its own tools, and
         // where no session can run there is nothing to oversee.
-        registerHub(pi, repo, ctx.cwd, {
+        asHub = registerHub(pi, repo, ctx.cwd, {
           owner,
           created: (repo, key) => objectiveHost().created(repo, key),
           run: (repo, key) => {
@@ -2536,6 +2669,7 @@ export default function orcaExtension(
           },
           archives: obj,
         });
+      }
     } catch (error) {
       failed(errorMessage(error));
       // An ordinary checkout is simply not Orca's place; say nothing there.
@@ -2666,6 +2800,7 @@ export default function orcaExtension(
     // Where the user is in one stays known, for the session after a reload.
     visits?.close();
     visits = undefined;
+    asHub = false;
     objectiveHost().listen(undefined);
     unlistenQuit?.();
     unlistenQuit = undefined;

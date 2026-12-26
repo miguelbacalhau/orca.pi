@@ -219,7 +219,7 @@ async function provision(
     ctx.ui.notify(
       result.setup.stamped
         ? `Set up ${name} in ${result.setup.seconds} s`
-        : `Set up ${name} in ${result.setup.seconds} s, with a setup script that was edited by hand: /orca doctor says more`,
+        : `Set up ${name} in ${result.setup.seconds} s, with a setup script that was edited by hand: /health status says more`,
       "info",
     );
 }

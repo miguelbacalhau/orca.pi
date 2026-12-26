@@ -233,7 +233,7 @@ describe("provisionWorktree", () => {
         "The setup script failed in main (exit code 4).",
         "Its last output:",
         "  boom",
-        "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+        "The worktree exists but may lack dependencies. /health setup makes the script again.",
       ].join("\n"),
     );
     expect(
@@ -253,7 +253,7 @@ describe("provisionWorktree", () => {
       [
         "The setup script was stopped in main: it had not finished after 600 s.",
         "It printed nothing.",
-        "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+        "The worktree exists but may lack dependencies. /health setup makes the script again.",
       ].join("\n"),
     );
     expect(

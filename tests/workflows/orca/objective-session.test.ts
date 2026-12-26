@@ -253,7 +253,7 @@ describe("provisionObjective", () => {
       `The setup script failed in ${path.basename(objective.worktree)} (exit code 3).`,
       "Its last output:",
       "  broken",
-      "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+      "The worktree exists but may lack dependencies. /health setup makes the script again.",
     ]);
     expect(provisioningOutcome(f.repo, objective.key)).toBe(warning);
     expect(

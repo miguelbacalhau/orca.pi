@@ -14,7 +14,13 @@ import {
 } from "../../core/command/api.ts";
 import { ownedExec } from "../../core/execution/api.ts";
 import { openMenu, setSettings } from "../../core/menu/api.ts";
-import { leaveRoom, movable, now, whenGiven } from "../../core/modal/api.ts";
+import {
+  leaveRoom,
+  movable,
+  now,
+  openMode,
+  whenGiven,
+} from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
@@ -44,7 +50,7 @@ import {
 } from "./config.ts";
 import { canonicalModel, stages } from "./contracts.ts";
 import type { DoctorRequest } from "./doctor.ts";
-import { DOCTOR_MARKS, isDoctorMark } from "./doctor-fix.ts";
+import type { DOCTOR_MARKS } from "./doctor-fix.ts";
 import {
   type ActiveLoop,
   ALREADY_RUNNING,
@@ -193,9 +199,9 @@ export interface OrcaCommandDeps {
   loadedKey: () => string | undefined;
   /** The loaded objective's spikes that wait for the user's judgement, for completion. */
   waitingSpikes: () => string[];
-  /** `/orca init` and `/orca doctor`: what health has to fix, and the fix of one. */
+  /** `/orca init` and `/health`: what health has to fix, and the fix of one. */
   doctor(ctx: ExtensionContext, request: DoctorRequest): Promise<void>;
-  /** The ids `/orca doctor` takes, for completion, which has no context. */
+  /** The ids `/health` takes, for completion, which has no context. */
   healthIds(): Promise<string[]>;
   /**
    * The model and thinking values all of `rows` accept, each on `harness`
@@ -1253,23 +1259,19 @@ export function createObjCommand(
 }
 
 /**
- * `/orca`: what Orca keeps per repository. `init` and `doctor` set up and
- * diagnose worktree provisioning and the repository's checks (`doctor` also
- * takes over locks an older build left), and `config` chooses the default
- * worktree, how many checks run at once and the per-stage harness, model and thinking defaults. Everything about
- * one objective is `/obj`'s.
+ * `/orca`: what Orca keeps per repository. `init` sets up worktree
+ * provisioning and the repository's checks, and `config` chooses the default
+ * worktree, how many checks run at once and the per-stage harness, model and thinking defaults. What is
+ * wrong and how it is fixed is `/health`'s, everything about one objective
+ * `/obj`'s.
  */
 export function createOrcaCommand(
-  deps: Pick<
-    OrcaCommandDeps,
-    "pi" | "getRepo" | "doctor" | "rowChoices" | "healthIds"
-  >,
+  deps: Pick<OrcaCommandDeps, "pi" | "getRepo" | "doctor" | "rowChoices">,
 ): DefinedCommand<ObjContext> {
-  const { pi, getRepo, doctor, rowChoices, healthIds } = deps;
+  const { pi, getRepo, doctor, rowChoices } = deps;
   return defineCommand<ObjContext>({
     name: "orca",
-    description:
-      "Set up, check and configure Orca for this repository: /orca <verb>",
+    description: "Set up and configure Orca for this repository: /orca <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
@@ -1277,38 +1279,9 @@ export function createOrcaCommand(
       init: noArgs({
         usage: "",
         description:
-          "set up this repository for Orca: check the layout, then the doctor on what the setup lacks",
+          "set up this repository for Orca: check the layout, then work out what the setup lacks",
         run: (_rest, ctx) => doctor(ctx, { verb: "init" }),
       }),
-      doctor: {
-        usage: `[setup | <id> | ${DOCTOR_MARKS.join("|")} <id>]`,
-        description:
-          "say what health has to fix (bare), or fix one: setup derives .orca/setup and .orca/checks.json anew, an id is from the list or the h view; done, dismiss and reopen mark one",
-        run: async (rest, ctx) => {
-          const [first, second, ...extra] = rest;
-          if (first === undefined) return doctor(ctx, { verb: "list" });
-          if (isDoctorMark(first)) {
-            if (second === undefined || extra.length)
-              throw new UsageError(`${first} takes the id of one item`);
-            return doctor(ctx, { verb: first, id: second });
-          }
-          if (second !== undefined)
-            throw new UsageError("takes one id, or a mark and an id");
-          return doctor(ctx, { verb: "fix", id: first });
-        },
-        complete: async (done, word) => {
-          const ids = done.length < 2 ? await healthIds() : [];
-          const candidates =
-            done.length === 0
-              ? ["setup", ...DOCTOR_MARKS, ...ids]
-              : done.length === 1 && isDoctorMark(done[0])
-                ? ids
-                : [];
-          return [...new Set(candidates)]
-            .filter((candidate) => candidate.startsWith(word))
-            .map((candidate) => ({ value: candidate, label: candidate }));
-        },
-      },
       config: {
         usage: `[${CONFIG_USAGE}]`,
         description:
@@ -1433,6 +1406,82 @@ export function createOrcaCommand(
             .map((candidate) => ({ value: candidate, label: candidate }));
         },
       },
+    },
+  });
+}
+
+/** The view `/health` opens: the `h` mode's name. */
+const HEALTH_VIEW = "health";
+
+/**
+ * `/health`: what is wrong with Orca's setup here, and every way to act on
+ * it. Bare it opens the `h` view, whose keys give these very lines; without
+ * a terminal it says the status instead. Nothing here starts by itself.
+ */
+export function createHealthCommand(
+  deps: Pick<OrcaCommandDeps, "doctor" | "healthIds">,
+): DefinedCommand<ObjContext> {
+  const { doctor, healthIds } = deps;
+  const ids = async (done: string[], word: string) =>
+    (done.length === 0 ? [...new Set(await healthIds())] : [])
+      .filter((id) => id.startsWith(word))
+      .map((id) => ({ value: id, label: id }));
+  const one = (rest: string[]): string => {
+    const [id, ...extra] = rest;
+    if (id === undefined || extra.length)
+      throw new UsageError("takes the id of one item");
+    return id;
+  };
+  const mark = (
+    verb: (typeof DOCTOR_MARKS)[number],
+    description: string,
+  ): Verb<ObjContext> => ({
+    usage: "<id>",
+    description,
+    run: (rest, ctx) => doctor(ctx, { verb, id: one(rest) }),
+    complete: ids,
+  });
+  return defineCommand<ObjContext>({
+    name: "health",
+    description:
+      "See what is wrong with Orca's setup here, and fix it: /health [<verb>]",
+    help: (text, ctx, error) => {
+      ctx.ui.notify(text, error === undefined ? "info" : "error");
+    },
+    bare: {
+      description:
+        "open the health view, as h does; without a terminal, say the status",
+      run: async (ctx) => {
+        if (ctx.mode !== "tui") return doctor(ctx, { verb: "list" });
+        if (!openMode(HEALTH_VIEW))
+          ctx.ui.notify(
+            "The health view cannot open over what is on screen now. /health status says the same in the chat.",
+            "warning",
+          );
+      },
+    },
+    verbs: {
+      status: noArgs({
+        usage: "",
+        description: "say in the chat what is wrong, and what fixes each",
+        run: (_rest, ctx) => doctor(ctx, { verb: "list" }),
+      }),
+      setup: noArgs({
+        usage: "",
+        description:
+          "work out .orca/setup and .orca/checks.json anew, and ask before installing them",
+        run: (_rest, ctx) => doctor(ctx, { verb: "fix", id: "setup" }),
+      }),
+      fix: {
+        usage: "<id>",
+        description:
+          "run the fix of one item; an id is from the status or the view, and a report's may be shortened",
+        run: (rest, ctx) => doctor(ctx, { verb: "fix", id: one(rest) }),
+        complete: ids,
+      },
+      done: mark("done", "mark an item as fixed"),
+      dismiss: mark("dismiss", "hide an item"),
+      reopen: mark("reopen", "take a done or a dismiss back"),
     },
   });
 }

@@ -218,7 +218,7 @@ describe("the health list", () => {
     expect(rows[5]).toContain("· done project The lint check");
     // The hints name what the selected item can do, and nothing else.
     expect(lines.at(-1)).toContain(
-      "enter details · f remake setup and checks · x hide · r read again",
+      "enter details · f remake setup and checks · x hide · s set up anew · r read again",
     );
     expect(actHint(entry("H-1"))).toBe(
       "f new objective (marks this done) · d mark done · x hide",
@@ -420,7 +420,7 @@ describe("the health mode", () => {
     f.send("j");
     // No frame has shown the cursor there yet: nothing to act on.
     f.send("d");
-    expect(f.acted()).toEqual(["/orca doctor dismiss checks"]);
+    expect(f.acted()).toEqual(["/health dismiss checks"]);
     f.render();
     f.send("d");
     f.send("x");
@@ -428,11 +428,11 @@ describe("the health mode", () => {
     expect(f.mode.switchTo).not.toHaveBeenCalled();
     f.send("f");
     expect(f.acted()).toEqual([
-      "/orca doctor dismiss checks",
-      "/orca doctor done H-1",
-      "/orca doctor dismiss H-1",
-      "/orca doctor reopen H-1",
-      "/orca doctor H-1",
+      "/health dismiss checks",
+      "/health done H-1",
+      "/health dismiss H-1",
+      "/health reopen H-1",
+      "/health fix H-1",
     ]);
     // A fix talks in the chat: the screen makes way for it.
     expect(f.mode.switchTo).toHaveBeenCalledWith("normal");
@@ -460,7 +460,7 @@ describe("the health mode", () => {
     f.send("j");
     f.render();
     f.send("d");
-    expect(f.acted()).toEqual(["/orca doctor done checks"]);
+    expect(f.acted()).toEqual(["/health done checks"]);
   });
 
   it("opens the selected item with enter, scrolls it, acts from there, and esc goes back", () => {
@@ -480,7 +480,7 @@ describe("the health mode", () => {
     f.def.scroller?.()?.("end");
     expect(f.render(80, 10).join("\n")).toContain("Orca 0.3.0 abc1234");
     f.send("d");
-    expect(f.acted()).toEqual(["/orca doctor done H-1"]);
+    expect(f.acted()).toEqual(["/health done H-1"]);
     // It went from the list meanwhile: said, and no key acts on another.
     f.set([checks]);
     expect(f.render(80, 10)[0]).toContain("no longer in the list");
@@ -504,7 +504,7 @@ describe("the health mode", () => {
     const f = open();
     expect(cursor(f.render())).toContain("stale cache");
     f.send("d");
-    expect(f.acted()).toEqual(["/orca doctor done H-2"]);
+    expect(f.acted()).toEqual(["/health done H-2"]);
     // The next visit begins at the top again.
     expect(cursor(open().render())).toContain("No checks yet");
     // One that is gone by then is not replaced by another.
@@ -515,12 +515,32 @@ describe("the health mode", () => {
     expect(g.acted()).toEqual([]);
   });
 
+  it("works the setup out anew with s, whatever is listed, and makes way for the chat", () => {
+    // Nothing is wrong, and nothing is selected.
+    const f = open([]);
+    f.send("s");
+    expect(f.acted()).toEqual(["/health setup"]);
+    expect(f.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
+    // On an item, and with it open: the same line, never the item's fix.
+    const g = open([entry("H-1")]);
+    g.send("s");
+    g.send("\r");
+    g.render();
+    g.send("s");
+    expect(g.acted()).toEqual(["/health setup", "/health setup"]);
+    // Before anything was read too.
+    const h = open();
+    h.set(undefined);
+    h.send("s");
+    expect(h.acted()).toEqual(["/health setup"]);
+  });
+
   it("acts on the row a frame drew the cursor on, never on one that came since", () => {
     const f = open([entry("H-1")]);
     // Read again before the next frame: another row is first now.
     f.set([checks, entry("H-1")]);
     f.send("f");
-    expect(f.acted()).toEqual(["/orca doctor H-1"]);
+    expect(f.acted()).toEqual(["/health fix H-1"]);
     // The cursor moves onto the row that came, which no frame has shown.
     const g = open([entry("H-1")]);
     g.set([entry("H-1"), checks]);
@@ -529,7 +549,7 @@ describe("the health mode", () => {
     expect(g.acted()).toEqual([]);
     g.render();
     g.send("f");
-    expect(g.acted()).toEqual(["/orca doctor checks"]);
+    expect(g.acted()).toEqual(["/health fix checks"]);
     // And with no frame yet, no row was under any cursor.
     const source = {
       board: () => board([checks]),

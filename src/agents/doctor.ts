@@ -2,9 +2,9 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions } from "./instructions.ts";
 
 export const doctorAgent: AgentDefinition = {
-  name: "orca-doctor",
+  name: "orca-setup",
   description:
-    "Orca doctor: derives a worktree provisioning script and the repository's checks",
+    "Orca setup: derives a worktree provisioning script and the repository's checks",
   systemPrompt: `
 You are the repository's setup agent. You derive two artifacts in one pass, from
 the same sources: the worktree provisioning script \`.orca/setup\`, run as

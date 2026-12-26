@@ -91,8 +91,8 @@ describe("configDefinition", () => {
           keys: ["default.harness", "default.model", "default.thinking"],
         },
         {
-          label: "Doctor",
-          keys: ["doctor.harness", "doctor.model", "doctor.thinking"],
+          label: "Setup",
+          keys: ["setup.harness", "setup.model", "setup.thinking"],
         },
       ]),
     });
@@ -213,14 +213,14 @@ describe("resolveModels", () => {
     expect(fs.existsSync(path.join(r.worktree, ".pi"))).toBe(false);
   });
 
-  it("resolves the doctor row apart from the run stages, inheriting the default", () => {
+  it("resolves the setup row apart from the run stages, inheriting the default", () => {
     const r = repo();
     const a = ctx(r.worktree);
     const def = configDefinition(a, r);
     setSetting(a.cwd, def, "default.model", "fake/other");
 
     const inherited = resolveModels(a, r);
-    expect(inherited.tools.doctor).toEqual({
+    expect(inherited.tools.setup).toEqual({
       harness: "pi",
       model: "fake/other",
       thinking: "medium",
@@ -228,9 +228,9 @@ describe("resolveModels", () => {
     // Never part of the run contract's stage table.
     expect(Object.keys(inherited.models)).toEqual([...stages]);
 
-    setSetting(a.cwd, def, "doctor.model", "fake/model");
-    setSetting(a.cwd, def, "doctor.thinking", "high");
-    expect(resolveModels(a, r).tools.doctor).toEqual({
+    setSetting(a.cwd, def, "setup.model", "fake/model");
+    setSetting(a.cwd, def, "setup.thinking", "high");
+    expect(resolveModels(a, r).tools.setup).toEqual({
       harness: "pi",
       model: "fake/model",
       thinking: "high",
@@ -257,11 +257,11 @@ describe("resolveModels", () => {
     const r = repo();
     const a = ctx(r.worktree);
     expect(resolveModels(a, r).tools.health).toEqual(
-      resolveModels(a, r).tools.doctor,
+      resolveModels(a, r).tools.setup,
     );
     setSetting(a.cwd, configDefinition(a, r), "health.thinking", "high");
     expect(resolveModels(a, r).tools.health.thinking).toBe("high");
-    expect(resolveModels(a, r).tools.doctor.thinking).not.toBe("high");
+    expect(resolveModels(a, r).tools.setup.thinking).not.toBe("high");
   });
 
   it("gives spikes a row of their own, on any harness, outside the run contract", () => {
@@ -409,7 +409,7 @@ describe("renderModels", () => {
       "implement    pi · fake/model · medium",
       "code-review  pi · fake/model · medium",
       "verify       pi · fake/model · medium",
-      "doctor       pi · fake/model · medium",
+      "setup        pi · fake/model · medium",
       "spike        pi · fake/model · medium",
       "health       pi · fake/model · medium",
       "Ignored stored values no longer offered: code-review.model",

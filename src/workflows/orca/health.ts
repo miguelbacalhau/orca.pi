@@ -223,7 +223,7 @@ export function healthNotifications(
         },
         // The doctor's own dismissal, as the health view gives it.
         dismiss: (mode) =>
-          dispatch("orca", `/orca doctor dismiss ${item.id}`, mode.target),
+          dispatch("health", `/health dismiss ${item.id}`, mode.target),
       };
     });
 }

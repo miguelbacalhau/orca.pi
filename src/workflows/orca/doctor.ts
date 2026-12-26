@@ -76,6 +76,8 @@ import {
   doctorReport,
   failedPass,
   installedSays,
+  lookItem,
+  lookList,
   NOTHING_TO_SET_UP,
   type Said,
   unlikeSays,
@@ -375,7 +377,7 @@ export async function deriveSetup(
     const status = await setupStatus(options.exec, repo.root);
     const installed = readChecks(repo.root);
     // Resolved once: every revision of this derivation runs on the same row.
-    const row = spawnChoice(resolveModels(ctx, repo).tools.doctor);
+    const row = spawnChoice(resolveModels(ctx, repo).tools.setup);
     const task = {
       repositoryRoot: repo.root,
       trunk: trunk ?? null,
@@ -409,7 +411,7 @@ export async function deriveSetup(
         await scope.run("doctor-agent", () =>
           withExecutionScope(scope, () =>
             options.agent({
-              stage: "doctor",
+              stage: "setup",
               schema: doctorSchema,
               prompt,
               options: {
@@ -423,7 +425,7 @@ export async function deriveSetup(
             }),
           ),
         ),
-        "doctor answer",
+        "answer of the setup agent",
       );
       if (answer.outcome === "undetermined" || answer.candidate.trim() === "")
         return {
@@ -453,7 +455,7 @@ export async function deriveSetup(
             scope.signal,
             (whose) =>
               ctx.ui.notify(
-                `The doctor waits for the checks of ${whose} to finish`,
+                `Working out the setup waits for the checks of ${whose} to finish`,
                 "info",
               ),
           );
@@ -569,7 +571,7 @@ function setupReadiness(status: SetupStatus): string {
 /**
  * The readiness line the research result carries, of both `.orca/setup` and
  * `.orca/checks.json`. Either one missing, edited by hand, unreadable or out
- * of date warns and points at `/orca doctor`; it never blocks.
+ * of date warns and points at `/health status`; it never blocks.
  */
 export function readinessLine(
   setup: SetupStatus,
@@ -580,7 +582,7 @@ export function readinessLine(
     checks.state !== "current" ||
     lacksPhaseCheck(checks);
   const line = `${setupReadiness(setup)} · ${checksReadiness(checks)}`;
-  return warn ? `! ${line}. /orca doctor says what to do.` : line;
+  return warn ? `! ${line}. /health status says what to do.` : line;
 }
 
 /** `readinessLine` for the repository at `root`; never throws, since it only informs. */
@@ -682,7 +684,7 @@ function renderChecks(
         .join("\n")
     : "None.";
   const reviewed = proven.some((check) => check.paths !== undefined)
-    ? "\n\nThe files a check `reads` are what the doctor's agent found it to read. Orca has not verified that the list is complete. At the end of a build, such a check is skipped when neither those files nor a fixed list of root manifests, lockfiles, task runner files and toolchain pins, and `.github/workflows`, changed."
+    ? "\n\nThe files a check `reads` are what the setup agent found it to read. Orca has not verified that the list is complete. At the end of a build, such a check is skipped when neither those files nor a fixed list of root manifests, lockfiles, task runner files and toolchain pins, and `.github/workflows`, changed."
     : "";
   return [
     `## Checks: ${proven.length ? `${countChecks(proven)} passed` : "none passed"}`,
@@ -803,6 +805,22 @@ export interface DoctorCommandDeps {
   live?(): void;
   /** Whether this session's chat can show a question; a hosted one's cannot. */
   asks?(): boolean;
+  /**
+   * Hears every line the command says, as it says it: a tool that ran the
+   * command for the model answers with them.
+   */
+  heard?(text: string, level: Said["level"]): void;
+  /**
+   * Says nothing in the chat and asks nothing there: a look of the model's
+   * leaves the user's chat as it was. What would be said is only `heard`.
+   */
+  silent?: boolean;
+  /**
+   * Makes no objective for an entry that one fixes, and says what to make
+   * instead: a tool's, since making an objective is the hub's own tool's
+   * (`hub_new`), and moves the user nowhere.
+   */
+  handsOn?: boolean;
 }
 
 /**
@@ -810,17 +828,34 @@ export interface DoctorCommandDeps {
  * own type, since one of Orca's does not say whose it is. What it says holds a model's words and
  * a command's output, so a control character in it is drawn, never obeyed.
  */
-const say = (pi: ExtensionAPI, said: Said): void =>
+const say = (
+  deps: Pick<DoctorCommandDeps, "pi" | "heard" | "silent">,
+  said: Said,
+): void => {
+  deps.heard?.(said.text, said.level);
+  if (deps.silent) return;
   announce(
-    pi,
+    deps.pi,
     HEALTH_NOTICE,
     visibleText(said.text),
     said.level,
     undefined,
     said.closed === undefined ? {} : { closed: visibleText(said.closed) },
   );
+};
 
-/** What `/orca init` and `/orca doctor` are asked for. */
+/** A short answer of the command, which has no chip. */
+const tell = (
+  ctx: ExtensionContext,
+  deps: DoctorCommandDeps,
+  text: string,
+  level: "info" | "warning" | "error",
+): void => {
+  deps.heard?.(text, level);
+  if (!deps.silent) ctx.ui.notify(text, level);
+};
+
+/** What `/orca init` and `/health` are asked for. */
 export type DoctorRequest =
   /** Check the layout, show the state, and fix the first issue of the setup. */
   | { verb: "init" }
@@ -828,6 +863,8 @@ export type DoctorRequest =
   | { verb: "list" }
   /** The fix of one item: `setup` and `checks` are the deep pass. */
   | { verb: "fix"; id: string }
+  /** One item whole, and nothing done about it: what a tool looks at. */
+  | { verb: "show"; id: string }
   /** What the user decides about one. */
   | { verb: "done" | "dismiss" | "reopen"; id: string };
 
@@ -890,10 +927,10 @@ function questionEntry(question: DoctorQuestion): DocumentData {
 /** What the model is told of a question the doctor put in the chat. */
 function questionNote(question: DoctorQuestion): string {
   const answer =
-    "Call orca_doctor only for a message of the user's that clearly says so, and it goes by that message, not by what you pass: it is refused unless the message was sent with the document in the chat before them. A question about it, or a yes with a condition, decides nothing: answer, and it goes on waiting.";
+    "Call health_answer only for a message of the user's that clearly says so, and it goes by that message, not by what you pass: it is refused unless the message was sent with the document in the chat before them. A question about it, or a yes with a condition, decides nothing: answer, and it goes on waiting.";
   return question.kind === "open"
-    ? `Orca's doctor could not work out how to set up a worktree of this repository, and its open questions are in the chat for the user (\`${question.document.title}\`). When their next message answers them, call orca_doctor with \`again\`: the doctor then runs again with their words. When they clearly do not want to go on, call it with \`decline\`. ${answer}`
-    : `Orca's doctor proposes ${question.checks.proven.length ? "a setup script and checks" : "a setup script"} for this repository, and the proposal is in the chat for the user (\`${question.document.title}\`). When their next message says to install, call orca_doctor with ${question.checks.proven.length ? "`install-both`, `install-setup` or `install-checks`, as they say" : "`install-setup`"}. When they say what to change, call it with \`again\`: the doctor runs again with their words. When they clearly decline, call it with \`decline\`. ${answer}`;
+    ? `Orca could not work out how to set up a worktree of this repository, and its open questions are in the chat for the user (\`${question.document.title}\`). When their next message answers them, call health_answer with \`again\`: Orca then works it out again with their words. When they clearly do not want to go on, call it with \`decline\`. ${answer}`
+    : `Orca proposes ${question.checks.proven.length ? "a setup script and checks" : "a setup script"} for this repository, and the proposal is in the chat for the user (\`${question.document.title}\`). When their next message says to install, call health_answer with ${question.checks.proven.length ? "`install-both`, `install-setup` or `install-checks`, as they say" : "`install-setup`"}. When they say what to change, call it with \`again\`: Orca works it out again with their words. When they clearly decline, call it with \`decline\`. ${answer}`;
 }
 
 /**
@@ -934,6 +971,10 @@ function putQuestion(
   }
   if (deps.asks?.() === false) return;
   postDocument(deps.pi, questionEntry(question));
+  deps.heard?.(
+    `Put before the user in the chat, where their reply answers it: ${question.document.title}`,
+    "info",
+  );
   // The model hears of it with the user's next message, if it still waits then.
   asksOnly(question.id, undefined, questionNote(question));
 }
@@ -972,9 +1013,9 @@ export async function askDoctorAgain(
     if (outdated !== undefined) {
       asksOnly();
       if (withdrawDoctorQuestion(repo, question.id))
-        say(deps.pi, {
+        say(deps, {
           level: "quiet",
-          text: `The doctor's proposal of ${question.at.slice(0, 10)} was dropped: ${outdated} since. /orca doctor setup makes a new one.`,
+          text: `The proposed setup of ${question.at.slice(0, 10)} was dropped: ${outdated} since. /health setup makes a new one.`,
         });
       return false;
     }
@@ -1008,8 +1049,10 @@ async function deepPass(
   repo: Repository,
   input: PassInput = {},
 ): Promise<void> {
-  ctx.ui.notify(
-    "The doctor works out the setup script and the checks. This takes a few minutes…",
+  tell(
+    ctx,
+    deps,
+    "Orca works out the setup script and the checks. This takes a few minutes…",
     "info",
   );
   const diagnosis = await deriveSetup(ctx, repo, {
@@ -1044,7 +1087,7 @@ async function deepPass(
   if (answer.outcome === "undetermined") {
     const questions = visibleText(
       answer.report.openQuestions.trim() ||
-        "The doctor's agent gave no question. Say what you run in a fresh clone before you can build.",
+        "The setup agent gave no question. Say what you run in a fresh clone before you can build.",
     );
     putQuestion(deps, repo, {
       version: DOCTOR_QUESTION_VERSION,
@@ -1061,7 +1104,7 @@ async function deepPass(
   }
   if (verification === undefined || !verified(verification)) {
     say(
-      deps.pi,
+      deps,
       failedPass(verification, answer.check, REPAIR_ROUNDS, reportFile),
     );
     return;
@@ -1145,12 +1188,12 @@ export async function answerDoctor(
   };
   if (reply === "decline") {
     settle();
-    say(deps.pi, {
+    say(deps, {
       level: "quiet",
       text:
         question.kind === "open"
-          ? "Declined: the doctor's question. Nothing was worked out or installed."
-          : "Declined: the doctor's proposal. Nothing was installed.",
+          ? "Declined: the question about the setup. Nothing was worked out or installed."
+          : "Declined: the proposed setup. Nothing was installed.",
     });
     return { summary: "Declined", told: true };
   }
@@ -1172,22 +1215,22 @@ export async function answerDoctor(
       try {
         // A session that ended has no chat to say it in.
         deps.live?.();
-        say(deps.pi, {
+        say(deps, {
           level: "error",
-          text: `The doctor could not finish: ${errorMessage(error)}\n/orca doctor setup runs it again.`,
+          text: `The setup could not be worked out: ${errorMessage(error)}\n/health setup tries again.`,
         });
       } catch {
         // Nobody is there to read it.
       }
     });
     return {
-      summary: "The doctor runs again with what you wrote",
+      summary: "Orca works the setup out again with what you wrote",
       told: false,
     };
   }
   if (question.kind !== "proposal")
     throw new Error(
-      "Nothing to install: the doctor asked what it could not work out, and proposed nothing yet. A reply to that runs it again.",
+      "Nothing to install: Orca asked what it could not work out, and proposed nothing yet. A reply to that runs it again.",
     );
   const { proven } = question.checks;
   if (reply === "install-checks" && proven.length === 0)
@@ -1202,7 +1245,7 @@ export async function answerDoctor(
   } catch (error) {
     if (!(error instanceof OwnershipUnavailable)) throw error;
     throw new Error(
-      "Nothing installed: a pass of the doctor runs on this repository right now. Reply again once it is over.",
+      "Nothing installed: the setup of this repository is being worked out right now. Reply again once it is over.",
     );
   }
   const wrote: ("setup" | "checks")[] = [];
@@ -1220,7 +1263,7 @@ export async function answerDoctor(
     if (outdated !== undefined) {
       settle();
       throw new Error(
-        `Nothing was installed: since this proposal was shown, ${outdated}. /orca doctor setup makes a new one.`,
+        `Nothing was installed: since this proposal was shown, ${outdated}. /health setup makes a new one.`,
       );
     }
     settle();
@@ -1249,7 +1292,7 @@ export async function answerDoctor(
       }
     } catch (error) {
       throw new Error(
-        `${wrote.length ? "Only the setup script was installed" : "Nothing was installed"}: ${errorMessage(error)}. The proposal is over; /orca doctor setup makes a new one.`,
+        `${wrote.length ? "Only the setup script was installed" : "Nothing was installed"}: ${errorMessage(error)}. The proposal is over; /health setup makes a new one.`,
       );
     } finally {
       if (wrote.length) deps.changed?.();
@@ -1258,7 +1301,7 @@ export async function answerDoctor(
     owner.release();
   }
   say(
-    deps.pi,
+    deps,
     installedSays({
       setup: wrote.includes("setup"),
       ...(wrote.includes("checks") ? { checks: proven } : {}),
@@ -1277,7 +1320,7 @@ export async function answerDoctor(
         question.item.id,
         {
           state: "done",
-          note: `the doctor installed ${wrote.map((one) => (one === "setup" ? ".orca/setup" : ".orca/checks.json")).join(" and ")}`,
+          note: `/health setup installed ${wrote.map((one) => (one === "setup" ? ".orca/setup" : ".orca/checks.json")).join(" and ")}`,
         },
         undefined,
         question.item.decided,
@@ -1287,6 +1330,30 @@ export async function answerDoctor(
     }
   }
   return { summary: "Installed", told: true };
+}
+
+/**
+ * Whether the question this chat asks is still the record's and holds, for
+ * a look, which asks nothing: what the chat asked before and the record no
+ * longer holds, or holds out of date, is withdrawn from the chat, as by
+ * every reader of the record.
+ */
+async function stillAsked(
+  pi: ExtensionAPI,
+  repo: Repository,
+): Promise<boolean> {
+  const question = readDoctorQuestion(repo);
+  const was = asked;
+  const mine = question !== undefined && question.id === was;
+  // The record is the next command's to drop, which says so.
+  const outdated =
+    mine && question.kind === "proposal"
+      ? await proposalOutdated(pi, repo.root, question)
+      : undefined;
+  // Only what was judged is withdrawn: a pass may have asked anew meanwhile.
+  if (asked !== was) return false;
+  if (!mine || outdated !== undefined) asksOnly();
+  return mine && outdated === undefined;
 }
 
 /** The item `id` names: itself, or the one entry or signal it begins. */
@@ -1307,7 +1374,7 @@ const commitIn = (orca: string): string | undefined =>
     ?.replace(/\+$/, "");
 
 /**
- * `/orca init` and `/orca doctor`. Health says what is wrong; this is how
+ * `/orca init` and `/health status`. Health says what is wrong; this is how
  * it is fixed, and only ever because the user asked: it lists what there
  * is, runs the fix of one item (`fixOf` says which), or records what the
  * user decided about one. It installs nothing: what a pass proved is asked
@@ -1318,7 +1385,7 @@ export async function runDoctor(
   deps: DoctorCommandDeps,
   request: DoctorRequest,
 ): Promise<void> {
-  const said = request.verb === "init" ? "/orca init" : "/orca doctor";
+  const said = request.verb === "init" ? "/orca init" : "/health";
   const version = await runningVersion(deps.pi);
   const location = await locateRepo(deps.pi, ctx.cwd);
   const outside =
@@ -1333,7 +1400,7 @@ export async function runDoctor(
       (request.id === "setup" || request.id === "checks"));
   // Said before the health records are looked for: outside a layout those may have no place.
   if (!repo && wantsSetup) {
-    ctx.ui.notify(outside ?? said, "warning");
+    tell(ctx, deps, outside ?? said, "warning");
     return;
   }
   const place = await healthPlace(deps.pi, ctx.cwd, deps.home ?? os.homedir());
@@ -1344,7 +1411,7 @@ export async function runDoctor(
   } catch (error) {
     // Health records that do not read keep nobody from the setup they asked for.
     if (!(repo && wantsSetup)) throw error;
-    say(deps.pi, {
+    say(deps, {
       level: "warning",
       text: `The saved reports could not be read: ${errorMessage(error)}\nThe setup script and the checks are worked out all the same.`,
     });
@@ -1354,7 +1421,7 @@ export async function runDoctor(
         (issue) => issue.fix === "setup",
       );
       if (!first) {
-        say(deps.pi, { level: "info", text: NOTHING_TO_SET_UP });
+        say(deps, { level: "info", text: NOTHING_TO_SET_UP });
         return;
       }
     }
@@ -1383,9 +1450,13 @@ export async function runDoctor(
         ? readDoctorQuestion(repo) !== undefined
           ? "outside"
           : undefined
-        : (await askDoctorAgain(ctx, deps, repo).catch(() => false))
-          ? "here"
-          : undefined;
+        : deps.silent
+          ? (await stillAsked(deps.pi, repo))
+            ? "here"
+            : undefined
+          : (await askDoctorAgain(ctx, deps, repo).catch(() => false))
+            ? "here"
+            : undefined;
   const report = (): Said =>
     doctorReport({
       listing,
@@ -1421,18 +1492,25 @@ export async function runDoctor(
     const first = listing.items.find(
       (item) => item.kind === "live" && item.live?.fix === "setup",
     );
-    say(deps.pi, report());
+    say(deps, report());
+    // The report names some: a model that looks gets every id.
+    if (deps.silent) {
+      const every = lookList(listing);
+      if (every !== undefined) deps.heard?.(every, "info");
+    }
     if (request.verb === "list" || !repo) return;
     if (!board.facts) {
       // Nothing is known of either file: that is no "up to date".
-      ctx.ui.notify(
-        `${said}: the setup script and the checks could not be read, so nothing was set up. /orca doctor setup makes them again anyway.`,
+      tell(
+        ctx,
+        deps,
+        `${said}: the setup script and the checks could not be read, so nothing was set up. /health setup makes them again anyway.`,
         "error",
       );
       return;
     }
     if (!first) {
-      say(deps.pi, { level: "info", text: NOTHING_TO_SET_UP });
+      say(deps, { level: "info", text: NOTHING_TO_SET_UP });
       return;
     }
     await deepPass(ctx, deps, repo);
@@ -1446,15 +1524,23 @@ export async function runDoctor(
     return;
   }
   if (!item) {
-    ctx.ui.notify(
-      `${said}: nothing in the list is called ${request.id}. /orca doctor shows the list.`,
+    tell(
+      ctx,
+      deps,
+      `${said}: nothing in the list is called ${visibleText(request.id)}. /health status shows the list.`,
       "error",
     );
     return;
   }
+  if (request.verb === "show") {
+    say(deps, lookItem(item));
+    return;
+  }
   if (request.verb === "reopen") {
     deps.live?.();
-    ctx.ui.notify(
+    tell(
+      ctx,
+      deps,
       reopen(item.dir, item.id)
         ? `Open again: ${item.id}`
         : `${item.id} was neither marked done nor dismissed, so nothing changed.`,
@@ -1464,7 +1550,9 @@ export async function runDoctor(
     return;
   }
   if (item.kind === "signal") {
-    ctx.ui.notify(
+    tell(
+      ctx,
+      deps,
       `${item.id} is a report nobody has confirmed yet, so there is nothing to fix or to mark.`,
       "warning",
     );
@@ -1472,15 +1560,19 @@ export async function runDoctor(
   }
   if (request.verb === "done") {
     if (item.live) {
-      ctx.ui.notify(
-        `"${item.id}" cannot be marked done: Orca reads it from the repository, and takes it off the list once it is fixed.\nTo hide it until something changes: /orca doctor dismiss ${item.id}`,
+      tell(
+        ctx,
+        deps,
+        `"${item.id}" cannot be marked done: Orca reads it from the repository, and takes it off the list once it is fixed.\nTo hide it until something changes: /health dismiss ${item.id}`,
         "warning",
       );
       return;
     }
     deps.live?.();
     decide(item.dir, item.id, { state: "done" });
-    ctx.ui.notify(
+    tell(
+      ctx,
+      deps,
       `Marked done: ${item.id}. It comes back if the same problem is seen again.`,
       "info",
     );
@@ -1493,12 +1585,14 @@ export async function runDoctor(
       state: "dismissed",
       ...(item.live ? { bound: item.live.state } : {}),
     });
-    ctx.ui.notify(
+    tell(
+      ctx,
+      deps,
       item.live
         ? item.state === "blocking"
-          ? `Hidden: ${item.id}. It still keeps builds from starting, and /orca doctor goes on saying so.`
+          ? `Hidden: ${item.id}. It still keeps builds from starting, and /health status goes on saying so.`
           : `Hidden: ${item.id}. It comes back if the files change again.`
-        : `Hidden: ${item.id}. To bring it back: /orca doctor reopen ${item.id}`,
+        : `Hidden: ${item.id}. To bring it back: /health reopen ${item.id}`,
       "info",
     );
     deps.changed?.();
@@ -1511,7 +1605,7 @@ export async function runDoctor(
   const entry = item.entry;
   if (fix.route === "setup" && entry) {
     if (!repo) {
-      ctx.ui.notify(outside ?? said, "warning");
+      tell(ctx, deps, outside ?? said, "warning");
       return;
     }
     await deepPass(ctx, deps, repo, {
@@ -1523,6 +1617,16 @@ export async function runDoctor(
       // The install that fixes it marks it done, unless the user decided since.
       item: { dir: item.dir, id: item.id, decided: item.decided?.at ?? null },
     });
+    return;
+  }
+  if (fix.route === "objective" && entry && repo && deps.handsOn) {
+    const { idea, title } = objectiveOf(entry);
+    // The first line is the row's: the rest is for the model alone. The
+    // report stays open: whoever asked marks it once it is fixed.
+    deps.heard?.(
+      `Nothing was started: an objective fixes this report.\nYou make it: call hub_new with an idea that begins with what is to be fixed, in a line of your own, and then has the data below as it is, which a validator wrote. The report stays open until the user marks it.\n${JSON.stringify({ title, idea })}`,
+      "info",
+    );
     return;
   }
   if (fix.route === "objective" && entry && repo && deps.create) {
@@ -1539,5 +1643,5 @@ export async function runDoctor(
     deps.changed?.();
     return;
   }
-  say(deps.pi, describeItem(item));
+  say(deps, describeItem(item));
 }

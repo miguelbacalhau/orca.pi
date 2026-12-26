@@ -10,7 +10,7 @@ import type { HealthItem } from "./health-view.ts";
  * words the steps; it starts nothing.
  */
 
-/** What `/orca doctor` records of the user's about one item. */
+/** What `/health status` records of the user's about one item. */
 export const DOCTOR_MARKS = ["done", "dismiss", "reopen"] as const;
 export const isDoctorMark = (
   word: string | undefined,

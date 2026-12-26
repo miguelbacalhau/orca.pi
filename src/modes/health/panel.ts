@@ -188,7 +188,7 @@ export function renderList(
     box.length && shown.selected >= 0 ? listing.items[cursor] : undefined;
   const acts = actHint(under);
   const foot = hints(
-    `enter details${acts ? ` · ${acts}` : ""} · r read again · ${SCROLL_HINT} · esc back`,
+    `enter details${acts ? ` · ${acts}` : ""} · s set up anew · r read again · ${SCROLL_HINT} · esc back`,
     columns,
     theme,
   );

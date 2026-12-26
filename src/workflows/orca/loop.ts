@@ -3849,11 +3849,11 @@ export class LoopExecutor {
     const read = readChecks(repo.root);
     if (read.state === "absent")
       throw new Error(
-        "This repository has no checks yet, and a build needs them: /orca doctor setup works them out",
+        "This repository has no checks yet, and a build needs them: /health setup works them out",
       );
     if (read.state === "invalid")
       throw new Error(
-        `The checks file .orca/checks.json cannot be read (${read.reason}): /orca doctor setup makes it again`,
+        `The checks file .orca/checks.json cannot be read (${read.reason}): /health setup makes it again`,
       );
     const checks = read.file.checks;
     // A plan in progress, and what of one is done, are carried into the next.
@@ -3885,7 +3885,7 @@ export class LoopExecutor {
     }
     if (!checks.some((c) => c.gate === "phase"))
       throw new Error(
-        "No check runs after each phase, and a build needs one: /orca doctor setup makes the checks again",
+        "No check runs after each phase, and a build needs one: /health setup makes the checks again",
       );
     const { objective } = records;
     const cwd = objective.worktree;
