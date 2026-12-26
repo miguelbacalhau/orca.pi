@@ -3018,10 +3018,12 @@ async function plainWork(
     return false;
   const shown = await shownWork(exec, cwd);
   if (!shown) return false;
-  // A file system may keep its times by the second: only a time that has
-  // no part of one is compared so.
+  // Linux stamps a file with the time of its last tick, up to 10 ms ago. And
+  // a file system may keep its times by the second: only a time that has no
+  // part of one is compared so.
+  const from = since - 20;
   const before = (time: number) =>
-    time < (time % 1000 ? since : Math.floor(since / 1000) * 1000);
+    time < (time % 1000 ? from : Math.floor(from / 1000) * 1000);
   for (const [file, letters] of shown) {
     const fresh = letters === "??";
     if ((!fresh && letters[0] !== " ") || path.basename(file) === ".gitignore")

@@ -2460,6 +2460,25 @@ describe("LoopExecutor", () => {
       ).toHaveLength(1);
     });
 
+    it("takes a file for this inspection's that is stamped by a clock a tick behind", async () => {
+      // Linux stamps a file with the time of its last tick, so one written
+      // right away is older than the moment the inspection began.
+      const { agent, calls } = meddling(1, (cwd) => {
+        const began = events(finalDirectory(s)).findLast(
+          (e) => e.type === "stage",
+        )?.at;
+        const tick = (Date.parse(String(began)) - 5) / 1000;
+        for (const file of ["a.txt", "left.txt"])
+          fs.utimesSync(path.join(cwd, file), tick, tick);
+      });
+      const s: Setup = await setup(agent);
+      const { outcome } = await run(s);
+      expect(outcome.reason).toBe(
+        "Every phase is done and final acceptance passed",
+      );
+      expect(calls("verify")).toHaveLength(2);
+    });
+
     it("stops the build the second time, with the files where they are, and takes no verdict of either", async () => {
       const { agent, calls } = meddling(2);
       const s = await setup(agent);
