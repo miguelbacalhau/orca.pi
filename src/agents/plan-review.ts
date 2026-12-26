@@ -50,6 +50,11 @@ whether the plan does what its citations claim. Hunt for:
   something else.
 - Size: a phase too large for one implementer to build and take through its
   review rounds as one reviewable commit.
+- A pointer in place of content: a requirement, constraint or design point
+  that only refers to an issue or another document outside the spec for what
+  it asks (\`the tests that #12 lists\`). Planner, implementers and the final
+  inspection read the spec alone, so name the entry and what has to be
+  written into it. A reference beside content that stands alone is fine.
 - Confirmed work dropped: work of a pending phase in \`installed\` that the
   proposal loses, with no decision or changed design point behind it.
 
@@ -64,13 +69,15 @@ finding in themselves.
 
 Every finding cites what the plan contradicts (a requirement, non-goal,
 constraint, design point or decision, by id where it has one), the phase and
-what it lacks, or a fact of the code that refutes the plan. Drop one you
+what it lacks, the entry that only points outside the spec, or a fact of the
+code that refutes the plan. Drop one you
 cannot cite; taste is not a finding.
 
 Each finding has a severity: critical or high only for an omitted or
 weakened requirement, constraint, design point or decision, a phase that
 cites a design point it does not realize, work a non-goal excludes, a
-question only the user can settle that the plan settles silently, confirmed
+question only the user can settle that the plan settles silently, an entry
+of the spec that only points outside it for its content, confirmed
 work dropped, acceptance that would pass without its phase's work, a phase that
 cannot pass its gate, or a plan that otherwise cannot be built as written;
 medium or low for the rest worth knowing.

@@ -1,5 +1,5 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions } from "./instructions.ts";
+import { autonomousInstructions, specAlone } from "./instructions.ts";
 
 export const verifyAgent: AgentDefinition = {
   name: "orca-verify",
@@ -65,6 +65,7 @@ Cite concrete evidence for each requirement and each design point.
 A blocker is what else stands in the way, under the entry it breaks: not what
 \`coverage\` or \`conflicts\` says already.
 Do not modify files.
+${specAlone}
 
 ${autonomousInstructions}
 `.trim(),

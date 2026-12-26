@@ -961,6 +961,14 @@ you can always choose another:
 | A small change (`obj_start` with an ad hoc phase) | you want one small piece of work built now, outside the plan |
 | Go (`obj_plan` or `obj_start`) | no decision is open: plan, or build the pending phases you ask for |
 
+The spec is the source of truth and stands alone: the planner, the implementers, the
+reviewers and the final inspection go by it alone, whatever your idea, the chat or an issue
+says. An issue only tracks the work. So the discussion writes what matters in an issue or another
+outside document into the spec itself, and a reference only says where it came from. The plan
+review reports a requirement, constraint or design point that only points outside the spec for
+what it asks, and the agents of a build take no requirement from an issue: where one differs,
+the spec wins. They may still write a result to one where the spec or the project asks for it.
+
 Before it offers to plan, the discussion looks for what the spec assumes that nobody has seen
 or tested, and proposes a spike for it in one line; small, clear work goes straight to the
 plan. For a question of direction it may propose two or three spikes as variants to compare.

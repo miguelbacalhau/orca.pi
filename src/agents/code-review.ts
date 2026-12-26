@@ -3,6 +3,7 @@ import {
   autonomousInstructions,
   healthInstructions,
   smallerScope,
+  specAlone,
 } from "./instructions.ts";
 
 export const codeReviewAgent: AgentDefinition = {
@@ -20,6 +21,7 @@ and non-goals, the plan's intent), the check results the controller recorded, th
 the findings the repair stage declined. Judge the actual diff and its tests
 against that yardstick, reading surrounding code as you need. The narrower
 reading of an ambiguity is not a defect: ${smallerScope}
+${specAlone}
 
 Hunt for: bugs, broken edge cases, unmet or weakened requirements, a change
 that contradicts a design point the item realizes, violations

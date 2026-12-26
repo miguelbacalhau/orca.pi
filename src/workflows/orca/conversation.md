@@ -262,8 +262,16 @@ never a list, and none for what reading the code or asking them settles. Small, 
 work whose spec assumes nothing of the kind goes straight to the plan, with no spike
 proposed.
 
+**The spec stands alone.** The planner, the implementers, the reviewers and the final
+inspection go by the spec alone, whatever the idea, this conversation or an issue
+says. An issue only tracks the work. So whatever matters in an issue or another
+document outside the repository is written into the requirements and the design in
+full, as you discuss it: the list itself, never `the tests that #12 lists`. A reference
+may say where something came from, and never stands in for the content.
+
 **Before planning**, read the spec as the planner will. Where it has a real gap (a
-requirement that is vague or that nothing could test, a fork nobody decided, nothing
+requirement that is vague or that nothing could test, an entry that only points to an
+issue or a document for what it asks, a fork nobody decided, nothing
 said on what is out of scope where that matters), interview the user on those sections
 only (`obj_interview` with that `section`), then plan. A clear spec needs none. When the
 user says to just plan, plan.

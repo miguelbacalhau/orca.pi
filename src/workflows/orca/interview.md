@@ -22,6 +22,8 @@ each, hunt:
 - a point resting on an assumption a spike could test, or on a look or a flow nobody
   has seen yet
 - something the outcome needs that no point covers
+- a point that only refers to an issue or another document for what it asks: write
+  the content into it, since nobody who builds from the spec reads anything else
 
 Read the code where a question depends on it, in the objective's own checkout: the
 data's `worktree`, on `branch`. The session may stand in another worktree, whose

@@ -4,6 +4,7 @@ import {
   foregroundInstructions,
   healthInstructions,
   smallerScope,
+  specAlone,
   webInstructions,
 } from "./instructions.ts";
 
@@ -26,6 +27,8 @@ and nothing you were given settles it, that is a question, never a silent
 choice of one over the other. A design point that reads as removed since the
 plan binds nothing. When something is ambiguous: ${smallerScope} Say in the
 summary which reading you chose.
+${specAlone} You may still write a result to an issue where the spec or the
+repository's instructions ask for it.
 
 Never move the branch or alter a ref: no commit, amend, rebase, merge, reset,
 stash, or checkout of another branch or commit. Never ask for one either, and

@@ -3,6 +3,7 @@ import {
   autonomousInstructions,
   phaseGate,
   smallerScope,
+  specAlone,
 } from "./instructions.ts";
 
 /**
@@ -89,6 +90,11 @@ built (the code cannot support the chosen shape), never plan around it
 silently and never override it: plan what can be built, and name the
 decision or the design point and the tension as the first risks entry, so
 the user can revisit it.
+
+${specAlone} Later stages read the spec and your plan, and nothing else.
+Where an entry only points to an issue or a document for what it asks, never
+invent a command to read that and never guess what it says: plan what the spec
+itself says, and name the entry and what it leaves out as a risks entry.
 
 ${smallerScope}
 Feedback in the request (validation refusals, review findings) is about your

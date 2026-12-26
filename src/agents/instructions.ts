@@ -42,6 +42,13 @@ cause if you have one. Do not look into it and do not let it change your
 answer: a validator checks it later. Leave the list out otherwise.
 `.trim();
 
+/**
+ * For whoever plans, builds or judges a build: the spec is all they are given
+ * of what was asked, and an issue only tracks the work.
+ */
+export const specAlone =
+  "The spec is all that was asked. Take no requirement from an issue or any other document outside it: where one says something else, the spec wins.";
+
 /** What a phase must pass before its commit, for whoever writes or judges a plan. */
 export const phaseGate =
   "Before a phase is committed, the repository's per-phase checks and the phase's acceptance run on its staged, uncommitted change, and every one must pass. Only a check that already fails the same way at the objective's base may stay red, once that is accepted. So no phase may leave any other check red for a later one, or have a command that needs the phase's own commit, a clean tree, a merge, a push or a person.";
