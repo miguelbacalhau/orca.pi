@@ -48,7 +48,6 @@ import {
   phaseRowMark,
   refreshObjectives,
   resetObjectives,
-  standingShown,
 } from "../../../src/workflows/orca/objective-view.ts";
 import { selectObjective } from "../../../src/workflows/orca/selection.ts";
 import {
@@ -718,7 +717,7 @@ describe("objective signal", () => {
       .mockReturnValue([session as unknown as ObjectiveSession]);
     try {
       const idle = objectiveSignature(repo);
-      session.reply = { id: "r1", says: "Which one?", read: false };
+      session.reply = { id: "r1", says: "Which one?", read: false, at: 0 };
       expect(objectiveSignature(repo)).toBe(idle);
       session.beside = [];
       const unread = objectiveSignature(repo);
@@ -740,10 +739,9 @@ describe("objective signal", () => {
     const looked = vi.fn();
     const stop = followObjectives(
       () => seen.push("moved"),
-      () => ({ standing: [key], ...(detail ? { detail } : {}) }),
+      () => (detail ? { detail } : {}),
       looked,
     );
-    expect([standingShown(key), standingShown("other")]).toEqual([true, false]);
     try {
       refreshObjectives(repo);
       refreshObjectives(repo);
@@ -818,7 +816,6 @@ describe("objective signal", () => {
     } finally {
       stop();
     }
-    expect(standingShown(key)).toBe(false);
   });
 });
 

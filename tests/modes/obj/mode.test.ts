@@ -1196,10 +1196,7 @@ describe("objectives", () => {
     );
     await t.enter();
     t.render();
-    expect(t.shown()).toEqual({
-      standing: rowsOf(objectiveList()).map(({ key }) => key),
-      detail: RETRY_KEY,
-    });
+    expect(t.shown()).toEqual({ detail: RETRY_KEY });
     t.send("j");
     t.send("d");
     await flush();
@@ -1209,23 +1206,17 @@ describe("objectives", () => {
       true,
     );
     expect(t.render()).toContain("┌ Phases");
-    expect(t.shown()).toEqual({
-      standing: [OBJECTIVE_KEY],
-      detail: OBJECTIVE_KEY,
-    });
-    // A phase and a transcript cover it.
+    expect(t.shown()).toEqual({ detail: OBJECTIVE_KEY });
+    // Under a phase and a transcript it is still the one in detail.
     for (const key of ["i", "j"]) {
       t.send(key);
       t.send("\r");
       t.render();
       expect(t.def.screens.depth).toBe(2);
-      expect(t.shown()).toEqual({ standing: [], detail: OBJECTIVE_KEY });
+      expect(t.shown()).toEqual({ detail: OBJECTIVE_KEY });
       t.def.onEscape?.(t.mode);
       t.def.onEscape?.(t.mode);
     }
-    // So does a screen too short for it.
-    t.def.renderScreen?.(100, 6, theme);
-    expect(t.shown()?.standing).toEqual([]);
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     await flush();
     expect(titles(t.render())[1]).toBe("› Two files");
@@ -1389,7 +1380,7 @@ describe("the status of the objective under the cursor", () => {
     await wait();
     expect(t.render()).toContain("(no objective selected)");
     expect(t.render()).not.toContain(RETRY_KEY);
-    expect(t.shown()).toEqual({ standing: [OBJECTIVE_KEY, IDLE_KEY] });
+    expect(t.shown()).toEqual({});
     const reads = t.asked().length;
     t.signal();
     await wait(200);
@@ -1518,9 +1509,7 @@ describe("the status of the objective under the cursor", () => {
     expect(short()).toContain("› Retry");
     await wait(200);
     expect(t.statusReader).not.toHaveBeenCalled();
-    expect(t.shown()).toEqual({
-      standing: rowsOf(objectiveList()).map(({ key }) => key),
-    });
+    expect(t.shown()).toEqual({});
     vi.mocked(t.mode.requestRender).mockClear();
     t.look();
     expect(t.mode.requestRender).not.toHaveBeenCalled();

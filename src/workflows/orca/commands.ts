@@ -158,6 +158,26 @@ export interface OrcaCommandDeps {
   hub(): boolean;
   /** The objectives' sessions as the user goes in and out of them; none outside a terminal. */
   visits(): Pick<Visits, "enter" | "current"> | undefined;
+  /**
+   * The user closed the session of an objective or archived it: what ended
+   * there before waits no more, also when a reload overtook the command.
+   * Returns the problems its session told of that nobody read: say them,
+   * and then call `saidProblems`, which takes them off.
+   */
+  retire(repo: Repository, key: string): string[];
+  saidProblems(repo: Repository, key: string): void;
+  /** Objective `key` was opened in this conversation: what its session left unread is read, and `say` gets what nothing shows. */
+  opened(
+    repo: Repository,
+    key: string,
+    say: (level: "info" | "warning" | "error", text: string) => void,
+  ): void;
+  /**
+   * Whether objective `key` is opened as a room although it is loaded here:
+   * the host runs a session of it, or keeps an ended one while this
+   * session does not own the objective, which it then has only to read.
+   */
+  keeps(repo: Repository, key: string): boolean;
   /** Tells the host of a new objective, for whenever its session starts. */
   created(repo: Repository, key: string): void;
   /** Why this Pi runs no objective's session, the one in `worktree`. */
@@ -370,6 +390,16 @@ export function createObjCommand(
       throw new Error(`Orca could not archive it: ${errorMessage(error)}`);
     }
     if (loadedObjective(repo) === key) load(repo, null);
+    // What ended there waits for nobody: it can be neither opened nor seen.
+    // A problem its session's stop ran into is still said, and waits on
+    // where this context can say nothing more: a reload replaced it.
+    const raised = deps.retire(repo, key);
+    try {
+      for (const problem of raised) ctx.ui.notify(problem, "warning");
+      deps.saidProblems(repo, key);
+    } catch {
+      // Unread still: the hub that is there has it.
+    }
     const { objective } = inspection;
     if (visits()?.current === key) {
       if (movable(from)) leaveRoom();
@@ -687,7 +717,11 @@ export function createObjCommand(
         ctx.ui.notify(HOSTED_REFUSAL, "warning");
         return;
       }
-      if (key !== loadedObjective(repo)) {
+      // A session the host has is gone into, also of the objective that is
+      // loaded here, as after a switch into its worktree: a running one, and
+      // one that ended, whose room has what it left unread, unless this
+      // session owns the objective, whose conversation is then this one.
+      if (key !== loadedObjective(repo) || deps.keeps(repo, key)) {
         await visit(ctx, repo, key, from);
         return;
       }
@@ -704,6 +738,9 @@ export function createObjCommand(
         ctx.ui.notify(errorMessage(error), "error");
         return;
       }
+      // What a session the host had of it left unread is opened by this,
+      // and said as its room would say it.
+      deps.opened(repo, key, (level, text) => ctx.ui.notify(text, level));
       const objective = loadObjective(repo, key);
       try {
         if (readOnly === undefined && (await addWorktree(ctx, repo, objective)))
@@ -779,7 +816,11 @@ export function createObjCommand(
         );
         return;
       }
+      // They end it themselves: what ended there before is read. Said
+      // before the wait too, which a reload may not outlast with its hub.
+      deps.retire(repo, key);
       await running.stop();
+      const raised = deps.retire(repo, key);
       // Inside it, the conversation says that it ended.
       if (visits()?.current !== key)
         ctx.ui.notify(
@@ -788,6 +829,10 @@ export function createObjCommand(
             : `Closed the session of ${title}`,
           "info",
         );
+      // What the stop itself ran into is no news that a close settles.
+      // A context that a reload replaced says nothing: they stay unread.
+      for (const problem of raised) ctx.ui.notify(problem, "warning");
+      deps.saidProblems(repo, key);
     },
   };
 

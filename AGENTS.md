@@ -329,14 +329,38 @@ the loaded objective and are named `obj_*`. Where things live:
 - The status beside the list follows the frame: the key the last one drew it for (`watched`) is what is
   read, once the cursor rests, and what `Shown.detail` names. It is kept by key, so none is drawn as
   another's, and it neither holds back a key nor touches what `reread` and `opening` go by. `boxes` in
-  `panel.ts` alone says how the list and the status share the screen. `renderOverview` returns with its
-  lines whose standing they say, for that counts as told: never look for its words in a frame. A clock
+  `panel.ts` alone says how the list and the status share the screen. A clock
   on screen goes on by the `looked` of `followObjectives`, never by a timer or a read. Only the first
   read of a visit and `r` look the repository up (`repositoryOf`).
-- `Visits.tellNews` leaves the one line about an objective the user is not in. What was told is kept
-  in the host (`Notes`), so a reload repeats nothing, and what is on screen
-  (`standingShown`: a row in view or the details, not a transcript over them) counts as told. A build
-  is news only when the hosted session ran it (`owned`).
+- Which objectives wait for the user is a state, and the `objective` source of the notifications
+  says it (`Visits.waiting`; see Rules): never a line in the chat, the hub's or any other. An
+  objective of the repository the hub is in (`VisitDeps.repo`; the host has every repository's,
+  and keeps the others' for when the hub is back there) is one notification, any but the one the user is in, by the one thing of it that
+  waits (`waitsOf`): what it asked, before a reply that is unread, before what ended there last.
+  A build that the hosted session ran (`owned`), a session that ended by itself, what a tool of
+  the hub asked in vain (`lose`) and a problem its session told of while nobody was in it are
+  unread (`Notes.unread`) until the user is in that room or dismisses the row; having it on
+  screen in the `o` view reads nothing. The two that no standing shows are `unseen`, and are
+  said whole in the room as the user comes in (`Visits.looked`). `/obj open` of the key that is
+  loaded here goes into that room only while the host runs a session of it, or keeps an ended
+  one and this session does not own the objective (`keeps`): a session that owns it stays its
+  conversation, and what was unread is read and said there as its room would (`readUnread`). What ended is unread no more
+  either once the user closed that session or archived the objective (`retire`, over the host's
+  notes and before a stop is awaited, so that a command a reload overtook still does it:
+  whatever else ends an objective for them calls it; it also settles the news nobody took in
+  yet, `told`, never the model's `heard`, and hands back the problems the session told of,
+  which a close settles not: the command says them in its own answer and only then takes them
+  off, `saidProblems`, so that one whose session a reload replaced leaves them unread: of an
+  archived objective they alone stay, as a row whose `enter` says them whole, since nothing of
+  it opens), or once the same began again (`outdate`: a
+  build that runs and that the journal says began after that end, since a build holds its lock
+  a moment longer than its end is written; a later launch that is up); the news for the hub's model stays. All of it is made
+  anew from what the host keeps, the news with when each was noted, so a reload says the same
+  and brings nothing back that was read. What a hub missed while it reloaded waits since it
+  happened, where the host says when (`since`: a reply's `at`, the session's end, the journal's
+  time of a build's end); a question has no such time and waits since it was noted. A host from
+  before an update has neither field: read them through `unreadOf` and `notedAt`. Whatever makes
+  an objective's row another calls `tellWaiting`.
 - A question takes no key before the user paused (`pickTakesKeys`), with it on screen and the
   editor holding the keys: whatever they press until then goes on to the draft it came over, or
   nowhere. `esc` is no, but on what a room's conversation asks (`PickRequest.room`) it goes out and
@@ -403,8 +427,8 @@ the loaded objective and are named `obj_*`. Where things live:
   publishing. A tool that passes the user's reply on (`obj_start`, `orca_doctor`,
   `pr_open`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
-  `newsOf` adds to it, and `lose` what failed after a tool returned. The user is told up to `told`,
-  and the model, with the user's next message and never by a turn of its own, up to `heard`: from
+  `newsOf` adds to it, and `lose` what failed after a tool returned. What of it is the user's is taken in up
+  to `told` (`Visits.note`), and the model is told, with the user's next message and never by a turn of its own, up to `heard`: from
   when a tool of this conversation asked something of the objective, over a reload and a worktree
   switch, until another conversation takes its place.
 - `obj_update` replaces a list only with the `revisions` its read returned (`listRevisions`), so
@@ -940,6 +964,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   says what is true now, `follow` when that may be another thing, and each item how it is
   opened and, where the user may, dismissed), so a new source takes no edit in the list, the
   footer or the mode.
+  The objectives are a source (`objective-visits.ts`).
   The list stores nothing and has no seen state: an item is there
   until its source says it no more, so a source keeps what a reload must bring back where its
   facts are. It is asked of the sources once

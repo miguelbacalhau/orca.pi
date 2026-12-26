@@ -186,7 +186,13 @@ import {
   refreshObjectives,
   resetObjectives,
 } from "./objective-view.ts";
-import { type VisitDeps, Visits } from "./objective-visits.ts";
+import {
+  readUnread,
+  retire,
+  saidProblems,
+  type VisitDeps,
+  Visits,
+} from "./objective-visits.ts";
 import { endRequest } from "./outcome.ts";
 import { PhaseRows } from "./phase-rows.ts";
 import { objectivePresents } from "./presents.ts";
@@ -569,7 +575,10 @@ export default function orcaExtension(
     const before = looked;
     const found = repository(pi, ctx.cwd);
     const repo = Promise.allSettled([found, before]).then(async () => {
+      const was = currentRepo?.storage;
       currentRepo = await found;
+      // Whose objectives wait here is this repository's.
+      if (was !== currentRepo.storage) visits?.changed();
       return currentRepo;
     });
     looked = repo.catch(() => {});
@@ -1451,7 +1460,6 @@ export default function orcaExtension(
   });
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
-  setStatusColor("objectives", indicatorColor);
   setStatusColor("investigations", indicatorColor);
   setStatusColor("question", indicatorColor);
   /** What the doctor goes by in this session. */
@@ -1566,6 +1574,31 @@ export default function orcaExtension(
     hosted: () => hostedObjective(pi),
     hub: () => pi.getActiveTools().includes("hub_new"),
     visits: () => visits,
+    retire: (repo, key) => {
+      const raised = retire(objectiveHost(), repo, key);
+      visits?.changed();
+      return raised;
+    },
+    saidProblems: (repo, key) => {
+      saidProblems(objectiveHost(), repo, key);
+      visits?.changed();
+    },
+    opened: (repo, key, say) => {
+      const kept = objectiveHost().get(repo, key);
+      if (kept) readUnread(kept, say);
+      visits?.changed();
+    },
+    keeps: (repo, key) => {
+      const kept = objectiveHost().get(repo, key);
+      if (!kept?.over) return kept !== undefined;
+      try {
+        // The lease is this process's only when this session took it.
+        assertHeld(repo, key);
+        return false;
+      } catch {
+        return true;
+      }
+    },
     created: (repo, key) => objectiveHost().created(repo, key),
     refused: (repo, worktree) =>
       hostingRefused(pi, repo, worktree, deps.sessions?.entry),
@@ -2391,7 +2424,7 @@ export default function orcaExtension(
             },
           ),
         orca: (args) => void run(orca, args),
-        notice: (text, level) => objNotice(pi, text, level),
+        repo: () => currentRepo,
         health: health.footer,
         completeObj: obj.getArgumentCompletions,
         completeOrca: orca.getArgumentCompletions,

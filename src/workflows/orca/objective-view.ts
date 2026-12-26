@@ -934,8 +934,6 @@ async function readRow(
 
 /** What a surface that follows the objectives shows now. */
 export interface Shown {
-  /** The objectives whose standing is drawn on screen: no notice tells of those. */
-  standing: readonly string[];
   /** The one it shows in detail, whose agents' recordings count too. */
   detail?: string;
 }
@@ -964,10 +962,6 @@ export function followObjectives(
     stop();
   };
 }
-
-/** Whether the user has the standing of objective `key` on screen. */
-export const standingShown = (key: string): boolean =>
-  [...followers.keys()].some((shown) => shown().standing.includes(key));
 
 /** When `file` was last written and how long it is, or null without one. */
 function written(file: string): string | null {

@@ -62,7 +62,7 @@ const draw = (
     theme,
   ).lines.join("\n");
 };
-/** Whose standing and whose status the user has on screen then. */
+/** Whose status the user has on screen then. */
 const known = (
   over: Parameters<typeof renderOverview>[0],
   view: PanelView,
@@ -70,8 +70,8 @@ const known = (
   height: number,
 ) => {
   const { theme } = themeWithSpies();
-  const { standing, status } = renderOverview(over, view, width, height, theme);
-  return { standing, status };
+  const { status } = renderOverview(over, view, width, height, theme);
+  return { status };
 };
 const drawTranscript = (
   view: Partial<PanelView>,
@@ -391,13 +391,6 @@ describe("objective screens", () => {
     expect(text).toMatch(
       /› Objective 20 .*… +◇ in another Pi.*… +active +1\/4/,
     );
-    // Just what is on screen is known to the user.
-    const keys = known(objectiveList(rows), view, 80, 12).standing;
-    expect(keys).toContain("k20");
-    expect(
-      keys.map((key) => text.includes(`Objective ${key.slice(1)} `)),
-    ).toEqual(keys.map(() => true));
-    expect(text.match(/Objective \d+/g)).toHaveLength(keys.length);
   });
 });
 
@@ -627,7 +620,7 @@ describe("the status of the selected objective", () => {
     }
   });
 
-  it("leaves the list its rows first, and knows which of them are on screen", () => {
+  it("leaves the list its rows first, and knows whose status is on screen", () => {
     const others = Array.from({ length: 30 }, (_, i) =>
       row({ key: `k${i}`, title: `Objective ${i}` }),
     );
@@ -640,44 +633,10 @@ describe("the status of the selected objective", () => {
       [80, 3],
       [80, 2],
     ] as [number, number][]) {
-      const { lines, list, view } = drawn({ read }, size, undefined, others);
-      const { standing: keys, status: shown } = known(list, view, ...size);
-      expect(keys).toHaveLength(
-        lines.filter((line) => / active {2}1\/4/.test(line)).length,
-      );
+      const { list, view } = drawn({ read }, size, undefined, others);
+      const { status: shown } = known(list, view, ...size);
       expect(shown).toBe(size[1] >= 20 ? OBJECTIVE_KEY : undefined);
-      if (shown) expect(keys).toContain(shown);
     }
-  });
-
-  it("counts no standing as known that was clipped away", () => {
-    const list = objectiveList();
-    const view = { ...overview, selectedObjective: OBJECTIVE_KEY };
-    // Too narrow for what they do; then wide enough for the shortest, and the
-    // one that the status below says too.
-    expect(draw(view, list, 22, 12)).not.toMatch(/needs|building/);
-    expect(known(list, view, 22, 12).standing).toEqual([]);
-    expect(known(list, view, 34, 40).standing).toEqual([
-      "20261106-140000-idle",
-      OBJECTIVE_KEY,
-    ]);
-    expect(known(list, view, 80, 40).standing).toHaveLength(3);
-    // In the details a phase may be called what the session does.
-    const working = objectivePanel({
-      standing: standingOf({ session: { ...up, busy: true } }),
-      phases: [
-        {
-          ...{ id: "P1", title: "Restore working tree", state: "active" },
-          ...{ dependencies: [], mark: "●", worktree: "/r" },
-        },
-      ],
-    });
-    expect(draw({}, working, 80, 7)).toContain("working");
-    expect(known(working, overview, 80, 7).standing).toEqual([]);
-    expect(known(working, overview, 80, 40).standing).toEqual([OBJECTIVE_KEY]);
-    // A long title has the first row alone, which is all a low screen shows.
-    const long = objectivePanel({ title: "long ".repeat(20) });
-    expect(known(long, overview, 80, 16).standing).toEqual([]);
   });
 
   it("leaves the question out only where the reply that is drawn has all of it", () => {

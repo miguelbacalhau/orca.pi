@@ -308,6 +308,12 @@ Each row has a mark, where it comes from, a title, what there is to say and sinc
 is `!` for what needs you, `✕` for what failed, `■` for a warning, `✓` for what finished and `·`
 for what is only to know.
 
+| Row | Its mark | Until |
+|---|---|---|
+| An objective asks you something, a plan above all | `!` | you answered it |
+| An objective's session finished a reply you have not seen, and nothing else of it runs | `!` | you opened the objective |
+| A build an objective's session ran ended, that session ended by itself, did not start or tells of a problem, or what the hub's model asked of it came to nothing | `✓`, `■` or `✕`, as it went | you opened or hid it, closed its session, archived it, or the same began again: a build of it runs, its session is up |
+
 - A row stays until what it says is over. Nothing is marked as seen, and nothing is kept of what
   is gone: the list is what is true now, so a `/reload` shows the same.
 - **`enter`** opens the row, and **`x`** hides it where that is yours to do. On a row that
@@ -315,6 +321,14 @@ for what is only to know.
   else by the time you press, nothing is hidden and the row is drawn anew. A title or a reason
   too long for its column ends in `…` after its last whole word.
 - `j` / `k` and the other scroll keys move, and `esc` goes back.
+- **An objective** is one row, by what it asks first, then its unread reply, then what ended
+  there last. Nothing is said of what you stopped or of a build another Pi ran, and having an
+  objective on screen in the `o` view ends none. `enter` opens it as `/obj open` does. What the
+  hub's model asked of it in vain, or a problem its session told of, is said in full in its chat
+  once you are in. Of an objective that is archived, only such a problem that nobody told you
+  stays a row, and `enter` says it in full. A question or an unread reply cannot be hidden. Inside an objective the
+  list and the footer leave that objective out. All of this is said of the sessions this Pi
+  runs, not of those in another Pi.
 
 ### A status footer
 
@@ -362,12 +376,6 @@ them, by its short name where it has one.
   Otherwise it is dim and has no `!`: `3 · checks: The checks may be out of date`.
 - **On a narrow terminal** the text it quotes is cut first, between two words, then the name goes, and the count
   stays longest. The model's side is not pushed out.
-
-When an objective you are not in needs you, the footer names it:
-`! add-rate-limiting needs you`. It does when it asks you something, and, like an unread message,
-when its session finished a reply you have not seen and nothing else of it runs: no build, planning,
-investigation or spike. One line in the chat says so too, once. Going into it clears it. This is
-said of the sessions this Pi runs, not of those in another Pi.
 
 When something of [health](#health) is open, the footer counts it: `health 3`, or `! health 3`
 when one of them stops a build. Inside an objective the count stays, with the lines the hub's
@@ -508,7 +516,7 @@ Inside, the input talks to the objective and to nothing else:
   which Orca that session runs when it is another than the hub's.
 - A dialog of the objective you are in comes up in the input, as in any Pi; its plan
   [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
-  of other objectives wait for you, named in the footer. While one is on screen it has the keys:
+  of other objectives wait for you, among the [notifications](#notifications-on-n). While one is on screen it has the keys:
   `esc` leaves it open and goes out, where `o` works, and `ctrl+c` cancels it. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
 - **`/new`** starts a new session of the objective you are in, as it does a new chat in any Pi.
@@ -1254,9 +1262,9 @@ A transcript scrolls with `j` / `k` and the other scroll keys of the `a` mode, a
 While you are scrolled up it stays in its place, and shows what is new once you are at the end
 again. The details of a phase scroll with the same keys.
 
-A line in the chat, wherever you are, says once when an objective you are not in asks you something,
-how its build ended, and when its session ends by itself, with how to go in. Nothing is said of
-what you stopped, of a build another Pi ran, or of an objective whose row or details are on screen.
+The [notifications](#notifications-on-n) say, wherever you are, which objectives you are not in
+wait for you: that one asks you something, has replied, how its build ended, or that its session
+ended by itself. Having one on screen here answers and reads nothing.
 
 ### Stopping and recovery
 

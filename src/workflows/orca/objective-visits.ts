@@ -23,6 +23,7 @@ import {
 } from "../../core/conversation/api.ts";
 import {
   currentRoom,
+  dispatch,
   enterRoom,
   hubWaits,
   inRoom,
@@ -39,6 +40,14 @@ import {
   viewerChanged,
 } from "../../core/modal/api.ts";
 import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
+import {
+  followNotifications,
+  NOTIFICATIONS_STATUS,
+  type Notification,
+  notificationStatus,
+  registerSource,
+  type Urgency,
+} from "../../core/notifications/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
@@ -53,11 +62,13 @@ import {
   askedOf,
   type HostEvent,
   type News,
+  notedAt,
   type ObjectiveHost,
   type ObjectiveSession,
   type OpenObjective,
+  unreadOf,
 } from "./objective-host.ts";
-import { ownedElsewhere } from "./objective-owner.ts";
+import { ownedElsewhere, runningBuild } from "./objective-owner.ts";
 import {
   journalEvents,
   loadObjective,
@@ -68,11 +79,10 @@ import {
   needsOf,
   objectiveStanding,
   refreshObjectives,
-  standingShown,
 } from "./objective-view.ts";
 import { objectivePresents } from "./presents.ts";
 import { objectiveRenderers } from "./renderers.ts";
-import { type Standing, standingOf, statusRow } from "./status.ts";
+import { type Standing, standingOf } from "./status.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -95,9 +105,6 @@ const BUILTINS: SlashCommand[] = [
 ];
 /** What is the repository's, not an objective's: the hub's to do. */
 const REPOSITORY = ["worktree"];
-
-/** The status of who waits for the user. */
-const WAITING = "objectives";
 
 /** Why a host of an Orca from before an update launches nothing new. */
 const STALE_HOST =
@@ -179,8 +186,6 @@ const waiting = (session: ObjectiveSession): OpenQuestion[] =>
 export interface VisitDeps {
   ctx: ExtensionContext;
   host: ObjectiveHost;
-  /** Leaves one line in the hub's chat, and in the room the user is in. */
-  notice(text: string, level: NoticeLevel): void;
   /**
    * Runs `/obj` with these arguments in the hub, from where the user is, who
    * is told there when it fails.
@@ -197,10 +202,16 @@ export interface VisitDeps {
   orca(args: string): void;
   /** Completes the arguments of `/orca`. */
   completeOrca?(prefix: string): Promise<AutocompleteItem[]>;
-  /** For tests, how sessions are launched. */
-  launch?: Pick<OpenObjective, "entry" | "pi" | "startMs"> & { logs?: string };
+  /**
+   * The repository the hub is in, once that is known. The host has the
+   * sessions of every repository this process was in: only this one's
+   * objectives wait here, and `/obj` would open no other's.
+   */
+  repo(): Repository | undefined;
   /** What health says in a room's footer: the pills that wait in the hub's chat. */
   health?(): string | undefined;
+  /** For tests, how sessions are launched. */
+  launch?: Pick<OpenObjective, "entry" | "pi" | "startMs"> & { logs?: string };
 }
 
 /** How many rows what holds a session up may take under its conversation. */
@@ -215,13 +226,15 @@ export class Visits {
   /** How many messages of the user's are on their way into a session. */
   private readonly sending = new Map<ObjectiveSession, number>();
   private readonly unlisten: () => void;
+  private readonly unsource: () => void;
+  private readonly unfollow: () => void;
   private readonly settings: { hideThinking: boolean; outputPad: number };
   private hideThinking: boolean;
   private expanded: boolean;
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  /** Who of the others waits for the user, for the footer. */
-  private others: string | undefined;
+  /** Whoever follows what the objectives' notifications are. */
+  private readonly followers = new Set<() => void>();
   /** What was last found out about a lock that is being recovered. */
   private recovery: { until: number; text: string | undefined } | undefined;
 
@@ -238,9 +251,22 @@ export class Visits {
     this.unlisten = onRoomChange(() => {
       host.visiting = this.here?.at;
       this.read();
+      this.looked();
       this.tellWaiting();
     });
-    this.tellWaiting();
+    this.unsource = registerSource({
+      name: "objective",
+      color: OBJECTIVE.color,
+      list: () => this.waiting(),
+      follow: (listener) => {
+        this.followers.add(listener);
+        return () => {
+          this.followers.delete(listener);
+        };
+      },
+    });
+    // In a room the footer reads the status from the room.
+    this.unfollow = followNotifications(() => renderRoom());
   }
 
   /** The visit the user is in. */
@@ -274,9 +300,46 @@ export class Visits {
     }
     // What nobody heard while the hub was reloading.
     for (const session of host.all()) {
-      this.tellNews(session);
+      this.note(session, true);
       this.archive(session);
     }
+    this.tellWaiting();
+  }
+
+  /** Whether the user is in the room of the objective of `session`. */
+  private inside(session: ObjectiveSession): boolean {
+    return this.here?.at === objectiveDir(session.repo, session.key);
+  }
+
+  /**
+   * The user is in an objective: what ended there, and what a tool of the
+   * hub asked of it in vain, waits no more. The latter is said whole in its
+   * room, since nothing there shows it.
+   */
+  private looked(): void {
+    const { here } = this;
+    if (!here) return;
+    for (const session of this.deps.host.all())
+      if (this.inside(session))
+        readUnread(session, (level, text) =>
+          here.conversation.say(level, text, true),
+        );
+  }
+
+  /**
+   * The user dealt with objective `key` from where they are: they closed its
+   * session or archived it. What ended there before is read by that, and
+   * waits for nobody. What the hub's model hears of it stays.
+   */
+  retire(repo: Repository, key: string): string[] {
+    const raised = retire(this.deps.host, repo, key);
+    this.changed();
+    return raised;
+  }
+
+  /** What the objectives have for the user may be another thing: the hub's repository is known or another, or the host's notes were changed. */
+  changed(): void {
+    if (!this.closed) this.tellWaiting();
   }
 
   /**
@@ -478,18 +541,29 @@ export class Visits {
       return;
     }
     if (event.type === "problem") {
-      const text = mine
-        ? event.message
-        : `${titleOf(session)}: ${event.message}`;
-      if (mine) mine.conversation.say("warning", text, true);
-      else this.deps.ctx.ui.notify(text, "warning");
+      if (mine && this.inside(session)) {
+        mine.conversation.say("warning", event.message, true);
+        return;
+      }
+      // Nobody is there to read it: it waits as what else nothing shows,
+      // and is said in its room. The hub's model is told none of it.
+      unreadOf(session.notes).push({
+        what: PROBLEM,
+        says: event.message,
+        level: "warning",
+        unseen: true,
+        at: Date.now(),
+      });
+      this.tellWaiting();
       return;
     }
     this.read();
     if (mine) this.settle(mine);
     if (visit) visit.standing = undefined;
-    this.tellNews(session);
-    this.tellWaiting();
+    this.note(session);
+    // The objective the user is in is no part of what waits: a turn there
+    // changes nothing of it.
+    if (!this.inside(session)) this.tellWaiting();
     viewerChanged();
     renderRoom();
     refreshObjectives(session.repo);
@@ -523,21 +597,20 @@ export class Visits {
   }
 
   /**
-   * Says once, in a line, what is new of `session`. Who is in its room, or has
-   * its standing on screen, knows what that shows.
+   * Takes in what is new of `session`, once, and no chat gets a line of
+   * it. That it needs the user is a state, which is a notification for as
+   * long as it lasts (`waiting`). That its build or the session itself
+   * ended, or that a tool of the hub asked something of it in vain, is kept
+   * as unread until they are in its room, and is one too.
    */
-  private tellNews(session: ObjectiveSession): void {
+  private note(session: ObjectiveSession, missed = false): void {
     const { notes } = session;
-    const news = newsOf(session).slice(notes.told);
+    const news = newsOf(session, missed).slice(notes.told);
     notes.told += news.length;
-    const shown = session === this.here?.session || standingShown(session.key);
-    const { title, slug } = named(session);
-    for (const { what, says, level, unseen } of news)
-      if (unseen || !shown)
-        this.deps.notice(
-          `${title} · ${what}${says ? `: ${says.replace(/\s+/g, " ").trim()}` : ""} · /obj open ${slug}`,
-          level,
-        );
+    const unread = unreadOf(notes);
+    for (const item of news) if (item.request === undefined) unread.push(item);
+    outdate(session);
+    if (this.inside(session)) this.looked();
   }
 
   /** Brings `visit` up to where its session is. */
@@ -582,10 +655,11 @@ export class Visits {
 
   /** What the footer says in the room: of its session, and who else waits. */
   private statuses({ session }: Visit): ReadonlyMap<string, string> {
+    const waits = notificationStatus();
     const health = this.deps.health?.();
     return new Map([
-      // Who waits comes first: a narrow footer cuts the end.
-      ...(this.others === undefined ? [] : [[WAITING, this.others] as const]),
+      // Wherever it is in the list, the footer draws it last and shortens it.
+      ...(waits === undefined ? [] : [[NOTIFICATIONS_STATUS, waits] as const]),
       ...(session && !session.over
         ? [...session.statuses].filter(([key]) => key !== ARCHIVE_STATUS)
         : []),
@@ -738,19 +812,105 @@ export class Visits {
     }
   }
 
-  /** Says in the footer who waits for the user: any but where they are. */
-  private tellWaiting(): void {
-    const here = this.here?.session;
-    const names = this.deps.host
+  /**
+   * What the objectives have for the user now, any but the one they are in:
+   * one notification each, since an objective is one thing to open. Made
+   * anew from what the host keeps, so a reload of the hub says the same.
+   */
+  private waiting(): Notification[] {
+    const here = this.deps.repo()?.storage;
+    return this.deps.host
       .all()
-      .filter((session) => session !== here && needsOf(session).length > 0)
-      .map(slugOf);
-    const { symbol } = statusRow("needs-input");
-    this.others =
-      names.length === 0
-        ? undefined
-        : `${symbol} ${names.join(", ")} need${names.length === 1 ? "s" : ""} you`;
-    this.deps.ctx.ui.setStatus(WAITING, this.others);
+      .filter(
+        (session) =>
+          // What ended in another repository waits there, in the host.
+          session.repo.storage === here && !this.inside(session),
+      )
+      .flatMap((session): Notification[] => {
+        const { title, slug, archive } = named(session);
+        const unread = unreadOf(session.notes);
+        const { key } = session;
+        // One that is archived cannot be opened: whoever archived it,
+        // nothing of it waits but a problem that nobody was told, which
+        // opening its row says whole.
+        if (archive !== undefined) {
+          const problems = unread.filter(({ what }) => what === PROBLEM);
+          unread.splice(0, unread.length, ...problems);
+          const last = problems.at(-1);
+          if (!last) return [];
+          const told = () => {
+            const since = unread.filter((item) => !problems.includes(item));
+            unread.splice(0, unread.length, ...since);
+            this.tellWaiting();
+          };
+          return [
+            {
+              id: objectiveDir(session.repo, key),
+              title,
+              name: slug,
+              reason: [last.what, last.says].filter(Boolean).join(" · "),
+              urgency: URGENCIES[last.level],
+              since: notedAt(last),
+              revision: problems
+                .map((item) => `${notedAt(item)} ${item.what}`)
+                .join("\n"),
+              open: (mode) => {
+                // Out of the list first: what is said is under it.
+                mode.switchTo("normal");
+                for (const { what, says } of problems)
+                  mode.ctx.ui.notify(
+                    `${title} (archived): ${what}${says ? `: ${says}` : ""}`,
+                    "warning",
+                  );
+                told();
+                return undefined;
+              },
+              dismiss: told,
+            },
+          ];
+        }
+        const waits = waitsOf(session);
+        if (!waits) return [];
+        // What this row says, and all that a dismissal of it takes away.
+        const covered = [...unread];
+        return [
+          {
+            id: objectiveDir(session.repo, key),
+            title,
+            name: slug,
+            reason: waits.reason,
+            urgency: waits.urgency,
+            ...(waits.at ? { since: waits.at } : {}),
+            revision:
+              waits.asks ??
+              covered.map((item) => `${notedAt(item)} ${item.what}`).join("\n"),
+            open: (mode) => {
+              // The line goes to where the key was pressed, as `o` gives it.
+              const { target } = mode;
+              mode.switchTo("normal");
+              dispatch("obj", `/obj open ${key}`, target);
+              return undefined;
+            },
+            ...(waits.stays === undefined
+              ? {
+                  dismiss: () => {
+                    // What came since the row was made is not what they saw.
+                    const since = unread.filter(
+                      (item) => !covered.includes(item),
+                    );
+                    unread.splice(0, unread.length, ...since);
+                    this.tellWaiting();
+                  },
+                }
+              : { stays: waits.stays }),
+          },
+        ];
+      });
+  }
+
+  /** Says that the objectives' notifications may be others. */
+  private tellWaiting(): void {
+    for (const follower of [...this.followers]) follower();
   }
 
   // What the user types.
@@ -1169,6 +1329,8 @@ export class Visits {
     // The next hub begins them anew, unless they are taken back meanwhile.
     for (const archiving of this.archiving.values()) archiving.abort();
     this.unlisten();
+    this.unsource();
+    this.unfollow();
     clearTimeout(this.timer);
     host.listen(undefined);
     for (const visit of this.visits.values()) {
@@ -1191,19 +1353,53 @@ function readCommand(text: string): { name?: string; args: string } {
     : { name: text.slice(1, space), args: text.slice(space + 1).trim() };
 }
 
+/** The last time that was given to something noted. */
+let last = 0;
+/**
+ * Now, for what is noted: as the clock has it, but never twice the same, so
+ * that of two things noted in the same millisecond the later is the newer.
+ */
+const noted = () => {
+  last = Math.max(Date.now(), last + 0.001);
+  return last;
+};
+/**
+ * Since when something waits that is noted now. What is noted as it happens
+ * waits since then, in the order of that. What was `missed`, since it
+ * happened while nobody listened, over a reload of the hub, is all noted at
+ * once and in no order: that waits since it `happened`, where the host says
+ * when that was.
+ */
+const since = (happened: number | undefined, missed: boolean): number =>
+  missed && happened !== undefined ? happened : noted();
+/** `at` as a time, when it is one. */
+const timeOf = (at: string | undefined): number | undefined => {
+  const time = at === undefined ? Number.NaN : Date.parse(at);
+  return Number.isNaN(time) ? undefined : time;
+};
+
 /**
  * The news of the objective of `session` so far, with what is new by now: that
- * it needs the user, how a build it ran ended, and that it did.
+ * it needs the user, how a build it ran ended, and that it did. `missed`: it
+ * is noted late, by a hub that was not listening when it happened (`since`).
  */
-export function newsOf(session: ObjectiveSession): News[] {
+export function newsOf(session: ObjectiveSession, missed = false): News[] {
   const { state, notes, generation } = session;
   const { news } = notes;
+  // A host from before an update says of no reply when it was said.
+  const reply: { id: string; at?: number } | undefined = session.reply;
   for (const { id, says } of needsOf(session)) {
     if (notes.questions.has(id)) continue;
     notes.questions.add(id);
-    news.push({ what: "needs you", says, level: "warning", request: id });
+    news.push({
+      what: "needs you",
+      says,
+      level: "warning",
+      request: id,
+      at: since(reply?.id === id ? reply.at : undefined, missed),
+    });
   }
-  const ended = buildEnd(session);
+  const ended = buildEnd(session, missed);
   if (ended) {
     notes.build = ended.at;
     if (ended.news) news.push(ended.news);
@@ -1219,9 +1415,176 @@ export function newsOf(session: ObjectiveSession): News[] {
         says: state.reason,
         level: "error",
         launch: generation,
+        at: since(timeOf(session.owned.to), missed),
       });
   }
   return news;
+}
+
+/**
+ * The user dealt with objective `key` from where they are: they closed its
+ * session or archived it. What ended there before is read by that, and so
+ * is the news nobody took in yet, as what was asked of it in vain while no
+ * hub listened; what the hub's model heard of is left as it is. It is the
+ * host's, so that a command a reload overtook still does it. Returns the
+ * problems its session told of and nobody read, which are not settled by
+ * that and stay unread: whoever ends it says them, and only then takes them
+ * off (`saidProblems`), so that a command whose session is gone leaves them
+ * to the hub that is there.
+ */
+export function retire(
+  host: Pick<ObjectiveHost, "get">,
+  repo: Repository,
+  key: string,
+): string[] {
+  const session = host.get(repo, key);
+  if (!session) return [];
+  const { notes } = session;
+  notes.told = newsOf(session).length;
+  const unread = unreadOf(notes);
+  const problems = unread.filter(({ what }) => what === PROBLEM);
+  unread.splice(0, unread.length, ...problems);
+  return problems.flatMap(({ says }) => (says ? [says] : []));
+}
+
+/**
+ * The user opened the objective of `session`: what was unread of it is read.
+ * What nothing there shows (`unseen`) is said whole through `say` first, and
+ * all of it is unread no more only once that was said. The model's news stays.
+ */
+export function readUnread(
+  session: Pick<ObjectiveSession, "notes">,
+  say: (level: "info" | "warning" | "error", text: string) => void,
+): void {
+  const unread = unreadOf(session.notes);
+  const read = [...unread];
+  for (const { unseen, what, says, level } of read)
+    if (unseen)
+      say(
+        level === "error" || level === "warning" ? level : "info",
+        `${what}${says ? `: ${says}` : ""}`,
+      );
+  unread.splice(
+    0,
+    unread.length,
+    ...unread.filter((one) => !read.includes(one)),
+  );
+}
+
+/** The user was told the problems that `retire` handed back: they wait no more. */
+export function saidProblems(
+  host: Pick<ObjectiveHost, "get">,
+  repo: Repository,
+  key: string,
+): void {
+  const session = host.get(repo, key);
+  if (!session) return;
+  const unread = unreadOf(session.notes);
+  const rest = unread.filter(({ what }) => what !== PROBLEM);
+  unread.splice(0, unread.length, ...rest);
+}
+
+/** What a problem its session tells of is called, where the user is not in it. */
+export const PROBLEM = "its session has a problem";
+
+/** The one thing of an objective that waits for the user. */
+interface Waits {
+  reason: string;
+  urgency: Urgency;
+  /** When it began to wait; 0 where the host does not say. */
+  at: number;
+  /** Why it cannot be dismissed, when it cannot. */
+  stays?: string;
+  /** The question or the reply it is, when it is one. */
+  asks?: string;
+}
+
+/** How much an end asks of the user, by the level it was noted with. */
+const URGENCIES: Record<NoticeLevel, Urgency> = {
+  error: "failed",
+  warning: "warning",
+  success: "finished",
+  info: "info",
+  quiet: "info",
+};
+
+/**
+ * The one thing of the objective of `session` that waits for the user: an
+ * objective is one notification. What it asked comes first, a plan above
+ * all, before a reply they have not read, which may be an older one that
+ * was held back while the plan was made. With no need of them, it is the
+ * last that ended there, or was asked of it in vain, and is unread.
+ */
+function waitsOf(session: ObjectiveSession): Waits | undefined {
+  const { notes } = session;
+  const [need] = needsOf(session);
+  if (need) {
+    const news = notes.news.findLast(({ request }) => request === need.id);
+    return {
+      // A reply may be without words: a row says something of it all the same.
+      reason: need.says || "replied",
+      urgency: "needs",
+      at: news ? notedAt(news) : 0,
+      asks: `asks ${need.id}`,
+      stays:
+        session.reply?.id === need.id
+          ? "It is read once you open it: enter"
+          : "It waits for your answer: enter opens it",
+    };
+  }
+  const ended = unreadOf(notes).at(-1);
+  return (
+    ended && {
+      reason: [ended.what, ended.says].filter(Boolean).join(" · "),
+      urgency: URGENCIES[ended.level],
+      at: notedAt(ended),
+    }
+  );
+}
+
+/**
+ * Takes from what is unread of the objective of `session` what is true to
+ * say no more: that its build ended once a later build of it runs or
+ * ended, and that its session ended once a later launch is up or ended. A
+ * build that ended still holds its lock for a moment: only one that the
+ * journal says began after that end is a later one.
+ */
+function outdate(session: ObjectiveSession): void {
+  const unread = unreadOf(session.notes);
+  if (unread.length === 0) return;
+  const building = runningBuild(session.repo, session.key) !== undefined;
+  let began: string | undefined;
+  /** Whether a build runs that is not the one whose end `item` is. */
+  const builtAgain = (item: News): boolean => {
+    if (!building || item.build === undefined) return building;
+    try {
+      began ??=
+        journalEvents(session.repo, session.key).findLast(
+          ({ type }) => type === "executor-started",
+        )?.at ?? "";
+    } catch {
+      // Its records do not read: nothing says that it began again.
+      began = "";
+    }
+    return began > item.build;
+  };
+  const kept = unread.filter((item, at) => {
+    // What was asked in vain is true for as long as nobody read it.
+    if (item.unseen) return true;
+    const ofSession = item.launch !== undefined;
+    const later = unread
+      .slice(at + 1)
+      .some(
+        (other) => !other.unseen && (other.launch !== undefined) === ofSession,
+      );
+    return (
+      !later &&
+      (item.launch === undefined
+        ? !builtAgain(item)
+        : !(session.up && session.generation > item.launch))
+    );
+  });
+  unread.splice(0, unread.length, ...kept);
 }
 
 /** The causes of an end that leaves nothing to explain. */
@@ -1231,12 +1594,10 @@ const FINISHED: JournalPayload<"executor-stopped">["cause"][] = [
   "unverified",
 ];
 /** How the last build that `session` ran ended, unless that was looked at. */
-function buildEnd({
-  repo,
-  key,
-  owned: { from, to },
-  notes,
-}: ObjectiveSession): { at: string; news?: News } | undefined {
+function buildEnd(
+  { repo, key, owned: { from, to }, notes }: ObjectiveSession,
+  missed: boolean,
+): { at: string; news?: News } | undefined {
   if (from === undefined) return undefined;
   try {
     const end = journalEvents(repo, key).findLast(
@@ -1264,6 +1625,8 @@ function buildEnd({
           .filter(Boolean)
           .join(" · "),
         level: ended?.level ?? "warning",
+        at: since(timeOf(end.at), missed),
+        build: end.at,
       },
     };
   } catch {
@@ -1275,6 +1638,8 @@ function buildEnd({
 export function named(session: ObjectiveSession): {
   title: string;
   slug: string;
+  /** Set once it is archived. */
+  archive?: object;
 } {
   try {
     return loadObjective(session.repo, session.key);
@@ -1282,8 +1647,6 @@ export function named(session: ObjectiveSession): {
     return { title: session.key, slug: session.key };
   }
 }
-const titleOf = (session: ObjectiveSession) => named(session).title;
-const slugOf = (session: ObjectiveSession) => named(session).slug;
 
 /** `fd`, which Pi completes file names with: on the path, or where Pi puts it. */
 function fd(): string | null {

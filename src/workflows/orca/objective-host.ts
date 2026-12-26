@@ -133,9 +133,19 @@ export interface News {
   request?: string;
   /** The launch whose end it is. */
   launch?: number;
+  /** For a build's end, when the journal has it: only a build begun since supersedes it. */
+  build?: string;
   /** The hub's model has it already, from the tool that failed over it. */
   heard?: boolean;
+  /** When it was noted: for what waits, since when (`notedAt`). */
+  at: number;
 }
+
+/**
+ * When `news` was noted. A host from before an update, which a reload does
+ * not replace, notes none: its news counts as the oldest.
+ */
+export const notedAt = (news: { at?: number }): number => news.at ?? 0;
 
 /**
  * What the hub noted of one objective, over every launch of its session and
@@ -144,8 +154,17 @@ export interface News {
  */
 export interface Notes {
   readonly news: News[];
-  /** How much of it the user was told. */
+  /**
+   * How much of it was taken in for the user: kept in `unread`, or left to
+   * the state that is its notification for as long as it lasts.
+   */
   told: number;
+  /**
+   * What ended there and the user has not looked at, oldest first: a build
+   * its session ran, or that session by itself. Empty once they were in the
+   * objective or had its standing before them (`unreadOf`).
+   */
+  readonly unread: News[];
   /**
    * How much of it the hub's model was; undefined until a tool of its
    * conversation asks something of the objective.
@@ -166,6 +185,8 @@ export interface Reply {
   says: string;
   /** Whether the user was in the session's room since. */
   read: boolean;
+  /** When it was said. */
+  at: number;
 }
 
 /**
@@ -183,6 +204,15 @@ export function replyExcerpt({
       .join("\n"),
   );
 }
+
+/**
+ * What ended in an objective and its user has not looked at. The notes of a
+ * host from before an update have no such list, and get it here.
+ */
+export const unreadOf = (notes: { unread?: News[] }): News[] => {
+  notes.unread ??= [];
+  return notes.unread;
+};
 
 /**
  * What `session` runs beside its conversation. The host outlives a reload that
@@ -512,7 +542,7 @@ export class ObjectiveSession {
         this.ending =
           says === undefined
             ? undefined
-            : { id: randomUUID(), says, read: false };
+            : { id: randomUUID(), says, read: false, at: Date.now() };
       }
     } else if (type === "agent_settled") {
       this.finish("agent");
@@ -789,7 +819,13 @@ export class ObjectiveSession {
 
   /** Has the user, and the hub's model, told that something was asked in vain. */
   lose(what: string, says: string): void {
-    this.notes.news.push({ what, says, level: "error", unseen: true });
+    this.notes.news.push({
+      what,
+      says,
+      level: "error",
+      unseen: true,
+      at: Date.now(),
+    });
     this.tell({ session: this, type: "activity" });
   }
 
@@ -920,6 +956,7 @@ export class ObjectiveHost {
     const notes = this.noted.get(at) ?? {
       news: [],
       told: 0,
+      unread: [],
       questions: new Set(),
       build: "",
       ended: 0,

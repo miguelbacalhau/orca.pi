@@ -405,6 +405,8 @@ describe("an objective's session", () => {
     hear({ type: "agent_settled", aborted: false });
     const unread = session.reply;
     expect(unread).toMatchObject({ says: "Two", read: false });
+    // When it was said is the host's to know: it hears it, whoever listens.
+    expect(Date.now() - (unread?.at ?? 0)).toBeLessThan(60_000);
     says("Three");
     hear({ type: "agent_settled", aborted: true });
     expect(session.reply).toBe(unread);

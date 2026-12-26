@@ -284,8 +284,6 @@ export function createObjMode(
    * changes, no row moves under the cursor. New ones come last.
    */
   let order: string[] = [];
-  /** The objectives whose standing is on screen, by key, as drawn last. */
-  let visible: string[] = [];
   /** What this visit was entered with, for what a frame begins. */
   let entered: ModeContext | undefined;
   /** The one whose status is on screen with the list, by key, as drawn last. */
@@ -396,7 +394,6 @@ export function createObjMode(
     panel = undefined;
     detail = undefined;
     order = [];
-    visible = [];
     focus = undefined;
     selectedItem = undefined;
     selectedAgent = undefined;
@@ -760,16 +757,10 @@ export function createObjMode(
     resting.unref?.();
   };
 
-  /**
-   * What the user has on screen. A phase and a transcript cover the standing
-   * of their objective.
-   */
+  /** What the user has on screen. */
   const shown = (): Shown => {
     const one = detail ?? watched;
-    return {
-      standing: definition.screens.depth > 1 ? [] : visible,
-      ...(one === undefined ? {} : { detail: one }),
-    };
+    return one === undefined ? {} : { detail: one };
   };
 
   /** Follows, for this visit, whether anything that is shown changed. */
@@ -1092,14 +1083,13 @@ export function createObjMode(
         definition.screens.push(transcriptScreen(), mode);
     },
     render(width, height, theme) {
-      const { lines, standing, status } = renderOverview(
+      const { lines, status } = renderOverview(
         panel,
         view(),
         width,
         height,
         theme,
       );
-      visible = standing;
       // Once another screen is asked for, no status is to come.
       watch(opening() ? undefined : status);
       return lines;

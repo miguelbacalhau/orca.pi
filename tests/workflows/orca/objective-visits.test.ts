@@ -20,7 +20,9 @@ import {
   dispatch,
   enterRoom,
   leaveRoom,
+  type ModeContext,
   type Room,
+  registerSlashAlias,
 } from "../../../src/core/modal/api.ts";
 import { holdHubUI } from "../../../src/core/modal/held.ts";
 import {
@@ -37,6 +39,12 @@ import {
   keyPressed,
   targetOf,
 } from "../../../src/core/modal/room.ts";
+import {
+  followNotifications,
+  notificationStatus,
+  notifications,
+  refreshNotifications,
+} from "../../../src/core/notifications/api.ts";
 import type { OpenQuestion, RpcRecord } from "../../../src/core/rpc/api.ts";
 import { postDraft } from "../../../src/session/github/draft.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
@@ -49,9 +57,13 @@ import {
   objectiveHost,
   type Reply,
   type SessionState,
+  unreadOf,
   type Work,
 } from "../../../src/workflows/orca/objective-host.ts";
-import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
+import {
+  assertHeld,
+  sessionLock,
+} from "../../../src/workflows/orca/objective-owner.ts";
 import type { ChatQuestion } from "../../../src/workflows/orca/objective-questions.ts";
 import {
   endSpike,
@@ -70,6 +82,9 @@ import {
   objectiveStanding,
 } from "../../../src/workflows/orca/objective-view.ts";
 import {
+  PROBLEM,
+  retire,
+  saidProblems,
   type VisitDeps,
   Visits,
 } from "../../../src/workflows/orca/objective-visits.ts";
@@ -119,7 +134,6 @@ afterEach(() => {
 /** What the hub's terminal is told, beside the room. */
 function terminal() {
   const told: string[] = [];
-  let waiting: string | undefined;
   const input = vi.fn(async (): Promise<string | undefined> => "typed");
   const ctx = {
     cwd: f.bare.main,
@@ -129,17 +143,15 @@ function terminal() {
     ui: {
       theme,
       notify: (text: string) => told.push(text),
-      setStatus: (_key: string, text: string | undefined) => {
-        waiting = text;
-      },
+      setStatus: () => {},
       input,
       editor: input,
     },
   } as unknown as ExtensionContext;
   holdHubUI(ctx.ui);
   attachPickHost(picks);
-  const notice = (text: string) => void told.push(text);
-  return { ctx, told, notice, input, waiting: () => waiting };
+  // What the footer says of what waits, as the list has it now.
+  return { ctx, told, input, waiting: notificationStatus };
 }
 
 /** A hosted session as a hub sees it, without a process. */
@@ -163,16 +175,21 @@ class FakeSession {
   /** What it says of itself when asked. */
   says = { running: false, compacting: false, pending: 0 };
   stopped = false;
-  readonly generation = 1;
-  readonly notes: Notes = {
-    news: [],
-    told: 0,
-    questions: new Set(),
-    build: "",
-    ended: 0,
-  };
   owned: { from?: string; to?: string } = { from: new Date().toISOString() };
-  constructor(readonly key: string) {}
+  constructor(
+    readonly key: string,
+    /** Which launch of its objective it is, */
+    readonly generation = 1,
+    /** and what is noted of that, which every launch of it shares. */
+    readonly notes: Notes = {
+      news: [],
+      told: 0,
+      unread: [],
+      questions: new Set(),
+      build: "",
+      ended: 0,
+    },
+  ) {}
   get over() {
     return this.state.name === "failed" || this.state.name === "exited";
   }
@@ -233,7 +250,9 @@ function fakeHost() {
     open: ({ key }: { key: string }) => {
       const last = sessions.get(key);
       if (last && !last.over) return last;
-      const session = new FakeSession(key);
+      const session = last
+        ? new FakeSession(key, last.generation + 1, last.notes)
+        : new FakeSession(key);
       sessions.set(key, session);
       return session;
     },
@@ -312,7 +331,7 @@ function start(deps: Partial<VisitDeps> = {}) {
   const orca = vi.fn((_args: string) => {});
   visits = new Visits({
     ctx: t.ctx,
-    notice: t.notice,
+    repo: () => f.repo,
     host: fake.host,
     obj,
     archive: async () => true,
@@ -800,14 +819,14 @@ describe("an objective the user is in", () => {
     h.session(b).statuses.set("orca", "working");
     h.ask(a, select("q1", "Of a?"));
     const said = [
-      ["objectives", "! stream-export needs you"],
+      ["notifications", "! stream-export: Of a?"],
       ["orca", "working"],
     ];
     expect([...room().statuses]).toEqual(said);
     h.visits.close();
     visits = new Visits({
       ctx: h.ctx,
-      notice: h.notice,
+      repo: () => f.repo,
       host: h.host,
       obj: h.obj,
       archive: async () => true,
@@ -872,7 +891,7 @@ describe("the questions of the objectives", () => {
       h.ask(a);
     };
     asks("p1");
-    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(h.waiting()).toBe("! stream-export: Build plan 1?");
     expect(
       standingText(objectiveStanding(f.repo, a, h.session(a) as never)),
     ).toContain("needs you: Build plan 1?");
@@ -1002,17 +1021,17 @@ describe("the questions of the objectives", () => {
     await inside(h, a);
     await inside(h, b);
     h.ask(a, select("q1", "Of a?"));
-    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(h.waiting()).toBe("! stream-export: Of a?");
     expect(asked()).not.toContain("Of a?");
     h.ask(b, select("q2", "Of b?"));
     expect(asked()).toContain("Of b?");
     mode.onEscape?.(modeContext);
     expect(currentRoom()).toBeUndefined();
     expect(asked()).not.toMatch(/Of [ab]/);
-    expect(h.waiting()).toBe("! stream-export, sort-list need you");
+    expect(h.waiting()).toBe("! 2 · sort-list: Of b?");
     h.visits.enter(f.repo, a);
     expect(asked()).toContain("Of a?");
-    expect(h.waiting()).toBe("! sort-list needs you");
+    expect(h.waiting()).toBe("! sort-list: Of b?");
     expect([h.session(a).calls, h.session(b).calls]).toEqual([[], []]);
   });
 
@@ -1073,13 +1092,13 @@ describe("a reply the user has not read", () => {
   /** What a session that finished a turn has. */
   const replied = (says: string): { busy: boolean; reply: Reply } => ({
     busy: false,
-    reply: { id: `r${++replies}`, says, read: false },
+    reply: { id: `r${++replies}`, says, read: false, at: Date.now() },
   });
   const reload = (h: ReturnType<typeof start>) => {
     h.visits.close();
     visits = new Visits({
       ctx: h.ctx,
-      notice: h.notice,
+      repo: () => f.repo,
       host: h.host,
       obj: h.obj,
       archive: async () => true,
@@ -1096,10 +1115,7 @@ describe("a reply the user has not read", () => {
         h.session(key) as unknown as ObjectiveSession,
       ),
     );
-  const line = (says: string) =>
-    `Stream the export · needs you: ${says} · /obj open stream-export`;
-
-  it("needs them, said once, until they go in, and is their turn once they left", async () => {
+  it("needs them, as the footer says and no line in the chat, until they go in, and is their turn once they left", async () => {
     const h = start();
     await inside(h, a);
     leaveRoom();
@@ -1109,20 +1125,23 @@ describe("a reply the user has not read", () => {
     h.act(a, replied("Which format?"));
     h.act(a);
     expect(does(h, a)).toBe("needs you: Which format?");
-    expect(h.waiting()).toBe("! stream-export needs you");
-    expect(h.told).toEqual([line("Which format?")]);
+    expect(h.waiting()).toBe("! stream-export: Which format?");
     const again = reload(h);
-    expect(h.told).toHaveLength(1);
-    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(h.waiting()).toBe("! stream-export: Which format?");
     again.enter(f.repo, a);
     expect(h.waiting()).toBeUndefined();
     expect(screen()).toContain("· waits for a prompt");
     leaveRoom();
     expect(does(h, a)).toBe("your turn: Which format?");
     expect(h.waiting()).toBeUndefined();
-    // Another one is another.
-    h.act(a, replied("Which format?"));
-    expect(h.told).toHaveLength(2);
+    // Another one is another, and one without words needs them as well.
+    h.act(a, replied(""));
+    expect(h.waiting()).toBe("! stream-export: replied");
+    // What was read does not come back with a reload.
+    again.enter(f.repo, a);
+    leaveRoom();
+    reload(h);
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
   });
 
   it("has been read when it came while they were there, over a reload too", async () => {
@@ -1164,7 +1183,7 @@ describe("a reply the user has not read", () => {
     expect([h.told, h.waiting()]).toEqual([[], undefined]);
     h.change(a, { name: "ready" });
     expect(does(h, a)).toBe("needs you: Done");
-    expect(h.told).toEqual([line("Done")]);
+    expect([h.told, h.waiting()]).toEqual([[], "! stream-export: Done"]);
   });
 
   it("waits for what else of the objective runs", async () => {
@@ -1178,11 +1197,13 @@ describe("a reply the user has not read", () => {
     h.act(a, { beside: [], queued: ["Hi"] });
     const planning = acquireOwnership(planningLock(f.repo, a));
     h.act(a, { queued: [] });
-    planning.release();
     expect([h.told, h.waiting()]).toEqual([[], undefined]);
+    planning.release();
     h.act(a);
-    expect(h.told).toEqual([line("I will report")]);
-    expect(h.waiting()).toBe("! stream-export needs you");
+    expect([h.told, h.waiting()]).toEqual([
+      [],
+      "! stream-export: I will report",
+    ]);
   });
 
   it("goes with its session", async () => {
@@ -1190,7 +1211,6 @@ describe("a reply the user has not read", () => {
     await inside(h, a);
     leaveRoom();
     h.act(a, replied("Which format?"));
-    h.told.length = 0;
     h.act(a, { stopped: true });
     h.change(a, { name: "exited", reason: "Stopped" });
     expect(does(h, a)).toBe("not running");
@@ -1198,130 +1218,638 @@ describe("a reply the user has not read", () => {
   });
 });
 
-describe("what the user is told of an objective they are not in", () => {
-  it("says once that it needs them, how its build ended and that its session did, naming how to go in", async () => {
-    const h = start();
-    await inside(h, a);
-    await inside(h, b);
-    h.ask(a, select("q1", "Which\nformat?"));
-    h.ask(a, select("q1", "Which\nformat?"), select("q2", "Which size?"));
-    const asks = ["Which format?", "Which size?"].map(
-      (question) =>
-        `Stream the export · needs you: ${question} · /obj open stream-export`,
-    );
-    expect(h.told).toEqual(asks);
-    // Going there and out again is no news, nor is a reload of the hub.
-    h.visits.enter(f.repo, a);
-    leaveRoom();
+describe("which objectives wait for the user, among the notifications", () => {
+  /** A third objective. */
+  let c: string;
+  beforeAll(async () => {
+    c = await f.objective("Roll the gear");
+  });
+  const reload = (h: ReturnType<typeof start>) => {
     h.visits.close();
     visits = new Visits({
       ctx: h.ctx,
-      notice: h.notice,
+      repo: () => f.repo,
       host: h.host,
       obj: h.obj,
       archive: async () => true,
       orca: h.orca,
     });
     visits.resume();
-    h.act(a);
-    expect(h.told).toEqual(asks);
-    h.told.length = 0;
-    const ended = {
+    return visits;
+  };
+  let replies = 0;
+  const replied = (says: string): { busy: boolean; reply: Reply } => ({
+    busy: false,
+    reply: { id: `w${++replies}`, says, read: false, at: Date.now() },
+  });
+  /** A build of objective `key` that its session ran ends. */
+  const stopped = (
+    h: ReturnType<typeof start>,
+    key: string,
+    cause: "completed" | "cancelled" | "failed",
+    ended:
+      | {
+          says: string;
+          level: "success" | "warning" | "error";
+          decided?: string;
+        }
+      | undefined = cause === "failed"
+      ? { says: "Stopped by an error", level: "error" }
+      : undefined,
+  ) => {
+    h.session(key).notes.build = "";
+    journal(f.repo, key, "executor-stopped", {
+      executor: { kind: "loop" },
+      reason: `Because ${cause}`,
+      cause,
+      ...(ended ? { ended } : {}),
+    });
+    h.act(key);
+    h.act(key);
+  };
+
+  it("counts the objectives, names the one that waits since last, and falls back as they are answered or read", async () => {
+    const h = start();
+    for (const key of [a, b, c]) await inside(h, key);
+    leaveRoom();
+    expect(h.waiting()).toBeUndefined();
+    // Two questions of one objective are one that waits, by its first.
+    h.ask(a, select("q1", "Which\nformat?"));
+    h.ask(a, select("q1", "Which\nformat?"), select("q2", "Which size?"));
+    expect(h.waiting()).toBe("! stream-export: Which format?");
+    h.act(b, replied("Shall I land it?"));
+    expect(h.waiting()).toBe("! 2 · sort-list: Shall I land it?");
+    h.ask(c, select("q3", "Roll it?"));
+    expect(h.waiting()).toBe("! 3 · roll-gear: Roll it?");
+    // Nothing of it is a line in the chat, and a reload says the same.
+    reload(h);
+    expect(h.told).toEqual([]);
+    expect(h.waiting()).toBe("! 3 · roll-gear: Roll it?");
+    // The newest is answered: the one before it is named.
+    h.ask(c);
+    expect(h.waiting()).toBe("! 2 · sort-list: Shall I land it?");
+    // Inside one, the footer speaks of the others.
+    visits?.enter(f.repo, b);
+    expect(h.waiting()).toBe("! stream-export: Which format?");
+    expect(room().statuses?.get("notifications")).toBe(
+      "! stream-export: Which format?",
+    );
+    // Its reply is read by that, and stays so over a reload.
+    leaveRoom();
+    expect(h.waiting()).toBe("! stream-export: Which format?");
+    reload(h);
+    expect(h.waiting()).toBe("! stream-export: Which format?");
+    // The first question is answered, and its second one still waits.
+    h.ask(a, select("q2", "Which size?"));
+    expect(h.waiting()).toBe("! stream-export: Which size?");
+    h.ask(a);
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+  });
+
+  it("says how a build ended and that a session did, unread until the user is in that objective", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    leaveRoom();
+    stopped(h, a, "completed", {
       says: "Finished, 1 check unverified",
       level: "warning",
       decided: "2",
-    } as const;
-    const stopped = (cause: "completed" | "cancelled" | "failed") => {
-      h.session(a).notes.build = "";
-      journal(f.repo, a, "executor-stopped", {
-        executor: { kind: "loop" },
-        reason: `Because ${cause}`,
-        cause,
-        ...(cause === "completed" ? { ended } : {}),
-      });
-      h.act(a);
-      h.act(a);
-    };
-    stopped("completed");
-    // The user stopped that one.
-    stopped("cancelled");
-    stopped("failed");
-    h.change(a, { name: "exited", reason: "The session was killed" });
-    h.act(a);
-    expect(h.told).toEqual(
-      [
-        "its build ended: Finished, 1 check unverified · decided for you: 2",
-        // Of one that has no such words, why it ended.
-        "its build ended: Because failed",
-        "its session ended: The session was killed",
-      ].map((text) => `Stream the export · ${text} · /obj open stream-export`),
+    });
+    // It neither needs them nor failed: said plainly, with no mark.
+    const built =
+      "its build ended · Finished, 1 check unverified · decided for you: 2";
+    expect(h.waiting()).toBe(`stream-export: ${built}`);
+    expect(notifications()[0]).toMatchObject({ urgency: "warning" });
+    // The user stopped that one: nothing to tell.
+    stopped(h, a, "cancelled");
+    expect(h.waiting()).toBe(`stream-export: ${built}`);
+    // Of one that has no such words, why it ended; it is one objective still.
+    stopped(h, a, "failed");
+    expect(h.waiting()).toBe(
+      "! stream-export: its build ended · Stopped by an error · Because failed",
     );
+    h.change(b, { name: "exited", reason: "The session\nwas killed" });
+    h.act(b);
+    expect(h.waiting()).toBe(
+      "! 2 · sort-list: its session ended · The session was killed",
+    );
+    // What it asks comes before what ended there, and is the newer.
+    h.ask(a, select("q1", "Go on?"));
+    expect(h.waiting()).toBe("! 2 · stream-export: Go on?");
+    expect(h.told).toEqual([]);
+    // A reload brings back what is unread, in the same order.
+    const again = reload(h);
+    expect(h.waiting()).toBe("! 2 · stream-export: Go on?");
+    // In the room of the one, the other; and what ended here is read.
+    again.enter(f.repo, a);
+    expect(h.waiting()).toBe(
+      "! sort-list: its session ended · The session was killed",
+    );
+    h.ask(a);
+    leaveRoom();
+    expect(h.waiting()).toBe(
+      "! sort-list: its session ended · The session was killed",
+    );
+    // Having its row on screen in the `o` view reads nothing: opening it does.
+    const stop = followObjectives(
+      () => {},
+      () => ({ detail: b }),
+    );
+    h.act(b);
+    stop();
+    expect(h.waiting()).toBe(
+      "! sort-list: its session ended · The session was killed",
+    );
+    again.enter(f.repo, b);
+    leaveRoom();
+    expect(h.waiting()).toBeUndefined();
+    reload(h);
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
   });
 
-  it("tells of no build that its session did not run", async () => {
+  it("keeps nothing unread of what ended before the user's eyes, of what they stopped, or of a build another Pi ran", async () => {
     const h = start();
     await inside(h, a);
+    await inside(h, b);
+    // In its room.
+    stopped(h, b, "failed");
     leaveRoom();
-    const session = h.session(a);
+    expect(h.waiting()).toBeUndefined();
+    // What they stopped themselves is no news, a build or a session.
+    stopped(h, a, "cancelled");
+    h.act(a, { stopped: true });
+    h.change(a, { name: "exited", reason: "Stopped" });
+    stopped(h, b, "failed");
+    expect(h.waiting()).toBe(
+      "! sort-list: its build ended · Stopped by an error · Because failed",
+    );
+    visits?.enter(f.repo, b);
+    leaveRoom();
+    // Before its session took the objective, and after it was gone.
+    const session = h.session(b);
     const build = () =>
-      journal(f.repo, a, "executor-stopped", {
+      journal(f.repo, b, "executor-stopped", {
         executor: { kind: "loop" },
         reason: "In another Pi",
         cause: "completed",
       });
-    // Before it took the objective, and after it was gone.
+    session.notes.build = "";
     build();
     session.owned = {};
-    h.act(a);
+    h.act(b);
     await settled();
     session.owned = { from: new Date().toISOString() };
-    h.act(a);
+    h.act(b);
     session.owned.to = new Date().toISOString();
     await settled();
     build();
-    h.act(a, { stopped: true });
+    h.act(b, { stopped: true });
+    reload(h);
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+  });
+
+  it("says the plan that waits, and neither beside it nor in its place a reply that was held back while it was made", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    leaveRoom();
+    // The turn that began the planning ended with a word about it, which the
+    // user has not read; while the planning runs it does not need them.
+    const planning = { id: "1", what: "its planning" };
+    h.act(a, { ...replied("It's planning now…"), beside: [planning] });
+    expect(h.waiting()).toBeUndefined();
+    h.ask(b, select("q1", "Of b?"));
+    // The planning ends and its plan waits: the reply is free by the same.
+    h.act(a, { beside: [], asked: [{ id: "p1", title: "Build plan 1?" }] });
+    h.act(a);
+    expect(h.waiting()).toBe("! 2 · stream-export: Build plan 1?");
+    h.ask(b);
+    expect(h.waiting()).toBe("! stream-export: Build plan 1?");
+    expect(h.told).toEqual([]);
+    // Both are needs of its session, which the hub's model hears of.
+    expect(h.session(a).notes.news.map(({ says }) => says)).toEqual([
+      "Build plan 1?",
+      "It's planning now…",
+    ]);
+    // The plan is answered in the room, where the reply is read too.
+    visits?.enter(f.repo, a);
+    h.act(a, { asked: [] });
+    leaveRoom();
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+  });
+
+  it("is one row an objective, with its slug, when it began to wait and what opens it, and only an end can be dismissed", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    await inside(h, c);
+    leaveRoom();
+    const before = Date.now();
+    h.ask(a, select("q1", "Which format?"));
+    h.act(b, replied("Shall I land it?"));
+    h.change(c, { name: "exited", reason: "Killed" });
+    const rows = () =>
+      notifications().map(
+        ({ source, title, name, urgency, reason }) =>
+          `${source} ${urgency} ${title} (${name}): ${reason}`,
+      );
+    expect(rows()).toEqual([
+      "objective failed Roll the gear (roll-gear): its session ended · Killed",
+      "objective needs Sort the list (sort-list): Shall I land it?",
+      "objective needs Stream the export (stream-export): Which format?",
+    ]);
+    const [ended, reply, question] = notifications();
+    for (const one of [ended, reply, question])
+      expect(one?.since).toBeGreaterThanOrEqual(before);
+    // The footer names the newest of what needs them, before what failed.
+    expect(h.waiting()).toBe("! 3 · sort-list: Shall I land it?");
+    // A question and a reply stay until they are answered or read.
+    expect([question?.dismiss, reply?.dismiss]).toEqual([undefined, undefined]);
+    expect(question?.stays).toMatch(/waits for your answer/);
+    expect(reply?.stays).toMatch(/read once you open it/);
+    expect(ended?.stays).toBeUndefined();
+    // Opening one is the `/obj open` line of its key, to where the key was pressed.
+    const sent = vi.fn();
+    const mode = {
+      switchTo: vi.fn(),
+      target: { deliver: sent },
+    } as unknown as ModeContext;
+    registerSlashAlias({} as never, { name: "obj", description: "" });
+    expect(question?.open(mode)).toBeUndefined();
+    expect(mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
+    expect(sent).toHaveBeenCalledExactlyOnceWith(
+      `/obj open ${a}`,
+      "prompt",
+      expect.any(Function),
+    );
+    // An end is dismissed, and stays so over a reload; the hub's model heard it.
+    ended?.dismiss?.(mode);
+    expect(rows()).toHaveLength(2);
+    reload(h);
+    expect(rows()).toHaveLength(2);
+    expect(h.session(c).notes.news).toHaveLength(1);
+    // In a room, neither the list nor its footer has the room's objective.
+    visits?.enter(f.repo, b);
+    expect(rows()).toEqual([
+      "objective needs Stream the export (stream-export): Which format?",
+    ]);
+    expect(room().statuses?.get("notifications")).toBe(
+      "! stream-export: Which format?",
+    );
+  });
+
+  it("goes by when each thing happened for what it missed over a reload, not by the order it finds them in", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    leaveRoom();
     h.visits.close();
-    visits = new Visits({
-      ctx: h.ctx,
-      notice: h.notice,
-      host: h.host,
-      obj: h.obj,
-      archive: async () => true,
-      orca: h.orca,
+    // While nobody listens, the second one ends first and the first one last.
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    h.session(b).state = { name: "exited", reason: "Killed first" };
+    h.session(b).owned.to = ago(9000);
+    Object.assign(h.session(a), replied("Shall I?"), {
+      reply: {
+        id: "late",
+        says: "Shall I?",
+        read: false,
+        at: Date.now() - 4000,
+      },
     });
-    visits.resume();
+    reload(h);
+    expect(h.waiting()).toBe("! 2 · stream-export: Shall I?");
+    // What is noted as it happens is the newer, whatever it says of when.
+    h.session(a).reply = undefined;
+    h.act(a);
+    stopped(h, a, "failed");
+    expect(h.waiting()).toBe(
+      "! 2 · stream-export: its build ended · Stopped by an error · Because failed",
+    );
+  });
+
+  it("drops what ended once the same began again: a build that runs, a session that is up", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    leaveRoom();
+    stopped(h, a, "failed");
+    h.change(a, { name: "exited", reason: "Killed" });
+    expect(h.waiting()).toBe("! stream-export: its session ended · Killed");
+    // The hub opens it again, and nobody goes in: it is up, so that it ended
+    // is true no more, and what its build came to still is.
+    const next = h.host.open({ repo: f.repo, key: a } as never);
+    expect(next.generation).toBe(2);
+    h.change(a, { name: "launching" });
+    expect(h.waiting()).toBe("! stream-export: its session ended · Killed");
+    h.change(a, { name: "ready" });
+    expect(h.waiting()).toBe(
+      "! stream-export: its build ended · Stopped by an error · Because failed",
+    );
+    // A build of it runs again: the one before is no news.
+    const build = acquireOwnership(executorLock(f.repo, a));
+    try {
+      // The lock alone says nothing of that: the build that ended holds its
+      // own for a moment longer.
+      h.act(a);
+      expect(h.waiting()).toBe(
+        "! stream-export: its build ended · Stopped by an error · Because failed",
+      );
+      await settled();
+      journal(f.repo, a, "executor-started", {
+        executor: { kind: "loop" },
+        phases: [],
+      });
+      h.act(a);
+      expect(h.waiting()).toBeUndefined();
+    } finally {
+      build.release();
+    }
+    h.act(a);
+    expect(h.waiting()).toBeUndefined();
+    // Of two ends of a kind the later one is what there is to say.
+    stopped(h, b, "failed");
+    stopped(h, b, "completed", { says: "Finished", level: "success" });
+    expect(h.session(b).notes.unread).toHaveLength(1);
+    expect(h.waiting()).toBe("sort-list: its build ended · Finished");
+    expect(notifications()[0]).toMatchObject({ urgency: "finished" });
+    // The hub's model still hears of each.
+    expect(h.session(b).notes.news).toHaveLength(2);
     expect(h.told).toEqual([]);
   });
 
-  it("says nothing of what is on screen, nor of a session that was stopped", async () => {
+  it("takes what a host from before an update noted as it is: nothing unread, and its news the oldest", async () => {
     const h = start();
     await inside(h, a);
-    h.ask(a, select("q1", "Of a?"));
+    await inside(h, b);
     leaveRoom();
-    const stop = followObjectives(
-      () => {},
-      () => ({ standing: [a] }),
-    );
-    h.ask(a, select("q2", "In the list?"));
-    stop();
-    // One of whose agents they read a transcript.
-    const covered = followObjectives(
-      () => {},
-      () => ({ standing: [], detail: b }),
-    );
-    h.visits.enter(f.repo, b);
-    leaveRoom();
-    h.change(b, { name: "ready" });
-    h.ask(b, select("q3", "Behind it?"));
-    covered();
-    expect(h.told.splice(0)).toEqual([
-      "Sort the list · needs you: Behind it? · /obj open sort-list",
+    // Such a host is not replaced by a reload, and its notes know neither.
+    const notes = h.session(a).notes as unknown as Record<string, unknown>;
+    delete notes.unread;
+    h.session(a).notes.news.push({
+      what: "needs you",
+      says: "From before?",
+      level: "warning",
+      request: "q0",
+    } as never);
+    h.session(a).notes.questions.add("q0");
+    h.session(a).notes.told = 1;
+    h.session(a).questions = [select("q0", "From before?")];
+    reload(h);
+    expect(h.waiting()).toBe("! stream-export: From before?");
+    h.ask(b, select("q1", "Of b?"));
+    h.ask(a, select("q0", "From before?"));
+    expect(h.waiting()).toBe("! 2 · sort-list: Of b?");
+    h.ask(a);
+    stopped(h, a, "failed");
+    // The newest is first in the list, and the footer names what needs them.
+    expect(notifications().map(({ name }) => name)).toEqual([
+      "stream-export",
+      "sort-list",
     ]);
-    // Later either: they have seen it.
-    h.act(a);
-    h.act(a, { stopped: true });
-    h.change(a, { name: "exited", reason: "Stopped" });
+    expect(h.waiting()).toBe("! 2 · sort-list: Of b?");
     expect(h.told).toEqual([]);
+  });
+
+  it("has what a tool of the hub asked in vain until it is opened or dismissed, and says it whole in its room, once", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    const lose = () => {
+      h.session(a).notes.news.push({
+        what: "it was not started",
+        says: "No plan\nyet",
+        level: "error",
+        unseen: true,
+        at: Date.now(),
+      });
+      h.act(a);
+      h.act(a);
+    };
+    lose();
+    expect(h.waiting()).toBe(
+      "! stream-export: it was not started · No plan yet",
+    );
+    // A build that begins does not make it untrue: nobody read it.
+    const build = acquireOwnership(executorLock(f.repo, a));
+    try {
+      h.act(a);
+      expect(h.waiting()).toBe(
+        "! stream-export: it was not started · No plan yet",
+      );
+    } finally {
+      build.release();
+    }
+    reload(h);
+    expect(h.told).toEqual([]);
+    expect(notifications()).toMatchObject([
+      { source: "objective", urgency: "failed", title: "Stream the export" },
+    ]);
+    // Opened, it is said in the room, where nothing else shows it.
+    visits?.enter(f.repo, a);
+    expect(h.waiting()).toBeUndefined();
+    const said = () => screen().split("it was not started: No plan").length;
+    expect(said()).toBe(2);
+    leaveRoom();
+    visits?.enter(f.repo, a);
+    expect(said()).toBe(2);
+    leaveRoom();
+    expect(h.waiting()).toBeUndefined();
+    // Dismissed instead, it is said nowhere.
+    lose();
+    const [again] = notifications();
+    again?.dismiss?.({} as ModeContext);
+    expect(h.waiting()).toBeUndefined();
+    visits?.enter(f.repo, a);
+    expect(said()).toBe(2);
+    expect(h.told).toEqual([]);
+  });
+
+  it("has a problem that a session tells of while nobody is in it, and no line in the hub's chat", async () => {
+    const h = start();
+    await inside(h, a);
+    // In its room it is said there, and waits nowhere.
+    h.tell(h.session(a), { type: "problem", message: "No lock to release" });
+    expect(screen()).toContain("No lock to release");
+    leaveRoom();
+    expect(h.waiting()).toBeUndefined();
+    h.tell(h.session(a), { type: "problem", message: "Its lock\nis held" });
+    expect(h.told).toEqual([]);
+    expect(h.waiting()).toBe(
+      "stream-export: its session has a problem · Its lock is held",
+    );
+    expect(notifications()[0]).toMatchObject({ urgency: "warning" });
+    expect(h.session(a).notes.news).toEqual([]);
+    reload(h);
+    expect(h.waiting()).toBe(
+      "stream-export: its session has a problem · Its lock is held",
+    );
+    visits?.enter(f.repo, a);
+    expect(screen()).toContain("its session has a problem: Its lock");
+    expect(h.waiting()).toBeUndefined();
+  });
+
+  it("keeps how a build ended that a hub reads while that build still holds its lock", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    h.visits.close();
+    // The build wrote its end and has not let go yet; the hub reloads.
+    journal(f.repo, a, "executor-started", {
+      executor: { kind: "loop" },
+      phases: [],
+    });
+    const build = acquireOwnership(executorLock(f.repo, a));
+    h.session(a).notes.build = "";
+    await settled();
+    journal(f.repo, a, "executor-stopped", {
+      executor: { kind: "loop" },
+      reason: "Because failed",
+      cause: "failed",
+      ended: { says: "Stopped by an error", level: "error" },
+    });
+    const said =
+      "! stream-export: its build ended · Stopped by an error · Because failed";
+    try {
+      reload(h);
+      expect(h.waiting()).toBe(said);
+    } finally {
+      build.release();
+    }
+    h.act(a);
+    expect(h.waiting()).toBe(said);
+  });
+
+  it("has only the objectives of the repository the hub is in, and keeps the others' for when it is back", async () => {
+    let repo: typeof f.repo | undefined;
+    const h = start({ repo: () => repo });
+    await inside(h, a);
+    leaveRoom();
+    stopped(h, a, "failed");
+    // Where the hub is, is not known yet.
+    expect(notifications()).toEqual([]);
+    // Another repository: nothing of this one waits there, or is dismissed.
+    repo = { ...f.repo, storage: `${f.repo.storage}-other` };
+    h.visits.changed();
+    expect(notifications()).toEqual([]);
+    expect(h.session(a).notes.unread).toHaveLength(1);
+    repo = f.repo;
+    h.visits.changed();
+    expect(h.waiting()).toBe(
+      "! stream-export: its build ended · Stopped by an error · Because failed",
+    );
+  });
+
+  it("dismisses of an objective what its row said, and nothing that came since", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    const lose = (says: string) => {
+      h.session(a).notes.news.push({
+        what: "it was not started",
+        says,
+        level: "error",
+        unseen: true,
+        at: Date.now(),
+      });
+      h.act(a);
+    };
+    lose("No plan yet");
+    const [first] = notifications();
+    lose("No outcome yet");
+    const [second] = notifications();
+    // The same objective, and another thing to say.
+    expect(second?.key).toBe(first?.key);
+    expect(second?.revision).not.toBe(first?.revision);
+    expect(second?.reason).toBe("it was not started · No outcome yet");
+    first?.dismiss?.({} as ModeContext);
+    expect(notifications()).toMatchObject([
+      { reason: "it was not started · No outcome yet" },
+    ]);
+    expect(h.session(a).notes.unread).toHaveLength(1);
+    notifications()[0]?.dismiss?.({} as ModeContext);
+    expect(notifications()).toEqual([]);
+    // What it asks is another thing again, by the question.
+    h.ask(a, select("q1", "Go on?"));
+    const asks = notifications()[0]?.revision;
+    h.ask(a, select("q2", "Really?"));
+    expect(notifications()[0]?.revision).not.toBe(asks);
+  });
+
+  it("says that the list may be another for what the other objectives do, not for a turn in the one the user is in", async () => {
+    const h = start();
+    await inside(h, b);
+    await inside(h, a);
+    h.ask(b, select("q1", "Of b?"));
+    const heard = vi.fn();
+    const stop = followNotifications(heard);
+    try {
+      h.act(a, { busy: true });
+      h.act(a, replied("Done"));
+      h.ask(a, select("q2", "Of a?"));
+      expect(heard).not.toHaveBeenCalled();
+      expect(h.waiting()).toBe("! sort-list: Of b?");
+      h.ask(b);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it("settles with a close what was asked in vain while no hub listened, and hands back a problem the stop ran into", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    stopped(h, a, "failed");
+    // The user closes it: what ended there is read.
+    expect(retire(h.host, f.repo, a)).toEqual([]);
+    // The hub reloads while its session stops, and a message is lost with it.
+    h.visits.close();
+    h.session(a).notes.news.push({
+      what: "the hub's message was not delivered",
+      says: "Too late",
+      level: "error",
+      unseen: true,
+      at: Date.now(),
+    });
+    // The stop itself could not clean up, which no close settles.
+    unreadOf(h.session(a).notes).push({
+      what: PROBLEM,
+      says: "Commands it started may still be running",
+      level: "warning",
+      unseen: true,
+      at: Date.now(),
+    });
+    const heard = h.session(a).notes.heard;
+    expect(retire(h.host, f.repo, a)).toEqual([
+      "Commands it started may still be running",
+    ]);
+    // Until somebody said it, it waits: for the hub that comes.
+    reload(h);
+    expect(h.waiting()).toBe(
+      "stream-export: its session has a problem · Commands it started may still be running",
+    );
+    saidProblems(h.host, f.repo, a);
+    visits?.changed();
+    expect(h.waiting()).toBeUndefined();
+    expect(h.session(a).notes.unread).toEqual([]);
+    // The hub's model still hears of the message.
+    expect(h.session(a).notes.heard).toBe(heard);
+    expect(h.session(a).notes.news.at(-1)?.says).toBe("Too late");
+  });
+
+  it("has nothing of an objective that was closed or archived from outside it", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    stopped(h, a, "failed");
+    expect(h.waiting()).toBe(
+      "! stream-export: its build ended · Stopped by an error · Because failed",
+    );
+    h.visits.retire(f.repo, a);
+    expect(h.waiting()).toBeUndefined();
+    reload(h);
+    expect(h.waiting()).toBeUndefined();
   });
 });
 
@@ -1363,7 +1891,7 @@ it("opens no line to type in once the user is out, and closes one they left open
     leaveRoom();
     await settled();
     expect(h.input).not.toHaveBeenCalled();
-    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(h.waiting()).toBe("! stream-export: Your name?");
     h.visits.enter(f.repo, a);
     await settled();
     expect(asked()).toContain("Your name?");
@@ -1410,7 +1938,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
   Object.assign(t.ctx.ui, { select: dialog });
   visits = new Visits({
     ctx: t.ctx,
-    notice: t.notice,
+    repo: () => f.repo,
     host: h.host,
     obj: h.obj,
     archive: async () => true,
@@ -1428,7 +1956,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
   // Out of it, a reload stays in the hub.
   visits = new Visits({
     ctx: t.ctx,
-    notice: t.notice,
+    repo: () => f.repo,
     host: h.host,
     obj: h.obj,
     archive: async () => true,
@@ -1444,7 +1972,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   const launch = { entry: ENTRY, pi: "/nowhere/pi" };
   visits = new Visits({
     ctx: t.ctx,
-    notice: t.notice,
+    repo: () => f.repo,
     host,
     launch,
     obj: async () => {},
@@ -1480,7 +2008,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   );
   await vi.waitFor(() => expect(asked()).toContain("Which format?"));
   leaveRoom();
-  expect(t.waiting()).toBe("! stream-export needs you");
+  expect(t.waiting()).toBe("! stream-export: Which format?");
   enterRoom(own);
   expect(asked()).toContain("Which format?");
   process.kill(f.pid(a), "SIGKILL");
@@ -1717,6 +2245,163 @@ describe("/obj in a hub", () => {
     }
   });
 
+  it("lets nothing wait of what ended once the user closed its session or archived it from the hub, or the hub opened it again", async () => {
+    const key = await f.objective("Seal the socket");
+    const { slug } = loadObjective(f.repo, key);
+    // The context a mode has: its `ui` is the one a room holds.
+    let ctx: ExtensionContext | undefined;
+    const pi = await startPi({
+      cwd: f.bare.main,
+      mode: "tui",
+      wire: (api) => {
+        api.on("session_start", (_event, started) => {
+          // As the editor's wiring has it heed a room.
+          holdHubUI(started.ui);
+          ctx = started;
+        });
+        wireOrca(api, { sessions: { entry: ENTRY, pi: PI } });
+      },
+    });
+    /** What the list has of the objectives that wait. */
+    const waits = () =>
+      notifications()
+        .filter(({ source }) => source === "objective")
+        .map(({ name, reason }) => `${name}: ${reason}`)[0];
+    const session = () => objectiveHost().get(f.repo, key) as ObjectiveSession;
+    const open = () =>
+      objectiveHost().open({
+        repo: f.repo,
+        key,
+        hub: f.bare.main,
+        logs: f.logs,
+        entry: ENTRY,
+        pi: PI,
+      });
+    /** A build its session ran ends: the hub hears of it with the next thing that session does. */
+    const built = async () => {
+      journal(f.repo, key, "executor-stopped", {
+        executor: { kind: "loop" },
+        reason: "Because failed",
+        cause: "failed",
+      });
+      await session().control("bash", { command: "true" });
+      expect(waits()).toBe(`${slug}: its build ended · Because failed`);
+    };
+    try {
+      // The user is never in its room, and the `o` view is not open.
+      await open().ready;
+      await built();
+      // They close its session from the hub: they have dealt with it. What
+      // the stop itself runs into is said with the answer, whole.
+      const closing = session();
+      const stop = closing.stop.bind(closing);
+      closing.stop = async () => {
+        await stop();
+        unreadOf(closing.notes).push({
+          what: PROBLEM,
+          says: "Commands it started\nmay still be running",
+          level: "warning",
+          unseen: true,
+          at: Date.now(),
+        });
+      };
+      await pi.say(`/obj close ${key}`);
+      expect(pi.said().slice(-2)).toEqual([
+        "Closed the session of Seal the socket",
+        "Commands it started\nmay still be running",
+      ]);
+      expect(waits()).toBeUndefined();
+      // It ends by itself, and the hub opens it again: it is up.
+      await open().ready;
+      process.kill(f.pid(key), "SIGKILL");
+      await vi.waitFor(() =>
+        expect(waits()).toMatch(new RegExp(`^${slug}: its session ended · `)),
+      );
+      f.expire(sessionLock(f.repo, key));
+      await open().ready;
+      expect(waits()).toBeUndefined();
+      // They archive it from the hub: it can be neither opened nor seen.
+      await built();
+      await pi.say(`/obj archive ${slug}`);
+      expect(loadObjective(f.repo, key).archive).toBeDefined();
+      expect(waits()).toBeUndefined();
+      // A problem of its stop that nobody was told, as when a reload
+      // overtook the archive, still waits: it is all that does.
+      unreadOf(session().notes).push(
+        {
+          what: "its build ended",
+          says: "Because failed",
+          level: "error",
+          at: Date.now(),
+        },
+        {
+          what: PROBLEM,
+          says: "Commands it started\nmay still be running",
+          level: "warning",
+          unseen: true,
+          at: Date.now(),
+        },
+      );
+      refreshNotifications();
+      expect(waits()).toBe(
+        `${slug}: its session has a problem · Commands it started\nmay still be running`,
+      );
+      // It cannot be opened: opening its row goes back to the chat and says
+      // there, whole and once, what the problem is and of which objective.
+      const problem =
+        "Seal the socket (archived): its session has a problem: Commands it started\nmay still be running";
+      const opened = () => {
+        const before = pi.said().length;
+        const mode = {
+          ctx,
+          switchTo: vi.fn(() =>
+            // Nothing is said while the list still covers the chat.
+            expect(pi.said()).toHaveLength(before),
+          ),
+        } as unknown as ModeContext & { switchTo: ReturnType<typeof vi.fn> };
+        const row = notifications().find(({ name }) => name === slug);
+        expect(row?.open(mode)).toBeUndefined();
+        expect(mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
+      };
+      opened();
+      expect(pi.said().at(-1)).toBe(problem);
+      expect(waits()).toBeUndefined();
+      // From the room of another objective, it is said in what they see there.
+      const other = await f.objective("Fit the lid");
+      await pi.say(`/obj open ${other}`);
+      await (objectiveHost().get(f.repo, other) as ObjectiveSession).ready;
+      unreadOf(session().notes).push({
+        what: PROBLEM,
+        says: "Commands it started\nmay still be running",
+        level: "warning",
+        unseen: true,
+        at: Date.now(),
+      });
+      refreshNotifications();
+      opened();
+      await vi.waitFor(() =>
+        expect(screen().replace(/\s+/g, " ")).toContain(
+          `Hub: ${problem.replace(/\s+/g, " ")}`,
+        ),
+      );
+      expect(waits()).toBeUndefined();
+      leaveRoom();
+      // The hub's model still hears of all of it.
+      const { news, unread } = objectiveHost().notes(f.repo, key);
+      expect(unread).toEqual([]);
+      expect(news.map(({ what }) => what)).toEqual([
+        "its build ended",
+        "its session ended",
+        "its build ended",
+      ]);
+      expect(currentRoom()).toBeUndefined();
+    } finally {
+      pi.ui.confirm.mockReset();
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  });
   it("names the planning that closing would stop, and stops it only with --stop", async () => {
     const key = await f.objective("Plan for good", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
@@ -1837,6 +2522,112 @@ describe("/obj in a hub", () => {
     }
   });
 
+  it("goes into the session the host runs of the objective that is loaded here, as after a switch into its worktree", async () => {
+    const key = await f.objective("Fit the hinge");
+    const { worktree } = loadObjective(f.repo, key);
+    const running = objectiveHost().open({
+      repo: f.repo,
+      key,
+      hub: f.bare.main,
+      logs: f.logs,
+      entry: ENTRY,
+      pi: PI,
+    });
+    await running.ready;
+    // A Pi in its worktree has it loaded, to read: its session owns it.
+    const pi = await startPi({
+      cwd: worktree,
+      mode: "tui",
+      wire: (api) => wireOrca(api, { sessions: { entry: ENTRY, pi: PI } }),
+    });
+    try {
+      expect(loadedObjective(f.repo)).toBe(key);
+      await pi.say(`/obj open ${key}`);
+      expect(currentRoom()?.id).toBe(objectiveDir(f.repo, key));
+      // It ends by itself: what it left is in its room still, and that is
+      // where opening it goes, not into this chat.
+      leaveRoom();
+      process.kill(f.pid(key), "SIGKILL");
+      await running.ended.catch(() => {});
+      await vi.waitFor(() =>
+        expect(objectiveHost().notes(f.repo, key).unread).toHaveLength(1),
+      );
+      f.expire(sessionLock(f.repo, key));
+      await pi.say(`/obj open ${key}`);
+      expect(currentRoom()?.id).toBe(objectiveDir(f.repo, key));
+      expect(objectiveHost().notes(f.repo, key).unread).toEqual([]);
+    } finally {
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  });
+
+  it("stays in the conversation that owns the objective, although the host keeps a session of it that was closed", async () => {
+    const key = await f.objective("Hang the door");
+    const { worktree } = loadObjective(f.repo, key);
+    const closed = objectiveHost().open({
+      repo: f.repo,
+      key,
+      hub: f.bare.main,
+      logs: f.logs,
+      entry: ENTRY,
+      pi: PI,
+    });
+    await closed.ready;
+    await closed.stop();
+    // What it left that nobody read: an end, what the hub's model asked of it
+    // in vain, and a problem of its stop.
+    closed.lose("it was not told", "The message did not reach it");
+    unreadOf(closed.notes).push(
+      {
+        what: "its build ended",
+        says: "Because failed",
+        level: "error",
+        at: Date.now(),
+      },
+      {
+        what: PROBLEM,
+        says: "Commands it started may still be running",
+        level: "warning",
+        unseen: true,
+        at: Date.now(),
+      },
+    );
+    // A Pi in its worktree loads it and owns it: nobody else does.
+    const pi = await startPi({
+      cwd: worktree,
+      mode: "tui",
+      wire: (api) => wireOrca(api, { sessions: { entry: ENTRY, pi: PI } }),
+    });
+    try {
+      expect(loadedObjective(f.repo)).toBe(key);
+      expect(() => assertHeld(f.repo, key)).not.toThrow();
+      await pi.say(`/obj open ${key}`);
+      // No room, whose session could not start beside this one.
+      expect(currentRoom()).toBeUndefined();
+      expect(objectiveHost().get(f.repo, key)?.over).toBe(true);
+      expect(loadedObjective(f.repo)).toBe(key);
+      expect(() => assertHeld(f.repo, key)).not.toThrow();
+      // Opened here, what was unread is read, and what nothing shows is
+      // said as its room would say it; the hub's model still hears of it.
+      expect(closed.notes.unread).toEqual([]);
+      expect(pi.said()).toEqual(
+        expect.arrayContaining([
+          "it was not told: The message did not reach it",
+          `${PROBLEM}: Commands it started may still be running`,
+        ]),
+      );
+      expect(closed.notes.news.map(({ what }) => what)).toContain(
+        "it was not told",
+      );
+    } finally {
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  });
+
   it("ends a command quietly that a reload overtook, and the other sessions go on", async () => {
     const c = await f.objective("Go on");
     const pi = await hub(ENTRY);
@@ -1859,14 +2650,44 @@ describe("/obj in a hub", () => {
       );
       await Promise.all([closed.ready, other.ready]);
       const pid = f.pid(a);
+      // Something ended there that the user has not looked at.
+      unreadOf(closed.notes).push({
+        what: "its build ended",
+        says: "Stopped",
+        level: "error",
+        at: Date.now(),
+      });
       // It takes its time to end.
       process.kill(pid, "SIGSTOP");
       give(`/obj close ${a}`);
       await vi.waitFor(() => expect(closed.over).toBe(true));
       await pi.runtime.session.reload();
       expect(alive(pid)).toBe(true);
+      // The stop runs into something, and the hub that listens by now notes
+      // it, beside what ended there meanwhile.
+      unreadOf(closed.notes).push(
+        {
+          what: "its build ended",
+          says: "Because failed",
+          level: "error",
+          at: Date.now(),
+        },
+        {
+          what: PROBLEM,
+          says: "Commands it started may still be running",
+          level: "warning",
+          unseen: true,
+          at: Date.now(),
+        },
+      );
       process.kill(pid, "SIGCONT");
       await closed.ended;
+      // They closed it: what ended waits no more, although the hub that was
+      // asked is gone. That hub can say nothing, so the problem still waits.
+      await vi.waitFor(() =>
+        expect(closed.notes.unread).toMatchObject([{ what: PROBLEM }]),
+      );
+      closed.notes.unread.length = 0;
       // The worktree of a new one is still being added.
       const before = objectiveKeys(f.repo);
       fs.mkdirSync(path.dirname(hook), { recursive: true });

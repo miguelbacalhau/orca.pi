@@ -23,6 +23,10 @@ import {
 } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { currentRoom } from "../../../src/core/modal/api.ts";
+import {
+  notifications,
+  refreshNotifications,
+} from "../../../src/core/notifications/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { prepareSession } from "../../../src/session/worktrees/session.ts";
 import {
@@ -36,6 +40,7 @@ import {
   type ObjectiveHost,
   type ObjectiveSession,
   objectiveHost,
+  unreadOf,
 } from "../../../src/workflows/orca/objective-host.ts";
 import { runningBuild } from "../../../src/workflows/orca/objective-owner.ts";
 import {
@@ -424,8 +429,16 @@ describe("the hub's tools", () => {
     const before = events().length;
     await session(planned).stop();
     const what = 'the hub\'s message "Too late" was not delivered';
+    // It waits among the notifications, and is no line in the chat.
+    const lost = () =>
+      notifications().filter(({ reason }) =>
+        reason.includes("was not delivered"),
+      );
     await vi.waitFor(
-      () => expect(lines()).toContain("was not delivered"),
+      () =>
+        expect(lost()).toMatchObject([
+          { source: "objective", urgency: "failed", name: "two-files" },
+        ]),
       wait,
     );
     await objectiveHost().open({
@@ -442,7 +455,8 @@ describe("the hub's tools", () => {
       { objective: planned, event: what },
     ]);
     await pi.session.reload();
-    expect(lines().split("was not delivered")).toHaveLength(2);
+    expect(lost()).toHaveLength(1);
+    expect(lines()).not.toContain("was not delivered");
   });
 
   it("have no word of a session cancel its build, in the turn a message of theirs starts", async () => {
@@ -578,7 +592,15 @@ describe("the hub's tools", () => {
     expect(events().slice(before)).toMatchObject([
       { event: "its build ended", says: "All done" },
     ]);
-    expect(lines().split("All done")).toHaveLength(2);
+    // The user reads it among the notifications, and in no line of the chat.
+    expect(lines()).not.toContain("All done");
+    expect(notifications()).toContainEqual(
+      expect.objectContaining({
+        source: "objective",
+        name: "two-files",
+        reason: "its build ended · All done",
+      }),
+    );
     await session(planned).stop();
   });
 
@@ -633,6 +655,12 @@ describe("the hub's tools", () => {
     await session(planned).stop();
   });
 
+  /** What the list has of objective `key`. */
+  const waiting = (key: string) =>
+    notifications().filter(
+      ({ source, id }) => source === "objective" && id.endsWith(key),
+    );
+
   it("archive an objective and restore it when the user asks, and never otherwise", async () => {
     const key = await f.objective("Park this");
     const { worktree, branch } = loadObjective(f.repo, key);
@@ -652,11 +680,21 @@ describe("the hub's tools", () => {
     expect(loadObjective(f.repo, key).archive).toBeUndefined();
     // Its session runs, and ends with it.
     await data("hub_send", { objective: key, message: "Hello" });
+    // What ended there waits for nobody once it is archived, as by `/obj archive`.
+    unreadOf(session(key).notes).push({
+      what: "its build ended",
+      says: "Because failed",
+      level: "error",
+      at: Date.now(),
+    });
+    refreshNotifications();
+    expect(waiting(key)).toHaveLength(1);
     expect(await data(...call)).toMatchObject({
       objective: key,
       status: "archived",
       says: expect.stringContaining("/obj archive --undo park-this"),
     });
+    expect(waiting(key)).toEqual([]);
     expect(session(key).over).toBe(true);
     expect(fs.existsSync(worktree)).toBe(false);
     expect(loadObjective(f.repo, key).archive?.outcome).toBe("set-aside");
@@ -686,12 +724,21 @@ describe("the hub's tools", () => {
     }, wait);
     await vi.waitFor(() => expect(session(key).busy).toBe(false), wait);
     expect(loadObjective(f.repo, key).archive).toBeUndefined();
+    unreadOf(session(key).notes).push({
+      what: "its build ended",
+      says: "Because failed",
+      level: "error",
+      at: Date.now(),
+    });
+    refreshNotifications();
+    expect(waiting(key)).toHaveLength(1);
     await session(key).fromUser(words);
     await vi.waitFor(
       () => expect(loadObjective(f.repo, key).archive).toBeDefined(),
       wait,
     );
     await vi.waitFor(() => expect(lines()).toContain("Set Drop this"), wait);
+    expect(waiting(key)).toEqual([]);
     expect(session(key).over).toBe(true);
     expect(fs.existsSync(worktree)).toBe(false);
   });
@@ -714,6 +761,12 @@ describe("the hub's tools", () => {
     await session(other).fromUser("No, keep it");
     await vi.waitFor(() => expect(waits(other)).toBe(false), wait);
     expect(loadObjective(f.repo, key).archive).toBeUndefined();
+    unreadOf(session(key).notes).push({
+      what: "its build ended",
+      says: "Because failed",
+      level: "error",
+      at: Date.now(),
+    });
     await pi.session.reload();
     await vi.waitFor(
       () => expect(loadObjective(f.repo, key).archive).toBeDefined(),
@@ -723,6 +776,8 @@ describe("the hub's tools", () => {
       () => expect(lines()).toContain("Set Asked in between"),
       wait,
     );
+    expect(session(key).notes.unread).toEqual([]);
+    expect(waiting(key)).toEqual([]);
     expect(session(other).over).toBe(false);
     expect(loadObjective(f.repo, other).archive).toBeUndefined();
     await session(other).stop();
@@ -935,7 +990,7 @@ describe("the hub's tools", () => {
       ...{ questions: [], queued: [], beside: [] as object[] },
       reply: { id: "r1", says: "Which one?", read: false },
       notes: {
-        ...{ news: [], told: 0, heard: 0, build: "", ended: 0 },
+        ...{ news: [], told: 0, unread: [], heard: 0, build: "", ended: 0 },
         questions: new Set<string>(),
       },
     };
