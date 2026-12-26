@@ -39,3 +39,14 @@ describe("the spec stands alone", () => {
     );
   });
 });
+
+describe("the implementer", () => {
+  it("records what it ran in the product and what that answered", () => {
+    const prompt = flat(implementAgent.systemPrompt);
+    expect(prompt).toContain(
+      "what you ran, with which input, and what the product answered",
+    );
+    expect(prompt).toContain('"It works" is no record');
+    expect(prompt).toContain("when a later turn changes what an earlier one");
+  });
+});

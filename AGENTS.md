@@ -629,7 +629,8 @@ the loaded objective and are named `obj_*`. Where things live:
   none links what an earlier run of it wrote. What a check reads beside its paths is
   `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.
 - The spec stands alone (`specAlone` in `agents/instructions.ts`, `conversation.md`): whoever
-  plans, builds or judges reads it and no issue.
+  plans, builds or judges reads it and no issue. The implementer records in its `summary` what
+  it ran in the product, which is all the inspector is handed of it.
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
   say it with `verdict`, and check the tip that was shown again through the session GitHub provider
   right before anything is published (`recheck`).

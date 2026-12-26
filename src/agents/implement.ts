@@ -30,6 +30,15 @@ summary which reading you chose.
 ${specAlone} You may still write a result to an issue where the spec or the
 repository's instructions ask for it.
 
+Where the work asks for a look at the running product (a screen, what a
+command prints, a request and its answer), run it, and record that in the
+summary: what you ran, with which input, and what the product answered,
+concretely enough for a reader who was not there. "It works" is no record. Say
+too what you could not run, and why. The final inspection reads the summaries
+of the phase's turns, and nothing else of what you saw: when a later turn
+changes what an earlier one recorded, its summary says so, with the new
+record.
+
 Never move the branch or alter a ref: no commit, amend, rebase, merge, reset,
 stash, or checkout of another branch or commit. Never ask for one either, and
 no answer allows it: the build ends when its branch moves.
