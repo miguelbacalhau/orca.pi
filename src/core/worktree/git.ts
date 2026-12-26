@@ -628,8 +628,9 @@ export interface Pending {
   tip: string;
   /**
    * A digest of what would be committed: the index when `staged`, else the
-   * index, every unstaged change and every untracked file (by size and time
-   * of change, never by content, which may be large).
+   * index, every unstaged change and every untracked file (by size, mode
+   * and time of change, never by content, which may be large), over the
+   * whole checkout wherever in it `cwd` is.
    */
   changes: string;
 }
@@ -644,28 +645,33 @@ export async function pending(
     const result = await exec.exec("git", args, { cwd });
     return result.code === 0 ? result.stdout.trim() : "";
   };
+  // From the top, as the commit is: in a directory below it git lists that
+  // directory alone.
+  const root = await git(exec, cwd, ["rev-parse", "--show-toplevel"]);
   const hash = createHash("sha256");
-  hash.update(await git(exec, cwd, ["ls-files", "--stage", "-z"]));
+  hash.update(await git(exec, root, ["ls-files", "--stage", "-z"]));
   if (!staged) {
     hash.update(
-      await git(exec, cwd, [
+      await git(exec, root, [
         "diff",
         "--binary",
         "--no-ext-diff",
         "--no-textconv",
       ]),
     );
-    const others = await git(exec, cwd, [
+    const others = await git(exec, root, [
       "ls-files",
       "--others",
       "--exclude-standard",
       "-z",
     ]);
     for (const name of others.split("\0").filter(Boolean)) {
-      const stat = fs.lstatSync(path.join(cwd, name), {
+      const stat = fs.lstatSync(path.join(root, name), {
         throwIfNoEntry: false,
       });
-      hash.update(JSON.stringify([name, stat?.size, stat?.mtimeMs]));
+      hash.update(
+        JSON.stringify([name, stat?.size, stat?.mtimeMs, stat?.mode]),
+      );
     }
   }
   return {

@@ -10,6 +10,7 @@ import {
   listWorktrees,
   locateRepo,
   merge,
+  pending,
   pendingChanges,
   readSnapshot,
   removeWorktree,
@@ -335,6 +336,30 @@ describe("commit", () => {
     );
     expect(await pendingChanges(exec, repo.feature)).toEqual(["unstaged.txt"]);
     fs.rmSync(path.join(repo.feature, "unstaged.txt"));
+  });
+
+  it("sees from a directory below the top what a commit of everything takes: a new file beside it, staged work there, a mode", async () => {
+    const below = path.join(repo.feature, "below");
+    fs.mkdirSync(below);
+    const beside = path.join(repo.feature, "beside.sh");
+    const changes = async (staged = false) =>
+      (await pending(exec, below, staged)).changes;
+    const first = await changes();
+    fs.writeFileSync(beside, "echo\n");
+    const second = await changes();
+    expect(second).not.toBe(first);
+    // The same size and time, executable now.
+    const { atime, mtime } = fs.statSync(beside);
+    fs.chmodSync(beside, 0o755);
+    fs.utimesSync(beside, atime, mtime);
+    const third = await changes();
+    expect(third).not.toBe(second);
+    const index = await changes(true);
+    git(repo.feature, "add", "beside.sh");
+    expect(await changes(true)).not.toBe(index);
+    git(repo.feature, "rm", "-q", "-f", "--cached", "beside.sh");
+    fs.rmSync(beside);
+    fs.rmSync(below, { recursive: true });
   });
 
   it("throws when there is nothing to commit", async () => {
