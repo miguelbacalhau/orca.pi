@@ -33,7 +33,7 @@ export const store = defineStore<SessionLogs | undefined>(undefined);
 /**
  * The session's log root, or undefined before `session_start` filled it.
  * Git is the source of truth: the wiring resolves it there, and
- * `/worktree init` refreshes it once it has moved the common directory,
+ * `/git worktree init` refreshes it once it has moved the common directory,
  * and the repository's own place with it.
  */
 export const logs = readonly(store);

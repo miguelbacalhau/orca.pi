@@ -1,4 +1,7 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { commandByName, registerCommand } from "./registry.ts";
 import { openMode, type Target } from "./room.ts";
 import type { CommandDefinition, VerbTable } from "./types.ts";
@@ -158,21 +161,34 @@ export function registerViewCommand(pi: ExtensionAPI, view: ViewCommand): void {
         ctx.ui.notify(viewUsage(name), rest === "help" ? "info" : "error");
         return;
       }
-      if (ctx.mode !== "tui") {
-        const line = `/${name} opens the ${name} view, which needs a terminal`;
-        if (!ctx.hasUI)
-          throw new Error(
-            `${line} (requires TUI mode, but the current mode is "${ctx.mode}")`,
-          );
-        ctx.ui.notify(line, "info");
-        return;
-      }
-      if (!openMode(view.mode ?? name))
-        ctx.ui.notify(
-          `The ${name} view cannot open over what is on screen now`,
-          "warning",
-        );
+      openView(ctx, name, view.mode);
     },
   });
   registerSlashAlias(pi, { name, description });
+}
+
+/**
+ * Opens the view of `/<name>` for the user who typed it bare, and says in a
+ * line when none opens: without a terminal, where it throws if there is
+ * nobody to tell, or over what `openMode` refuses to cover.
+ */
+export function openView(
+  ctx: ExtensionContext,
+  name: string,
+  mode = name,
+): void {
+  if (ctx.mode !== "tui") {
+    const line = `/${name} opens the ${name} view, which needs a terminal`;
+    if (!ctx.hasUI)
+      throw new Error(
+        `${line} (requires TUI mode, but the current mode is "${ctx.mode}")`,
+      );
+    ctx.ui.notify(line, "info");
+    return;
+  }
+  if (!openMode(mode))
+    ctx.ui.notify(
+      `The ${name} view cannot open over what is on screen now`,
+      "warning",
+    );
 }

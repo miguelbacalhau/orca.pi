@@ -2,14 +2,14 @@ import { Type } from "typebox";
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import { inspectionTools } from "./instructions.ts";
 
-/** What `/commit` asks the drafting subagent for. */
+/** What `/git commit` asks the drafting subagent for. */
 export const commitMessageSchema = Type.Object({
   /** A Conventional Commit: `type(scope): summary`, optional body after a blank line. */
   message: Type.String(),
 });
 
 /**
- * The agent `/commit` spawns when no message is given. It runs in the
+ * The agent `/git commit` spawns when no message is given. It runs in the
  * checkout being committed and reads the diff itself; the JSON instruction
  * is rendered from `commitMessageSchema` by `core/subagents`.
  */

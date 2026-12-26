@@ -212,7 +212,7 @@ class FakeSession {
   control = (type: string, options: object = {}) =>
     type === "get_commands"
       ? Promise.resolve({
-          commands: [{ name: "obj" }, { name: "commit" }, { name: "orca" }],
+          commands: [{ name: "obj" }, { name: "git" }, { name: "orca" }],
         })
       : this.took(
           `${type} ${JSON.stringify(options)}`,
@@ -494,7 +494,16 @@ describe("an objective the user is in", () => {
     expect(await to("hi")).toEqual(["steer: hi"]);
     expect(await to("then", "followUp")).toEqual(["followUp: then"]);
     expect(await to("/obj start")).toEqual(["prompt: /obj start"]);
-    expect(await to("/commit")).toEqual(["prompt: /commit"]);
+    // Of /git the second word decides: a commit and a pull request are the
+    // objective's, a worktree is the repository's.
+    expect(await to("/git commit")).toEqual(["prompt: /git commit"]);
+    expect(await to("/git pr create")).toEqual(["prompt: /git pr create"]);
+    expect(await to("/git help")).toEqual(["prompt: /git help"]);
+    for (const line of ["/git worktree", "/git  worktree add topic/x"])
+      expect(await to(line), line).toEqual({
+        refused:
+          "/git worktree is about the repository, not this objective: esc goes to the hub, which runs it",
+      });
     expect(await to("/compact keep it")).toEqual([
       'compact {"customInstructions":"keep it"}',
     ]);
@@ -545,11 +554,12 @@ describe("an objective the user is in", () => {
     expect(editor.reload).toHaveBeenCalledOnce();
     // A view's command, typed bare, opens the view here as its key does,
     // and nothing is sent or run.
-    for (const view of ["health", "obj", "agents", "notifications"])
+    for (const view of ["health", "obj", "git", "agents", "notifications"])
       expect(await to(`/${view}`), view).toEqual([]);
     expect(editor.open.mock.calls).toEqual([
       ["health"],
       ["obj"],
+      ["git"],
       ["agents"],
       ["notifications"],
     ]);
@@ -588,7 +598,6 @@ describe("an objective the user is in", () => {
       "/health status",
       "/health setup",
       "/health fix H-20261225100000-ab12cd34",
-      "/worktree switch main",
       "/settings",
       "/model",
       "/nope",
@@ -988,7 +997,7 @@ describe("the questions of the objectives", () => {
     // Nor is one sent with it that was sent before it came.
     expect(await to("go", "prompt", "p1")).toEqual(["steer: go"]);
     expect(await to("go")).toEqual(["steer with p2: go"]);
-    // The draft of a pull request, which /pr create put in its chat, is asked
+    // The draft of a pull request, which /git pr create put in its chat, is asked
     // the same way, beside the plan that still waits.
     const session = h.session(a);
     let entry: unknown;

@@ -29,7 +29,7 @@ export interface Repository {
   storage: string;
 }
 /**
- * Thrown by `repository` in a conventional checkout `/worktree init` could
+ * Thrown by `repository` in a conventional checkout `/git worktree init` could
  * convert: no layout yet rather than a broken one.
  */
 export class NotBareLayout extends Error {

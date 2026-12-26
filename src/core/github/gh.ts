@@ -418,7 +418,7 @@ export async function pullRequestsOn(
  * branch by name would put somebody else's work on your row.
  *
  * A payload that is not an array is a failure, never an empty list. An
- * empty index is a load-bearing answer — it is what makes `/pr create`
+ * empty index is a load-bearing answer — it is what makes `/git pr create`
  * offer to open one — so a truncated body, an error object, or a `gh` that
  * changed its output shape must not be able to masquerade as "this branch
  * has no pull request".
@@ -679,7 +679,7 @@ export async function openInBrowser(
  * error. `git push -u` sets no upstream for a commit, so with `track` the
  * branch is pointed at what was pushed afterwards, as `-u` would have,
  * unless `signal` was aborted by then. It
- * is git rather than `gh`, and `/pr` needs it, so it lives here instead of
+ * is git rather than `gh`, and `/git pr` needs it, so it lives here instead of
  * reaching into `core/worktree`.
  */
 export async function pushBranch(

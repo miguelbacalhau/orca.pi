@@ -238,7 +238,7 @@ export async function freshPullRequest(
     if (opts.number === undefined && several.length > 1)
       return {
         kind: "unknown",
-        reason: `${target.branch} has ${several.length} open pull requests (${several.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /pr ${several[0]?.number} ready`,
+        reason: `${target.branch} has ${several.length} open pull requests (${several.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /git pr ${several[0]?.number} ready`,
       };
     const resolution = await resolvePullRequest(
       exec,

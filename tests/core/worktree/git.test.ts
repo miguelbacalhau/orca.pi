@@ -10,7 +10,6 @@ import {
   getSharedConfig,
   listWorktrees,
   locateRepo,
-  merge,
   pending,
   pendingChanges,
   readSnapshot,
@@ -84,7 +83,7 @@ describe("locateRepo", () => {
           expect(await locateRepo(exec, cwd)).toEqual({
             kind: "none",
             reason:
-              "not a bare-repository worktree layout; run /worktree init to convert it",
+              "not a bare-repository worktree layout; run /git worktree init to convert it",
             convertible: true,
           });
         }
@@ -156,7 +155,7 @@ describe("locateRepo", () => {
       expect(await locateRepo(exec, path.join(dir, ".git"))).toEqual({
         kind: "none",
         reason:
-          "not a bare-repository worktree layout; run /worktree init to convert it",
+          "not a bare-repository worktree layout; run /git worktree init to convert it",
         convertible: true,
       });
     } finally {
@@ -278,37 +277,6 @@ describe("pendingChanges and removeWorktree", () => {
     await removeWorktree(exec, repo.commonDir, added.path, { force: true });
     expect(fs.existsSync(added.path)).toBe(false);
     git(repo.commonDir, "branch", "-d", "topic/one");
-  });
-});
-
-describe("merge", () => {
-  it("merges with a merge commit, reports up-to-date, surfaces conflicts, and throws git's message for an unknown branch", async () => {
-    const merged = await merge(exec, repo.main, "feature/x");
-    expect(merged.status).toBe("merged");
-    expect(git(repo.main, "log", "-1", "--pretty=%P").split(" ")).toHaveLength(
-      2,
-    );
-    expect(fs.existsSync(path.join(repo.main, "feature.txt"))).toBe(true);
-
-    expect(await merge(exec, repo.main, "feature/x")).toEqual({
-      status: "up-to-date",
-    });
-
-    commitFile(repo.main, "clash.txt", "main side\n", "main clash");
-    commitFile(repo.feature, "clash.txt", "feature side\n", "feature clash");
-    const conflict = await merge(exec, repo.main, "feature/x");
-    expect(conflict).toEqual({ status: "conflict", conflicts: ["clash.txt"] });
-    // The merge is left in progress for the agent to resolve.
-    expect(
-      fs.existsSync(
-        path.join(repo.commonDir, "worktrees", "main", "MERGE_HEAD"),
-      ),
-    ).toBe(true);
-    git(repo.main, "merge", "--abort");
-
-    await expect(merge(exec, repo.main, "no-such-branch")).rejects.toThrow(
-      /no-such-branch/,
-    );
   });
 });
 

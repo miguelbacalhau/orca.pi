@@ -14,8 +14,6 @@ import {
   vi,
 } from "vitest";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
-import { registerCommand } from "../../../src/core/modal/api.ts";
-import { targetOf } from "../../../src/core/modal/room.ts";
 import worktreeExtension from "../../../src/session/worktrees/index.ts";
 import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
@@ -96,54 +94,17 @@ afterEach(() => {
 });
 
 describe("worktree wiring", () => {
-  it("registers the commands, the flag, /worktree, /wt, the notices, and the session_start hook", () => {
-    const { calls, sendUserMessage } = fakePi();
+  it("registers the flag, the notices and the session_start hook, and no command: /git is session/git's", () => {
+    const { calls } = fakePi();
     expect(calls).toEqual([
-      ["registerCommand", "worktree"],
-      ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
       ["registerEntryRenderer", "worktree:notice"],
       ["on", "session_start"],
     ]);
-    for (const name of ["worktree", "wt"]) {
-      expect(() => registerCommand({ name, execute: () => {} })).toThrow(
-        /already registered/,
-      );
+    // No name of before, and no short form, is on the command line.
+    for (const name of ["worktree", "wt", "commit"]) {
+      expect(() => modalCommand(name)).toThrow(`/${name} is not registered`);
     }
-    modalCommand("worktree").execute(
-      "switch main",
-      ctxAt("/x"),
-      targetOf(undefined, () => {}),
-    );
-    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      "/worktree switch main",
-      { expandPromptTemplates: true },
-    );
-  });
-  it("hands /worktree and /wt the /worktree verb table, help included, with no leading argument", () => {
-    const { sendUserMessage } = fakePi();
-    for (const name of ["worktree", "wt"]) {
-      const table = modalCommand(name).verbs?.();
-      expect(table?.names).toEqual([
-        "switch",
-        "default",
-        "add",
-        "remove",
-        "merge",
-        "init",
-        "help",
-      ]);
-      expect(table?.leadingArgument).toBeUndefined();
-    }
-    modalCommand("wt").execute(
-      "switch main",
-      ctxAt("/x"),
-      targetOf(undefined, () => {}),
-    );
-    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      "/worktree switch main",
-      { expandPromptTemplates: true },
-    );
   });
 });
 
@@ -237,7 +198,7 @@ describe("session_start", () => {
     );
     expect(sendUserMessage).not.toHaveBeenCalled();
     vi.runAllTimers();
-    expect(sendUserMessage).toHaveBeenCalledWith("/worktree", {
+    expect(sendUserMessage).toHaveBeenCalledWith("/git worktree", {
       expandPromptTemplates: true,
     });
   });
@@ -257,7 +218,7 @@ describe("session_start", () => {
     );
     vi.runAllTimers();
     expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      "/worktree switch feature",
+      "/git worktree switch feature",
       { expandPromptTemplates: true },
     );
   });
@@ -283,7 +244,7 @@ describe("session_start", () => {
     );
     vi.runAllTimers();
     expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      "/worktree switch feature",
+      "/git worktree switch feature",
       { expandPromptTemplates: true },
     );
   });

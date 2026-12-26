@@ -33,7 +33,7 @@
  * A store lives as long as the extension's import graph. Every session
  * replacement re-evaluates that graph and recreates every store at its
  * initial value — `/reload`, `/new`, `/resume`, `/fork`, and a worktree
- * switch (`/worktree switch`) alike — and takes every subscriber with it. A
+ * switch (`/git worktree switch`) alike — and takes every subscriber with it. A
  * store owner therefore fills its store from a durable source inside
  * `session_start` (or lazily, on first use), never only at import scope,
  * and never treats the store as the sole home of a fact. A store may instead

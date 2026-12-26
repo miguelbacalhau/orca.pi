@@ -5,7 +5,6 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import {
   afterAll,
   afterEach,
@@ -47,7 +46,7 @@ import {
 import { logRootOf } from "../../log-root.ts";
 
 /**
- * `/commit` drafts through `core/subagents`, which spawns a real child `pi`.
+ * `/git commit` drafts through `core/subagents`, which spawns a real child `pi`.
  * No test may spawn one: the drafter answers at once, after `during`, which
  * stands for what happens in the checkout while it reads.
  */
@@ -99,44 +98,18 @@ describe("worktreeArgumentCompletions", () => {
   const values = async (prefix: string) =>
     (await worktreeArgumentCompletions(prefix)).map((item) => item.value);
 
-  /** The whole line after pi's provider applies each suggestion. */
-  async function completed(line: string): Promise<string[]> {
-    const provider = new CombinedAutocompleteProvider(
-      [
-        {
-          name: "worktree",
-          getArgumentCompletions: worktreeArgumentCompletions,
-        },
-      ],
-      process.cwd(),
-    );
-    const suggestions = await provider.getSuggestions([line], 0, line.length, {
-      signal: new AbortController().signal,
-    });
-    if (suggestions === null) return [];
-    return suggestions.items.map(
-      (item) =>
-        provider.applyCompletion(
-          [line],
-          0,
-          line.length,
-          item,
-          suggestions.prefix,
-        ).lines[0] ?? "",
-    );
-  }
-
   it("offers the verbs, then worktree names from the store", async () => {
     expect(await values("")).toEqual([
       "switch",
       "default",
       "add",
       "remove",
-      "merge",
       "init",
       "help",
     ]);
     expect(await values("init ")).toEqual([]);
+    // Merging is git's own: no verb of before does it.
+    expect(await values("merge feature ")).toEqual([]);
     expect(await values("switch ")).toEqual([
       "switch main",
       "switch feature",
@@ -159,25 +132,10 @@ describe("worktreeArgumentCompletions", () => {
     expect(await values("switch ")).toEqual([]);
   });
 
-  it("offers the keyword and then a name for merge and add", async () => {
-    expect(await values("merge feature ")).toEqual(["merge feature into"]);
-    expect(await values("merge feature into ma")).toEqual([
-      "merge feature into main",
-    ]);
-    expect(await values("merge feature onto ma")).toEqual([]);
-    expect(await values("merge feature into main ")).toEqual([]);
+  it("offers the keyword and then a name for add", async () => {
     expect(await values("add topic/b ")).toEqual(["add topic/b from"]);
     expect(await values("add topic/b from ma")).toEqual([
       "add topic/b from main",
-    ]);
-  });
-
-  it("completes the whole line through pi's own applyCompletion", async () => {
-    expect(await completed("/worktree switch ma")).toEqual([
-      "/worktree switch main",
-    ]);
-    expect(await completed("/worktree merge feature into ma")).toEqual([
-      "/worktree merge feature into main",
     ]);
   });
 });
@@ -257,7 +215,7 @@ describe("runWorktreeCommand", () => {
     const { ctx, notify } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "help");
     expect(notify).toHaveBeenLastCalledWith(WORKTREE_USAGE, "info");
-    expect(WORKTREE_USAGE).toContain("/worktree switch <name>");
+    expect(WORKTREE_USAGE).toContain("/git worktree switch <name>");
     for (const [line, error] of [
       ["switch", "switch: takes exactly one worktree name"],
       ["switch a b", "switch: takes exactly one worktree name"],
@@ -270,14 +228,12 @@ describe("runWorktreeCommand", () => {
         "remove a --force",
         "remove: takes at most one worktree name, and --discard",
       ],
-      ["merge", "merge: needs a source worktree"],
-      ["merge a onto b", "merge: usage: merge <name> [into <name>]"],
       ["init a b c", "init: usage: init [--convert | <url> [<path>]]"],
       ["init --convert url", "init: usage: init [--convert | <url> [<path>]]"],
     ]) {
       await runWorktreeCommand(pi, ctx, line);
       const row = WORKTREE_USAGE.split("\n").find((usage) =>
-        usage.startsWith(`/worktree ${error.split(":")[0]} `),
+        usage.startsWith(`/git worktree ${error.split(":")[0]} `),
       );
       expect(notify, line).toHaveBeenLastCalledWith(
         `${error}\n${row?.replace(/ {2,}/, "  ")}`,
@@ -286,7 +242,7 @@ describe("runWorktreeCommand", () => {
     }
     await runWorktreeCommand(pi, ctx, "bogus");
     expect(notify).toHaveBeenLastCalledWith(
-      'Unknown verb "bogus". Verbs: switch, default, add, remove, merge, init, help',
+      'Unknown verb "bogus". Verbs: switch, default, add, remove, init, help',
       "error",
     );
     expect(worktrees.get()).toBeUndefined();
@@ -298,7 +254,7 @@ describe("runWorktreeCommand", () => {
       const { ctx, notify } = fakeCtx(dir);
       await runWorktreeCommand(pi, ctx, "default");
       expect(notify).toHaveBeenCalledWith(
-        "/worktree: not inside a git repository",
+        "/git worktree: not inside a git repository",
         "warning",
       );
     } finally {
@@ -353,13 +309,12 @@ describe("runWorktreeCommand", () => {
         "main",
       ]);
       expect(snapshot?.scratch.map((e) => e.name)).toEqual([name]);
-      for (const verb of ["switch", "remove", "merge", "default"])
+      for (const verb of ["switch", "remove", "default"])
         expect(await worktreeArgumentCompletions(`${verb} orca`)).toEqual([]);
-      // Neither a default nor a merge target.
-      for (const line of [`default ${name}`, `merge feature into ${name}`])
-        await expect(runWorktreeCommand(pi, ctx, line)).rejects.toThrow(
-          `unknown worktree "${name}"`,
-        );
+      // No default either.
+      await expect(
+        runWorktreeCommand(pi, ctx, `default ${name}`),
+      ).rejects.toThrow(`unknown worktree "${name}"`);
       // One kept on purpose is still the user's to enter and to remove.
       await runWorktreeCommand(pi, ctx, `switch ${name}`);
       expect(headerCwd(switchSession.mock.calls[0]?.[0] as string)).toBe(kept);
@@ -380,7 +335,7 @@ describe("runWorktreeCommand", () => {
       ...notice("Added topic-a on topic/a", "success"),
     );
     expect(notify).toHaveBeenLastCalledWith(
-      "To work there: /worktree switch topic-a",
+      "To work there: /git worktree switch topic-a",
       "info",
     );
     expect(fs.existsSync(path.join(repo.root, "topic-a", "README.md"))).toBe(
@@ -434,29 +389,9 @@ describe("runWorktreeCommand", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it("merges a worktree's branch into the default", async () => {
-    const { ctx } = fakeCtx(repo.main);
-    await runWorktreeCommand(pi, ctx, "merge feature");
-    expect(appendEntry).toHaveBeenLastCalledWith(
-      ...notice(expect.stringMatching(/^Merged feature into main/), "success"),
-    );
-    expect(fs.existsSync(path.join(repo.main, "feature.txt"))).toBe(true);
-    await runWorktreeCommand(pi, ctx, "merge feature into main");
-    expect(appendEntry).toHaveBeenLastCalledWith(
-      ...notice("main already contains feature"),
-    );
-  });
-
   /** The head the store holds for the checkout named `name`. */
   const storedHead = (name: string) =>
     worktrees.get()?.entries.find((entry) => entry.name === name)?.head;
-
-  it("refreshes the store after a merge moves the target's head", async () => {
-    commitFile(repo.feature, "merge-refresh.txt", "x\n");
-    const { ctx } = fakeCtx(repo.main);
-    await runWorktreeCommand(pi, ctx, "merge feature");
-    expect(storedHead("main")).toBe(git(repo.main, "rev-parse", "HEAD"));
-  });
 
   it("commits with a drafted message only what it was drafted from, and keeps the message when that changed", async () => {
     const file = path.join(repo.feature, "drafted.txt");
@@ -470,7 +405,7 @@ describe("runWorktreeCommand", () => {
     };
     const { ctx } = fakeCtx(repo.feature);
     await expect(runCommitCommand(pi, ctx, "")).rejects.toThrow(
-      "Not committed: what is staged changed while the message was drafted. Nothing was staged or committed. /commit drafts one for what is there now.\nThe drafted message, to keep or to use with git commit:\nfeat: drafted\n\nwhy",
+      "Not committed: what is staged changed while the message was drafted. Nothing was staged or committed. /git commit drafts one for what is there now.\nThe drafted message, to keep or to use with git commit:\nfeat: drafted\n\nwhy",
     );
     expect(git(repo.feature, "rev-parse", "HEAD")).toBe(head);
     // The branch is another by then: nothing lands there.
@@ -504,7 +439,7 @@ describe("runWorktreeCommand", () => {
     );
   });
 
-  describe("/commit beside the session's recordings", () => {
+  describe("/git commit beside the session's recordings", () => {
     const cleanups: Array<() => void> = [];
     const previousHome = process.env.HOME;
 
@@ -661,7 +596,7 @@ describe("runWorktreeCommand", () => {
       "topic-a",
     );
     expect(WORKTREE_USAGE).toMatch(
-      /\/worktree remove \[<name>\] \[--discard\] +remove a worktree and Pi's saved sessions of it/,
+      /\/git worktree remove \[<name>\] \[--discard\] +remove a worktree and Pi's saved sessions of it/,
     );
   });
 
@@ -692,7 +627,7 @@ describe("runWorktreeCommand", () => {
     expect(kept.notify).toHaveBeenLastCalledWith(
       [
         "Not removed: topic-sub has commits or a stash in a repository of its own that no remote of it has, which go with it (lib).",
-        "/worktree remove topic-sub --discard removes it all the same, with Pi's saved sessions of this worktree and those commits.",
+        "/git worktree remove topic-sub --discard removes it all the same, with Pi's saved sessions of this worktree and those commits.",
       ].join("\n"),
       "warning",
     );
@@ -723,7 +658,7 @@ describe("runWorktreeCommand", () => {
     expect(kept.notify).toHaveBeenLastCalledWith(
       [
         "Not removed: topic-b has 1 uncommitted change, which removing it would discard (wip.txt).",
-        "/worktree remove topic-b --discard removes it all the same, with Pi's saved sessions of this worktree.",
+        "/git worktree remove topic-b --discard removes it all the same, with Pi's saved sessions of this worktree.",
       ].join("\n"),
       "warning",
     );
@@ -764,7 +699,7 @@ describe("runWorktreeCommand", () => {
     await expect(
       runWorktreeCommand(racing, ctx, "remove topic-p"),
     ).rejects.toThrow(
-      /^Not removed: git refused to remove topic-p, which changed while it was looked at \(.*\)\. Nothing was deleted\.\n\/worktree remove topic-p --discard removes it with whatever is uncommitted there, and Pi's saved sessions of it\.$/s,
+      /^Not removed: git refused to remove topic-p, which changed while it was looked at \(.*\)\. Nothing was deleted\.\n\/git worktree remove topic-p --discard removes it with whatever is uncommitted there, and Pi's saved sessions of it\.$/s,
     );
     expect(fs.readFileSync(path.join(topicP, "late.txt"), "utf8")).toBe(
       "late\n",
@@ -790,7 +725,7 @@ describe("runWorktreeCommand", () => {
     expect(kept.switchSession).not.toHaveBeenCalled();
     expect(kept.notify).toHaveBeenLastCalledWith(
       expect.stringMatching(
-        /^Not removed: feature has 1 uncommitted change[\s\S]*\n\/worktree remove feature --discard removes it all the same/,
+        /^Not removed: feature has 1 uncommitted change[\s\S]*\n\/git worktree remove feature --discard removes it all the same/,
       ),
       "warning",
     );
@@ -799,7 +734,7 @@ describe("runWorktreeCommand", () => {
     await runWorktreeCommand(pi, ctx, "remove --discard");
     expect(switchSession).toHaveBeenCalledOnce();
     expect(nextSend).toHaveBeenCalledWith(
-      "/worktree remove feature --discard",
+      "/git worktree remove feature --discard",
       {
         expandPromptTemplates: true,
       },
@@ -815,7 +750,7 @@ describe("runWorktreeCommand", () => {
     expect(headerCwd(switchSession.mock.calls[0]?.[0] as string)).toBe(
       repo.main,
     );
-    expect(nextSend).toHaveBeenCalledWith("/worktree remove feature", {
+    expect(nextSend).toHaveBeenCalledWith("/git worktree remove feature", {
       expandPromptTemplates: true,
     });
     expect(fs.existsSync(repo.feature)).toBe(true);
@@ -828,7 +763,7 @@ describe("runWorktreeCommand", () => {
       /requires TUI mode/,
     );
     await expect(runWorktreeCommand(pi, ctx, "init")).rejects.toThrow(
-      /\/worktree init .*requires TUI mode/,
+      /\/git worktree init .*requires TUI mode/,
     );
   });
 
@@ -856,7 +791,7 @@ describe("runWorktreeCommand", () => {
       const { ctx, notify, confirm } = fakeCtx(repo.main);
       await runWorktreeCommand(pi, ctx, "init");
       expect(notify).toHaveBeenLastCalledWith(
-        `/worktree init: ${repo.root} is already a bare-repository worktree layout`,
+        `/git worktree init: ${repo.root} is already a bare-repository worktree layout`,
         "info",
       );
       expect(confirm).not.toHaveBeenCalled();
@@ -873,7 +808,7 @@ describe("runWorktreeCommand", () => {
       git(plainRepo.root, "checkout", "-q", "--detach");
       await runWorktreeCommand(pi, ctx, "init");
       expect(notify).toHaveBeenLastCalledWith(
-        "/worktree init: HEAD is detached; check out a branch",
+        "/git worktree init: HEAD is detached; check out a branch",
         "warning",
       );
       expect(confirm).not.toHaveBeenCalled();
@@ -892,7 +827,7 @@ describe("runWorktreeCommand", () => {
         [
           [
             `${plainRepo.root} is an ordinary repository on main with 3 untracked files. Nothing was changed.`,
-            "/worktree init --convert turns it into a layout with a folder per branch:",
+            "/git worktree init --convert turns it into a layout with a folder per branch:",
             `  ${plainRepo.root}/.bare   the repository (today's .git)`,
             `  ${plainRepo.root}/.git    a file that points to .bare`,
             `  ${plainRepo.root}/main   the worktree of main, with the 3 untracked files moved in`,
@@ -937,7 +872,7 @@ describe("runWorktreeCommand", () => {
           "New worktrees get no setup yet: /orca init works out a setup script",
           "info",
         ],
-        ["To work there: /worktree switch main", "info"],
+        ["To work there: /git worktree switch main", "info"],
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
         ".bare",
@@ -1051,7 +986,7 @@ describe("runWorktreeCommand", () => {
           "success",
         ),
       );
-      // The session is beside the layout, where /worktree switch finds nothing.
+      // The session is beside the layout, where /git worktree switch finds nothing.
       expect(accepted.notify).toHaveBeenLastCalledWith(
         `To work there, start Pi in ${path.join(root, "main")}`,
         "info",

@@ -250,7 +250,7 @@ describe("listOpenPullRequests", () => {
   });
 
   it("refuses a payload that is not a list rather than reading it as empty", async () => {
-    // An empty index is what makes `/pr create` offer to open one, so a
+    // An empty index is what makes `/git pr create` offer to open one, so a
     // wrong-shaped body must never be able to impersonate it.
     for (const body of ["{}", '{"message":"Bad credentials"}', "null", '"x"']) {
       const exec = stubExec(() => ({ stdout: body }));

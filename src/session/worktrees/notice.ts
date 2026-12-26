@@ -17,7 +17,7 @@ export const GIT: NoticeSource = {
   color: GIT_COLOR,
 };
 
-/** The entry type of `/worktree` and `/commit` outcomes in the transcript. */
+/** The entry type of `/git worktree` and `/git commit` outcomes in the transcript. */
 export const WORKTREE_NOTICE = "worktree:notice";
 
 /** Records a lasting worktree or commit outcome in the transcript. */

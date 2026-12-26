@@ -125,7 +125,7 @@ export interface ConventionalRepo {
 /**
  * An ordinary checkout on `main` with a tracked README and `.gitignore`,
  * an untracked file, an ignored file, and a nested untracked path with a
- * space in its name: what `/worktree init` converts.
+ * space in its name: what `/git worktree init` converts.
  */
 export function createConventionalRepo(branch = "main"): ConventionalRepo {
   const root = fs.realpathSync(

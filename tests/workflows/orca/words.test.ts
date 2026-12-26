@@ -167,7 +167,7 @@ const said = (pill: { level: Said["level"]; text: string; closed?: string }) =>
   pill satisfies NoticeData;
 
 const SCRATCH = `${ROOT}/orca..spike-20261225-ab12cd34`;
-/** The draft of a pull request, as `/pr create` puts it in the chat. */
+/** The draft of a pull request, as `/git pr create` puts it in the chat. */
 const draft = (): NoticeData => {
   let posted: NoticeData | undefined;
   postDraft(
@@ -633,7 +633,10 @@ describe("the names of commands and tools", () => {
 
   it("has no old name left in what ships, but where a chat from before is drawn", () => {
     expect(files.length).toBeGreaterThan(100);
-    const old = /\/orca doctor|orca_doctor/;
+    // A command of before is a slash and its name where a line could begin:
+    // after a path's segment it is a directory, and after `/git ` it has no slash.
+    const old =
+      /\/orca doctor|orca_doctor|(?<![\w./}-])[/:](worktree|pr|commit|wt)(?![\w/-])|(?<=\\[nt])\/(worktree|pr|commit|wt)\b|\/git worktree merge/;
     const found = files.flatMap(({ name, text }) =>
       text
         .split("\n")

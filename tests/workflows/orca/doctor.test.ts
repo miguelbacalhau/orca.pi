@@ -1692,7 +1692,7 @@ describe("/health status", () => {
     );
   });
 
-  it("points outside a bare layout at /worktree init", async () => {
+  it("points outside a bare layout at /git worktree init", async () => {
     const f = await setup();
     const plain = fs.mkdtempSync(path.join(f.bare.root, "..", "orca-plain-"));
     cleanups.push(() => fs.rmSync(plain, { recursive: true, force: true }));
@@ -1706,7 +1706,7 @@ describe("/health status", () => {
 
     expect(requests).toEqual([]);
     expect(f.notify).toHaveBeenCalledWith(
-      expect.stringMatching(/^\/orca init: .*\/worktree init/),
+      expect.stringMatching(/^\/orca init: .*\/git worktree init/),
       "warning",
     );
   });

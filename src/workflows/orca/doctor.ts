@@ -1390,7 +1390,7 @@ export async function runDoctor(
   const location = await locateRepo(deps.pi, ctx.cwd);
   const outside =
     location.kind === "none"
-      ? `${said}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a repository or clones a url"}`
+      ? `${said}: ${location.reason}${location.convertible ? "" : "; /git worktree init converts a repository or clones a url"}`
       : undefined;
   const repo =
     outside === undefined ? await repository(deps.pi, ctx.cwd) : undefined;

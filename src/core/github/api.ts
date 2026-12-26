@@ -1,11 +1,11 @@
 /**
  * GitHub through `gh`, as a library: probing the capability, the open pull
  * requests of the layout's `origin`, one pull request's review detail, the
- * writes `/pr` makes, and the pure joins between pull requests and a
+ * writes `/git pr` makes, and the pure joins between pull requests and a
  * worktree snapshot. Every function takes what it reads as an argument —
  * an `Exec`, a snapshot, an index — and nothing here caches, registers with
- * pi, or reads a session. The session's cache of these answers, `/pr`, and
- * the provider registry `/pr create` drafts from live in `session/github`.
+ * pi, or reads a session. The session's cache of these answers, `/git pr`, and
+ * the provider registry `/git pr create` drafts from live in `session/github`.
  */
 import type { Exec } from "../execution/api.ts";
 import {
@@ -80,7 +80,7 @@ export type PullRequestTarget =
   | { kind: "unknown"; reason: string };
 
 /**
- * The checkout `/pr` acts on: the active worktree, or the one `ref` names,
+ * The checkout `/git pr` acts on: the active worktree, or the one `ref` names,
  * and the branch it is on. Each way a session can fail to have one — no
  * layout, the bare root, an unknown ref, a detached HEAD — says why.
  */
@@ -124,7 +124,7 @@ export function pullRequestTarget(
 }
 
 /**
- * What `/pr` acts on: the target worktree's branch (`pullRequestTarget`),
+ * What `/git pr` acts on: the target worktree's branch (`pullRequestTarget`),
  * joined to `index` by name. `opts.ref` names another worktree and
  * `opts.number` an explicit pull request, but neither is ever required —
  * the whole point of implicit resolution is that exactly one answer exists,

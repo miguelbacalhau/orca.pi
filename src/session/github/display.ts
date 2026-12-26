@@ -15,7 +15,7 @@ export function hiddenThreadCount(detail: PullRequestDetail): number {
 }
 
 /**
- * The one-character verdict both `/pr` and the git panel draw for a rollup.
+ * The one-character verdict both `/git pr` and the git panel draw for a rollup.
  * `none` is a space rather than a mark: a pull request with no checks
  * configured should read as quiet, not as a third state to decode.
  */

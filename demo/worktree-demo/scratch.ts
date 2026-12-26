@@ -103,7 +103,7 @@ function listWorktreePaths(root: string): string[] {
 /**
  * Removes the scratch repository and every session pi stored for it: the
  * bare root's own sessions and those of each checkout still registered
- * (`/worktree remove` already deleted the sessions of the ones it removed).
+ * (`/git worktree remove` already deleted the sessions of the ones it removed).
  * Nothing outside those directories is touched.
  */
 export function cleanupScratchRepo(root: string, agentDir?: string): string[] {

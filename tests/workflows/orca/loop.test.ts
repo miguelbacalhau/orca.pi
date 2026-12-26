@@ -9636,7 +9636,7 @@ describe("the rows an attempt freezes", () => {
 
   /**
    * A branch verified once, advanced by a commit, and verified again on
-   * request (`finalOnly`, as `/pr create` asks), with that verification
+   * request (`finalOnly`, as `/git pr create` asks), with that verification
    * interrupted at its verifier: nothing in the records says one is pending.
    */
   const interruptedReverification = async () => {

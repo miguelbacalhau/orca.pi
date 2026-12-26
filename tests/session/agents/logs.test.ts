@@ -215,7 +215,7 @@ describe("refreshLogRoot", () => {
     expect(await refreshLogRoot(broken, a)).toBe(rootA);
   });
 
-  it("stays where it is when `/worktree init` renames the common directory, and keeps the session's own recording", async () => {
+  it("stays where it is when `/git worktree init` renames the common directory, and keeps the session's own recording", async () => {
     const repo = createConventionalRepo();
     cleanups.push(repo.cleanup);
     setMainRecording("ignored-before-a-root");

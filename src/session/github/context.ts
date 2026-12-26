@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /**
- * Extra material `/pr create` hands the drafting agent alongside the range:
+ * Extra material `/git pr create` hands the drafting agent alongside the range:
  * a labelled markdown document, such as a workflow's report on the branch.
  */
 export interface PullRequestContext {
@@ -20,7 +20,7 @@ export interface PullRequestContext {
 
 /**
  * A provider's veto: the branch is not ready to publish, and `refusal` says
- * why in one line. `/pr create` stops before drafting anything.
+ * why in one line. `/git pr create` stops before drafting anything.
  */
 export interface PullRequestRefusal {
   refusal: string;
@@ -33,7 +33,7 @@ export function isRefusal(
 }
 
 /**
- * Answers `/pr create` with context for the branch about to be published,
+ * Answers `/git pr create` with context for the branch about to be published,
  * a refusal when the workflow that owns the branch says it is not ready, or
  * `undefined` when the provider has nothing for it. It is called with
  * the command's context, whose session history is where a workflow keeps
@@ -48,7 +48,7 @@ export type PullRequestContextProvider = (
 const providers = new Set<PullRequestContextProvider>();
 
 /**
- * Registers a provider for `/pr create`; returns its unregistration. This
+ * Registers a provider for `/git pr create`; returns its unregistration. This
  * is how a workflow that knows more about a branch than git does — Orca and
  * its run report — reaches the drafter without `session/github` importing
  * the workflow: the dependency points from `workflows/` into `session/`,

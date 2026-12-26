@@ -191,8 +191,8 @@ export function ownerLine(repo: Repository, key: string): string {
   );
 }
 
-/** What `/worktree remove` holds an objective as: nothing else works on it then. */
-export const REMOVAL = "/worktree remove";
+/** What `/git worktree remove` holds an objective as: nothing else works on it then. */
+export const REMOVAL = "/git worktree remove";
 /** What the user's approval of a plan holds it as, until all it leads to has begun: the same. */
 export const ANSWER = "the user's approval of its plan";
 

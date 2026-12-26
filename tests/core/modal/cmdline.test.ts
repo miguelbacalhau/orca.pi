@@ -734,12 +734,38 @@ describe("cmd mode verb highlighting", () => {
     ]);
   });
 
-  it("recognizes one verb level only", () => {
+  it("recognizes one verb level where the table has no more", () => {
     registerVerbed("x", () => SWITCH);
     const { mode } = typedMode("x switch switch");
 
     expect(render(mode)).toEqual([
       `${command("x")}${plain(" ")}${command("switch")}${plain(" switch")}${CURSOR}`,
+    ]);
+  });
+
+  it("recognizes the verb of a verb that is a command of its own, by that one's table", () => {
+    registerVerbed("x", () => ({
+      names: ["tree", "pr", "save", "help"],
+      under: {
+        tree: SWITCH,
+        pr: {
+          names: ["show"],
+          leadingArgument: (word) => /^#?\d+$/.test(word),
+        },
+      },
+    }));
+    expect(render(typedMode("x tree switch main").mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("tree")}${plain(" ")}${command("switch")}${plain(" main")}${CURSOR}`,
+    ]);
+    expect(render(typedMode("x pr #12 show").mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("pr")}${plain(" #12 ")}${command("show")}${CURSOR}`,
+    ]);
+    // A word that is no verb there, and a verb without a table of its own.
+    expect(render(typedMode("x tree show").mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("tree")}${plain(" show")}${CURSOR}`,
+    ]);
+    expect(render(typedMode("x save switch").mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("save")}${plain(" switch")}${CURSOR}`,
     ]);
   });
 

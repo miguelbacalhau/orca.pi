@@ -17,13 +17,13 @@ with you and plans it as phases. It builds them in the objective worktree, check
 changes and gets an independent review.
 
 ```text
-/worktree init --convert          # adopt the bare-repo layout (once per repository)
+/git worktree init --convert          # adopt the bare-repo layout (once per repository)
 /orca init                        # set the repository up: provisioning script and checks
 /obj new [<idea>]                 # go into a session of its own that researches and discusses it
 /obj open [<slug>]                # go into an objective's session; /hub goes back out
 /obj start                        # plan it for your approval, then build it, one commit per phase
 /obj stop | status | archive      # stop the build, inspect, or retire an objective
-/pr create                        # draft a pull request from the objective's report; a reply opens it
+/git pr create                        # draft a pull request from the objective's report; a reply opens it
 ```
 
 From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives; `d` types a
@@ -47,8 +47,8 @@ plugin, and shares a repository's provisioning script and secrets with it.
 | | |
 |---|---|
 | **Pi** | Built and tested against Pi 1.0.3 (Node 22.19 or later, as Pi requires). |
-| **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
-| **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/pr` and the pull-request lists. Without it those features stay silent. |
+| **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/git worktree init` sets up. |
+| **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/git pr` and the pull-request lists. Without it those features stay silent. |
 | **Models** | Access to the models Orca's stages use; `/orca config` picks them per stage. |
 | **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code, and Pi's own session too, and gives the session's model the web. See [Harnesses](#harnesses), [Claude Code as the session's model](#claude-code-as-the-sessions-model) and [Web research](#web-research). |
 
@@ -66,8 +66,8 @@ TypeScript directly.
 
 1. **Pick the theme** (optional). Choose `onedark` in `/settings`. Each mode has its own color
    under any dark theme (see [Theme](#theme)).
-2. **Adopt the bare layout.** In a repository, `/worktree init` says what the conversion does
-   and `/worktree init --convert` does it in place, or run `/worktree init <url> [<path>]` to
+2. **Adopt the bare layout.** In a repository, `/git worktree init` says what the conversion does
+   and `/git worktree init --convert` does it in place, or run `/git worktree init <url> [<path>]` to
    clone a repository straight into the layout.
 3. **Set the repository up.** `/orca init` checks the layout and works out the first
    thing that is missing: a setup agent derives a worktree provisioning script and the
@@ -85,7 +85,7 @@ TypeScript directly.
    equal, and where nothing tells, it asks. It lands and pushes nothing until you say so; where
    landing needs a rebase, it rebases and final acceptance runs on the new tip first. Where the
    delivery is unverified it says what is open first: whether that lands is your decision. For a
-   project that lands by pull request, `/pr create` drafts one from the report and shows it in
+   project that lands by pull request, `/git pr create` drafts one from the report and shows it in
    the chat; reply to open it. Once the work is in the trunk, `/obj archive`.
 
 ## What you get
@@ -112,17 +112,18 @@ obj mode), `h` [what is wrong](#health), and `n` [what waits for you](#notificat
 [only discussing](#only-discussing).
 
 Each of those views has a command of its name that opens it when typed alone, inside an
-objective too: `/agents`, `/obj`, `/health`, `/notifications`. `/obj` and `/health` have verbs,
-which are what the keys of their view run; the other two have none. Without a terminal `/obj`
-and `/health` say their status, and the others that the view needs one.
+objective too: `/git`, `/agents`, `/obj`, `/health`, `/notifications`. `/git`, `/obj` and
+`/health` have verbs, which are what the keys of their view run; the other two have none.
+Without a terminal `/obj` and `/health` say their status, and the others that the view needs
+one.
 
 No command of Orca's takes the input to ask you something. One that says enough is done, and
 says what it did. Where something would be lost it refuses, says what, and prints the exact
-command that goes ahead (`/worktree remove <name> --discard`, `/obj close <slug> --stop`). A real
+command that goes ahead (`/git worktree remove <name> --discard`, `/obj close <slug> --stop`). A real
 question, such as a plan, a setup to install or the draft of a pull request, is an
 entry in the chat that [waits there](#objective-verbs): you answer it with an ordinary message,
 whenever you like. A list opened by a command you typed (`/obj open`, `/obj archive --undo`,
-`/worktree`) is the one thing that takes the input, in pick mode (labelled PICK): `enter` picks
+`/git worktree`) is the one thing that takes the input, in pick mode (labelled PICK): `enter` picks
 and `esc` cancels. What a session of an objective's own tools or another extension asks is
 relayed the same way.
 
@@ -139,30 +140,35 @@ what to type instead.
 The extension expects a bare-repo layout: `.bare/` holds the repository and every worktree sits
 beside it.
 
-- `/worktree init` says what converting a conventional repository does, and changes nothing.
-  `/worktree init --convert` does it in place: it moves `.git` to `.bare` and checks the branch
+`/git` is the command of the git view: typed alone it opens the view, as `g` does, and its first
+word says what a line is about: `/git worktree …`, `/git pr …` or `/git commit`. `/git help`
+lists all of it.
+
+- `/git worktree init` says what converting a conventional repository does, and changes nothing.
+  `/git worktree init --convert` does it in place: it moves `.git` to `.bare` and checks the branch
   out as a sibling worktree. It deletes nothing: when every file arrived there, it prints the
   `rm` command that deletes the old ones, and otherwise says what to check first.
-  `/worktree init <url> [<path>]` clones a URL into the layout instead.
-- `/worktree` picks a worktree to switch to. `switch`, `default`, `add`, `remove`, and `merge`
+  `/git worktree init <url> [<path>]` clones a URL into the layout instead.
+- `/git worktree` picks a worktree to switch to. `switch`, `default`, `add` and `remove`
   do what they say, and none of them asks: `add` stays where you are and prints the
-  `/worktree switch` that goes there. `remove` deletes the worktree and Pi's saved sessions of
+  `/git worktree switch` that goes there. `remove` deletes the worktree and Pi's saved sessions of
   it, keeps the branch and prints the `git branch -d` that deletes it. It refuses a worktree
   with uncommitted changes, naming them, until you add `--discard`. It also refuses the
   worktree of an objective another session owns, or that a build, a spike, planning or
-  provisioning works on. `/wt` is its short form on the command line.
-- `/commit` commits what is staged, or everything pending when nothing is staged. When no message
+  provisioning works on. Nothing merges a worktree's branch for you: that is git's own
+  `git merge`, or a rebase, in a shell.
+- `/git commit` commits what is staged, or everything pending when nothing is staged. When no message
   is given, a subagent drafts it, and the commit is made with that message, which is shown with
   how to change it (`git commit --amend`). When the branch, its commit or the changes are others
   by the time the draft is written, nothing is committed and the drafted message is printed.
 - `pi --worktree <name>` starts in a worktree.
 
-Outside the layout, every verb, and `/orca` and `/obj`, point at `/worktree init`.
+Outside the layout, every verb, and `/orca` and `/obj`, point at `/git worktree init`.
 
 ### Pull requests through `gh`
 
-`/pr show`, `comments`, `checks`, `web`, `refresh`, `create`, and `ready` act on the active
-worktree's pull request. Only `/pr create` leads to a new one. It drafts the
+`/git pr show`, `comments`, `checks`, `web`, `refresh`, `create`, and `ready` act on the active
+worktree's pull request. Only `/git pr create` leads to a new one. It drafts the
 title and body with a subagent and puts the draft in the chat as a question that waits, like a
 plan: nothing is pushed or opened by the command. A reply of yours, sent with that draft before
 you, opens it exactly as shown, or changes the title or the text, which shows the changed draft
@@ -170,9 +176,9 @@ again, or drops it. Before it opens anything it asks GitHub again which reposito
 and that the branch has no pull request, and checks that the branch has not moved since the
 draft was shown; the commit goes to the very address that was checked. When a push or the
 opening fails, or the session ends in between, the chat says what GitHub has by then, and "may
-have been pushed" where GitHub does not say. `/pr ready` asks nothing, checks that GitHub has
+have been pushed" where GitHub does not say. `/git pr ready` asks nothing, checks that GitHub has
 the pull request at the commit that is meant, and says which pull request it marked and what
-that merges into. A branch with several open pull requests needs the number (`/pr 128 ready`).
+that merges into. A branch with several open pull requests needs the number (`/git pr 128 ready`).
 Everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing.
 
 ### Only discussing
@@ -202,7 +208,7 @@ the pull request.
 | `j` / `k` | Move |
 | `tab` | Move between the worktree and pull request lists |
 | `enter` | Switch to the worktree, or open the pull request in the browser |
-| `d` / `x` / `m` | Set default, remove, merge the selection into the active worktree |
+| `d` / `x` | Set default, remove the selection |
 | `a` / `c` / `r` | Add a worktree, commit, refresh |
 | `o` | Open the selected pull request in the browser |
 | `v` | Open the pull request's review: its unresolved threads fill the screen |
@@ -253,7 +259,7 @@ as a written reply, with headings and lists.
 Every recording of a repository goes to one directory beside Pi's own sessions,
 `~/.pi/agent/sessions/orca/<name>/`, so whoever looks through sessions finds both in one place.
 The name is the repository's and a short id, such as `my-project-3fa9c1`. Linked worktrees share
-the directory, and no checkout ever holds a log, so `/commit` cannot pick one up. Pi's `/resume`
+the directory, and no checkout ever holds a log, so `/git commit` cannot pick one up. Pi's `/resume`
 does not list the recordings.
 
 The chats of the objectives are there too, one Pi session file for each session of an objective:
@@ -263,7 +269,7 @@ an objective's chat is opened by opening the objective.
 
 The repository remembers the name in `<git-common-dir>/orca/log-root` (`.git` in an ordinary
 clone, `.bare` in the bare layout), so it keeps its recordings when you move or rename it, and
-over `/worktree init`. A copy of the repository records into the same directory as the original
+over `/git worktree init`. A copy of the repository records into the same directory as the original
 until you delete that file in the copy. Outside Git, and for a checkout whose git directory is
 kept apart from `.git` (`git init --separate-git-dir`, where Git cannot tell a linked worktree
 where the main checkout is), nothing is written there, and the id comes from the path: such a
@@ -372,7 +378,7 @@ skill, run `/reload`.
 Orca's agents on the pi harness load none of the extensions Pi would find, so Orca names them
 the project's `.claude/skills` itself, and never your own: the agents of an objective (research,
 planning, reviews, the build, spikes) and the setup agent, where they have a tool to read a file
-with. The drafters of `/commit` and `/pr create` get none.
+with. The drafters of `/git commit` and `/git pr create` get none.
 
 ### Notifications on `n`
 
@@ -488,11 +494,10 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
   what came of it, `/orca init` included, and the model's own fixes and marks.
 - `ORCA` on a Pi that hosts objectives with an older Orca than the one that is loaded, and on
   the setup's lines of a chat from before health had a chip.
-- `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
-  ready.
+- `GIT` on a worktree added or removed, a commit, and a pull request opened or marked ready.
 - `AGENTS` on the model's [web research](#web-research) and [agents](#an-agent-on-a-model-you-name), and in an objective's chat when a
   subagent of its session fails and no workflow owns it, unless its spawner reports the failure
-  itself. In the hub that is a [notification](#notifications-on-n). `/commit` and `/pr create` report a failed drafter once, in their
+  itself. In the hub that is a [notification](#notifications-on-n). `/git commit` and `/git pr create` report a failed drafter once, in their
   own error, with where its transcript is.
 - `SHELL` on the commands the model runs: one row for all of a reply, from your message to the end
   of the model's work. While it works the row counts them and names the last,
@@ -576,7 +581,7 @@ A verb given to a command that lacks it gets the usual unknown-verb line.
   `/obj open` is the picker and `/obj status` the status, which a bare `/obj` prints where
   there is no terminal. `/obj help` and `/health help` print the verbs.
 - A mistyped verb gets a one-line list of the verbs. Wrong arguments get only that verb's
-  usage, as with `/worktree` and `/pr`.
+  usage, as with `/git worktree` and `/git pr`.
 
 ### Going in and out of an objective
 
@@ -595,7 +600,7 @@ Inside, the input talks to the objective and to nothing else:
 | a prompt | the objective; while it runs, it steers it |
 | `alt+enter`, `alt+up` | the objective: a follow-up, and what is queued back into the input |
 | `/abort` | the objective: interrupts it, and puts what was queued back into the input |
-| `/obj …`, `/commit`, `/pr`, skills, prompt templates | the objective |
+| `/obj …`, `/git commit`, `/git pr`, skills, prompt templates | the objective |
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
 | `/new` | the hub, which ends the objective's session and starts a new one with an empty chat; you stay where you are |
 | `!command`, `!!command` | a shell in the objective's worktree |
@@ -604,9 +609,9 @@ Inside, the input talks to the objective and to nothing else:
 | `/quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
 | `o` | the list of [all objectives](#the-o-view) |
 | `/orca config` | the repository's settings, as in the hub |
-| `g` | the git view of the objective's worktree. `/commit` and `/pr` run in the objective; switching, adding, removing and merging worktrees is refused |
+| `g` | the git view of the objective's worktree. `/git commit` and `/git pr` run in the objective; `/git worktree`, so switching, adding and removing worktrees, is refused |
 | `a` | the objective's own subagents, since it was opened. They run in its Pi, so a reply shows once it is whole |
-| the rest of `/orca`, `/worktree`, Pi's other commands and pickers | refused with a line: go out first |
+| the rest of `/orca`, `/git worktree`, Pi's other commands and pickers | refused with a line: go out first |
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
@@ -858,7 +863,7 @@ are said to the objective itself: go in first, or
 ### Repository verbs
 
 - `/orca init` sets a repository up for Orca.
-  - It checks the layout, pointing at `/worktree init` outside it.
+  - It checks the layout, pointing at `/git worktree init` outside it.
   - It shows the provisioning and checks state.
   - When the setup or the checks are missing, hand-written or drifted, it does what
     `/health setup` does for that, without asking first: what gets installed is what you
@@ -880,7 +885,7 @@ are said to the objective itself: go in first, or
     proposes still waits in the chat for your reply, and for a report that an objective
     fixes the model creates that objective with its own tool.
 - `/orca config` opens the configuration menu.
-  - General sets the default worktree, the same setting as `/worktree default`, and **Checks at
+  - General sets the default worktree, the same setting as `/git worktree default`, and **Checks at
     once**: how many objectives may run [the repository's checks](#checks-of-parallel-builds)
     together. It is 1 unless you raise it.
   - Models is a grid of harness, model and thinking level per row: `←→` pick the column and
@@ -909,8 +914,8 @@ are said to the objective itself: go in first, or
   | `spike` | a spike's experiment |
   | `health` | the validator of a [health](#health) signal |
 
-  The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. `/commit` and
-  `/pr create` draft on the default row.
+  The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. `/git commit` and
+  `/git pr create` draft on the default row.
 
   Each attempt freezes the rows it can use when it starts: a phase its `implement` and
   `code-review` rows, final acceptance its `verify` and `code-review` rows. An interrupted
@@ -1037,7 +1042,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
 one a spike's findings began, it cannot start one: it says what it would build and waits. It
-never approves a plan, never runs `/pr create`, and archives only when you ask it to.
+never approves a plan, never runs `/git pr create`, and archives only when you ask it to.
 
 The discussion is a hub. For a question it cannot settle by talking, it proposes a route, and
 you can always choose another:
@@ -1132,7 +1137,7 @@ its agent has answered, if its objective is still loaded in that session. They a
   were real. A phase reads them as they were when its attempt began; a plan that waits for
   your approval is out of date once a spike it was made with reads otherwise.
 - Its scratch worktree, like Orca's other temporary checkouts, is named `orca..<kind>-…`.
-  `/worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
+  `/git worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
 - The digest and the `o` view list the objective's spikes, and say which waits for you
   (`S2 waits for you`). It runs on the `spike` row.
 
@@ -1290,19 +1295,19 @@ the report, the build's last message and `/obj status` name it under "Not run", 
 The acceptance commands of the plan and of its phases always run.
 
 A build that you had stop
-after a phase, and an acceptance that `/pr` started, leave a fix phase pending for `/obj start`. A
+after a phase, and an acceptance that `/git pr` started, leave a fix phase pending for `/obj start`. A
 deliverable that a final acceptance left unverified is verified again once a later one passes. Read
 the report in `.orca/pi/objectives/<key>/report.md` before delivery.
 
-On an objective branch, the draft that `/pr create` shows says how the deliverable was verified,
+On an objective branch, the draft that `/git pr create` shows says how the deliverable was verified,
 and so does the pull request's text. An unverified deliverable can go out as a draft, which says
 so: that stays your decision, and no final acceptance is run for it. Ready publication
-(`/pr create --ready`, `/pr ready`) requires a pass at that tip: where one is due it runs first,
+(`/git pr create --ready`, `/git pr ready`) requires a pass at that tip: where one is due it runs first,
 which is said before it starts, and a failure may add a fix phase. A final acceptance passes the spec it
 judged: after an edit to the outcome, requirements, non-goals, constraints or design, or a
 change in which decisions are decided or what one decides (what Orca decided at a final acceptance
 aside, until you change it), verification is pending again. A draft whose branch or objective
-moved since it was shown opens nothing: `/pr create` drafts it again.
+moved since it was shown opens nothing: `/git pr create` drafts it again.
 
 ### Checks of parallel builds
 
@@ -1317,7 +1322,7 @@ checks.
 - These take a turn:
   - the checks of each review round, those of ad hoc phases included
   - a check run again at the objective's base
-  - final acceptance, also when `/pr` starts it
+  - final acceptance, also when `/git pr` starts it
   - the checks `/health setup` proves
   - a phase's commit, when the repository has a `pre-commit` hook, as a file or in Git's
     configuration
@@ -1729,7 +1734,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
   provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
   registrars, and the list of notifications, which whoever knows of something that waits registers with.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, the agents that failed, the model's web research and its agents,
+  read models, `/git worktree`, `/git commit`, `/git pr`, the agents that failed, the model's web research and its agents,
   whether you are behind the current run, and which Orca runs.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds the modes, which own no more than their view.

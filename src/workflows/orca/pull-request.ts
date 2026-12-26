@@ -19,7 +19,7 @@ import {
 import { type Repository, repository } from "./store.ts";
 
 /**
- * What `/pr create` learns from Orca about the branch being published.
+ * What `/git pr create` learns from Orca about the branch being published.
  *
  * An objective's branch `feature/<slug>` comes first: the newest objective
  * not archived on that branch drafts from its outcome, its decided

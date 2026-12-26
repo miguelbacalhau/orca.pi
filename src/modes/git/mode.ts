@@ -62,7 +62,7 @@ export interface GitPanel {
 
 /**
  * What the mode needs from the world: the local reader, the two GitHub
- * readers, and a way to send a `/worktree …` or `/pr …` line into the
+ * readers, and a way to send a `/git worktree …` or `/git pr …` line into the
  * session. A mode only holds the plain `ExtensionContext`, which cannot send
  * user messages, and the modal registry outlives this module's evaluation (a
  * worktree switch re-imports every extension), so the registered mode reads
@@ -186,7 +186,7 @@ export async function readPanel(
 /**
  * The pull-request index, joined to the checkouts by branch name
  * (`aheadOfPullRequests`). `core/worktree` never learns what a pull request
- * is, and `/pr` resolves from the active worktree rather than from this
+ * is, and `/git pr` resolves from the active worktree rather than from this
  * panel's cursor. Undefined when GitHub is unavailable, which every caller
  * treats as "draw the panel without it".
  */
@@ -204,7 +204,7 @@ export async function readPullRequests(
 /**
  * The `git` mode: entered with `g` from normal mode, it fills the screen
  * with the worktrees, the active checkout's status, and its log, and turns
- * keys into `/worktree …` and `/pr …` dispatches. `v` pushes the subject
+ * keys into `/git worktree …` and `/git pr …` dispatches. `v` pushes the subject
  * row's pull-request review; Escape pops it, and from the overview leaves.
  * Local git is read when the mode opens and on `r`; the pull-request index
  * lands on top of it whenever it arrives, and the highlighted row's review
@@ -277,7 +277,7 @@ export function createGitMode(
   });
   /** The pull request `v` and `o` act on; see `subjectPullRequest`. */
   const subjectPr = () => subjectPullRequest(panel?.snapshot, view());
-  const activeName = () => {
+  const _activeName = () => {
     const active = panel?.snapshot?.active;
     return active === undefined ? undefined : path.basename(active);
   };
@@ -414,7 +414,7 @@ export function createGitMode(
       // The keyboard path to the same place the number's OSC 8 link goes,
       // for terminals that swallow the escape rather than linking it.
       const pr = subjectPr();
-      if (pr !== undefined) act(`/pr #${pr.number} web`, mode);
+      if (pr !== undefined) act(`/git pr #${pr.number} web`, mode);
     } else {
       return false;
     }
@@ -509,16 +509,16 @@ export function createGitMode(
         return;
       }
       if (data === "c") {
-        act("/commit", mode);
+        act("/git commit", mode);
         return;
       }
       if (data === "a") {
-        if (currentRoom()) return act("/worktree add", mode);
+        if (currentRoom()) return act("/git worktree add", mode);
         mode.switchTo("normal");
         void mode.ctx.ui.input("Add worktree", "branch name").then((branch) => {
           const name = branch?.trim();
           if (name !== undefined && name !== "") {
-            getHost().dispatch(`/worktree add ${name}`);
+            getHost().dispatch(`/git worktree add ${name}`);
           }
         });
         return;
@@ -527,26 +527,18 @@ export function createGitMode(
         // Selecting a pull request opens it, as clicking its number does.
         const pr = subjectPr();
         if (pr !== undefined && matchesKey(data, "enter")) {
-          act(`/pr #${pr.number} web`, mode);
+          act(`/git pr #${pr.number} web`, mode);
         }
         return;
       }
       const entry = highlighted();
       if (entry === undefined) return;
       if (matchesKey(data, "enter")) {
-        act(`/worktree switch ${entry.name}`, mode);
+        act(`/git worktree switch ${entry.name}`, mode);
       } else if (data === "d") {
-        act(`/worktree default ${entry.name}`, mode);
+        act(`/git worktree default ${entry.name}`, mode);
       } else if (data === "x") {
-        act(`/worktree remove ${entry.name}`, mode);
-      } else if (data === "m") {
-        const into = activeName();
-        act(
-          into === undefined
-            ? `/worktree merge ${entry.name}`
-            : `/worktree merge ${entry.name} into ${into}`,
-          mode,
-        );
+        act(`/git worktree remove ${entry.name}`, mode);
       }
       // Anything else is swallowed; Escape uses the separate modal hook.
     },

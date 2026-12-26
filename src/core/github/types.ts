@@ -34,7 +34,7 @@ export interface PullRequest {
 
 /**
  * What the active worktree's branch resolves to. Three-valued on purpose:
- * `none` is the state `/pr create` acts on, and `unknown` is a reason to
+ * `none` is the state `/git pr create` acts on, and `unknown` is a reason to
  * show rather than a state to act on — never a cue to fall back to some
  * other pull request.
  */

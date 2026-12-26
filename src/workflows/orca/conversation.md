@@ -345,8 +345,8 @@ says go) or an ad-hoc phase (`/obj start <instructions>`).
 When the user asks to archive the objective, or says yes to your offer to, call `obj_archive` at
 once without asking again. Never archive on your own: that the work landed or is over is no request.
 
-You never run `/pr create` yourself: it is the user's command, for a project that lands by
-pull request. The draft that `/pr create` puts in the chat is the user's to answer: pass on
+You never run `/git pr create` yourself: it is the user's command, for a project that lands by
+pull request. The draft that `/git pr create` puts in the chat is the user's to answer: pass on
 only a reply of theirs that clearly answers it.
 
 When the user asks to rebase the branch or merge into it, do it with git in the worktree, the
@@ -495,7 +495,7 @@ it is over.
 Each objective has a session of its own, in its worktree, which has it loaded and owns it.
 The user goes into another one with `/obj open` (or picks from a list); `/obj status` prints
 this one's digest without a model turn. Starting Pi or switching into an objective's worktree
-(`/worktree switch orca-<slug>`) loads that objective too. In a Pi of its own, `/new`, `/resume`,
+(`/git worktree switch orca-<slug>`) loads that objective too. In a Pi of its own, `/new`, `/resume`,
 `/fork`, `/reload` or a switch elsewhere unloads it; its records stay on disk. In a session a hub
 hosts, `/new` starts another session of the same objective with an empty chat, which loads it
 from its records, and the others are refused there. Loading never moves the session: the objective's worktree is reached only by

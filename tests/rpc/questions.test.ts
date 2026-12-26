@@ -297,8 +297,8 @@ describe("a question over RPC", () => {
       ["/obj", "No objective in this conversation."],
       ["/obj open", "/obj open <slug>, one of two-files."],
       ["/orca config", "/orca config <stage>|all|default"],
-      ["/worktree", "/worktree switch <name>"],
-      ["/worktree init", "main session"],
+      ["/git worktree", "/git worktree switch <name>"],
+      ["/git worktree init", "main session"],
     ]) {
       const before = pi.said().length;
       await pi.prompt(line as string);

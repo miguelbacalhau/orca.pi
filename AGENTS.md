@@ -56,7 +56,7 @@ outruns `CI_BUDGET_SECONDS` (`.github/workflows/ci.yml`). Keep it there:
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in the
-  chat, and its commands (`worktrees`, `github`, `agents`, `origin`, `web`, `spawn`, `version`). State that lives as
+  chat, and its commands (`worktrees`, `github`, `git`, `agents`, `origin`, `web`, `spawn`, `version`). State that lives as
   long as a session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -169,7 +169,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   Whatever changes an objective runs in `during`: `objTool` sees to it for every tool call that its
   `reads` does not except, `onLoaded` for the commands.
   A command that waits for idle does so before `onLoaded`, which decides the objective. Load only
-  through `load` in `index.ts`. `/worktree remove` asks through `registerRemovalClaim` and holds
+  through `load` in `index.ts`. `/git worktree remove` asks through `registerRemovalClaim` and holds
   every objective that may own the checkout, unreadable ones included (`holdCheckout`); no other
   work on them runs beside it. A refusal over a held lock goes through
   `ownedElsewhere` or `executorRefusal`, which tell a dead owner's lock, not stale yet, from a
@@ -660,7 +660,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
   say it with `verdict`, and check the tip that was shown again through the session GitHub provider
   right before anything is published (`recheck`).
-- `/pr create` publishes nothing: its draft is an entry in the chat that asks (`session/github`'s
+- `/git pr create` publishes nothing: its draft is an entry in the chat that asks (`session/github`'s
   `draft.ts`, the entry being its only record, found again by `restoreDraft` wherever a plan is
   asked again), and `pr_open` passes a reply on. Its word opens nothing: `answerDraft` opens only
   while `userBehind`, only when the message was sent with that very draft before the user
@@ -811,7 +811,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
 
 1. The first line is the finding and what to do about it, never a version, a path or an id.
 2. Plain words. No name of a state or an enum of the code, no `key=value`, no fingerprint, no
-   `[rule]` tag. Commands are spelled as typed: `/orca …`, `/obj …`, `/health …`, `/worktree …`, `/pr …`.
+   `[rule]` tag. Commands are spelled as typed, each by its one full name: `/orca …`, `/obj …`, `/health …`,
+   `/git worktree …`, `/git pr …`, `/git commit`.
 3. A fact is said once per message. A list of more than three is a count with an example, and the
    whole list is in the opened text (`closed` beside `text`). Nothing is cut in the middle of a word
    (`atWords`, `wordsCapped` and, by a row's columns, `wordsWithin` of `core/layout`: add no
@@ -826,7 +827,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
    draft) is an entry in the chat that an ordinary message answers, and what it leads to is done
    only for a message sent with that very question before the user. A list from `core/picker`
    that a typed command opens is the one exception (`/obj open`, `/obj archive --undo`,
-   `/worktree`).
+   `/git worktree`).
 
 ## Rules
 
@@ -868,10 +869,22 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   or over a line half typed in the command or shell line. No tool calls it: an agent never
   opens a view. Every view has the command of its name: `/obj` and `/health` are the
   workflow's, whose bare form opens the view and says the status where there is no
-  terminal, and a view without verbs gets its command from `registerViewCommand`
-  (`/agents`, `/notifications`), which says that it needs a terminal. In a room a bare one
+  terminal, `/git` is `session/git`'s, and a view without verbs gets its command from
+  `registerViewCommand` (`/agents`, `/notifications`); those three say that the view needs a
+  terminal (`openView`). In a room a bare one
   is caught and opens the view there (`VIEWS` in `objective-visits.ts`): add a new view's
   command to that list.
+- `/git` (`session/git`) is the one command over the worktrees, the branch's pull request and
+  commits, since `session/github` imports `session/worktrees` and neither can own it. It is a
+  group (`defineGroup` of `core/command`): its first word names a command with verbs of its
+  own (`/git worktree switch`, `/git pr #12 show`, `/git commit`), and help, completion and
+  the command line's highlighting (`VerbTable.under`) go one level down. The two session
+  modules define their commands under the names `git worktree` and `git pr`, so a usage or an
+  error spells the line as it is typed, and register none with Pi. There is no `/worktree`,
+  `/pr`, `/commit` or short form, and nothing of ours merges a branch: that is git's, in a
+  shell. In a room the second word decides (`REPOSITORY` in `objective-visits.ts`):
+  `/git worktree` is refused, the rest runs in the objective. A prompt writes
+  `/git worktree add` with its slash, since without it the words are git's own command.
 - A paste is text, in every mode, and is never read as keys or run: `pasteOf` (`router.ts`) tells
   one by its marker, which Pi's terminal layer puts around every paste, whole, however many
   chunks it came in. A line mode types it as one line (`pastedLine`), normal mode opens insert
@@ -939,7 +952,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   `<agent dir>/sessions/orca/<name>/<session-id>.jsonl`, and never into a worktree. The `orca`
   level keeps it out of Pi's `/resume`, which lists every directory right under `sessions`. The
   repository remembers `<name>`, what it is called and a short id, in
-  `<git-common-dir>/orca/log-root`, so a move, a rename and `/worktree init` keep the directory;
+  `<git-common-dir>/orca/log-root`, so a move, a rename and `/git worktree init` keep the directory;
   what that file says is anyone's, and only a plain directory name is taken from it. Where a
   checkout could stage the file, git cannot locate every checkout, or there is no Git, nothing is
   written and the id is a hash of the path. `resolveLogRoot` (`core/subagents`) gets the agent

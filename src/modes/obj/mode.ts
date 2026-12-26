@@ -98,7 +98,7 @@ export interface OrcaPanel {
   objectives?: ObjectiveListing;
   /**
    * The session is in a conventional checkout rather than the bare layout,
-   * so there is nothing to draw and `/worktree init` could convert it.
+   * so there is nothing to draw and `/git worktree init` could convert it.
    */
   convertible?: boolean;
 }
@@ -264,7 +264,7 @@ const REST_MS = 120;
  * `i` moves a cursor over the phases, j and k over the agents, and Enter opens
  * the one it is on. A live agent of this process streams its transcript with
  * pi's chat components as its child writes; any other is drawn the same way
- * from its recording. In a conventional checkout it sends `/worktree init` and
+ * from its recording. In a conventional checkout it sends `/git worktree init` and
  * leaves, so the verb's confirm is the offer to convert.
  *
  * It decides nothing: a key that acts gives an `/obj …` line that names its
@@ -809,7 +809,7 @@ export function createObjMode(
           // The verb's own before/after confirm is the prompt: consent stays
           // in one place, and declining leaves the checkout untouched.
           mode.switchTo("normal");
-          void target.deliver("/worktree init");
+          void target.deliver("/git worktree init");
           return;
         }
         take(next, at);

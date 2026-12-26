@@ -43,7 +43,7 @@ describe("orca.pi extension root entry", () => {
     );
   });
 
-  it("wires footer, header, answers, mentions, rules, skills, shell, thinking, claude provider, notifications, then worktrees, github, agents, origin, version, web, spawn, orca, discuss, git, obj mode, agents mode, health mode, notifications mode, and modal last", () => {
+  it("wires footer, header, answers, mentions, rules, skills, shell, thinking, claude provider, notifications, then worktrees, github, the git command, agents, origin, version, web, spawn, orca, discuss, git, obj mode, agents mode, health mode, notifications mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -129,14 +129,13 @@ describe("orca.pi extension root entry", () => {
       // The one status of what waits: its sources come with the session.
       ["on", "session_start"],
       ["on", "session_shutdown"],
-      ["registerCommand", "worktree"],
-      ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
       ["registerEntryRenderer", "worktree:notice"],
       ["on", "session_start"],
-      ["registerCommand", "pr"],
       ["registerEntryRenderer", "github:notice"],
       ["registerTool", "pr_open"],
+      // The one command over both, after them.
+      ["registerCommand", "git"],
       ["registerEntryRenderer", "agents:notice"],
       ["on", "session_start"],
       ["on", "message_end"],
@@ -263,7 +262,7 @@ describe("orca.pi extension root entry", () => {
     }
   });
 
-  it("keeps the session's children recording when /worktree init --convert moves the log root", async () => {
+  it("keeps the session's children recording when /git worktree init --convert moves the log root", async () => {
     type Handler = (event: object, ctx: ExtensionContext) => unknown;
     const handlers: Array<[string, Handler]> = [];
     const commands = new Map<
@@ -350,7 +349,7 @@ describe("orca.pi extension root entry", () => {
       );
       expect(running.sessionFile.startsWith(before.logRoot)).toBe(true);
 
-      await commands.get("worktree")?.("init --convert", ctx);
+      await commands.get("git")?.("worktree init --convert", ctx);
       expect(confirm).not.toHaveBeenCalled();
       expect(switchSession).not.toHaveBeenCalled();
 

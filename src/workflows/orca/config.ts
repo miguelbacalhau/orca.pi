@@ -96,7 +96,7 @@ export interface WorktreeSource {
 
 /**
  * The default worktree as a menu property. Its home is the repository's git
- * config, shared with `/worktree default`, so it is external to the menu's
+ * config, shared with `/git worktree default`, so it is external to the menu's
  * settings file. `none` is offered only when the menu opens with none set,
  * so an existing default is replaced rather than cleared by a stray cycle.
  */
@@ -118,7 +118,7 @@ function defaultWorktreeProperty(source: WorktreeSource): MenuProperty {
   return {
     key: defaultWorktreeKey,
     label: "Default worktree",
-    description: "new runs branch from its branch; also /worktree default",
+    description: "new runs branch from its branch; also /git worktree default",
     options,
     default: current?.name ?? NONE,
     external: {

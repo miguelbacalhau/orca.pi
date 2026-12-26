@@ -10,7 +10,7 @@ import {
  * pi's session directory for a cwd: `<agentDir>/sessions/<encoded cwd>/`,
  * the encoding `SessionManager` applies (leading separator dropped, every
  * separator and colon replaced by `-`, wrapped in `--`). Mirrored here
- * because pi does not export it and `/worktree remove` has to find the
+ * because pi does not export it and `/git worktree remove` has to find the
  * directory of a checkout that no longer exists.
  */
 export function sessionDirFor(

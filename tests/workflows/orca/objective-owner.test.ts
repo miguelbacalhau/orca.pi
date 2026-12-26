@@ -5,6 +5,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import { askedNow } from "../../../src/core/answers/api.ts";
 import { probeOwnership } from "../../../src/core/execution/api.ts";
+import wireGitCommand from "../../../src/session/git/index.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import wireWorktrees from "../../../src/session/worktrees/index.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
@@ -52,7 +53,7 @@ const others: ChildProcess[] = [];
 /** Ends the spike that runs. */
 let endSpike: (() => void) | undefined;
 
-/** The git calls of `/worktree` that wait, and for what. */
+/** The git calls of `/git worktree` that wait, and for what. */
 let heldGit:
   | (((args: string[]) => boolean) & { let: Promise<void> })
   | undefined;
@@ -126,16 +127,16 @@ const start = async (cwd: string) => {
     wire: (api) => {
       wireOrigin(api);
       // Its git waits where a test holds it: a removal that is under way.
-      wireWorktrees(
-        Object.create(api, {
-          exec: {
-            value: async (...args: Parameters<typeof api.exec>) => {
-              if (heldGit?.(args[1])) await heldGit.let;
-              return api.exec(...args);
-            },
+      const held = Object.create(api, {
+        exec: {
+          value: async (...args: Parameters<typeof api.exec>) => {
+            if (heldGit?.(args[1])) await heldGit.let;
+            return api.exec(...args);
           },
-        }),
-      );
+        },
+      });
+      wireWorktrees(held);
+      wireGitCommand(held);
       wireOrca(api, {
         agent: scriptRunner((async (request: AgentRequest) => {
           if (request.stage === "planner") return draft();
@@ -225,9 +226,9 @@ describe("the owner of an objective", () => {
       ).toContain(`After ${name}`);
     }
     // A switch to a worktree of no objective leaves it, and one back takes it.
-    await session.say("/worktree switch main");
+    await session.say("/git worktree switch main");
     expect(probeOwnership(lock).verdict).toBe("free");
-    await session.say(`/worktree switch ${path.basename(worktree())}`);
+    await session.say(`/git worktree switch ${path.basename(worktree())}`);
     expect(ownerPid()).toBe(process.pid);
     await session.dispose();
     pi = undefined;
@@ -295,7 +296,7 @@ describe("the owner of an objective", () => {
     expect([ownerPid(), ownerPid(next)]).toEqual([process.pid, process.pid]);
     expect((await other()).said).toContain("is owned by another Pi session");
     const at = worktree();
-    const remove = `/worktree remove ${path.basename(at)}`;
+    const remove = `/git worktree remove ${path.basename(at)}`;
     await session.say(remove);
     expect(session.errors.at(-1)).toContain("is in use here by its build");
     expect(fs.existsSync(at)).toBe(true);
@@ -467,11 +468,11 @@ describe("a command that waits for the model", () => {
   });
 });
 
-describe("/worktree remove", () => {
+describe("/git worktree remove", () => {
   it("removes a merely loaded objective's worktree, but not beside a spike or any other work", async () => {
     const session = await start(f.bare.main);
     const at = worktree();
-    const remove = `/worktree remove ${path.basename(at)}`;
+    const remove = `/git worktree remove ${path.basename(at)}`;
     await load(session, key);
     await use("obj_spike", { question: "Streams?" });
     await vi.waitFor(() => expect(endSpike).toBeDefined());
@@ -487,8 +488,8 @@ describe("/worktree remove", () => {
   it("leaves an owned worktree the session is in, then removes it", async () => {
     const at = worktree();
     const session = await start(at);
-    await session.say("/worktree default main");
-    await session.say("/worktree remove");
+    await session.say("/git worktree default main");
+    await session.say("/git worktree remove");
     expect(session.session.sessionManager.getCwd()).toBe(f.bare.main);
     expect(fs.existsSync(at)).toBe(false);
     expect(ownerPid()).toBeUndefined();
@@ -499,14 +500,14 @@ describe("/worktree remove", () => {
     const at = worktree();
     fs.writeFileSync(path.join(at, "wip.txt"), "wip");
     await load(session, key);
-    await session.say(`/worktree remove ${path.basename(at)}`);
+    await session.say(`/git worktree remove ${path.basename(at)}`);
     expect(session.ui.confirm).not.toHaveBeenCalled();
     expect(session.said().at(-1)).toMatch(
-      /^Not removed: .* has 1 uncommitted change, which removing it would discard \(wip\.txt\)\.\n\/worktree remove \S+ --discard removes it all the same/,
+      /^Not removed: .* has 1 uncommitted change, which removing it would discard \(wip\.txt\)\.\n\/git worktree remove \S+ --discard removes it all the same/,
     );
     expect(fs.existsSync(at)).toBe(true);
     await session.say("/obj start");
-    expect(session.said().at(-1)).not.toContain("/worktree remove");
+    expect(session.said().at(-1)).not.toContain("/git worktree remove");
   });
 
   it("lets nothing start on the objective while it is removed", async () => {
@@ -524,13 +525,13 @@ describe("/worktree remove", () => {
       { let: go.promise },
     );
     try {
-      const removal = session.say(`/worktree remove ${path.basename(at)}`);
+      const removal = session.say(`/git worktree remove ${path.basename(at)}`);
       await vi.waitFor(() => expect(reached).toBe(true));
       // Git has not removed it yet, and the objective is held for that long.
       expect(fs.existsSync(at)).toBe(true);
       await session.say("/obj start");
       expect(session.said().at(-1)).toContain(
-        "in use here by /worktree remove",
+        "in use here by /git worktree remove",
       );
       go.resolve();
       await removal;
@@ -541,7 +542,7 @@ describe("/worktree remove", () => {
     expect(fs.existsSync(at)).toBe(false);
     // Once it is over nothing holds the objective.
     await session.say("/obj start");
-    expect(session.said().at(-1)).not.toContain("/worktree remove");
+    expect(session.said().at(-1)).not.toContain("/git worktree remove");
   });
 
   it("refuses the worktree of an objective another live session owns, from inside it too", async () => {
@@ -549,28 +550,28 @@ describe("/worktree remove", () => {
     const session = await start(f.bare.main);
     const name = path.basename(worktree());
     const at = worktree();
-    await session.say(`/worktree remove ${name}`);
+    await session.say(`/git worktree remove ${name}`);
     expect(session.errors.at(-1)).toContain(`(pid ${owner.pid}`);
-    await session.say("/worktree default main");
-    await session.say(`/worktree switch ${name}`);
-    await session.say("/worktree remove");
+    await session.say("/git worktree default main");
+    await session.say(`/git worktree switch ${name}`);
+    await session.say("/git worktree remove");
     expect(session.errors.at(-1)).toContain(`(pid ${owner.pid}`);
     expect(session.session.sessionManager.getCwd()).toBe(at);
     expect(fs.existsSync(at)).toBe(true);
     // A dead owner keeps it until its lease can be taken.
     await owner.crash();
-    await session.say("/worktree switch main");
-    await session.say(`/worktree remove ${name}`);
+    await session.say("/git worktree switch main");
+    await session.say(`/git worktree remove ${name}`);
     expect(session.errors.at(-1)).toContain("which is being recovered");
     expect(fs.existsSync(at)).toBe(true);
     age(sessionLock(repo, key));
-    await session.say(`/worktree remove ${name}`);
+    await session.say(`/git worktree remove ${name}`);
     expect(fs.existsSync(at)).toBe(false);
   });
 
   it("refuses beside a loop of a build that takes no session lease", async () => {
     const at = worktree();
-    const remove = `/worktree remove ${path.basename(at)}`;
+    const remove = `/git worktree remove ${path.basename(at)}`;
     const session = await start(f.bare.main);
     const loop = await other();
     fs.renameSync(sessionLock(repo, key), executorLock(repo, key));
@@ -592,7 +593,7 @@ describe("/worktree remove", () => {
     await new Promise((resolve) => setTimeout(resolve, 1100));
     const newer = await create("Stream the export");
     expect([newer > key, worktree(newer)]).toEqual([true, at]);
-    const remove = `/worktree remove ${path.basename(at)}`;
+    const remove = `/git worktree remove ${path.basename(at)}`;
     const session = await start(f.bare.main);
     // Whichever is asked first, the other is let go.
     for (const of of [key, newer]) {
@@ -623,7 +624,7 @@ describe("/worktree remove", () => {
       const file = path.join(objectiveDir(repo, key), "objective.json");
       spoil(file);
       const record = fs.readFileSync(file, "utf8");
-      const remove = `/worktree remove ${path.basename(at)}`;
+      const remove = `/git worktree remove ${path.basename(at)}`;
       const session = await start(f.bare.main);
       const owner = await other();
       await session.say(remove);

@@ -105,7 +105,7 @@ describe("objective storage", () => {
       title: "Two files",
       idea: "Two files, please",
       base: { ref: "main", commit: BASE },
-      worktree: "/wt",
+      worktree: "/checkout",
       now: NOW,
     });
     expect(objective).toMatchObject({
@@ -137,7 +137,7 @@ describe("objective storage", () => {
         title: "Again",
         idea: "Two files, please",
         base: { ref: "main", commit: BASE },
-        worktree: "/wt",
+        worktree: "/checkout",
         now: NOW,
       }),
     ).toThrow("already exists");

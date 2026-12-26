@@ -58,9 +58,12 @@ describe("git wiring", () => {
       next.start(reason);
       expect(modeByName("git")).toBe(mode);
       mode?.handleInput("c", { switchTo } as unknown as ModeContext);
-      expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith("/commit", {
-        expandPromptTemplates: true,
-      });
+      expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        "/git commit",
+        {
+          expandPromptTemplates: true,
+        },
+      );
     }
     expect(first.sendUserMessage).not.toHaveBeenCalled();
     expect(switchTo).toHaveBeenCalledWith("normal");

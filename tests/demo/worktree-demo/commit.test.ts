@@ -6,6 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readRecordings } from "../../../src/core/subagents/api.ts";
+import gitExtension from "../../../src/session/git/index.ts";
 import worktreeExtension from "../../../src/session/worktrees/index.ts";
 import { createBareRepo, exec, git } from "../../core/worktree/fixture.ts";
 import { logRootOf } from "../../log-root.ts";
@@ -60,10 +61,11 @@ describe("the worktree demo's load graph", () => {
     ];
   });
 
-  it("drafts a message-less /commit without the agents wiring, which the launcher does not load", async () => {
+  it("drafts a message-less /git commit without the agents wiring, which the launcher does not load", async () => {
     // What this test stands on: the walk-through loads the worktree module
     // and never `session/agents`, whose `session_start` resolves the log root.
     expect(launcher).toContain('extension("src/session/worktrees/index.ts")');
+    expect(launcher).toContain('extension("src/session/git/index.ts")');
     expect(launcher).not.toContain("src/session/agents/index.ts");
     expect(launcher).toContain('"--no-extensions"');
 
@@ -82,9 +84,10 @@ describe("the worktree demo's load graph", () => {
       getFlag: () => undefined,
       on: () => {},
     } as unknown as ExtensionAPI;
-    // The module on its own, as `-e src/session/worktrees/index.ts` loads it:
-    // no `session_start` of the agents module has run in this graph.
+    // The modules on their own, as the launcher's `-e` lines load them: no
+    // `session_start` of the agents module has run in this graph.
     worktreeExtension(pi);
+    gitExtension(pi);
 
     const confirm = vi.fn(async () => false);
     const ctx = {
@@ -98,7 +101,7 @@ describe("the worktree demo's load graph", () => {
       },
     } as unknown as ExtensionCommandContext;
     fs.writeFileSync(path.join(repo.main, "demo.txt"), "demo\n");
-    await commands.get("commit")?.("", ctx);
+    await commands.get("git")?.("commit", ctx);
 
     // It asks nothing: it commits, shows the message, and says how to change it.
     expect(confirm).not.toHaveBeenCalled();

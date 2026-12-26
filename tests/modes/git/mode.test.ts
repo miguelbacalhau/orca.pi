@@ -166,10 +166,9 @@ describe("git focus and actions", () => {
 
   it("dispatches each row action only after selection and returns to normal", async () => {
     for (const [key, command] of [
-      ["\r", "/worktree switch main"],
-      ["d", "/worktree default main"],
-      ["x", "/worktree remove main"],
-      ["m", "/worktree merge main into feature-x"],
+      ["\r", "/git worktree switch main"],
+      ["d", "/git worktree default main"],
+      ["x", "/git worktree remove main"],
     ] as const) {
       const t = setup();
       await t.enter();
@@ -187,12 +186,12 @@ describe("git focus and actions", () => {
     const t = setup();
     await t.enter();
     t.send("c");
-    expect(t.dispatch).toHaveBeenCalledWith("/commit");
+    expect(t.dispatch).toHaveBeenCalledWith("/git commit");
     await t.enter();
     t.send("a");
     await flush();
     expect(t.input).toHaveBeenCalledWith("Add worktree", "branch name");
-    expect(t.dispatch).toHaveBeenCalledWith("/worktree add topic/new");
+    expect(t.dispatch).toHaveBeenCalledWith("/git worktree add topic/new");
     expect(t.mode.switchTo).toHaveBeenCalledTimes(2);
   });
 
@@ -206,8 +205,9 @@ describe("git focus and actions", () => {
     expect(t.render()).not.toContain("›");
     t.send("w");
     expect(t.render()).toContain("› main");
+    // Merging is git's own: the key of before does nothing.
     t.send("m");
-    expect(t.dispatch).toHaveBeenCalledWith("/worktree merge main");
+    expect(t.dispatch).not.toHaveBeenCalled();
     t.readPanel.mockResolvedValue({
       ...panel,
       snapshot: { ...snapshot, entries: [] },
@@ -218,7 +218,7 @@ describe("git focus and actions", () => {
     t.send("k");
     t.send("d");
     expect(t.render()).not.toContain("›");
-    expect(t.dispatch).toHaveBeenCalledTimes(1);
+    expect(t.dispatch).not.toHaveBeenCalled();
   });
 });
 
@@ -239,7 +239,7 @@ describe("refresh and lifecycle", () => {
     await flush();
     expect(t.render()).toContain("› main");
     t.send("d");
-    expect(t.dispatch).toHaveBeenCalledWith("/worktree default main");
+    expect(t.dispatch).toHaveBeenCalledWith("/git worktree default main");
   });
 
   it.each(["k", "w"])(
@@ -402,7 +402,7 @@ describe("pull requests", () => {
     t.send("\t");
     t.send("k");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #9 web");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #9 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
   });
 
@@ -568,7 +568,7 @@ describe("pull requests", () => {
     expect(t.render()).toContain("Log");
     // Unfocused, the subject is the active checkout.
     t.send("o");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #128 web");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #128 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     await open(t);
     expect(t.def.screens.depth).toBe(1);
@@ -611,8 +611,8 @@ describe("the git screen inside an objective", () => {
     await t.enter();
     t.send("a");
     expect(vi.mocked(t.mode.target.deliver).mock.calls).toEqual([
-      ["/commit"],
-      ["/worktree add"],
+      ["/git commit"],
+      ["/git worktree add"],
     ]);
     // Nothing reaches the hub, and no dialog opens for what will be refused.
     expect(t.dispatch).not.toHaveBeenCalled();

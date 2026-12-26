@@ -303,7 +303,7 @@ describe("an objective's session", () => {
     const file = f.conversation(key);
     const other = await f.objective("Other thing");
     for (const line of [
-      "/worktree switch main",
+      "/git worktree switch main",
       `/obj open ${other}`,
       "/obj new Something else",
       "/obj archive",

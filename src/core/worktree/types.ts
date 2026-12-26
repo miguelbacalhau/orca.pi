@@ -33,7 +33,7 @@ export type RepoLocation =
       /** Not in a bare-repo layout: an ordinary repository, or no repository. */
       kind: "none";
       reason: string;
-      /** Inside a conventional checkout that `/worktree init` could convert. */
+      /** Inside a conventional checkout that `/git worktree init` could convert. */
       convertible: boolean;
     };
 
@@ -55,12 +55,6 @@ export interface WorktreeSnapshot {
    */
   scratch: WorktreeEntry[];
 }
-
-/** Outcome of `merge`; a conflict leaves the merge in progress in the target checkout. */
-export type MergeResult =
-  | { status: "merged"; sha: string }
-  | { status: "up-to-date" }
-  | { status: "conflict"; conflicts: string[] };
 
 export interface CommitOptions {
   /** Stage every change (`git add -A`) before committing. */

@@ -17,6 +17,7 @@ import wireHealthMode from "./modes/health/index.ts";
 import wireNotificationsMode from "./modes/notifications/index.ts";
 import wireObjMode from "./modes/obj/index.ts";
 import wireAgents from "./session/agents/index.ts";
+import wireGitCommand from "./session/git/index.ts";
 import wireGithub from "./session/github/index.ts";
 import wireOrigin from "./session/origin/index.ts";
 import wireSpawn from "./session/spawn/index.ts";
@@ -59,6 +60,7 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireNotifications(pi);
   wireWorktrees(pi);
   wireGithub(pi);
+  wireGitCommand(pi);
   wireAgents(pi);
   wireOrigin(pi);
   wireVersion(pi);

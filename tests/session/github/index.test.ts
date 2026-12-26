@@ -1,11 +1,6 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
-import { registerCommand } from "../../../src/core/modal/api.ts";
-import { targetOf } from "../../../src/core/modal/room.ts";
 import githubExtension from "../../../src/session/github/index.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
@@ -57,40 +52,12 @@ beforeEach(() => {
 });
 
 describe("github wiring", () => {
-  it("registers /pr, /pr, the notices and the tool for a reply to a draft, and no session_start handler at all", () => {
+  it("registers the notices and the tool for a reply to a draft, no command, which is session/git's, and no session_start handler at all", () => {
     const { calls } = fakePi();
     expect(calls).toEqual([
-      ["registerCommand", "pr"],
       ["registerEntryRenderer", "github:notice"],
       ["registerTool", "pr_open"],
     ]);
-    expect(() => registerCommand({ name: "pr", execute: () => {} })).toThrow(
-      /already registered/,
-    );
-  });
-  it("hands /pr the /pr verb table, help included, and treats a leading number as an argument", () => {
-    const { sendUserMessage } = fakePi();
-    const table = modalCommand("pr").verbs?.();
-    expect(table?.names).toEqual([
-      "show",
-      "comments",
-      "checks",
-      "web",
-      "refresh",
-      "create",
-      "ready",
-      "help",
-    ]);
-    expect(table?.leadingArgument?.("#123")).toBe(true);
-    expect(table?.leadingArgument?.("123")).toBe(true);
-    expect(table?.leadingArgument?.("show")).toBe(false);
-    modalCommand("pr").execute(
-      "#123 show",
-      {} as ExtensionContext,
-      targetOf(undefined, () => {}),
-    );
-    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("/pr #123 show", {
-      expandPromptTemplates: true,
-    });
+    expect(() => modalCommand("pr")).toThrow("/pr is not registered");
   });
 });

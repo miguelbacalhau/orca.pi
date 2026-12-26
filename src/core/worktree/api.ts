@@ -3,11 +3,11 @@
  * reading its snapshot, and the git operations on its checkouts. Every
  * function takes what it reads as an argument — an `Exec`, a path, a
  * snapshot — and nothing here holds state, registers with pi, or touches a
- * session. The session's read model of the layout, `/worktree`, `/commit`,
+ * session. The session's read model of the layout, `/git worktree`, `/git commit`,
  * and the git voice live in `session/worktrees`.
  *
  * `integrationGit` is the durable, serialized layer verified integration
- * builds on; the free functions are the interactive layer `/worktree` uses.
+ * builds on; the free functions are the interactive layer `/git worktree` uses.
  */
 import * as path from "node:path";
 import type { WorktreeEntry, WorktreeSnapshot } from "./types.ts";
@@ -26,7 +26,6 @@ export {
   type GitDirectories,
   gitDirectories,
   locateRepo,
-  merge,
   pending,
   pendingChanges,
   readSnapshot,
@@ -63,7 +62,6 @@ export { isScratchName, scratchName } from "./scratch.ts";
 export type {
   CommitOptions,
   CommitResult,
-  MergeResult,
   RepoLocation,
   WorktreeEntry,
   WorktreeSnapshot,

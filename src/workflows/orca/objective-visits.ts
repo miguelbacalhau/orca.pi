@@ -104,13 +104,17 @@ const BUILTINS: SlashCommand[] = [
   { name: "model", description: "Use another model here: <provider>/<id>" },
   { name: "reload", description: "Reload the hub; the sessions go on" },
 ];
-/** What is the repository's, not an objective's: the hub's to do. */
-const REPOSITORY = ["worktree"];
+/**
+ * What is the repository's, not an objective's, and so the hub's to do: of
+ * `/git`, by its second word. `/git commit` and `/git pr` run in the
+ * objective.
+ */
+const REPOSITORY = "worktree";
 /**
  * The commands that open a view when typed bare, each its mode's name: in a
  * room the view opens here, as its key opens it, and nothing is sent.
  */
-const VIEWS = ["health", "obj", "agents", "notifications"];
+const VIEWS = ["health", "obj", "git", "agents", "notifications"];
 
 /** Why a host of an Orca from before an update launches nothing new. */
 const STALE_HOST =
@@ -687,21 +691,19 @@ export class Visits {
       };
       visit.commands = [
         ...BUILTINS,
-        ...commands
-          .filter(({ name }) => !REPOSITORY.includes(name))
-          .map(({ name, description }) => ({
-            name,
-            description,
-            ...(name === "obj" && this.deps.completeObj
-              ? { getArgumentCompletions: this.deps.completeObj }
-              : {}),
-            ...(name === "orca" && this.deps.completeOrca
-              ? { getArgumentCompletions: this.deps.completeOrca }
-              : {}),
-            ...(name === "health" && this.deps.completeHealth
-              ? { getArgumentCompletions: this.deps.completeHealth }
-              : {}),
-          })),
+        ...commands.map(({ name, description }) => ({
+          name,
+          description,
+          ...(name === "obj" && this.deps.completeObj
+            ? { getArgumentCompletions: this.deps.completeObj }
+            : {}),
+          ...(name === "orca" && this.deps.completeOrca
+            ? { getArgumentCompletions: this.deps.completeOrca }
+            : {}),
+          ...(name === "health" && this.deps.completeHealth
+            ? { getArgumentCompletions: this.deps.completeHealth }
+            : {}),
+        })),
       ];
     } catch {
       // It ended meanwhile: its end is told.
@@ -937,7 +939,7 @@ export class Visits {
     const { name, args } = readCommand(text);
     const { slug } = visit.objective;
     if (name !== undefined && VIEWS.includes(name)) {
-      const verbs = name === "health" || name === "obj";
+      const verbs = name === "health" || name === "obj" || name === "git";
       if (words(args).length === 0)
         return openMode(name)
           ? undefined
@@ -996,9 +998,9 @@ export class Visits {
       this.deps.health(args);
       return undefined;
     }
-    if (name !== undefined && REPOSITORY.includes(name))
+    if (name === "git" && words(args)[0] === REPOSITORY)
       return {
-        refused: `/${name} is about the repository, not this objective: esc goes to the hub, which runs it`,
+        refused: `/git ${REPOSITORY} is about the repository, not this objective: esc goes to the hub, which runs it`,
       };
     const { session } = visit;
     if (!session || session.over)

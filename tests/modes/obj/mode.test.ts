@@ -1046,7 +1046,7 @@ describe("empty state and lifecycle", () => {
     const convertible = setup({ convertible: true });
     await convertible.enter();
     expect(convertible.dispatch).toHaveBeenCalledExactlyOnceWith(
-      "/worktree init",
+      "/git worktree init",
     );
     expect(convertible.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
     expect(convertible.notify).not.toHaveBeenCalled();

@@ -115,8 +115,13 @@ export interface ModeDefinition {
 export interface VerbTable {
   /** Every word the command dispatches as a verb, exact: its own verbs in declaration order, then `help`. */
   readonly names: readonly string[];
-  /** Whether `word`, first after the name, is an argument the verb follows rather than the verb itself (`/pr`'s `#123`). Absent: the verb is always the first word. Never called with no word. */
+  /** Whether `word`, first after the name, is an argument the verb follows rather than the verb itself (`/git pr`'s `#123`). Absent: the verb is always the first word. Never called with no word. */
   leadingArgument?(word: string): boolean;
+  /**
+   * By verb: the table of a verb that is a command of its own, whose verb is
+   * the word after it (`/git worktree switch`). Absent: one level.
+   */
+  readonly under?: Readonly<Record<string, VerbTable>>;
 }
 
 /** A command only the command line knows, dispatched by name from cmd mode. */

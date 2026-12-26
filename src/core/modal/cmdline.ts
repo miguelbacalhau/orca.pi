@@ -269,24 +269,32 @@ function tokensOf(line: string): Token[] {
 }
 
 /**
- * The span of the one verb token `table` recognizes among `args`, the tokens
+ * The spans of the verb tokens `table` recognizes among `args`, the tokens
  * after the command name (R4): the first of them, or the second when the
- * table says the first is a leading argument (`/pr`'s `#123`). Nothing when
- * there is no argument — the predicate is never asked about no word — or
- * when the candidate is not one of the table's names. One level only.
+ * table says the first is a leading argument (`/git pr #123 show`'s `#123`),
+ * and after a verb that is a command of its own, that one's verb by its
+ * table (`under`). None when there is no argument, since the predicate is
+ * never asked about no word, or when the candidate is not one of the
+ * table's names.
  */
-function verbSpan(
+function verbSpans(
   table: VerbTable | undefined,
   args: readonly Token[],
-): Span | undefined {
+): Span[] {
   const [lead] = args;
-  if (table === undefined || lead === undefined) return undefined;
+  if (table === undefined || lead === undefined) return [];
   const i = table.leadingArgument?.(lead.word) === true ? 1 : 0;
   const candidate = args[i];
   if (candidate === undefined || !table.names.includes(candidate.word)) {
-    return undefined;
+    return [];
   }
-  return { start: candidate.start, end: candidate.end };
+  const under = table.under;
+  return [
+    { start: candidate.start, end: candidate.end },
+    ...(under !== undefined && Object.hasOwn(under, candidate.word)
+      ? verbSpans(under[candidate.word], args.slice(i + 1))
+      : []),
+  ];
 }
 
 /**
@@ -570,7 +578,7 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
    * registry command; (R2) it is the pi name the provider confirmed for it;
    * (R3) it is the selected row of a naming answer, previewed in the line.
    * (R4) Under R1 alone, a registry command whose definition exposes a verb
-   * table also has its one verb token recognized — the table is read on
+   * table also has its verb tokens recognized — the table is read on
    * every frame, so an alias sees its live table. Only exact, whole tokens
    * are ever recognized; nothing else is.
    */
@@ -580,8 +588,7 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
     const name: Span = { start: first.start, end: first.end };
     const registered = commandByName(first.word);
     if (registered !== undefined) {
-      const verb = verbSpan(registered.verbs?.(), args);
-      return verb === undefined ? [name] : [name, verb];
+      return [name, ...verbSpans(registered.verbs?.(), args)];
     }
     if (first.word === confirmedName) return [name];
     const row = suggestions.items[selected];

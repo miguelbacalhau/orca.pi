@@ -63,7 +63,7 @@ export interface CommandSpec<Ctx> {
   bare?: Bare<Ctx>;
   /**
    * Extra usage rows for forms the verb table does not own — a prefix the
-   * caller peels off before dispatch, such as `/pr #123 <verb>`. Each is
+   * caller peels off before dispatch, such as `/git pr #123 <verb>`. Each is
    * the syntax after `/name` and its description, listed after the verbs
    * and aligned with them.
    */
@@ -246,6 +246,122 @@ export function defineCommand<Ctx>(
     description: spec.description,
     usage,
     verbs: verbNames,
+    handler,
+    getArgumentCompletions,
+  };
+}
+
+/** A command of a group: `/group <name> …`, which takes the words after its name. */
+export type GroupMember<Ctx> = Pick<
+  DefinedCommand<Ctx>,
+  "description" | "usage" | "verbs" | "handler" | "getArgumentCompletions"
+>;
+
+export interface GroupSpec<Ctx> {
+  /** The slash command's name, without the slash. */
+  name: string;
+  /** One line for pi's command list. */
+  description: string;
+  /**
+   * The commands under it, in the order the usage lists them, each by the
+   * word that follows the group's name. One made by `defineCommand` is named
+   * with the group's name before its own (`git worktree`), so that its usage
+   * and its errors spell the line as it is typed. `help` is reserved.
+   */
+  commands: Record<string, GroupMember<Ctx>>;
+  /** Prints help, as a `CommandSpec`'s does. */
+  help(text: string, ctx: Ctx, error?: string): void;
+  /** What bare invocation does; without it, bare `/name` prints the usage. */
+  bare?: Bare<Ctx>;
+}
+
+/** A group as `defineGroup` builds it: a command, and the verbs of each command under it. */
+export interface DefinedGroup<Ctx> extends DefinedCommand<Ctx> {
+  /** By member: the words it dispatches as verbs, for a renderer that highlights two levels. */
+  under: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * Builds a slash command whose first word names another command and whose
+ * second is that one's verb: `/git worktree switch main`. Dispatch,
+ * help and completion are `defineCommand`'s, one level up: the first word
+ * picks the member, which gets the rest as its own arguments, whitespace and
+ * all; `help` prints every member's usage, then the bare and help rows; an
+ * unknown word gets the one line that lists the members. Completion offers
+ * the members until a space follows one, then that member's candidates, each
+ * `value` with the member's name put back before it, since pi replaces the
+ * whole argument string.
+ */
+export function defineGroup<Ctx>(spec: GroupSpec<Ctx>): DefinedGroup<Ctx> {
+  const { name, commands, bare } = spec;
+  if (Object.hasOwn(commands, HELP)) {
+    throw new Error(
+      `command "/${name}" declares a "${HELP}" command, which is built in`,
+    );
+  }
+  const member = (word: string): GroupMember<Ctx> | undefined =>
+    Object.hasOwn(commands, word) ? commands[word] : undefined;
+  const names: readonly string[] = [...Object.keys(commands), HELP];
+  const usage = [
+    ...Object.values(commands).map((one) => one.usage),
+    table(
+      bare === undefined
+        ? [[`/${name}`, "this help"]]
+        : [
+            [`/${name}`, bare.description],
+            [`/${name} ${HELP}`, "this help"],
+          ],
+    ),
+  ].join("\n");
+
+  const handler = async (args: string, ctx: Ctx): Promise<void> => {
+    const [first] = words(args);
+    if (first === undefined) {
+      if (bare === undefined) spec.help(usage, ctx);
+      else await bare.run(ctx);
+      return;
+    }
+    if (first === HELP) {
+      spec.help(usage, ctx);
+      return;
+    }
+    const one = member(first);
+    if (one === undefined) {
+      const error = `Unknown command "${first}". /${name} has: ${names.join(", ")}`;
+      spec.help(error, ctx, error);
+      return;
+    }
+    // Its own arguments as they were typed, without the space that ends its name.
+    await one.handler(args.replace(/^\s*\S+\s?/, ""), ctx);
+  };
+
+  const getArgumentCompletions = async (
+    prefix: string,
+  ): Promise<AutocompleteItem[]> => {
+    const text = prefix.trimStart();
+    const space = text.indexOf(" ");
+    if (space === -1)
+      return [
+        ...Object.entries(commands).map(([key, one]) => [key, one.description]),
+        [HELP, "this help"],
+      ]
+        .filter(([key]) => key.startsWith(text))
+        .map(([key, description]) => ({ value: key, label: key, description }));
+    const first = text.slice(0, space);
+    const one = member(first);
+    if (one === undefined) return [];
+    const items = await one.getArgumentCompletions(text.slice(space + 1));
+    return items.map((item) => ({ ...item, value: `${first} ${item.value}` }));
+  };
+
+  return {
+    name,
+    description: spec.description,
+    usage,
+    verbs: names,
+    under: Object.fromEntries(
+      Object.entries(commands).map(([key, one]) => [key, one.verbs]),
+    ),
     handler,
     getArgumentCompletions,
   };

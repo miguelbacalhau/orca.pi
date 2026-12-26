@@ -9,7 +9,6 @@ import { isScratchName } from "./scratch.ts";
 import type {
   CommitOptions,
   CommitResult,
-  MergeResult,
   RepoLocation,
   WorktreeEntry,
   WorktreeSnapshot,
@@ -289,7 +288,7 @@ export async function locateRepo(
     return {
       kind: "none",
       reason:
-        "not a bare-repository worktree layout; run /worktree init to convert it",
+        "not a bare-repository worktree layout; run /git worktree init to convert it",
       convertible: true,
     };
   }
@@ -718,34 +717,6 @@ export async function removeWorktree(
     ["remove", ...force, worktreePath],
     true,
   );
-}
-
-/**
- * `git merge --no-ff <branch>` inside the checkout at `targetPath`, the shape
- * of every merge commit already in this repository's history. A conflict is a
- * result, not an error: the merge stays in progress so whoever owns that
- * checkout can resolve it. Any other failure (a dirty target, an unknown
- * branch) throws with git's own message.
- */
-export async function merge(
-  exec: Exec,
-  targetPath: string,
-  branch: string,
-): Promise<MergeResult> {
-  const args = ["merge", "--no-ff", "--no-edit", branch];
-  const result = await exec.exec("git", args, { cwd: targetPath });
-  if (result.code === 0) {
-    if (/Already up to date/i.test(result.stdout)) {
-      return { status: "up-to-date" };
-    }
-    const sha = await git(exec, targetPath, ["rev-parse", "HEAD"]);
-    return { status: "merged", sha };
-  }
-  const conflicts = await conflictedPaths(exec, targetPath);
-  if (conflicts.length > 0) {
-    return { status: "conflict", conflicts };
-  }
-  throw new GitError(args, result);
 }
 
 /** These operate on the caller's index, with hooks enabled. */

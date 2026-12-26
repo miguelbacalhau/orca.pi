@@ -802,7 +802,7 @@ describe("objective signal", () => {
       research.write({ type: "notice", level: "stderr", lines: ["reading"] });
       expect(objectiveSignature(repo, [key], logs)).not.toBe(researching);
       research.end({ status: "completed", exitCode: 0 });
-      // The log root moved (`/worktree init`): the surfaces read again.
+      // The log root moved (`/git worktree init`): the surfaces read again.
       expect(objectiveSignature(repo, [key], `${logs}-moved`)).not.toBe(
         objectiveSignature(repo, [key], logs),
       );

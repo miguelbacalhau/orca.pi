@@ -1242,7 +1242,7 @@ describe("a log root that moves", () => {
     const { handle, child } = await run({ logRoot: before });
     child.emitStdout(`${assistantEvent("half way")}\n`);
 
-    // `/worktree init` renames `.git` to `.bare` under the running child.
+    // `/git worktree init` renames `.git` to `.bare` under the running child.
     fs.renameSync(path.join(base, ".git"), path.join(base, ".bare"));
     const after = path.join(base, ".bare", "orca", "logs");
 

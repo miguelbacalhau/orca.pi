@@ -54,7 +54,7 @@ export function prPresentation(): Pick<
 
 /**
  * Registers `pr_open`, by which the model passes on what the user replied to
- * the draft `/pr create` put in the chat. Its word opens nothing: the reply
+ * the draft `/git pr create` put in the chat. Its word opens nothing: the reply
  * counts only while the user is behind the run and only when their message
  * was sent with that very draft before them (`answerDraft`).
  */
@@ -65,7 +65,7 @@ export function registerPrTool(pi: ExtensionAPI): void {
     ...prPresentation(),
     executionMode: "sequential",
     description:
-      "Passes on the user's reply to the pull request draft that /pr create put in the chat. Call it only when their message clearly answers that draft: `open` when they say to open it, `change` with the whole new `title` and/or `body` when they say what to change (the changed draft is shown again and nothing is opened), `decline` when they clearly do not want it. It is refused unless that message was sent with the draft in the chat before them, and `open` pushes the branch and opens exactly what the draft showed. Never call it for a question about the draft or a yes with a condition.",
+      "Passes on the user's reply to the pull request draft that /git pr create put in the chat. Call it only when their message clearly answers that draft: `open` when they say to open it, `change` with the whole new `title` and/or `body` when they say what to change (the changed draft is shown again and nothing is opened), `decline` when they clearly do not want it. It is refused unless that message was sent with the draft in the chat before them, and `open` pushes the branch and opens exactly what the draft showed. Never call it for a question about the draft or a yes with a condition.",
     parameters: Type.Object(
       {
         reply: Type.Union(DRAFT_REPLIES.map((one) => Type.Literal(one))),

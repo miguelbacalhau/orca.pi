@@ -8,7 +8,7 @@ describe("scratchName", () => {
     const name = scratchName("doctor-1a2b");
     expect(name).toBe("orca..doctor-1a2b");
     expect(isScratchName(name)).toBe(true);
-    // git itself refuses the branch, so `/worktree add` cannot make one.
+    // git itself refuses the branch, so `/git worktree add` cannot make one.
     expect(() =>
       execFileSync("git", ["check-ref-format", "--branch", name], {
         stdio: "ignore",

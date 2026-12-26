@@ -13,7 +13,7 @@ import {
 import { GITHUB_NOTICE } from "./notice.ts";
 
 /**
- * The pull request `/pr create` drafted, as the question it puts to the user
+ * The pull request `/git pr create` drafted, as the question it puts to the user
  * in the chat. Nothing is pushed or opened by the command: the draft is an
  * entry that waits while the input stays theirs, and a reply they sent with
  * it before them opens it (`pr_open`), changes it, which asks anew, or drops
@@ -48,7 +48,7 @@ export interface PullRequestDraft {
   body: string;
   /**
    * What a workflow that owns the branch said of its delivery. `verifiable`:
-   * it offered to run the final acceptance, which `/pr ready` then does.
+   * it offered to run the final acceptance, which `/git pr ready` then does.
    */
   delivery?: {
     tip: string;
@@ -78,7 +78,7 @@ export function leftPublic(draft: PullRequestDraft): string | undefined {
       ? [`${branch} may be pushed to origin, which GitHub did not say`]
       : []),
     ...(opened === "unknown"
-      ? ["a pull request may be open, which /pr refresh shows"]
+      ? ["a pull request may be open, which /git pr refresh shows"]
       : pushed
         ? ["no pull request is open"]
         : []),
@@ -273,8 +273,8 @@ function draftSays(draft: PullRequestDraft): { text: string; closed: string } {
       ? [
           `Unverified: final acceptance has not passed for this commit (${delivery.verdict}), and the text says so. ${
             delivery.verifiable
-              ? "/pr ready runs it before it marks the pull request ready."
-              : "/pr ready is refused until it has: /obj status says what is open."
+              ? "/git pr ready runs it before it marks the pull request ready."
+              : "/git pr ready is refused until it has: /obj status says what is open."
           }`,
         ]
       : []),
@@ -322,7 +322,7 @@ export function postDraft(
 function draftContext(draft: PullRequestDraft): string {
   const appended = acceptanceLine(draft);
   return [
-    `The draft of a pull request for ${draft.branch} into ${draft.base}, which /pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${leftPublic(draft) ?? "Nothing is pushed and nothing is opened"}.`,
+    `The draft of a pull request for ${draft.branch} into ${draft.base}, which /git pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${leftPublic(draft) ?? "Nothing is pushed and nothing is opened"}.`,
     "It is theirs to answer. When their next message clearly says to open it, call pr_open with reply `open`. When it says what to change, call pr_open with reply `change` and the whole new `title` and/or `body`: the changed draft is shown to them again, and nothing is opened. When they clearly do not want it, reply `decline`. For anything else, a question about it included, answer them and call nothing.",
     ...(appended
       ? [

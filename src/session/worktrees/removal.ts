@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /**
- * Asked before `/worktree remove` removes the checkout at `path`. Throws to
+ * Asked before `/git worktree remove` removes the checkout at `path`. Throws to
  * refuse it; what it returns, if anything, is called once the removal is over.
  */
 export type RemovalClaim = (

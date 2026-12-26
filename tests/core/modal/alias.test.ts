@@ -54,8 +54,8 @@ function alias(name: string) {
 
 beforeEach(() => {
   delete holder[REGISTRY_KEY];
-  delete holder[anchor("pr")];
-  delete holder[anchor("wt")];
+  delete holder[anchor("show")];
+  delete holder[anchor("ls")];
 });
 
 describe("registerSlashAlias", () => {
@@ -63,25 +63,25 @@ describe("registerSlashAlias", () => {
     const { pi, sendUserMessage } = fakePi();
     const ran: unknown[] = [];
     registerSlashAlias(pi, {
-      name: "wt",
-      target: "worktree",
+      name: "ls",
+      target: "list",
       description: "Worktrees",
       run: (args) => ran.push([args, typedSince(whenGiven())]),
     });
     inRoom(() => {
       // The next key came in the same batch.
       keyPressed();
-      void alias("wt").execute(" open  a ", ctx, hub);
-      dispatch("wt", "/worktree", hub);
+      void alias("ls").execute(" open  a ", ctx, hub);
+      dispatch("ls", "/list", hub);
     });
     expect(ran).toEqual([
       ["open  a", true],
       ["", true],
     ]);
     const deliver = vi.fn(async () => true);
-    dispatch("wt", "/worktree open a", { deliver });
+    dispatch("ls", "/list open a", { deliver });
     expect(deliver).toHaveBeenCalledWith(
-      "/worktree open a",
+      "/list open a",
       "prompt",
       expect.anything(),
     );
@@ -91,57 +91,63 @@ describe("registerSlashAlias", () => {
 
   it("registers the command once, under the given description", () => {
     const { pi } = fakePi();
-    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
-    expect(alias("pr").description).toBe("Pull requests");
-    expect(() => registerCommand({ name: "pr", execute: () => {} })).toThrow(
+    registerSlashAlias(pi, { name: "show", description: "Pull requests" });
+    expect(alias("show").description).toBe("Pull requests");
+    expect(() => registerCommand({ name: "show", execute: () => {} })).toThrow(
       /already registered/,
     );
   });
 
   it("dispatches bare and with arguments to /name or an explicit target", () => {
-    const pr = fakePi();
-    const wt = fakePi();
-    registerSlashAlias(pr.pi, { name: "pr", description: "Pull requests" });
-    registerSlashAlias(wt.pi, {
-      name: "wt",
-      target: "worktree",
+    const show = fakePi();
+    const ls = fakePi();
+    registerSlashAlias(show.pi, { name: "show", description: "Pull requests" });
+    registerSlashAlias(ls.pi, {
+      name: "ls",
+      target: "list",
       description: "Worktrees",
     });
-    for (const name of ["pr", "wt"]) {
+    for (const name of ["show", "ls"]) {
       alias(name).execute("", ctx, hub);
       alias(name).execute("  comments --all ", ctx, hub);
     }
-    expect(pr.sendUserMessage.mock.calls).toEqual([
-      ["/pr", { expandPromptTemplates: true }],
-      ["/pr comments --all", { expandPromptTemplates: true }],
+    expect(show.sendUserMessage.mock.calls).toEqual([
+      ["/show", { expandPromptTemplates: true }],
+      ["/show comments --all", { expandPromptTemplates: true }],
     ]);
-    expect(wt.sendUserMessage.mock.calls).toEqual([
-      ["/worktree", { expandPromptTemplates: true }],
-      ["/worktree comments --all", { expandPromptTemplates: true }],
+    expect(ls.sendUserMessage.mock.calls).toEqual([
+      ["/list", { expandPromptTemplates: true }],
+      ["/list comments --all", { expandPromptTemplates: true }],
     ]);
   });
 
   it("survives a second registration in the same process and dispatches through the newest pi", () => {
     const first = fakePi();
-    registerSlashAlias(first.pi, { name: "pr", description: "Pull requests" });
+    registerSlashAlias(first.pi, {
+      name: "show",
+      description: "Pull requests",
+    });
     const second = fakePi();
     expect(() =>
       registerSlashAlias(second.pi, {
-        name: "pr",
+        name: "show",
         description: "Pull requests",
       }),
     ).not.toThrow();
     const third = fakePi();
-    registerSlashAlias(third.pi, { name: "pr", description: "As it says now" });
+    registerSlashAlias(third.pi, {
+      name: "show",
+      description: "As it says now",
+    });
     // What an earlier build said of it is not what the menu shows.
-    expect(alias("pr").description).toBe("As it says now");
+    expect(alias("show").description).toBe("As it says now");
     // Another extension's command of that name keeps what it says.
     registerCommand({ name: "theirs", description: "Theirs", execute() {} });
     registerSlashAlias(third.pi, { name: "theirs", description: "Ours" });
     registerSlashAlias(third.pi, { name: "theirs", description: "Ours" });
     expect(alias("theirs").description).toBe("Theirs");
-    alias("pr").execute("web", ctx, hub);
-    expect(third.sendUserMessage).toHaveBeenCalledExactlyOnceWith("/pr web", {
+    alias("show").execute("web", ctx, hub);
+    expect(third.sendUserMessage).toHaveBeenCalledExactlyOnceWith("/show web", {
       expandPromptTemplates: true,
     });
     expect(first.sendUserMessage).not.toHaveBeenCalled();
@@ -150,68 +156,68 @@ describe("registerSlashAlias", () => {
 
   it("guesses no conversation for a definition of an earlier build, which names none", () => {
     const { pi, sendUserMessage } = fakePi();
-    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
-    const send = holder[anchor("pr")] as (line: string) => void;
-    expect(() => send("/pr")).toThrow("restart Pi");
+    registerSlashAlias(pi, { name: "show", description: "Pull requests" });
+    const send = holder[anchor("show")] as (line: string) => void;
+    expect(() => send("/show")).toThrow("restart Pi");
     expect(sendUserMessage).not.toHaveBeenCalled();
   });
 
   it("fails loudly when the alias runs with no dispatcher installed", () => {
     const { pi } = fakePi();
     registerSlashAlias(pi, {
-      name: "pr",
+      name: "show",
       description: "Pull requests",
       verbs: WT_VERBS,
     });
-    delete holder[anchor("pr")];
-    expect(() => alias("pr").execute("", ctx, hub)).toThrow(
-      'alias "/pr" has no dispatcher',
+    delete holder[anchor("show")];
+    expect(() => alias("show").execute("", ctx, hub)).toThrow(
+      'alias "/show" has no dispatcher',
     );
-    expect(alias("pr").verbs?.()).toBeUndefined();
+    expect(alias("show").verbs?.()).toBeUndefined();
   });
 
   it("reports no dispatcher and no verbs for a targeted alias whose anchor is gone", () => {
     registerSlashAlias(fakePi().pi, {
-      name: "wt",
-      target: "worktree",
+      name: "ls",
+      target: "list",
       description: "Worktrees",
       verbs: WT_VERBS,
     });
-    delete holder[anchor("wt")];
-    expect(() => alias("wt").execute("switch main", ctx, hub)).toThrow(
-      'alias "/wt" has no dispatcher',
+    delete holder[anchor("ls")];
+    expect(() => alias("ls").execute("switch main", ctx, hub)).toThrow(
+      'alias "/ls" has no dispatcher',
     );
-    expect(alias("wt").verbs?.()).toBeUndefined();
+    expect(alias("ls").verbs?.()).toBeUndefined();
   });
 
   it("exposes the verb table through verbs() and reads the newest registration's table", () => {
     registerSlashAlias(fakePi().pi, {
-      name: "wt",
-      target: "worktree",
+      name: "ls",
+      target: "list",
       description: "Worktrees",
       verbs: WT_VERBS,
     });
-    const def = alias("wt");
+    const def = alias("ls");
     expect(def.verbs?.()).toBe(WT_VERBS);
     const other: VerbTable = {
       names: ["switch", "help"],
       leadingArgument: (word) => /^#?\d+$/.test(word),
     };
     registerSlashAlias(fakePi().pi, {
-      name: "wt",
-      target: "worktree",
+      name: "ls",
+      target: "list",
       description: "Worktrees",
       verbs: other,
     });
-    expect(commandByName("wt")).toBe(def);
+    expect(commandByName("ls")).toBe(def);
     expect(def.verbs?.()).toBe(other);
     expect(def.verbs?.()?.leadingArgument?.("#123")).toBe(true);
   });
 
   it("returns no verb table for an alias registered without one", () => {
     const { pi } = fakePi();
-    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
-    expect(alias("pr").verbs?.()).toBeUndefined();
+    registerSlashAlias(pi, { name: "show", description: "Pull requests" });
+    expect(alias("show").verbs?.()).toBeUndefined();
   });
 
   it("keeps the anchor callable, sending through the newest pi", () => {
@@ -219,17 +225,17 @@ describe("registerSlashAlias", () => {
     const second = fakePi();
     for (const { pi } of [first, second]) {
       registerSlashAlias(pi, {
-        name: "wt",
-        target: "worktree",
+        name: "ls",
+        target: "list",
         description: "Worktrees",
         verbs: WT_VERBS,
       });
     }
-    expect(typeof holder[anchor("wt")]).toBe("function");
-    const send = holder[anchor("wt")] as (line: string, target: Target) => void;
-    send("/worktree web", hub);
+    expect(typeof holder[anchor("ls")]).toBe("function");
+    const send = holder[anchor("ls")] as (line: string, target: Target) => void;
+    send("/list web", hub);
     expect(second.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      "/worktree web",
+      "/list web",
       { expandPromptTemplates: true },
     );
     expect(first.sendUserMessage).not.toHaveBeenCalled();
@@ -237,16 +243,16 @@ describe("registerSlashAlias", () => {
 
   it("dispatches through a bare-function anchor from an earlier build and reports no verbs", () => {
     registerSlashAlias(fakePi().pi, {
-      name: "wt",
-      target: "worktree",
+      name: "ls",
+      target: "list",
       description: "Worktrees",
       verbs: WT_VERBS,
     });
     const bare = vi.fn();
-    holder[anchor("wt")] = bare;
-    alias("wt").execute("switch main", ctx, hub);
-    expect(bare).toHaveBeenCalledExactlyOnceWith("/worktree switch main", hub);
-    expect(alias("wt").verbs?.()).toBeUndefined();
+    holder[anchor("ls")] = bare;
+    alias("ls").execute("switch main", ctx, hub);
+    expect(bare).toHaveBeenCalledExactlyOnceWith("/list switch main", hub);
+    expect(alias("ls").verbs?.()).toBeUndefined();
   });
 });
 

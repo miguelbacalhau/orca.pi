@@ -17,6 +17,7 @@ import { confirm, input, pick, runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
 import { ensureLogRoot } from "../../src/session/agents/api.ts";
 import wireAgents from "../../src/session/agents/index.ts";
+import wireGitCommand from "../../src/session/git/index.ts";
 import wireOrigin from "../../src/session/origin/index.ts";
 import wireWorktrees from "../../src/session/worktrees/index.ts";
 import wireOrca from "../../src/workflows/orca/index.ts";
@@ -83,6 +84,7 @@ export default function child(pi: ExtensionAPI): void {
   wireAnswers(pi);
   wireMentions(pi);
   wireWorktrees(pi);
+  wireGitCommand(pi);
   wireAgents(pi);
   wireOrigin(pi);
   wireOrca(pi, { agent });

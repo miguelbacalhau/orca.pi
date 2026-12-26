@@ -41,6 +41,7 @@
 export type { SlashAlias } from "./alias.ts";
 export {
   dispatch,
+  openView,
   registerSlashAlias,
   registerViewCommand,
   type ViewCommand,

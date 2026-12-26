@@ -311,7 +311,7 @@ export async function inspectArchive(
   const phases = loadPlan(repo, key)?.phases ?? [];
   if (fs.existsSync(objective.worktree) && contains(objective.worktree, cwd))
     throw new Error(
-      `This session is in ${path.basename(objective.worktree)}; switch to another worktree first (/worktree switch)`,
+      `This session is in ${path.basename(objective.worktree)}; switch to another worktree first (/git worktree switch)`,
     );
   const tip = await branchTip(exec, repo, objective);
   if (fs.existsSync(objective.worktree) && tip === undefined)

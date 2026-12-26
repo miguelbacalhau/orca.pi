@@ -35,8 +35,6 @@ import {
   inspectCheckout,
   leftovers,
   locateRepo,
-  type MergeResult,
-  merge,
   pending,
   pendingChanges,
   type RepoLocation,
@@ -63,7 +61,7 @@ import { removeSessionDir } from "./session.ts";
 import { refreshWorktrees, setDefault, worktrees } from "./store.ts";
 import { switchToWorktree } from "./switch.ts";
 
-/** One `/worktree` invocation: the runner and the session it runs in. */
+/** One `/git worktree` invocation: the runner and the session it runs in. */
 export interface WorktreeInvocation {
   pi: ExtensionAPI;
   ctx: ExtensionCommandContext;
@@ -81,7 +79,7 @@ async function locate(inv: WorktreeInvocation): Promise<
   const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
   if (location.kind === "none" || snapshot === undefined) {
     inv.ctx.ui.notify(
-      `/worktree: ${location.kind === "none" ? location.reason : "this is not a git repository Orca can read"}`,
+      `/git worktree: ${location.kind === "none" ? location.reason : "this is not a git repository Orca can read"}`,
       "warning",
     );
     return undefined;
@@ -119,21 +117,6 @@ async function switchTo(
   const outcome = await switchToWorktree(ctx, snapshot, targetPath);
   if (outcome === "already-there") {
     ctx.ui.notify(`Already in ${path.basename(targetPath)}`, "info");
-  }
-}
-
-function describeMerge(
-  result: MergeResult,
-  source: string,
-  into: string,
-): string {
-  switch (result.status) {
-    case "merged":
-      return `Merged ${source} into ${into} (${result.sha.slice(0, 7)})`;
-    case "up-to-date":
-      return `${into} already contains ${source}`;
-    case "conflict":
-      return `Merge of ${source} into ${into} has conflicts in ${into}:\n${result.conflicts.join("\n")}`;
   }
 }
 
@@ -258,7 +241,7 @@ async function tellSwitch(
   const inside = !path.relative(root, inv.ctx.cwd).startsWith("..");
   inv.ctx.ui.notify(
     inside
-      ? `To work there: /worktree switch ${path.basename(worktree)}`
+      ? `To work there: /git worktree switch ${path.basename(worktree)}`
       : `To work there, start Pi in ${worktree}`,
     "info",
   );
@@ -270,7 +253,7 @@ function describeConversion(report: CheckoutReport): string {
   const files = `${untracked.length} untracked ${untracked.length === 1 ? "file" : "files"}`;
   return [
     `${root} is an ordinary repository on ${branch} with ${files}. Nothing was changed.`,
-    "/worktree init --convert turns it into a layout with a folder per branch:",
+    "/git worktree init --convert turns it into a layout with a folder per branch:",
     `  ${root}/.bare   the repository (today's .git)`,
     `  ${root}/.git    a file that points to .bare`,
     `  ${root}/${slug}${" ".repeat(Math.max(1, 7 - slug.length))}the worktree of ${branch}, with the ${files} moved in`,
@@ -364,16 +347,16 @@ async function cloneCheckout(
 }
 
 /**
- * `/worktree`: the one slash command that owns every switch. Modal
- * `/worktree` and `/wt` and the startup hook dispatch to it through
- * `pi.sendUserMessage`, so the fragile part — a session replacement —
+ * `/git worktree`: the one command that owns every switch, which
+ * `session/git` registers under `/git`. The command line and the startup hook
+ * dispatch to it through `pi.sendUserMessage`, so the fragile part — a session replacement —
  * exists in exactly one place. Bare invocation opens the picker, which the
  * startup hook relies on when auto-switch is on and no default is set.
  */
 const command = defineCommand<WorktreeInvocation>({
-  name: "worktree",
+  name: "git worktree",
   description:
-    "Switch, add, remove, and merge bare-repo worktrees, or init the layout",
+    "Switch, add, and remove bare-repo worktrees, or init the layout",
   help: (text, inv, error) => {
     inv.ctx.ui.notify(text, error === undefined ? "info" : "error");
   },
@@ -384,7 +367,7 @@ const command = defineCommand<WorktreeInvocation>({
       if (
         withoutTerminal(
           ctx,
-          "The worktree picker is in the main session's terminal; here, type /worktree switch <name>.",
+          "The worktree picker is in the main session's terminal; here, type /git worktree switch <name>.",
         )
       )
         return;
@@ -471,7 +454,7 @@ const command = defineCommand<WorktreeInvocation>({
         await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
         announceWorktreeAdded(inv.pi, added);
         inv.ctx.ui.notify(
-          `To work there: /worktree switch ${added.name}`,
+          `To work there: /git worktree switch ${added.name}`,
           "info",
         );
       },
@@ -548,7 +531,7 @@ const command = defineCommand<WorktreeInvocation>({
           ctx.ui.notify(
             [
               `Not removed: ${entry.name} has ${lost}.`,
-              `/worktree remove ${entry.name} --discard removes it all the same, with Pi's saved sessions of this worktree${nested.length ? " and those commits" : ""}.`,
+              `/git worktree remove ${entry.name} --discard removes it all the same, with Pi's saved sessions of this worktree${nested.length ? " and those commits" : ""}.`,
             ].join("\n"),
             "warning",
           );
@@ -572,7 +555,7 @@ const command = defineCommand<WorktreeInvocation>({
             snapshot.default,
             async (next) => {
               await next.sendUserMessage(
-                `/worktree remove ${entry.name}${discard ? " --discard" : ""}`,
+                `/git worktree remove ${entry.name}${discard ? " --discard" : ""}`,
                 { expandPromptTemplates: true },
               );
             },
@@ -600,7 +583,7 @@ const command = defineCommand<WorktreeInvocation>({
               throw new Error(lockedSays);
             if (discard) throw error;
             throw new Error(
-              `Not removed: git refused to remove ${entry.name}, which changed while it was looked at (${errorMessage(error)}). Nothing was deleted.\n/worktree remove ${entry.name} --discard removes it with whatever is uncommitted there, and Pi's saved sessions of it.`,
+              `Not removed: git refused to remove ${entry.name}, which changed while it was looked at (${errorMessage(error)}). Nothing was deleted.\n/git worktree remove ${entry.name} --discard removes it with whatever is uncommitted there, and Pi's saved sessions of it.`,
             );
           }
           // Only once the worktree is gone.
@@ -620,59 +603,6 @@ const command = defineCommand<WorktreeInvocation>({
             "success",
           );
         });
-      },
-    },
-    merge: {
-      usage: "<name> [into <name>]",
-      description: "merge a worktree's branch",
-      complete: keywordThenName("into", nameItems),
-      run: async (rest, inv) => {
-        const [sourceRef, intoWord, intoRefWord, ...extra] = rest;
-        if (sourceRef === undefined) {
-          throw new UsageError("needs a source worktree");
-        }
-        if (
-          intoWord !== undefined &&
-          (intoWord !== "into" || intoRefWord === undefined || extra.length > 0)
-        ) {
-          throw new UsageError("usage: merge <name> [into <name>]");
-        }
-        const at = await locate(inv);
-        if (at === undefined) return;
-        const { location, snapshot } = at;
-        const source = resolve(snapshot, sourceRef);
-        if (source.branch === undefined) {
-          throw new Error(
-            `worktree "${source.name}" is detached; nothing to merge`,
-          );
-        }
-        const intoRef = intoRefWord ?? snapshot.default;
-        if (intoRef === undefined) {
-          throw new Error(
-            "merge needs a target when no default worktree is set",
-          );
-        }
-        const into = resolve(snapshot, intoRef);
-        if (into.path === source.path) {
-          throw new Error(`cannot merge "${source.name}" into itself`);
-        }
-        // `git merge --no-ff` inside the target checkout; on conflict the
-        // merge stays in progress there for the agent to resolve.
-        let result: MergeResult;
-        try {
-          result = await merge(inv.pi, into.path, source.branch);
-        } finally {
-          await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
-        }
-        worktreeNotice(
-          inv.pi,
-          describeMerge(result, source.name, into.name),
-          result.status === "merged"
-            ? "success"
-            : result.status === "conflict"
-              ? "warning"
-              : "info",
-        );
       },
     },
     init: {
@@ -698,14 +628,14 @@ const command = defineCommand<WorktreeInvocation>({
         if (
           withoutTerminal(
             ctx,
-            "/worktree init moves the repository itself: run it from the main session's terminal.",
+            "/git worktree init moves the repository itself: run it from the main session's terminal.",
           )
         )
           return;
         const location = await locateRepo(pi, ctx.cwd);
         if (location.kind !== "none") {
           ctx.ui.notify(
-            `/worktree init: ${location.root} is already a bare-repository worktree layout`,
+            `/git worktree init: ${location.root} is already a bare-repository worktree layout`,
             "info",
           );
           return;
@@ -726,7 +656,7 @@ const command = defineCommand<WorktreeInvocation>({
           );
         }
         if (inspection.kind === "refused") {
-          ctx.ui.notify(`/worktree init: ${inspection.reason}`, "warning");
+          ctx.ui.notify(`/git worktree init: ${inspection.reason}`, "warning");
           return;
         }
         if (!convert) {
@@ -742,13 +672,17 @@ const command = defineCommand<WorktreeInvocation>({
 
 export const WORKTREE_USAGE = command.usage;
 
-/** The words `/worktree` dispatches as verbs, `help` included; what `/worktree` and `/wt` hand the cmd-line highlighter. */
+/** The words `/git worktree` dispatches as verbs, `help` included, for the cmd-line highlighter. */
 export const WORKTREE_VERBS = command.verbs;
 
-/** What pi's command list says about `/worktree`. */
+/** What the completion says about `/git worktree`. */
 export const WORKTREE_DESCRIPTION = command.description;
 
-/** Runs `/worktree <args>` in `ctx`. */
+/** What the completion says about `/git commit`. */
+export const COMMIT_DESCRIPTION =
+  "commit pending changes, drafting the message when none is given";
+
+/** Runs `/git worktree <args>` in `ctx`. */
 export function runWorktreeCommand(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -757,16 +691,16 @@ export function runWorktreeCommand(
   return command.handler(args, { pi, ctx });
 }
 
-/** Argument completion for `/worktree`: the verbs, then worktree names from the store. */
+/** Argument completion for `/git worktree`: the verbs, then worktree names from the store. */
 export const worktreeArgumentCompletions = command.getArgumentCompletions;
 
 /**
- * `/commit [message]`: commits the checkout the session runs in. With a
+ * `/git commit [message]`: commits the checkout the session runs in. With a
  * message it commits at once; without one it spawns `commitDrafter` to
  * draft a Conventional Commit from the diff, commits with that, and shows
  * the message with how to change it. Staged
  * changes alone are committed when any exist; otherwise everything pending
- * is staged, so a plain `/commit` after editing commits the edits. A drafted
+ * is staged, so a plain `/git commit` after editing commits the edits. A drafted
  * message is of the branch, the commit and the changes it was drafted from
  * (`pending`): where one of them is another by the time it is written, the
  * commit is refused and the message printed, so that it is not lost.
@@ -815,7 +749,7 @@ export async function runCommitCommand(
     if (moved !== undefined)
       throw new Error(
         [
-          `Not committed: ${moved} while the message was drafted. Nothing was staged or committed. /commit drafts one for what is there now.`,
+          `Not committed: ${moved} while the message was drafted. Nothing was staged or committed. /git commit drafts one for what is there now.`,
           "The drafted message, to keep or to use with git commit:",
           message,
         ].join("\n"),

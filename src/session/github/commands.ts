@@ -71,7 +71,7 @@ import {
 /** How many lines of one comment body the notification shows. */
 const BODY_LINES = 8;
 
-/** What `/pr create` asks the drafting agent for. */
+/** What `/git pr create` asks the drafting agent for. */
 const pullRequestDraftSchema = Type.Object({
   /** One line, imperative, no trailing period — the pull request's title. */
   title: Type.String(),
@@ -108,7 +108,7 @@ function prDraftPrompt(
 }
 
 /**
- * One `/pr` invocation: the session plus the number that came before the
+ * One `/git pr` invocation: the session plus the number that came before the
  * verb. Every verb but `create` takes an optional leading `#123`, which is
  * the escape hatch out of implicit resolution; it is peeled off before
  * dispatch, because the verb table knows nothing about numbers.
@@ -199,7 +199,7 @@ function quote(body: string): string[] {
     : shown;
 }
 
-/** `/pr comments` in full: threads by file, then reviews, then what was elided. */
+/** `/git pr comments` in full: threads by file, then reviews, then what was elided. */
 function describeComments(detail: PullRequestDetail, all: boolean): string {
   const groups = unresolvedThreads(detail, {
     includeBots: all,
@@ -238,7 +238,7 @@ function describeComments(detail: PullRequestDetail, all: boolean): string {
   if (hidden > 0) {
     lines.push(
       "",
-      `${hidden} resolved or from bots (/pr comments --all shows them)`,
+      `${hidden} resolved or from bots (/git pr comments --all shows them)`,
     );
   }
   if (detail.truncated) {
@@ -250,7 +250,7 @@ function describeComments(detail: PullRequestDetail, all: boolean): string {
   return lines.join("\n");
 }
 
-/** `/pr checks`: one row per run, with whatever link it carries. */
+/** `/git pr checks`: one row per run, with whatever link it carries. */
 function describeChecks(detail: PullRequestDetail): string {
   if (detail.checks.length === 0) return "No checks have reported.";
   return detail.checks
@@ -268,7 +268,7 @@ function requirePr(
   if (resolution.kind === "pr") return resolution;
   throw new Error(
     resolution.kind === "none"
-      ? `no open pull request for ${resolution.branch}; /pr create drafts one`
+      ? `no open pull request for ${resolution.branch}; /git pr create drafts one`
       : resolution.reason,
   );
 }
@@ -295,7 +295,7 @@ function flags(options: string[], word: string): AutocompleteItem[] {
 
 /**
  * The worktree snapshot and the pull request this invocation resolves to,
- * or undefined after saying why nothing could be resolved. `/pr` may be the
+ * or undefined after saying why nothing could be resolved. `/git pr` may be the
  * first thing a session runs after a checkout changed underneath it, so the
  * snapshot resolution reads is refreshed from git first.
  */
@@ -312,7 +312,7 @@ async function locate(inv: PrInvocation): Promise<
   });
   if (resolution.kind === "unknown" || snapshot === undefined) {
     inv.ctx.ui.notify(
-      `/pr: ${resolution.kind === "unknown" ? resolution.reason : "this is not a git repository Orca can read"}`,
+      `/git pr: ${resolution.kind === "unknown" ? resolution.reason : "this is not a git repository Orca can read"}`,
       "warning",
     );
     return undefined;
@@ -328,13 +328,16 @@ async function detailOf(
 ): Promise<PullRequestDetail | undefined> {
   const detail = await ensureDetail(inv.pi, snapshot.commonDir, pr.number);
   if (detail === undefined) {
-    inv.ctx.ui.notify(`/pr: ${requireRepo().slug} is unreachable`, "warning");
+    inv.ctx.ui.notify(
+      `/git pr: ${requireRepo().slug} is unreachable`,
+      "warning",
+    );
   }
   return detail;
 }
 
 /**
- * `/pr`: everything this session knows about the active worktree's pull
+ * `/git pr`: everything this session knows about the active worktree's pull
  * request. Every verb resolves from that worktree's branch rather than from
  * a stored pointer or a panel cursor, so exactly one pull request can ever
  * be meant; `#123` names another explicitly. Writes revalidate first and
@@ -344,7 +347,7 @@ async function detailOf(
  * only verb that opens anything.
  */
 const command = defineCommand<PrInvocation>({
-  name: "pr",
+  name: "git pr",
   description: "Show, refresh, create, and publish the branch's pull request",
   help: (text, inv, error) => {
     inv.ctx.ui.notify(text, error === undefined ? "info" : "error");
@@ -360,7 +363,7 @@ const command = defineCommand<PrInvocation>({
         const { resolution } = at;
         if (resolution.kind === "none") {
           inv.ctx.ui.notify(
-            `No open pull request for ${resolution.branch}. /pr create drafts one.`,
+            `No open pull request for ${resolution.branch}. /git pr create drafts one.`,
             "info",
           );
           return;
@@ -475,17 +478,23 @@ const command = defineCommand<PrInvocation>({
   },
 });
 
-/** What pi's command list says about `/pr`. */
+/** What pi's command list says about `/git pr`. */
 export const PR_DESCRIPTION = command.description;
 
-/** The words `/pr` dispatches as verbs, `help` included; what `/pr` hands the cmd-line highlighter. */
+/** The words `/git pr` dispatches as verbs, `help` included, for the cmd-line highlighter. */
 export const PR_VERBS = command.verbs;
 
+export const PR_USAGE = command.usage;
+
+/** Whether `word` is the number before `/git pr`'s verb (`#123 show`): the test of `leadingNumber`, without its shift. */
+export const prLeadingArgument = (word: string): boolean =>
+  /^#?\d+$/.test(word);
+
 /**
- * Runs `/pr <args>`. The leading number comes before the verb, where the
+ * Runs `/git pr <args>`. The leading number comes before the verb, where the
  * verb table would take it for an unknown verb, so it is peeled off here
  * and carried on the invocation; a number with no verb shows that pull
- * request, and a bare `/pr` is the help.
+ * request, and a bare `/git pr` is the help.
  */
 export async function runPrCommand(
   pi: ExtensionAPI,
@@ -503,7 +512,7 @@ export async function runPrCommand(
 }
 
 /**
- * Argument completion for `/pr`. A leading number followed by a space is
+ * Argument completion for `/git pr`. A leading number followed by a space is
  * stripped before the verb table is asked and put back on every value, so
  * the whole argument string pi replaces still carries it; a number still
  * being typed gets nothing.
@@ -593,7 +602,7 @@ async function recheck(
 }
 
 /**
- * `/pr ready`: looks the repository and the one pull request up afresh
+ * `/git pr ready`: looks the repository and the one pull request up afresh
  * (`freshPullRequest`) and refuses while the branch has commits GitHub has
  * not seen. It asks nothing: where a workflow owns the branch it marks the
  * pull request ready only when its final acceptance passed for the very
@@ -610,14 +619,14 @@ async function runReady(
 ): Promise<void> {
   const fresh = await freshPullRequest(pi, snapshot, { number });
   if (fresh.kind === "unknown") {
-    ctx.ui.notify(`/pr ready: ${fresh.reason}`, "warning");
+    ctx.ui.notify(`/git pr ready: ${fresh.reason}`, "warning");
     return;
   }
   const { repo } = fresh;
   const resolution = requirePr(fresh.resolution);
   const note = aheadNote(resolution);
   if (note !== "") {
-    throw new Error(`/pr ready refused: ${note}`);
+    throw new Error(`/git pr ready refused: ${note}`);
   }
   const { pr } = resolution;
   const named = `#${pr.number} (${pr.branch} into ${pr.base})`;
@@ -664,7 +673,7 @@ async function headOf(pi: ExtensionAPI, cwd: string): Promise<string> {
 }
 
 /**
- * `/pr create`: drafts a title and body with `pr-drafter` and puts the
+ * `/git pr create`: drafts a title and body with `pr-drafter` and puts the
  * draft in the chat as a question that waits (`postDraft`). It pushes
  * nothing and opens nothing: a reply the user sent with that draft before
  * them does (`answerDraft`). It drafts a draft pull request unless
@@ -685,7 +694,7 @@ async function runCreate(
 ): Promise<void> {
   const fresh = await freshPullRequest(pi, snapshot);
   if (fresh.kind === "unknown") {
-    ctx.ui.notify(`/pr create: ${fresh.reason}`, "warning");
+    ctx.ui.notify(`/git pr create: ${fresh.reason}`, "warning");
     return;
   }
   const { repo, resolution } = fresh;
@@ -712,7 +721,7 @@ async function runCreate(
     // unverified: without an answer there is none to go by.
     if (ready)
       throw new Error(
-        `Not drafted: it could not be told whether an objective owns ${branch} (${errorMessage(error)}), and a pull request is ready for review only once that is known. /pr create without --ready drafts a draft.`,
+        `Not drafted: it could not be told whether an objective owns ${branch} (${errorMessage(error)}), and a pull request is ready for review only once that is known. /git pr create without --ready drafts a draft.`,
       );
     ctx.ui.notify(
       `Drafting without what an objective may say of ${branch} (${errorMessage(error)}). It is asked again before anything is opened.`,
@@ -722,7 +731,7 @@ async function runCreate(
   const refusals = answers.filter(isRefusal);
   if (refusals.length > 0) {
     ctx.ui.notify(
-      `/pr create refused: ${refusals.map((r) => r.refusal).join("; ")}`,
+      `/git pr create refused: ${refusals.map((r) => r.refusal).join("; ")}`,
       "warning",
     );
     return;
@@ -828,8 +837,8 @@ export async function answerDraft(
   const draft = waitingDraft();
   if (!draft)
     return refused(
-      "Nothing opened: no pull request draft waits in this chat. Tell the user that /pr create drafts one.",
-      "Nothing opened: no pull request draft waits here. /pr create drafts one.",
+      "Nothing opened: no pull request draft waits in this chat. Tell the user that /git pr create drafts one.",
+      "Nothing opened: no pull request draft waits here. /git pr create drafts one.",
     );
   if (saw?.question !== draft.id) {
     // A question that was put in the chat later takes every reply: saying
@@ -837,8 +846,8 @@ export async function answerDraft(
     const now = askedNow();
     if (now !== draft.id)
       return refused(
-        "Nothing opened, and nothing changed: another question was put in the chat after this draft, and the user's replies go to that one now. Do not call this again for that message. Tell the user to answer or decline the later question first, or to run /pr create, which drafts again and puts the draft last.",
-        "Nothing opened: another question came into the chat after this draft and takes your replies now. Answer or decline that one first, or run /pr create, which drafts again and puts the draft last.",
+        "Nothing opened, and nothing changed: another question was put in the chat after this draft, and the user's replies go to that one now. Do not call this again for that message. Tell the user to answer or decline the later question first, or to run /git pr create, which drafts again and puts the draft last.",
+        "Nothing opened: another question came into the chat after this draft and takes your replies now. Answer or decline that one first, or run /git pr create, which drafts again and puts the draft last.",
       );
     return refused(
       "Nothing opened, and nothing changed: the draft waits in the chat, and the message this turn answers was not sent with it before the user. It came before the draft, or with another question in the chat. Do not call this again for that message. Ask the user to reply now that the draft is before them.",
@@ -858,7 +867,7 @@ export async function answerDraft(
     settleDraft(
       pi,
       draft.id,
-      `Pull request draft for ${draft.branch} dropped. ${left ?? "Nothing was pushed or opened"}; /pr create drafts a new one.`,
+      `Pull request draft for ${draft.branch} dropped. ${left ?? "Nothing was pushed or opened"}; /git pr create drafts a new one.`,
       "quiet",
     );
     return {
@@ -906,12 +915,12 @@ export async function answerDraft(
       pi,
       draft.id,
       left
-        ? `Pull request not opened: ${why}. Nothing more was pushed.${public_} /pr create drafts it again.`
-        : `Pull request not opened, and nothing pushed: ${why}. /pr create drafts it again.`,
+        ? `Pull request not opened: ${why}. Nothing more was pushed.${public_} /git pr create drafts it again.`
+        : `Pull request not opened, and nothing pushed: ${why}. /git pr create drafts it again.`,
       "warning",
     );
     return {
-      model: `Nothing opened${left ? `, and nothing more pushed${seen ? "" : `. ${left}`}` : " and nothing pushed"}: ${why}. The draft is dropped; the user runs /pr create for a new one.`,
+      model: `Nothing opened${left ? `, and nothing more pushed${seen ? "" : `. ${left}`}` : " and nothing pushed"}: ${why}. The draft is dropped; the user runs /git pr create for a new one.`,
       user: "",
       level: "warning",
       told: true,
