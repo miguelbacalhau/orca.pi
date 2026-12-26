@@ -586,6 +586,19 @@ class ModalEditor extends CustomEditor {
     busy: () => this.busy(),
     reload: () => this.submitToPi("/reload"),
     quit: () => this.quit(),
+    open: (name: string) => {
+      const def = modeByName(name);
+      if (def === undefined || this.retired) return false;
+      // A dialog or another program has the screen: nothing would show.
+      if (this.suspended || !this.mounted()) return false;
+      if (this.modeName === name) return true;
+      if (this.modeName === PICK) return false;
+      if (currentRoom() && !def.inRoom) return false;
+      // A line half typed in the command or shell line would be lost.
+      if (!inserts(this.modeName) && this.typing) return false;
+      this.switchTo(name);
+      return true;
+    },
   };
   /** How the pick queue switches this editor into pick mode and back. */
   readonly pickHost: PickHost = {

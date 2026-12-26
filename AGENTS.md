@@ -847,6 +847,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   line knows too (`/hub`, `/abort`, `/quit`). Its buffer never holds that first `/`: one typed or
   pasted at the start of the open line is the one that opened it. A name in its registry runs
   from there and is never sent to the model.
+- A view is opened by its key in normal mode, by a notification that the user opens, and by a
+  command they typed bare, through `openMode` (`core/modal/room.ts`, the editor's host as for
+  `quitPi`). It says whether it opened, and opens nothing without a terminal, over a question,
+  or over a line half typed in the command or shell line. No tool calls it: an agent never
+  opens a view.
 - A paste is text, in every mode, and is never read as keys or run: `pasteOf` (`router.ts`) tells
   one by its marker, which Pi's terminal layer puts around every paste, whole, however many
   chunks it came in. A line mode types it as one line (`pastedLine`), normal mode opens insert

@@ -26,6 +26,9 @@
  * Every question of ours that takes the input goes through these three, which
  * is where asking in the terminal and asking a client over RPC part.
  *
+ * `openMode` shows a mode's view for a command the user typed bare, and says
+ * whether it could: never for a tool.
+ *
  * A `Room` is another conversation the input talks to in place of Pi's own,
  * the hub's: `enterRoom` draws it over Pi's chat and sends it what is typed,
  * `leaveRoom` goes back.
@@ -69,6 +72,7 @@ export {
   movable,
   now,
   onRoomChange,
+  openMode,
   type Room,
   type RoomInput,
   type RoomRuns,

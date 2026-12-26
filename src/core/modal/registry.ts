@@ -7,6 +7,12 @@ export interface ModalRegistry {
   commands: Map<string, CommandDefinition>;
   /** What the terminal's chat draws with, once a session has one. */
   theme?: Theme;
+  /**
+   * Shows the view of a mode, by the editor that is mounted: here, and not
+   * only in that editor's own module, since a mode of another load of the
+   * extension opens its view by a command too.
+   */
+  open?(name: string): boolean;
 }
 
 /**

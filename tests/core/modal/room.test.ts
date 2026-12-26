@@ -31,6 +31,7 @@ import {
 import { dropHeld, holdHubUI, hubWaits } from "../../../src/core/modal/held.ts";
 import { createPickMode, pick } from "../../../src/core/modal/pick.ts";
 import {
+  modalRegistry,
   registerCommand,
   registerMode,
 } from "../../../src/core/modal/registry.ts";
@@ -39,6 +40,7 @@ import {
   enterRoom,
   inRoom,
   leaveRoom,
+  openMode,
   type Room,
   reloadPi,
   type Sent,
@@ -1212,6 +1214,75 @@ describe("going in and out", () => {
     expect(a.sent).toEqual(["/compact now"]);
     expect(h.hub).toEqual([]);
     expect(a.room.input.draft).toBe("one\ntwo three four");
+  });
+
+  it("opens a view for a command of another load of the extension, through the registry", () => {
+    registerMode({
+      name: "list",
+      entryKey: "o",
+      inRoom: true,
+      handleInput() {},
+      renderScreen: () => ["its view"],
+    });
+    // As that load has it: no host of its own, and the registry all share.
+    const { open } = modalRegistry();
+    expect(open?.("list")).toBe(true);
+    expect(h.screen()).toContain("its view");
+    h.send(ESC);
+    expect(open?.("nope")).toBe(false);
+    // And as that load's command asks: with no host here, through the registry.
+    const asked = vi.fn((name: string) => name === "list");
+    h.dispose();
+    modalRegistry().open = asked;
+    expect(openMode("list")).toBe(true);
+    expect(openMode("nope")).toBe(false);
+    expect(asked.mock.calls).toEqual([["list"], ["nope"]]);
+    delete modalRegistry().open;
+    expect(openMode("list")).toBe(false);
+  });
+
+  it("opens a mode's view for a command, and says when it cannot", async () => {
+    registerMode({
+      name: "list",
+      entryKey: "o",
+      inRoom: true,
+      handleInput() {},
+      renderScreen: () => ["its view"],
+    });
+    // No such mode, and one that is open already.
+    expect(openMode("nope")).toBe(false);
+    expect(openMode("list")).toBe(true);
+    expect(h.screen()).toContain("its view");
+    expect(openMode("list")).toBe(true);
+    h.send(ESC);
+
+    // Over a draft, which stays.
+    h.send("i", ..."kept");
+    expect(openMode("list")).toBe(true);
+    h.send(ESC);
+    expect(h.editor.getText()).toBe("kept");
+
+    // A line half typed in the command line would be lost.
+    h.send("/", ..."half");
+    expect(openMode("list")).toBe(false);
+    expect(h.screen()).toContain("half");
+    h.send(ESC);
+
+    // A question on screen keeps the input.
+    const asked = pick(h.ctx, { title: "Which?", choices });
+    expect(h.screen()).toContain("Which?");
+    expect(openMode("list")).toBe(false);
+    pause();
+    h.send(ESC);
+    expect(await asked).toBeUndefined();
+
+    // In a room only a mode that heeds rooms opens.
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    expect(openMode("git")).toBe(false);
+    expect(openMode("list")).toBe(true);
+    h.send(ESC);
+    leaveRoom();
   });
 
   it("goes out with esc from normal mode, where it leads from any other, and with /hub", () => {

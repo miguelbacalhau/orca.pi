@@ -9,6 +9,7 @@ import {
   registerMode,
   unregisterMode,
 } from "../../../src/core/modal/registry.ts";
+import { openMode } from "../../../src/core/modal/room.ts";
 import type {
   CommandDefinition,
   ModeDefinition,
@@ -150,5 +151,12 @@ describe("registerCommand", () => {
     expect(commandByName("quit")).toBe(first);
     expect(commandByName("nope")).toBeUndefined();
     expect(modalRegistry().commands.size).toBe(1);
+  });
+});
+
+describe("openMode", () => {
+  it("opens nothing where no editor of ours is: there is no terminal to show a view", () => {
+    registerMode({ name: "list", entryKey: "o", handleInput() {} });
+    expect(openMode("list")).toBe(false);
   });
 });

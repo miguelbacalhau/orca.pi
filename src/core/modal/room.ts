@@ -3,6 +3,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
 import { withoutNotes } from "./note.ts";
+import { modalRegistry } from "./registry.ts";
 import type { Presents } from "./viewer.ts";
 
 /**
@@ -238,13 +239,22 @@ interface RoomHost {
   reload(): void;
   /** Ends Pi now, as its own key for that does. */
   quit(): void;
+  /** Shows the view of the mode `name`; false when it cannot now. */
+  open(name: string): boolean;
 }
 let host: RoomHost | undefined;
+/** The registry's way to a host's views, by the host it is of. */
+const openers = new WeakMap<RoomHost, (name: string) => boolean>();
 export function attachRoomHost(next: RoomHost): void {
   host = next;
+  const open = (name: string) => next.open(name);
+  openers.set(next, open);
+  modalRegistry().open = open;
 }
 export function detachRoomHost(last: RoomHost): void {
   if (host === last) host = undefined;
+  const registry = modalRegistry();
+  if (registry.open === openers.get(last)) delete registry.open;
 }
 /** Puts `text` back in the input of `to`: to be sent again. */
 export function giveBack(to: Room, text: string): void {
@@ -271,6 +281,19 @@ export function reloadPi(): string | undefined {
 export function quitPi(): boolean {
   host?.quit();
   return host !== undefined;
+}
+/**
+ * Opens the view of the mode `name` for the person at the terminal, as its
+ * key in normal mode does: what a command that is typed bare does. Returns
+ * whether it opened. It does not where there is no editor of ours (no
+ * terminal), no such mode, a mode that does not heed the room the user is
+ * in, a question or a dialog on screen, or a line half typed in the command
+ * or shell line, which would be lost. A draft is kept, as under any view.
+ * Only what the user typed may call it: no tool opens a view.
+ */
+export function openMode(name: string): boolean {
+  // The editor of this load, else the one another load of the extension mounted.
+  return (host?.open(name) ?? modalRegistry().open?.(name)) === true;
 }
 /** Asks for a frame: what a room draws changed. */
 export function renderRoom(): void {

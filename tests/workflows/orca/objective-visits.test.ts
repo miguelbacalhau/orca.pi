@@ -531,6 +531,7 @@ describe("an objective the user is in", () => {
       busy: () => busy,
       reload: vi.fn(),
       quit() {},
+      open: () => false,
     };
     let busy: string | undefined = "A paste is on its way";
     attachRoomHost(editor);
@@ -2756,6 +2757,7 @@ describe("/obj in a hub", () => {
       busy: () => undefined,
       reload() {},
       quit() {},
+      open: () => false,
     };
     try {
       await pi.say("/obj new Cache answers");
@@ -2794,6 +2796,7 @@ describe("/obj in a hub", () => {
       busy: () => undefined,
       reload() {},
       quit() {},
+      open: () => false,
     };
     attachRoomHost(editor);
     const give = async (command: string, then: () => void) => {
