@@ -240,11 +240,25 @@ async function checkout(
     );
   // Their commits live under this worktree's own git directory: a gitlink
   // here keeps the id of one, and the removal takes the commit itself.
-  const unpushed = links.size ? await unpushedSubmodules(exec, dir) : [];
-  if (unpushed.length)
+  // Looked for under the worktree's own git directory, which is what a
+  // forced removal deletes, a deinitialized one's too, and over every
+  // commit of theirs that this objective's commits name.
+  const [held] = await unpushedSubmodules(
+    exec,
+    dir,
+    `${objective.base.commit}..HEAD`,
+  );
+  if (held) {
+    const reach = `git --git-dir=${held.gitDir}`;
+    const [commit] = held.missing;
     throw new Error(
-      `${name} has a repository of its own with commits or a stash that no remote of it has (${some(unpushed)}), and they go with the worktree. Push them from there first`,
+      held.stash
+        ? `${name} has a repository of its own, ${held.name}, with a stash, which goes with the worktree. Apply or drop it there first (${reach} stash list shows it; git submodule update --init checks out one that is not)`
+        : held.commits
+          ? `${name} has a repository of its own, ${held.name}, with commits that no remote of it has, and they go with the worktree. Push them from there first (${reach} push origin HEAD:refs/heads/<a branch>)`
+          : `${name} has a repository of its own, ${held.name}, and ${objective.branch} names a commit of it that no remote of it has (${commit.slice(0, 7)}${held.missing.length > 1 ? ` and ${held.missing.length - 1} more` : ""}), which goes with the worktree. Push it first (${reach} push origin ${commit}:refs/heads/<a branch>)`,
     );
+  }
   // Staged and changed again, or staged and deleted: two versions, one commit.
   const twice = dirty
     .filter(

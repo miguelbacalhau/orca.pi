@@ -528,7 +528,9 @@ const command = defineCommand<WorktreeInvocation>({
           const changes = await pendingChanges(pi, entry.path);
           // Commits of a repository of its own that are nowhere else: git
           // says nothing of them, and they go with the worktree.
-          const nested = await unpushedSubmodules(pi, entry.path);
+          const nested = (await unpushedSubmodules(pi, entry.path)).map(
+            (one) => one.name,
+          );
           if ((changes.length === 0 && nested.length === 0) || discard)
             return [];
           const lost = [
@@ -586,7 +588,7 @@ const command = defineCommand<WorktreeInvocation>({
           const changed =
             discard && (await pendingChanges(pi, entry.path)).length > 0;
           const nested = discard
-            ? await unpushedSubmodules(pi, entry.path)
+            ? (await unpushedSubmodules(pi, entry.path)).map((one) => one.name)
             : [];
           try {
             await removeWorktree(pi, snapshot.commonDir, entry.path, {

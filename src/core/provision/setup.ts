@@ -131,7 +131,7 @@ export interface EnvelopeOptions {
   }) => void;
 }
 
-/** Keeps the last `TAIL_BYTES` of a stream of chunks. */
+/** Keeps the last `TAIL_BYTES` of a stream of chunks, from the first whole word of them. */
 function tailBuffer() {
   let chunks: Buffer[] = [];
   let size = 0;
@@ -147,9 +147,13 @@ function tailBuffer() {
     text(): string {
       const all = Buffer.concat(chunks);
       chunks = [all];
-      return all
+      const tail = all
         .subarray(Math.max(0, all.length - TAIL_BYTES))
         .toString("utf8");
+      // Cut somewhere in a word: what is left of that one says nothing
+      // true, and may be the end of an address without its beginning,
+      // which nothing would know for one any more.
+      return all.length > TAIL_BYTES ? tail.replace(/^\S*/, "") : tail;
     },
   };
 }

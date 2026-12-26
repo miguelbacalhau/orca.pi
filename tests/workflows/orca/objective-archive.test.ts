@@ -234,17 +234,61 @@ describe("archiving an objective", () => {
       "work\n",
     );
     git(path.join(dir, "lib"), "checkout", "-q", "--", "lib.txt");
-    // Its new commit, staged here with nothing left inside, is the branch's own.
-    commitFile(path.join(dir, "lib"), "lib.txt", "next\n");
-    const nested = git(path.join(dir, "lib"), "rev-parse", "HEAD");
+    const sub = path.join(dir, "lib");
+    const own = git(sub, "rev-parse", "--absolute-git-dir");
+    const published = git(sub, "rev-parse", "HEAD");
+    const refuses = (why: string) =>
+      expect(inspectArchive(exec, f.repo, f.key, f.bare.main)).rejects.toThrow(
+        why,
+      );
+    // A commit of its own that no remote of it has: it lives nowhere else.
+    git(sub, "checkout", "-q", "--detach");
+    commitFile(sub, "lib.txt", "next\n");
+    const nested = git(sub, "rev-parse", "HEAD");
     git(dir, "add", "--force", "lib");
-    // But only once a remote of it has that commit: it lives nowhere else.
-    await expect(
-      inspectArchive(exec, f.repo, f.key, f.bare.main),
-    ).rejects.toThrow(
-      "orca-ship-it has a repository of its own with commits or a stash that no remote of it has (lib), and they go with the worktree. Push them from there first",
+    await refuses(
+      `orca-ship-it has a repository of its own, lib, with commits that no remote of it has, and they go with the worktree. Push them from there first (git --git-dir=${own} push origin HEAD:refs/heads/<a branch>)`,
     );
-    git(path.join(dir, "lib"), "push", "-q", "origin", "HEAD:refs/heads/next");
+    // Named by an earlier commit of the branch only, the submodule being
+    // back on what is published: still the one copy of it.
+    git(dir, "commit", "-q", "-m", "move lib");
+    git(sub, "checkout", "-q", "--detach", published);
+    git(dir, "add", "--force", "lib");
+    git(dir, "commit", "-q", "-m", "move lib back");
+    await refuses(
+      `orca-ship-it has a repository of its own, lib, and feature/ship-it names a commit of it that no remote of it has (${nested.slice(0, 7)}), which goes with the worktree. Push it first (git --git-dir=${own} push origin ${nested}:refs/heads/<a branch>)`,
+    );
+    // As it says: pushed, it is past that.
+    git(
+      dir,
+      `--git-dir=${own}`,
+      "push",
+      "-q",
+      "origin",
+      `${nested}:refs/heads/next`,
+    );
+    await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    // A stash in one that was deinitialized since: its repository is still there.
+    fs.writeFileSync(path.join(sub, "lib.txt"), "aside\n");
+    git(sub, "stash", "-q");
+    git(dir, "submodule", "--quiet", "deinit", "-f", "lib");
+    await refuses(
+      `orca-ship-it has a repository of its own, lib, with a stash, which goes with the worktree. Apply or drop it there first (git --git-dir=${own} stash list shows it; git submodule update --init checks out one that is not)`,
+    );
+    git(
+      dir,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "--quiet",
+      "update",
+      "--init",
+      "lib",
+    );
+    git(sub, "stash", "drop", "-q");
+    // A new commit of it that a remote has, staged here: the branch's own change.
+    git(sub, "checkout", "-q", "--detach", nested);
+    git(dir, "add", "--force", "lib");
     // Locked: said as that, before and after the look.
     const unlocked = await inspectArchive(exec, f.repo, f.key, f.bare.main);
     expect(unlocked.dirty).toEqual(["M  lib"]);

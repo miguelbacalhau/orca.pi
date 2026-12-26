@@ -685,7 +685,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - It commits and removes only in the worktree that this repository has registered at the
     recorded place, on the objective's branch. It refuses, and changes nothing, when the worktree
     was moved or is on another branch, when another directory stands in its place, when it is
-    locked (`git worktree unlock` first), when a submodule there has work of its own or commits that no remote of it has (push them first), and when a
+    locked (`git worktree unlock` first), when a submodule there has work of its own, a stash, or commits that no remote of it has (its own or ones the
+    objective's commits name; push them first), deinitialized or not, and when a
     file is staged in one version and changed again since.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.

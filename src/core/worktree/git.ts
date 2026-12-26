@@ -540,42 +540,156 @@ export async function pendingChanges(
     .map((line) => line.replace(/^\s*\S{1,2}\s+/, ""));
 }
 
+/** What a repository of a checkout's own holds that is nowhere else. */
+export interface HeldSubmodule {
+  /** The submodule's name, with those it lies in before it. */
+  name: string;
+  /** Its git directory, where a command reaches it whether it is checked out or not. */
+  gitDir: string;
+  /** A commit on a branch or at its `HEAD` that no remote of it has. */
+  commits: boolean;
+  stash: boolean;
+  /** Commits the checkout's own history points at that no remote of it has. */
+  missing: string[];
+}
+
 /**
  * The repositories of its own (submodules, at any depth) that the checkout
- * at `worktreePath` has checked out and that hold what only they hold: a
- * commit on a branch or at their `HEAD` that no remote of theirs has, or a
- * stash. Their objects are kept under the checkout's own git directory, so
- * removing the checkout removes the only copy. One that does not say counts.
+ * at `worktreePath` keeps under its git directory and that hold what only
+ * they hold: a commit on a branch or at their `HEAD` that no remote of
+ * theirs has, or a stash. Removing the checkout removes them, checked out
+ * or deinitialized, and so the only copy. With `range`, the commits of the
+ * submodules that the checkout's commits in it, and its index, point at
+ * count too: one that is here and on no remote is `missing`, wherever the
+ * submodule stands now. No reflog is read: what was amended away is not
+ * owed. One that does not say counts as holding commits.
  */
 export async function unpushedSubmodules(
   exec: Exec,
   worktreePath: string,
-): Promise<string[]> {
-  const status = await git(exec, worktreePath, [
-    "submodule",
-    "status",
-    "--recursive",
+  range?: string,
+): Promise<HeldSubmodule[]> {
+  const modules = await git(exec, worktreePath, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "modules",
   ]);
-  const held: string[] = [];
-  for (const line of status.split("\n")) {
-    // `-` is one that was never checked out here: nothing of it is here.
-    // The first line comes without its leading blank.
-    const match = /^[ +U]?[0-9a-f]+ (.+?)(?: \([^)]*\))?$/.exec(line);
-    if (match === null) continue;
-    const cwd = path.join(worktreePath, match[1]);
-    const only = await exec.exec(
-      "git",
-      ["log", "--format=%H", "-1", "HEAD", "--branches", "--not", "--remotes"],
-      { cwd },
+  /** Every git directory under `dir`: a name may have a slash, and each has its own `modules`. */
+  const under = (dir: string, prefix: string): [string, string][] => {
+    let names: string[];
+    try {
+      names = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+    return names.flatMap((one): [string, string][] => {
+      const here = path.join(dir, one);
+      const name = `${prefix}${one}`;
+      return fs.existsSync(path.join(here, "HEAD"))
+        ? [[name, here], ...under(path.join(here, "modules"), `${name}/`)]
+        : under(here, `${name}/`);
+    });
+  };
+  const repos = under(modules, "");
+  if (repos.length === 0) return [];
+  const inside = (gitDir: string, args: string[]) =>
+    exec.exec("git", [`--git-dir=${gitDir}`, ...args], { cwd: worktreePath });
+  // Which commit of which submodule the checkout's own commits name.
+  const pointed = new Map<string, Set<string>>();
+  if (range !== undefined) {
+    const names = new Map(
+      (
+        await exec.exec(
+          "git",
+          [
+            "config",
+            "-f",
+            ".gitmodules",
+            "--get-regexp",
+            "^submodule\\..*\\.path$",
+          ],
+          { cwd: worktreePath },
+        )
+      ).stdout
+        .split("\n")
+        .map((line) => /^submodule\.(.+)\.path (.+)$/.exec(line))
+        .flatMap((match) => (match ? [[match[2], match[1]] as const] : [])),
     );
-    const stash = await exec.exec("git", ["stash", "list"], { cwd });
-    if (
-      only.code !== 0 ||
-      stash.code !== 0 ||
-      only.stdout.trim() !== "" ||
-      stash.stdout.trim() !== ""
-    )
-      held.push(match[1]);
+    const note = (file: string, commit: string) => {
+      const name = names.get(file) ?? file;
+      pointed.set(name, (pointed.get(name) ?? new Set()).add(commit));
+    };
+    const history = await git(exec, worktreePath, [
+      "log",
+      "--first-parent",
+      "-m",
+      "--raw",
+      "--no-abbrev",
+      "--no-renames",
+      // Whatever the repository says to pass over in a status.
+      "--ignore-submodules=none",
+      "--format=",
+      range,
+    ]);
+    for (const line of history.split("\n")) {
+      const match = /^:\d{6} 160000 [0-9a-f]+ ([0-9a-f]+) \S+\t(.+)$/.exec(
+        line,
+      );
+      if (match) note(match[2], match[1]);
+    }
+    const index = await git(exec, worktreePath, ["ls-files", "--stage"]);
+    for (const line of index.split("\n")) {
+      const match = /^160000 ([0-9a-f]+) \d\t(.+)$/.exec(line);
+      if (match) note(match[2], match[1]);
+    }
+  }
+  const held: HeldSubmodule[] = [];
+  for (const [name, gitDir] of repos) {
+    const only = await inside(gitDir, [
+      "log",
+      "--format=%H",
+      "-1",
+      "HEAD",
+      "--branches",
+      "--not",
+      "--remotes",
+    ]);
+    const stash = await inside(gitDir, [
+      "rev-parse",
+      "-q",
+      "--verify",
+      "refs/stash",
+    ]);
+    const missing: string[] = [];
+    for (const commit of pointed.get(name) ?? []) {
+      // One that is not here is not lost with it.
+      const here = await inside(gitDir, [
+        "cat-file",
+        "-e",
+        `${commit}^{commit}`,
+      ]);
+      if (here.code !== 0) continue;
+      const remote = await inside(gitDir, [
+        "branch",
+        "-r",
+        "--contains",
+        commit,
+      ]);
+      if (remote.code !== 0 || remote.stdout.trim() === "")
+        missing.push(commit);
+    }
+    const one = {
+      name,
+      gitDir,
+      commits: only.code !== 0 || only.stdout.trim() !== "",
+      stash: stash.code === 0,
+      missing,
+    };
+    if (one.commits || one.stash || missing.length) held.push(one);
   }
   return held;
 }

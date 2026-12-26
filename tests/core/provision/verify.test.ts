@@ -106,6 +106,14 @@ describe("verifySetup", () => {
     // What it printed is kept without the password of an address in it.
     expect(result.tail).toContain("broken https://example.com/dep.git");
     expect(result.tail).not.toContain("s3cret");
+    // Nor of one that the kept end of the output begins in the middle of,
+    // right after its `https://`: what is left of it is dropped.
+    const url = "https://bot:s3cret@example.com/x";
+    const long = await verifySetup(exec, bare.root, "exit 0", {
+      check: `printf '${url} %s\\n' "$(head -c ${4096 + 8 - url.length - 2} /dev/zero | tr '\\0' a)"; exit 2`,
+    });
+    expect(long.tail).toMatch(/^ a+\n$/);
+    expect(long.tail).toHaveLength(4096 - (url.length - 8));
     expect(verified(result)).toBe(false);
   });
 

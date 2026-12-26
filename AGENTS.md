@@ -688,7 +688,10 @@ the loaded objective and are named `obj_*`. Where things live:
 - An archive looks at the objective's checkout once, in `checkout` (`objective-archive.ts`), before
   the inspection reads its status and again right before anything is staged: registered here,
   this repository's from the inside, on the objective's branch, which is checked out nowhere
-  else, unlocked, and with no work that one commit of everything would not keep. Add a new
+  else, unlocked, and with no work that one commit of everything would not keep. The removal is
+  forced where there are submodules, and deletes their repositories under the worktree's own
+  git directory: `unpushedSubmodules` (`core/worktree`) looks at each of those, checked out or
+  not, and at every commit of theirs the objective's commits name, never at a reflog. Add a new
   condition there, never beside a single step.
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
