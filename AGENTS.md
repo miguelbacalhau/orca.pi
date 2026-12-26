@@ -413,6 +413,10 @@ the loaded objective and are named `obj_*`. Where things live:
   `index.ts` registers. `objective-interview.ts` and `interview.md` are the spec interview
   (`obj_interview`, a tool only), refused while a phase is active or a loop runs. Both ask in
   prose, which ends the turn: the user's next message is the answer, and no tool asks for them.
+  The research agent alone of a snapshot's has a shell beside the read tools (`inspectionTools`),
+  to look things up, and so an MCP server's tools on the `claude` harness: that it changes
+  nothing, in the repository or in a tracker, is its prompt's rule (`agents/research.ts`), not
+  the tool list's. Give it no `edit` or `write`, and no other kind a shell.
 - Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `doctor`
   that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own lock taken under the
   records lock. Its scratch worktree is created exclusively under a random name with its identity
@@ -862,7 +866,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   recheck the SDK's `optionalDependencies` against those overrides. `CLAUDE_VERSION_FLOOR` moves
   only when an option the adapter uses needs a newer `claude`. Tests drive it through an injected
   query (`createClaudeAdapter`'s `loadSdk`) and never start a real `claude`. Its stages load the
-  repository's Claude setup and none of the user's, pass MCP servers to writing stages only, and get
+  repository's Claude setup and none of the user's, pass MCP servers only to stages with a shell or a
+  tool that edits (`WRITING`), and get
   their project instructions from Orca (`readProjectInstructions`), which the runner reads once per
   launch and records on the first `session.input`. A project file is read only through
   `projectFile`: a regular file that resolves inside the worktree. A launch without Read takes

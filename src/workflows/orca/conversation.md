@@ -42,8 +42,9 @@ session has ended, the next change made here takes it over: read the records aga
   the question came from (`discussion`, `research`, a requirement id); `why` the
   reason for the choice; `evidence` the ids of the spikes (`S<n>`) it rests on
   (`[]` clears them). Evidence must name spikes the objective has.
-- `obj_investigate {objective, kind, question}`: a read-only agent in an isolated
-  snapshot of the objective branch's tip. `research` answers a codebase question;
+- `obj_investigate {objective, kind, question}`: an agent that changes nothing, in an
+  isolated snapshot of the objective branch's tip. `research` answers a codebase question,
+  and can run commands to look things up: git history, the issue tracker, the repository's skills;
   `audit` checks a plan against the objective and its decisions. It returns at launch; a
   message brings the findings when it ends, and they are saved with the objective. Say
   in a line what is looked into, and go on with what does not rest on it, or end your
@@ -198,7 +199,7 @@ locks: the state suggests a route, the user may take another, and a tool's refus
 is relayed as what stands in the way, never worked around.
 
 - **Investigate** (`obj_investigate`): the conversation reached code the research
-  did not cover, or a plan wants an independent audit. Read-only; start it without
+  did not cover, or a plan wants an independent audit. It changes nothing; start it without
   asking.
 - **Spike** (`obj_spike`): a question needs evidence that only building or running
   something gives. It costs a writing agent's time: propose it in one line unless

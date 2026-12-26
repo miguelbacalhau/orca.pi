@@ -781,16 +781,19 @@ What a Claude Code stage sees:
   the project's `permissions.allow` and says so in the transcript; the project's hooks still
   run.
 - **Only the tools its stage grants.** Reading stages get Read, Grep and Glob. Stages that
-  write also get Bash, Edit and Write. Every other call is denied, and a stage whose Claude
+  write also get Bash, Edit and Write. Research gets Bash beside the reading tools, to look
+  things up (git history, the issue tracker), and is told to change nothing. Every other call is denied, and a stage whose Claude
   Code reports a different tool set fails instead of running. A few more are offered and may be
   missing: Yield, which waits for background work, to every stage, and TaskStop to those with Bash.
 - **The web where it helps.** The implementer, spikes and research also get WebSearch and
   WebFetch. Planning, audits, reviews and verification do not: they judge the code in front of
   them. On the `pi` harness no stage has web tools. The session's own model asks through
   [web research](#web-research).
-- **MCP servers only where it may write.** A writing stage gets the servers of the worktree's
-  `.mcp.json`, with `${VAR}` references expanded from the environment. A reading stage gets
-  none, whatever the project's settings allow.
+- **MCP servers only with a shell or a tool that edits.** A stage that is granted Bash, Edit
+  or Write gets the servers of the worktree's `.mcp.json`, with `${VAR}` references expanded
+  from the environment. Research is one of them, for its shell: a tracker may be such a server,
+  and its instructions let it only read there. A stage with the reading tools alone gets none,
+  whatever the project's settings allow.
 
 Thinking `off` disables thinking, `minimal` and `low` run at low effort, and the other levels
 map by name. `off` was run once against each offered model (Opus 5.5, Sonnet 5.5, Haiku 5.5
@@ -857,7 +860,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_research` | the one research pass |
 | `obj_update` | reads the digest or a section; writes the outcome, requirements, non-goals, constraints and design |
 | `obj_decide` | adds or updates a decision |
-| `obj_investigate` | runs a read-only research or audit agent at the branch tip, in the background |
+| `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, and research can run commands to look things up |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, and ends it with your judgement |
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |

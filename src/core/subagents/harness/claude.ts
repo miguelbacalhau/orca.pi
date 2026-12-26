@@ -8,7 +8,7 @@
  *
  * A stage gets the repository's Claude setup and, isolated, none of the
  * user's: project settings, project skills, the `.mcp.json` servers for a
- * stage that may write, and the project instructions, which this adapter
+ * stage with a shell or a tool that edits, and the project instructions, which this adapter
  * supplies itself so that a workspace the user never trusted in Claude Code
  * reads the same as a trusted one (`claude-project.ts`). Authentication is
  * Claude Code's own: the environment passes through untouched and no login
@@ -660,8 +660,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
 
     const instructions =
       request.projectInstructions ?? readProjectInstructions(request.cwd);
-    // A read stage passes no server, and strict mode leaves it none: an MCP
-    // tool can have side effects, whatever the project's settings allow.
+    // A stage without a shell or a tool that edits passes no server, and
+    // strict mode leaves it none: an MCP tool can have side effects, whatever
+    // the project's settings allow.
     const writes = granted.some((tool) => WRITING.has(tool));
     const mcp = writes
       ? readProjectMcp(request.cwd, env)

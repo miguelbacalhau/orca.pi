@@ -102,7 +102,8 @@ describe("researchObjective", () => {
     expect(request.options).toMatchObject({
       model: "fake/model",
       noExtensions: true,
-      tools: ["read", "grep", "find", "ls"],
+      // A shell to look things up with, and nothing that edits a file.
+      tools: ["read", "grep", "find", "ls", "bash"],
       web: true,
     });
     const cwd = request.options.cwd as string;
@@ -558,6 +559,13 @@ describe("investigateObjective", () => {
     });
     const request = agent.mock.calls[0][0];
     expect(request.stage).toBe("research");
+    expect(request.options.tools).toEqual([
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "bash",
+    ]);
     const cwd = request.options.cwd as string;
     expect(JSON.parse(request.prompt)).toMatchObject({
       question: "Where are retries handled?",
@@ -570,6 +578,13 @@ describe("investigateObjective", () => {
       question: "Does the plan cover R1?",
     });
     expect(agent.mock.calls[1][0].stage).toBe("plan-review");
+    // Only research looks things up in a shell: an audit reads.
+    expect(agent.mock.calls[1][0].options.tools).toEqual([
+      "read",
+      "grep",
+      "find",
+      "ls",
+    ]);
     expect(audit.number).toBe(2);
     expect(
       loadInvestigations(s.repo, s.objective.key).map((i) => i.number),

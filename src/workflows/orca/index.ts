@@ -1614,7 +1614,7 @@ export default function orcaExtension(
     objTool({
       name: "obj_investigate",
       description:
-        "Run a read-only research agent for codebase questions or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Returns at launch; a message brings the findings when it ends, and they are saved with the objective.",
+        "Run a research agent for codebase questions, which can run commands to look things up and changes nothing, or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Returns at launch; a message brings the findings when it ends, and they are saved with the objective.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
