@@ -1,9 +1,129 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
-import { elapsed, watchFailures } from "../../../src/session/agents/notice.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  enterRoom,
+  leaveRoom,
+  type ModeContext,
+  type Room,
+} from "../../../src/core/modal/api.ts";
+import { takeSelection } from "../../../src/core/notifications/api.ts";
+import {
+  elapsed,
+  failures,
+  watchFailures,
+} from "../../../src/session/agents/notice.ts";
 import { FakeSource, liveAgent } from "./fixture.ts";
 
 function watched(...seed: ReturnType<typeof liveAgent>[]) {
+  const source = new FakeSource();
+  source.agents.push(...seed);
+  return { source, failed: failures("s1", source) };
+}
+const mode = () =>
+  ({ switchTo: vi.fn() }) as unknown as ModeContext & {
+    switchTo: ReturnType<typeof vi.fn>;
+  };
+
+afterEach(() => leaveRoom());
+
+describe("failures", () => {
+  it("has a notification for an agent of the session that failed, for as long as nobody took note of it", () => {
+    const { source, failed } = watched();
+    const heard = vi.fn();
+    const stop = failed.follow(heard);
+    const drafter = liveAgent("commit-drafter", { startedAt: 1000 });
+    source.agents.push(drafter);
+    // What a running agent streams is no change of what failed: nobody is
+    // told, however often the registry says that something moved.
+    for (let token = 0; token < 30; token++) source.emit();
+    expect(heard).not.toHaveBeenCalled();
+    expect(failed.list()).toEqual([]);
+    Object.assign(drafter, { status: "failed", endedAt: 15_000 });
+    source.emit();
+    source.emit();
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(failed.list()).toEqual([
+      expect.objectContaining({
+        id: "commit-drafter",
+        title: "commit-drafter",
+        reason: "failed after 14s",
+        urgency: "failed",
+        since: 15_000,
+      }),
+    ]);
+    expect(failed.name).toBe("agent");
+    // It is what the registry says: asked again, it is there again.
+    expect(failed.list()).toHaveLength(1);
+    stop();
+    expect(source.listeners.size).toBe(0);
+  });
+
+  it("leaves a workflow's agents, self-reporting spawns, other outcomes, and other sessions alone", () => {
+    const { failed } = watched(
+      liveAgent("stage", {
+        status: "failed",
+        workflow: { runId: "r1", phase: "implement" },
+      }),
+      liveAgent("drafter", { status: "failed", reportsFailure: true }),
+      liveAgent("done", { status: "completed" }),
+      liveAgent("stopped", { status: "aborted" }),
+      liveAgent("elsewhere", { status: "failed", sessionId: "s2" }),
+    );
+    expect(failed.list()).toEqual([]);
+  });
+
+  it("opens one in the agents mode with that agent selected, which resolves nothing by itself", () => {
+    const { failed } = watched(liveAgent("research", { status: "failed" }));
+    const [one] = failed.list();
+    const hub = mode();
+    expect(one?.open(hub)).toBeUndefined();
+    expect(hub.switchTo).toHaveBeenCalledExactlyOnceWith("agents");
+    expect(takeSelection("agents")).toBe("research");
+    // Its transcript was not drawn yet: it is still there.
+    expect(failed.list()).toHaveLength(1);
+    // From a room too: the mode shows the hub's agents for the one asked for.
+    enterRoom({ id: "room" } as unknown as Room);
+    const inside = mode();
+    expect(one?.open(inside)).toBeUndefined();
+    expect(inside.switchTo).toHaveBeenCalledExactlyOnceWith("agents");
+    expect(takeSelection("agents")).toBe("research");
+  });
+
+  it("is resolved once the user took note of it: by a dismissal, or with its transcript before them", () => {
+    const { source, failed } = watched(
+      liveAgent("one", { status: "failed" }),
+      liveAgent("two", { status: "failed" }),
+    );
+    const heard = vi.fn();
+    failed.follow(heard);
+    failed.list()[0]?.dismiss?.(mode());
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(failed.list().map(({ id }) => id)).toEqual(["two"]);
+    // The agent itself stays where it was.
+    expect(source.liveAgents("s1")).toHaveLength(2);
+    source.acknowledge("two");
+    expect(failed.list()).toEqual([]);
+  });
+
+  it("tells that one was taken note of, although the list was read before the registry told of its failure", () => {
+    const { source, failed } = watched();
+    const heard = vi.fn();
+    failed.follow(heard);
+    const research = liveAgent("research");
+    source.agents.push(research);
+    // It fails, and something else has the list read before the registry
+    // says so: that read has the failure.
+    Object.assign(research, { status: "failed", endedAt: 2000 });
+    expect(failed.list()).toHaveLength(1);
+    // Its transcript is on screen by then: the registry tells of both at once.
+    research.acknowledged = true;
+    source.emit();
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(failed.list()).toEqual([]);
+  });
+});
+
+function told(...seed: ReturnType<typeof liveAgent>[]) {
   const source = new FakeSource();
   source.agents.push(...seed);
   const appendEntry = vi.fn();
@@ -14,7 +134,7 @@ function watched(...seed: ReturnType<typeof liveAgent>[]) {
 
 describe("watchFailures", () => {
   it("says once when an agent of the session fails, pointing at the mode", () => {
-    const { source, appendEntry } = watched();
+    const { source, appendEntry } = told();
     const drafter = liveAgent("commit-drafter", { startedAt: 0 });
     source.agents.push(drafter);
     source.emit();
@@ -29,7 +149,7 @@ describe("watchFailures", () => {
   });
 
   it("leaves a workflow's agents, self-reporting spawns, other outcomes, and other sessions alone", () => {
-    const { source, appendEntry } = watched();
+    const { source, appendEntry } = told();
     source.agents.push(
       liveAgent("stage", {
         status: "failed",
@@ -45,7 +165,7 @@ describe("watchFailures", () => {
   });
 
   it("does not repeat a failure that settled before the watch began", () => {
-    const { source, appendEntry } = watched(
+    const { source, appendEntry } = told(
       liveAgent("earlier", { status: "failed" }),
     );
     source.emit();
@@ -53,7 +173,7 @@ describe("watchFailures", () => {
   });
 
   it("stops saying anything once unsubscribed", () => {
-    const { source, appendEntry, unwatch } = watched();
+    const { source, appendEntry, unwatch } = told();
     unwatch();
     source.agents.push(liveAgent("late", { status: "failed" }));
     source.emit();

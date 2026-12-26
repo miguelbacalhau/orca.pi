@@ -3,13 +3,14 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { registerNotices } from "../../core/notice/api.ts";
+import { registerSource } from "../../core/notifications/api.ts";
 import {
   type MainRecording,
   openMainRecording,
   pruneLiveAgents,
 } from "../../core/subagents/api.ts";
 import { refreshLogRoot, setMainRecording } from "./logs.ts";
-import { AGENTS, AGENTS_NOTICE, watchFailures } from "./notice.ts";
+import { AGENTS, AGENTS_NOTICE, failures, watchFailures } from "./notice.ts";
 import { sessionIdOf } from "./spawn.ts";
 
 /** The live events a session's own recording keeps. */
@@ -63,9 +64,10 @@ function text(error: unknown): string {
  * holds only what the instance sees happen: nothing is read back from pi's
  * session, so a reload, a resume or a fork adds no earlier turn to any
  * recording. A recording that cannot be opened, written or ended is said
- * once, in the UI or, headless, on stderr. Where someone reads the chat, in
- * the TUI or over RPC, it also says there when one of this session's
- * subagents fails.
+ * once, in the UI or, headless, on stderr. A subagent of this session that
+ * failed is a notification in a terminal (`failures`), and no line in its
+ * chat. A session that is read over RPC, as an objective's is by its hub,
+ * has no such list: there the chat says it (`watchFailures`).
  */
 export default function agentsExtension(pi: ExtensionAPI): void {
   registerNotices(pi, AGENTS_NOTICE, AGENTS);
@@ -127,7 +129,11 @@ export default function agentsExtension(pi: ExtensionAPI): void {
     }
     if (!ctx.hasUI) return;
     unwatch?.();
-    unwatch = watchFailures(pi, sessionId);
+    // Only a terminal has the list, and the view that opens or dismisses one.
+    unwatch =
+      ctx.mode === "tui"
+        ? registerSource(failures(sessionId))
+        : watchFailures(pi, sessionId);
   });
 
   for (const name of RECORDED) {

@@ -28,6 +28,11 @@ export interface LiveAgent {
   abortReason?: "owner";
   readonly startedAt: number;
   endedAt?: number;
+  /**
+   * Its end was taken note of by the user (`acknowledgeLiveAgent`): they
+   * had its transcript before them, or said that they need not.
+   */
+  acknowledged?: boolean;
   readonly transcript: Transcript;
 }
 
@@ -221,6 +226,22 @@ export function dismissLiveAgent(id: string): void {
   entry.dismissed = true;
   notify(entry.agent);
   retain();
+}
+
+/**
+ * Notes that the user took note of how a settled agent ended. It stays
+ * listed as it is: only whoever tells of ends leaves it out from then on.
+ */
+export function acknowledgeLiveAgent(id: string): void {
+  const entry = registry().agents.get(id);
+  if (
+    entry === undefined ||
+    entry.agent.status === "running" ||
+    entry.agent.acknowledged
+  )
+    return;
+  entry.agent.acknowledged = true;
+  notify(entry.agent);
 }
 
 /**

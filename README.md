@@ -304,6 +304,14 @@ with. The drafters of `/commit` and `/pr create` get none.
 Whatever comes up by itself and is yours to look at is in one list, and in no chat. The footer
 says its head, and `n` in normal mode shows all of it, the newest first.
 
+```
+ NOTIFICATIONS  4
+ ▸ ! objective  Gear, sockets and seals   Build plan 1?                          4m
+   ✕ agent      scout                     failed after 2m 10s                    9m
+   ✓ objective  Chi stances as cards      its build ended · Finished             1h
+   · health     checks                    The checks may be out of date
+```
+
 Each row has a mark, where it comes from, a title, what there is to say and since when. The mark
 is `!` for what needs you, `✕` for what failed, `■` for a warning, `✓` for what finished and `·`
 for what is only to know.
@@ -314,6 +322,7 @@ for what is only to know.
 | An objective's session finished a reply you have not seen, and nothing else of it runs | `!` | you opened the objective |
 | A build an objective's session ran ended, that session ended by itself, did not start or tells of a problem, or what the hub's model asked of it came to nothing | `✓`, `■` or `✕`, as it went | you opened or hid it, closed its session, archived it, or the same began again: a build of it runs, its session is up |
 | Something of [health](#health) is open | `·`, or `!` when it stops a build | it is fixed, marked done or dismissed |
+| A subagent of this session failed, and no workflow owns it and no command reports it | `✕` | you had its transcript on screen in `a`, or hid it |
 
 - A row stays until what it says is over. Nothing is marked as seen, and nothing is kept of what
   is gone: the list is what is true now, so a `/reload` shows the same.
@@ -335,6 +344,8 @@ for what is only to know.
   with that item under the cursor, which settles nothing: the keys under the list there say what
   fixes it. `x` is the doctor's `dismiss`. Health is the repository's: every Pi in it has
   these rows.
+- **A failed agent** opens in the `a` view, on its transcript, also from inside an objective. An
+  objective's own session has no such list: its chat says it, in an `AGENTS` line.
 
 ### A status footer
 
@@ -397,8 +408,9 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
   over.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
   ready.
-- `AGENTS` on the model's [web research](#web-research), and when a subagent of this session
-  fails and no workflow owns it, unless its spawner reports the failure itself. `/commit` and `/pr create` report a failed drafter once, in their
+- `AGENTS` on the model's [web research](#web-research), and in an objective's chat when a
+  subagent of its session fails and no workflow owns it, unless its spawner reports the failure
+  itself. In the hub that is a [notification](#notifications-on-n). `/commit` and `/pr create` report a failed drafter once, in their
   own error, with where its transcript is.
 - `SHELL` on the commands the model runs: one row for all of a reply, from your message to the end
   of the model's work. While it works the row counts them and names the last,
@@ -1581,7 +1593,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
   provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
   registrars, and the list of notifications, which whoever knows of something that waits registers with.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, the agents' notices, the model's web research,
+  read models, `/worktree`, `/commit`, `/pr`, the agents that failed, the model's web research,
   whether you are behind the current run, and which Orca runs.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds the modes, which own no more than their view.

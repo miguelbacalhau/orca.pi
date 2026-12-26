@@ -49,6 +49,7 @@ export type {
   HarnessAdapter,
 } from "./harness/types.ts";
 export {
+  acknowledgeLiveAgent,
   dismissLiveAgent,
   type LiveAgent,
   type LiveListener,

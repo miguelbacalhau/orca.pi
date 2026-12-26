@@ -5,6 +5,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notifications } from "../../../src/core/notifications/api.ts";
 import agentsExtension from "../../../src/session/agents/index.ts";
 import { logs, store } from "../../../src/session/agents/logs.ts";
 import { spawnOptions } from "../../../src/session/agents/spawn.ts";
@@ -138,22 +139,32 @@ describe("agents session wiring", () => {
   });
 
   it.each([
-    ["tui", 1],
-    ["rpc", 1],
-    ["print", 0],
+    ["tui", 1, 0],
+    ["rpc", 0, 1],
+    ["print", 0, 0],
   ])(
-    "says in the chat that a subagent failed in %s mode, %i times",
-    async (mode, times) => {
+    "tells of a subagent that failed in %s mode: %i among the notifications, %i in the chat",
+    async (mode, times, lines) => {
       const { fire, appendEntry } = fakePi();
       const { ctx } = fakeCtx(repo.root, mode, "s1");
       await fire("session_start", { reason: "startup" }, ctx);
-      const [[, changed] = []] = vi.mocked(subscribeLiveAgents).mock.calls;
       vi.mocked(liveAgents).mockReturnValue([
         liveAgent("lost", { status: "failed" }),
       ]);
-      (changed as (() => void) | undefined)?.();
-      expect(appendEntry).toHaveBeenCalledTimes(times);
+      const failed = () =>
+        notifications().filter(({ source }) => source === "agent");
+      expect(failed().map(({ id }) => id)).toEqual(times ? ["lost"] : []);
+      // Where nobody has that list, as in an objective's own session, the
+      // chat says it, which is all its reader has.
+      for (const [, changed] of vi.mocked(subscribeLiveAgents).mock.calls)
+        (changed as () => void)();
+      expect(vi.mocked(subscribeLiveAgents).mock.calls).toHaveLength(
+        times + lines,
+      );
+      expect(appendEntry).toHaveBeenCalledTimes(lines);
+      // A session that ended has none.
       fire("session_shutdown", {}, ctx);
+      expect(failed()).toEqual([]);
       vi.mocked(liveAgents).mockReturnValue([]);
       vi.mocked(subscribeLiveAgents).mockClear();
     },

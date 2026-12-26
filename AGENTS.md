@@ -968,6 +968,10 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   footer or the mode.
   The objectives are a source (`objective-visits.ts`).
   Health is one (`health.ts`).
+  So are the failed agents of the session that no workflow owns and no command reports
+  (`session/agents`: `acknowledgeLiveAgent` is what opening or dismissing one comes to), in a
+  terminal. A session that is read over RPC, as an objective's is by its hub, has no list: its
+  chat says it (`watchFailures`), so `AGENTS_NOTICE` keeps its renderer, in a room too.
   The list stores nothing and has no seen state: an item is there
   until its source says it no more, so a source keeps what a reload must bring back where its
   facts are. It is asked of the sources once

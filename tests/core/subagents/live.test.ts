@@ -198,6 +198,32 @@ describe("live registry retention", () => {
     expect(live.liveAgent("running")?.status).toBe("running");
   });
 
+  it("notes that a settled agent's end was taken note of, once, for whoever loads the code next too", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("failed"));
+    live.addLiveAgent(agent("running"));
+    live.acknowledgeLiveAgent("running");
+    live.acknowledgeLiveAgent("nobody");
+    live.settleLiveAgent("failed", "failed");
+    await vi.advanceTimersByTimeAsync(live.NOTIFY_INTERVAL_MS);
+    const seen: string[][] = [];
+    live.subscribeLiveAgents("s1", (ids) => seen.push([...ids]));
+    live.acknowledgeLiveAgent("failed");
+    live.acknowledgeLiveAgent("failed");
+    await vi.advanceTimersByTimeAsync(live.NOTIFY_INTERVAL_MS);
+    expect(seen).toEqual([["failed"]]);
+    // It stays listed, and a reload reads the same.
+    const reloaded = await evaluate();
+    expect(
+      reloaded
+        .liveAgents("s1")
+        .map(({ id, acknowledged }) => [id, acknowledged]),
+    ).toEqual([
+      ["failed", true],
+      ["running", undefined],
+    ]);
+  });
+
   it("keeps a leased agent until its last lease is released", async () => {
     const live = await evaluate();
     live.addLiveAgent(agent("held"));

@@ -1,11 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { announce, type NoticeSource } from "../../core/notice/api.ts";
+import {
+  type NotificationSource,
+  selectIn,
+} from "../../core/notifications/api.ts";
+import type { LiveAgent } from "../../core/subagents/api.ts";
 import { ONE_DARK } from "../../core/theme/api.ts";
 import { type AgentsSource, liveSource } from "./source.ts";
 
 /**
  * The agents voice: pink, else pi's periwinkle. The agents mode draws its box in the same color, so a
- * line in the chat reads as the mode that holds the transcript.
+ * row of the notifications reads as the mode that holds the transcript.
  */
 export const AGENTS: NoticeSource = {
   name: "agents",
@@ -14,6 +19,9 @@ export const AGENTS: NoticeSource = {
 
 /** The entry type of a failed subagent's line in the transcript. */
 export const AGENTS_NOTICE = "agents:notice";
+
+/** The name of the agents view, where a failed agent's transcript is. */
+const AGENTS_MODE = "agents";
 
 /** `4m12s`, `1h03m`, `9s`. */
 export function elapsed(ms: number): string {
@@ -29,9 +37,73 @@ export function elapsed(ms: number): string {
 export const TRANSCRIPT_HINT =
   "Its transcript is in the agents mode: press a in normal mode";
 
+/** Whether `agent` failed and nobody else says so: no workflow owns it, and its spawner does not report it. */
+const untold = (agent: LiveAgent): boolean =>
+  agent.status === "failed" && !agent.workflow && !agent.reportsFailure;
+
+/**
+ * The subagents of `sessionId` that failed, as notifications: one each,
+ * until the user has its transcript before them in the agents mode or
+ * dismisses it. The chat of a terminal gets no line of it. A workflow's agents are left to
+ * the workflow, which reports its run's outcome itself and may retry them,
+ * and an agent spawned with `reportsFailure` to its spawner. It is what the
+ * live registry says now, so a reload says the same.
+ */
+export function failures(
+  sessionId: string,
+  source: AgentsSource = liveSource,
+): NotificationSource {
+  const failed = (): LiveAgent[] =>
+    source
+      .liveAgents(sessionId)
+      .filter((agent) => untold(agent) && !agent.acknowledged);
+  const ids = (agents: readonly LiveAgent[]): string =>
+    agents.map((agent) => agent.id).join("\n");
+  // What the list was given last: a change is told against that, since a
+  // read may come before the registry says what it found.
+  let last = "";
+  return {
+    name: "agent",
+    color: AGENTS.color,
+    list: () => {
+      const agents = failed();
+      last = ids(agents);
+      return agents.map((agent) => {
+        const ended = agent.endedAt ?? agent.startedAt;
+        return {
+          id: agent.id,
+          title: agent.name,
+          reason: `failed after ${elapsed(ended - agent.startedAt)}`,
+          urgency: "failed" as const,
+          since: ended,
+          open: (mode) => {
+            // Also from a room: the mode shows whose agent it was asked for.
+            selectIn(AGENTS_MODE, agent.id);
+            mode.switchTo(AGENTS_MODE);
+            return undefined;
+          },
+          dismiss: () => source.acknowledge?.(agent.id),
+        };
+      });
+    },
+    // The registry tells of every token an agent streams: only another
+    // set of failures is another list.
+    follow: (listener) => {
+      last = ids(failed());
+      return source.subscribe(sessionId, () => {
+        const next = ids(failed());
+        if (next === last) return;
+        last = next;
+        listener();
+      });
+    },
+  };
+}
+
 /**
  * Says in the chat when one of `sessionId`'s subagents fails, pointing at
- * the agents mode, where its transcript is. A workflow's agents are left to
+ * the agents mode, where its transcript is: for a session nobody sits at
+ * in a terminal, whose chat is all its reader has, as an objective's. A workflow's agents are left to
  * the workflow, which reports its run's outcome itself and may retry them,
  * and an agent spawned with `reportsFailure` to its spawner; failures
  * already settled when the watch starts were an earlier instance's to

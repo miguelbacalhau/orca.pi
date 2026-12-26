@@ -2,7 +2,8 @@
  * The session's side of subagents: what a spawn from this session inherits
  * (`spawnOptions`), the session's id as spawns record it, the log root every
  * recording of the repository goes to (`logs`, `logRoot`, `refreshLogRoot`),
- * where its live agents are read from, the agents voice in the chat, and
+ * where its live agents are read from, the agents voice in the chat and
+ * their failures among the notifications, and
  * the configured harness, model and thinking level of a row (`defaults.ts`).
  */
 export {

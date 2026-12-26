@@ -14,6 +14,7 @@ import {
   scrollKey,
   scrollView,
 } from "../../core/modal/api.ts";
+import { takeSelection } from "../../core/notifications/api.ts";
 import {
   createTranscriptView,
   type LiveAgent,
@@ -409,6 +410,15 @@ export function createAgentsMode(
           const pane = openPane(agent);
           pane.area = area;
           const lines = pane.view.render(paneWidth - 2, paneHeight - 2, theme);
+          // A failure whose transcript is before the user is one they know
+          // of: not one whose pane has room for its borders alone.
+          if (
+            agent.status === "failed" &&
+            !agent.acknowledged &&
+            paneWidth > 2 &&
+            paneHeight > 2
+          )
+            source.acknowledge?.(agent.id);
           const [name, detail] = paneTitle(agent, now, pane.view.following);
           return box(
             name,
@@ -457,8 +467,19 @@ export function createAgentsMode(
     onEnter(mode) {
       leave();
       visit = mode;
-      source = visited() ?? hub;
       sessionId = sessionIdOf(mode.ctx) ?? "";
+      // A notification that was opened here has the focus, and a pane. In a
+      // room it is of the hub's agents, which the mode shows for that once.
+      const wanted = takeSelection("agents");
+      const has = (from: AgentsSource): boolean =>
+        from.liveAgents(sessionId).some((agent) => agent.id === wanted);
+      source = wanted !== undefined && has(hub) ? hub : (visited() ?? hub);
+      if (wanted !== undefined && has(source)) {
+        show(wanted);
+        focus = wanted;
+        cursor = wanted;
+        region = "panes";
+      }
       unsubscribe = source.subscribe(sessionId, () => mode.requestRender());
       // Spinners and clocks move even while nothing streams.
       ticker = setInterval(() => {

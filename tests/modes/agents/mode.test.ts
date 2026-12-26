@@ -27,6 +27,7 @@ import { registerMode } from "../../../src/core/modal/api.ts";
 // The substrate's wiring function, as a demo's `-e src/core/modal/index.ts`
 // loads it: keys then reach the mode exactly as they do in pi.
 import wireModal from "../../../src/core/modal/index.ts";
+import { selectIn } from "../../../src/core/notifications/api.ts";
 import { createAgentsMode } from "../../../src/modes/agents/mode.ts";
 import {
   FakeSource,
@@ -214,6 +215,38 @@ describe("agents mode entry and empty states", () => {
     expect(paneNames(view.screen())).toEqual(["mine"]);
   });
 
+  it("shows the hub's agents in a room for the one a notification opened there, and the room's again after", () => {
+    const hub = new FakeSource();
+    hub.agents = [liveAgent("mine", { status: "failed", endedAt: 1000 })];
+    const objective = new FakeSource();
+    objective.agents = [liveAgent("theirs")];
+    const view = mount(hub, 160, 40, () => objective);
+    selectIn("agents", "mine");
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["mine"]);
+    expect(hub.agents[0]?.acknowledged).toBe(true);
+    // An ordinary visit is of the room's, as ever; so is one for an agent
+    // the hub has not.
+    view.send(ESC, ESC, ESC, ESC);
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["theirs"]);
+    view.send(ESC, ESC, ESC, ESC);
+    selectIn("agents", "nobody");
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["theirs"]);
+  });
+
+  it("takes no note of a failure whose pane has no room for its transcript", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("lost", { status: "failed", endedAt: 1000 })];
+    // Three rows: the borders of the pane and the keys.
+    const view = mount(source, 80, 3);
+    selectIn("agents", "lost");
+    view.send("a");
+    view.screen();
+    expect(source.agents[0]?.acknowledged).toBeUndefined();
+  });
+
   it("keeps the roster up with a notice when every agent is hidden", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan")];
@@ -250,6 +283,30 @@ describe("agents mode entry and empty states", () => {
     expect(view.text()).toContain(
       "(no subagents running · enter on one to open it)",
     );
+  });
+
+  it("takes note of a failure once its transcript is before the user, and starts on the agent a notification opened", () => {
+    const source = new FakeSource();
+    source.agents = [
+      liveAgent("repair", { status: "failed", endedAt: 1000 }),
+      liveAgent("done", { status: "completed", endedAt: 1000 }),
+      liveAgent("lost", { status: "failed", endedAt: 2000 }),
+    ];
+    const view = mount(source);
+    // Nothing is drawn yet: nobody has seen either.
+    expect(source.agents.some((agent) => agent.acknowledged)).toBe(false);
+    selectIn("agents", "done");
+    view.send("a");
+    // The one that was asked for has a pane, and the focus.
+    expect(paneNames(view.screen())).toEqual(["repair", "done", "lost"]);
+    expect(
+      source.agents.filter((a) => a.acknowledged).map((a) => a.id),
+    ).toEqual(["repair", "lost"]);
+    // One that is gone by then is asked for in vain, and the mode opens as ever.
+    view.send(ESC, ESC, ESC, ESC);
+    selectIn("agents", "nobody");
+    view.send("a");
+    expect(view.active()).toBe("agents");
   });
 
   it("opens a settled agent from the roster and keeps it until hidden", () => {

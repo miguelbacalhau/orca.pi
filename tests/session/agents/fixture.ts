@@ -92,6 +92,12 @@ export class FakeSource implements AgentsSource {
     this.dismissed.push(id);
   }
 
+  acknowledge(id: string): void {
+    const agent = this.agents.find((one) => one.id === id);
+    if (agent) agent.acknowledged = true;
+    this.emit();
+  }
+
   /** Every agent currently leased, sorted. */
   leased(): string[] {
     return [...this.leases]

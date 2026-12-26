@@ -1,4 +1,5 @@
 import {
+  acknowledgeLiveAgent,
   dismissLiveAgent,
   type LiveAgent,
   liveAgents,
@@ -16,6 +17,8 @@ export interface AgentsSource {
   subscribe(sessionId: string, listener: () => void): () => void;
   retain(id: string): () => void;
   dismiss(id: string): void;
+  /** Notes that the user took note of how agent `id` ended; absent where nobody tells of ends. */
+  acknowledge?(id: string): void;
 }
 
 export const liveSource: AgentsSource = {
@@ -23,4 +26,5 @@ export const liveSource: AgentsSource = {
   subscribe: subscribeLiveAgents,
   retain: retainLiveAgent,
   dismiss: dismissLiveAgent,
+  acknowledge: acknowledgeLiveAgent,
 };
