@@ -236,7 +236,15 @@ describe("archiving an objective", () => {
     git(path.join(dir, "lib"), "checkout", "-q", "--", "lib.txt");
     // Its new commit, staged here with nothing left inside, is the branch's own.
     commitFile(path.join(dir, "lib"), "lib.txt", "next\n");
+    const nested = git(path.join(dir, "lib"), "rev-parse", "HEAD");
     git(dir, "add", "--force", "lib");
+    // But only once a remote of it has that commit: it lives nowhere else.
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(
+      "orca-ship-it has a repository of its own with commits or a stash that no remote of it has (lib), and they go with the worktree. Push them from there first",
+    );
+    git(path.join(dir, "lib"), "push", "-q", "origin", "HEAD:refs/heads/next");
     // Locked: said as that, before and after the look.
     const unlocked = await inspectArchive(exec, f.repo, f.key, f.bare.main);
     expect(unlocked.dirty).toEqual(["M  lib"]);
@@ -259,6 +267,8 @@ describe("archiving an objective", () => {
     git(f.bare.main, "worktree", "unlock", dir);
     await archiveObjectiveWorktree(exec, f.repo, unlocked);
     expect(fs.existsSync(dir)).toBe(false);
+    // The commit the kept gitlink names is still to be had.
+    expect(git(lib, "cat-file", "-t", nested)).toBe("commit");
   });
 
   it("removes a landed objective's worktree and branch, and records it archived", async () => {

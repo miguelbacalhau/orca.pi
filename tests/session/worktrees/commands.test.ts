@@ -665,6 +665,52 @@ describe("runWorktreeCommand", () => {
     );
   });
 
+  it("says of a clean worktree that commits of a repository of its own go with it, and removes it only with --discard", async () => {
+    await runWorktreeCommand(pi, fakeCtx(repo.main).ctx, "add topic/sub");
+    const dir = path.join(repo.root, "topic-sub");
+    const source = path.join(repo.root, "sub-source");
+    fs.mkdirSync(source);
+    git(source, "init", "-q", "-b", "main");
+    commitFile(source, "lib.txt", "lib\n");
+    git(
+      dir,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "--quiet",
+      "add",
+      source,
+      "lib",
+    );
+    git(dir, "commit", "-q", "-m", "add lib");
+    // Committed in there, the gitlink committed here: nothing is uncommitted.
+    commitFile(path.join(dir, "lib"), "lib.txt", "next\n");
+    git(dir, "commit", "-q", "-am", "move lib");
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    const kept = fakeCtx(repo.main);
+    await runWorktreeCommand(pi, kept.ctx, "remove topic-sub");
+    expect(kept.notify).toHaveBeenLastCalledWith(
+      [
+        "Not removed: topic-sub has commits or a stash in a repository of its own that no remote of it has, which go with it (lib).",
+        "/worktree remove topic-sub --discard removes it all the same, with Pi's saved sessions of this worktree and those commits.",
+      ].join("\n"),
+      "warning",
+    );
+    expect(fs.existsSync(dir)).toBe(true);
+    await runWorktreeCommand(
+      pi,
+      fakeCtx(repo.main).ctx,
+      "remove topic-sub --discard",
+    );
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice(
+        "Removed topic-sub and Pi's saved sessions of it and the commits that only its own repository had (lib)\nBranch topic/sub is kept. To delete it: git branch -d topic/sub",
+        "success",
+      ),
+    );
+  });
+
   it("keeps a worktree with uncommitted changes, names them, and removes it only with --discard", async () => {
     const topicB = path.join(repo.root, "topic-b");
     fs.writeFileSync(path.join(topicB, "wip.txt"), "wip\n");

@@ -34,6 +34,7 @@ export {
   setDefaultWorktree,
   stageAll,
   stagedFiles,
+  unpushedSubmodules,
 } from "./git.ts";
 export type {
   CheckoutInspection,

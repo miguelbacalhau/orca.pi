@@ -7,7 +7,7 @@ import {
   ownedExec,
 } from "../../core/execution/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
-import { integrationGit } from "../../core/worktree/api.ts";
+import { integrationGit, unpushedSubmodules } from "../../core/worktree/api.ts";
 import type { Archive, Objective } from "./objective.ts";
 import { spikeWaits } from "./objective.ts";
 import { executorRefusal } from "./objective-owner.ts";
@@ -155,7 +155,8 @@ interface Checkout {
  * nowhere else. A directory that is gone is no worktree only when no other
  * holds the branch, as one that was moved does. Refused too: a locked
  * worktree, which git removes for nobody; a repository of its own in it
- * with work, which goes with a removal and into no commit; and a file that
+ * with work, which goes with a removal and into no commit, or with a commit
+ * or a stash that no remote of it has, staged here or not; and a file that
  * is staged in one version and changed since, of which a commit of
  * everything keeps only the later.
  */
@@ -236,6 +237,13 @@ async function checkout(
   if (theirs.length)
     throw new Error(
       `${name} has a repository of its own with work that an archive would not keep (${some(theirs)}): its files go into no commit of ${objective.branch}, and they go with the worktree. Commit and push it there, or discard it, first`,
+    );
+  // Their commits live under this worktree's own git directory: a gitlink
+  // here keeps the id of one, and the removal takes the commit itself.
+  const unpushed = links.size ? await unpushedSubmodules(exec, dir) : [];
+  if (unpushed.length)
+    throw new Error(
+      `${name} has a repository of its own with commits or a stash that no remote of it has (${some(unpushed)}), and they go with the worktree. Push them from there first`,
     );
   // Staged and changed again, or staged and deleted: two versions, one commit.
   const twice = dirty

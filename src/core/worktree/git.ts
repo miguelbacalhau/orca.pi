@@ -537,6 +537,46 @@ export async function pendingChanges(
 }
 
 /**
+ * The repositories of its own (submodules, at any depth) that the checkout
+ * at `worktreePath` has checked out and that hold what only they hold: a
+ * commit on a branch or at their `HEAD` that no remote of theirs has, or a
+ * stash. Their objects are kept under the checkout's own git directory, so
+ * removing the checkout removes the only copy. One that does not say counts.
+ */
+export async function unpushedSubmodules(
+  exec: Exec,
+  worktreePath: string,
+): Promise<string[]> {
+  const status = await git(exec, worktreePath, [
+    "submodule",
+    "status",
+    "--recursive",
+  ]);
+  const held: string[] = [];
+  for (const line of status.split("\n")) {
+    // `-` is one that was never checked out here: nothing of it is here.
+    // The first line comes without its leading blank.
+    const match = /^[ +U]?[0-9a-f]+ (.+?)(?: \([^)]*\))?$/.exec(line);
+    if (match === null) continue;
+    const cwd = path.join(worktreePath, match[1]);
+    const only = await exec.exec(
+      "git",
+      ["log", "--format=%H", "-1", "HEAD", "--branches", "--not", "--remotes"],
+      { cwd },
+    );
+    const stash = await exec.exec("git", ["stash", "list"], { cwd });
+    if (
+      only.code !== 0 ||
+      stash.code !== 0 ||
+      only.stdout.trim() !== "" ||
+      stash.stdout.trim() !== ""
+    )
+      held.push(match[1]);
+  }
+  return held;
+}
+
+/**
  * `git worktree remove`; `force` discards a dirty tree. Durable and
  * serialized like `createWorktree`.
  */

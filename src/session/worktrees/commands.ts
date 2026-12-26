@@ -45,6 +45,7 @@ import {
   resolveWorktree,
   stagedFiles,
   unmatched,
+  unpushedSubmodules,
   type WorktreeEntry,
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
@@ -525,15 +526,31 @@ const command = defineCommand<WorktreeInvocation>({
          */
         const kept = async (): Promise<string[]> => {
           const changes = await pendingChanges(pi, entry.path);
-          if (changes.length === 0 || discard) return [];
+          // Commits of a repository of its own that are nowhere else: git
+          // says nothing of them, and they go with the worktree.
+          const nested = await unpushedSubmodules(pi, entry.path);
+          if ((changes.length === 0 && nested.length === 0) || discard)
+            return [];
+          const lost = [
+            ...(changes.length
+              ? [
+                  `${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}, which removing it would discard (${someOf(changes)})`,
+                ]
+              : []),
+            ...(nested.length
+              ? [
+                  `commits or a stash in a repository of its own that no remote of it has, which go with it (${someOf(nested)})`,
+                ]
+              : []),
+          ].join(", and ");
           ctx.ui.notify(
             [
-              `Not removed: ${entry.name} has ${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}, which removing it would discard (${someOf(changes)}).`,
-              `/worktree remove ${entry.name} --discard removes it all the same, with Pi's saved sessions of this worktree.`,
+              `Not removed: ${entry.name} has ${lost}.`,
+              `/worktree remove ${entry.name} --discard removes it all the same, with Pi's saved sessions of this worktree${nested.length ? " and those commits" : ""}.`,
             ].join("\n"),
             "warning",
           );
-          return changes;
+          return [...changes, ...nested];
         };
         if (entry.path === snapshot.active) {
           if (snapshot.default === undefined) {
@@ -568,6 +585,9 @@ const command = defineCommand<WorktreeInvocation>({
           // whatever was written there since the look, and nothing is lost.
           const changed =
             discard && (await pendingChanges(pi, entry.path)).length > 0;
+          const nested = discard
+            ? await unpushedSubmodules(pi, entry.path)
+            : [];
           try {
             await removeWorktree(pi, snapshot.commonDir, entry.path, {
               force: discard,
@@ -588,7 +608,7 @@ const command = defineCommand<WorktreeInvocation>({
           worktreeNotice(
             pi,
             [
-              `Removed ${entry.name} and Pi's saved sessions of it${force ? ", and discarded its uncommitted changes" : ""}`,
+              `Removed ${entry.name} and Pi's saved sessions of it${force ? ", and discarded its uncommitted changes" : ""}${nested.length ? `${force ? "," : ""} and the commits that only its own repository had (${someOf(nested)})` : ""}`,
               ...(entry.branch === undefined
                 ? []
                 : [
