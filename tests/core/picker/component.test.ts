@@ -74,6 +74,14 @@ describe("createPickerComponent", () => {
     picker.dispose?.();
   });
 
+  it("takes a paste as text for the filter: its first line, never as keys", async () => {
+    const { picker } = openPicker(false, Promise.resolve(items));
+    await tick();
+    picker.handleInput?.("\x1b[200~ma\tin\nswitch\r\x1b[201~");
+    expect(picker.render(80).join("\n")).toContain("filter: ma in");
+    picker.dispose?.();
+  });
+
   it("space is filter input", async () => {
     const { picker, outcomes } = openPicker(false, Promise.resolve(items));
     await tick();

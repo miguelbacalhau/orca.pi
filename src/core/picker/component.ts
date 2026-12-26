@@ -218,6 +218,14 @@ export function createPickerComponent(params: {
  * order: Kitty CSI-u, then `modifyOtherKeys`, then raw bytes.
  */
 function decodePrintable(data: string): string | undefined {
+  // A paste, which the terminal marks: its first line, as text.
+  const [open, close] = ["\x1b[200~", "\x1b[201~"];
+  if (data.startsWith(open) && data.endsWith(close)) {
+    const pasted = data.slice(open.length, -close.length);
+    const [line = ""] = pasted.trim().split(/\r\n|[\r\n]/);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: what a filter cannot hold.
+    return line.replace(/[\x00-\x1f\x7f]/g, " ");
+  }
   return (
     decodeKittyPrintable(data) ??
     decodeModifyOtherKeysPrintable(data) ??

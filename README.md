@@ -102,6 +102,11 @@ The extension takes over Pi's editor with four modes:
 - **shell** (`!`, labelled SH), which runs Pi's `!` bash lines and completes `@` file
   references.
 
+Pasting works in every one of them and runs nothing by itself. In the command line and the shell
+line a paste is typed text at the cursor, on one line: its line breaks become spaces. In normal
+mode it opens insert with the text in the draft, or, when it is one line that begins with `/`,
+the command line with that line; nothing is sent or run before enter.
+
 From normal mode, `g` opens the git view, `a` the live agents, `o` the objectives (the
 obj mode), `h` [what is wrong](#health), and `n` [what waits for you](#notifications-on-n). `d` is insert for
 [only discussing](#only-discussing).

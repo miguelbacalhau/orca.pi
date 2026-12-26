@@ -1019,14 +1019,14 @@ describe("cmd mode execution", () => {
 });
 
 describe("cmd mode swallowing", () => {
-  it("ignores arrows, printable runs, pastes, and control chords", () => {
+  it("ignores arrows, printable runs, and control chords", () => {
     const mode = createCmdMode();
     const mc = modeContext();
 
     mode.onEnter?.(mc);
     type(mode, "ab", mc);
     const before = mc.renders;
-    for (const data of ["\x1b[A", "hello", "\x1b[200~x\x1b[201~", "\x01"]) {
+    for (const data of ["\x1b[A", "hello", "\x1b[200~\x1b[201~", "\x01"]) {
       mode.handleInput(data, mc);
     }
 
@@ -1034,6 +1034,94 @@ describe("cmd mode swallowing", () => {
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
     expect(mc.forwarded).toEqual([]);
+  });
+});
+
+describe("pasting into a line", () => {
+  const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
+
+  it("types a paste at the end of the command line as one line, and runs it only on enter", () => {
+    const execute = vi.fn();
+    registerCommand({ name: "greet", execute });
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "greet ", mc);
+    const before = mc.renders;
+    mode.handleInput(paste("all\r\nof\tyou\x07\x1b[31m!"), mc);
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("greet")}${plain(" all of you!")}${CURSOR}`,
+    ]);
+    expect(mc.renders).toBeGreaterThan(before);
+    expect(execute).not.toHaveBeenCalled();
+    expect(mc.switched).toEqual([]);
+    mode.handleInput(ENTER, mc);
+    expect(execute.mock.calls).toEqual([["all of you!", mc.ctx, mc.target]]);
+  });
+
+  it("takes the `/` of a whole command line pasted into the empty one, and no other", () => {
+    const execute = vi.fn();
+    registerCommand({ name: "greet", execute });
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    mode.handleInput(paste("  //greet /a\n"), mc);
+    mode.handleInput(paste("/b"), mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(execute.mock.calls).toEqual([["/a /b", mc.ctx, mc.target]]);
+  });
+
+  it("asks for completions of what a paste made of the line", async () => {
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    mode.handleInput(paste("/rel"), mc);
+    await flush();
+
+    expect(mode.menu?.()?.items.map((item) => item.label)).toEqual(["reload"]);
+  });
+
+  it("types a pasted blank as one", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "echo", mc);
+    mode.handleInput(paste("\t"), mc);
+    type(mode, "hello", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!echo hello"]);
+  });
+
+  it("takes a pasted cluster off whole on backspace", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    mode.handleInput(paste("echo \u{1f600}"), mc);
+    mode.handleInput("\x7f", mc);
+    mode.handleInput("x", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!echo x"]);
+  });
+
+  it("pastes into the shell line, whose `/` stays", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    mode.handleInput(paste("/bin/ls\n-la"), mc);
+    expect(mc.submitted).toEqual([]);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!/bin/ls -la"]);
   });
 });
 

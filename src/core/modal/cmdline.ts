@@ -26,6 +26,7 @@ import {
   quitPi,
   type Target,
 } from "./room.ts";
+import { pastedLine, pasteOf } from "./router.ts";
 import type {
   CommandDefinition,
   ModeContext,
@@ -672,7 +673,11 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       if (matchesKey(data, "backspace")) {
         commit();
         if (typed.length > prefix.length) {
-          typed = typed.slice(0, -1);
+          // A whole cluster: a paste brings what no single key types.
+          const last = [...graphemes.segment(typed.slice(prefix.length))].at(
+            -1,
+          );
+          typed = typed.slice(0, -(last?.segment.length ?? 1));
           request(mode);
           mode.requestRender();
         }
@@ -686,8 +691,26 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
         typed += data;
         request(mode);
         mode.requestRender();
+        return;
       }
-      // Anything else (escape sequences, control chords, pastes) is swallowed.
+      // A paste is typed text at the cursor, the line's end: one line, which
+      // only enter runs. A whole command line pasted into the empty one
+      // brings its `/` along.
+      const pasted = pasteOf(data);
+      if (pasted !== undefined) {
+        const line = pastedLine(pasted);
+        // Nothing to type changes nothing, a previewed completion included.
+        if (line === "") return;
+        commit();
+        const rest = line.trimStart();
+        typed +=
+          prefix === "" && typed === "" && rest.startsWith("/")
+            ? rest.replace(/^\/+/, "")
+            : line;
+        request(mode);
+        mode.requestRender();
+      }
+      // Anything else (escape sequences, control chords) is swallowed.
     },
     render(width, theme) {
       // One column is reserved for the cursor; on overflow the head of the

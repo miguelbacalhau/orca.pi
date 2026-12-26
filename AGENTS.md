@@ -842,6 +842,12 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   line knows too (`/hub`, `/abort`, `/quit`). Its buffer never holds that first `/`: one typed or
   pasted at the start of the open line is the one that opened it. A name in its registry runs
   from there and is never sent to the model.
+- A paste is text, in every mode, and is never read as keys or run: `pasteOf` (`router.ts`) tells
+  one by its marker, which Pi's terminal layer puts around every paste, whole, however many
+  chunks it came in. A line mode types it as one line (`pastedLine`), normal mode opens insert
+  for it, or the command line for one line that begins with `/` (`pasteInNormal`), and a mode
+  that edits the draft hands it to the stock editor with its markers. A new mode that takes text
+  takes a paste too.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
   chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
   every screen, in `core/modal/scroll.ts`.

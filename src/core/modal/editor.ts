@@ -51,7 +51,7 @@ import {
   remember,
   targetOf,
 } from "./room.ts";
-import { routeNormal } from "./router.ts";
+import { pastedCommand, pasteOf, routeNormal } from "./router.ts";
 import { SCROLL_KEYS, type Scroll, scrollRows } from "./scroll.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
 import {
@@ -78,6 +78,8 @@ export type EditorFactory = (
 
 /** The hub mode, built into the editor rather than registered. */
 const NORMAL = "normal";
+/** The command line, which a pasted `/` line opens. */
+const CMD = "cmd";
 
 /** The keys of normal mode that scroll the document beside the chat, while one is up. */
 const VIEWER_KEYS: Readonly<Record<string, Scroll>> = {
@@ -1558,6 +1560,21 @@ class ModalEditor extends CustomEditor {
     );
   }
 
+  /**
+   * A paste in normal mode is never read as keys: it opens insert and goes
+   * into the draft at its cursor, as it would there, or, where it is one
+   * line that begins with `/`, the command line with that line typed.
+   * Nothing is sent or run before enter.
+   */
+  private pasteInNormal(data: string, pasted: string): void {
+    if (pasted === "") return;
+    const command = pastedCommand(pasted) && modeByName(CMD) !== undefined;
+    if (!command && modeByName(INSERT.name) === undefined) return;
+    this.switchTo(command ? CMD : INSERT.name);
+    if (command) modeByName(CMD)?.handleInput(data, this.modeContext);
+    else this.passthroughInput(data);
+  }
+
   /** Hand `data` straight to the stock editor, past the app-action layer. */
   private forwardToStockEditor(data: string): void {
     this.press(() => this.draft.handleInput(data));
@@ -1664,6 +1681,11 @@ class ModalEditor extends CustomEditor {
     }
 
     if (this.modeName === NORMAL) {
+      const pasted = pasteOf(data);
+      if (pasted !== undefined) {
+        this.pasteInNormal(data, pasted);
+        return;
+      }
       if (this.viewerKey(data)) {
         this.tui.requestRender();
         return;

@@ -1192,6 +1192,28 @@ describe("going in and out", () => {
     expect(h.editor.getText()).not.toContain("sent in a");
   });
 
+  it("takes a paste in a room: into its draft from normal mode and in insert, and a `/` line into its command line", async () => {
+    const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+
+    h.send(paste("one\ntwo"));
+    expect(h.screen()).toContain("INSERT");
+    h.send(paste(" three"), "\x1b[200~ fo", "ur\x1b[201~", ESC);
+    expect(a.room.input.draft).toBe("one\ntwo three four");
+    expect(h.editor.getText()).toBe("");
+
+    h.send(paste("/compact now\n"));
+    expect(h.screen()).toContain("CMD");
+    await flush();
+    expect(a.sent).toEqual([]);
+    h.send(ENTER);
+    await flush();
+    expect(a.sent).toEqual(["/compact now"]);
+    expect(h.hub).toEqual([]);
+    expect(a.room.input.draft).toBe("one\ntwo three four");
+  });
+
   it("goes out with esc from normal mode, where it leads from any other, and with /hub", () => {
     const a = fakeRoom("a");
     enterRoom(a.room);

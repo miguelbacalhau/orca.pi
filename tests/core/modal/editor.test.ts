@@ -27,7 +27,10 @@ import {
   type EditorFactory,
   modalEditorFactory,
 } from "../../../src/core/modal/editor.ts";
-import { registerMode } from "../../../src/core/modal/registry.ts";
+import {
+  registerCommand,
+  registerMode,
+} from "../../../src/core/modal/registry.ts";
 import type {
   ModeContext,
   ModeDefinition,
@@ -41,6 +44,8 @@ const CTRL_D = "\x04";
 const CTRL_N = "\x0e";
 const ENTER = "\r";
 const PASTE = `${ESC}[200~pasted${ESC}[201~`;
+/** `text` as a terminal pastes it. */
+const paste = (text: string) => `${ESC}[200~${text}${ESC}[201~`;
 
 /** Lets every pending microtask and timer-less continuation run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -485,10 +490,85 @@ describe("normal mode", () => {
   it("swallows printables, pastes, and chunks mixing them with controls", () => {
     const { editor } = createEditor();
 
-    send(editor, "x", "hello", PASTE, "a\x01", "i\r", "hi\x7f");
+    send(editor, "x", "hello", "a\x01", "i\r", "hi\x7f");
 
     expect(editor.getText()).toBe("");
     expect(labelRow(editor)).toContain("│ NORMAL │");
+  });
+
+  it("opens insert for a paste, with its text in the draft and nothing sent", () => {
+    const { editor } = insertingEditor();
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+    send(editor, ..."draft ", ESC);
+
+    // Every letter of it is a key of normal mode, and its end a line break.
+    send(editor, paste("i go\nto /x\n"));
+
+    expect(editor.render(80).join("\n")).toContain("│ INSERT │");
+    expect(editor.getText()).toBe("draft i go\nto /x\n");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("opens the command line for a pasted line that begins with `/`, and runs nothing before enter", () => {
+    registerMode(createCmdMode());
+    const execute = vi.fn();
+    registerCommand({ name: "greet", execute });
+    const { editor } = insertingEditor();
+    send(editor, ..."kept", ESC);
+
+    send(editor, paste("/greet all of you\n"));
+
+    expect(labelRow(editor)).toContain("│  CMD   │");
+    expect(editor.render(80).join("\n")).toContain("greet all of you");
+    expect(execute).not.toHaveBeenCalled();
+    send(editor, ENTER);
+    expect(execute.mock.calls.map(([args]) => args)).toEqual(["all of you"]);
+    expect(editor.getText()).toBe("kept");
+  });
+
+  it("takes pasted lines that begin with `/` into the draft when they are several", () => {
+    registerMode(createCmdMode());
+    const { editor } = insertingEditor();
+    send(editor, ESC);
+
+    send(editor, paste("/usr/bin\n/usr/lib"));
+
+    expect(editor.render(80).join("\n")).toContain("│ INSERT │");
+    expect(editor.getText()).toBe("/usr/bin\n/usr/lib");
+  });
+
+  it("opens nothing for an empty paste, and stays where no mode takes it", () => {
+    const { editor } = createEditor();
+
+    send(editor, paste(""), paste("text"));
+
+    expect(editor.getText()).toBe("");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
+
+    const inserting = insertingEditor().editor;
+    send(inserting, ESC, paste(""));
+    expect(labelRow(inserting)).toContain("│ NORMAL │");
+  });
+
+  it("takes a `/` line with lines around it into the draft", () => {
+    registerMode(createCmdMode());
+    const { editor } = insertingEditor();
+    send(editor, ESC);
+
+    send(editor, paste("\n/quit\n\n"));
+
+    expect(editor.render(80).join("\n")).toContain("│ INSERT │");
+    expect(editor.getText()).toBe("\n/quit\n\n");
+  });
+
+  it("takes a paste in insert mode, in one chunk or in several", () => {
+    const { editor } = insertingEditor();
+
+    send(editor, paste("one "), `${ESC}[200~tw`, `o${ESC}[201~`);
+
+    expect(editor.getText()).toBe("one two");
+    expect(labelRow(editor)).toContain("│ INSERT │");
   });
 
   it("opens the command line with `/`, and nothing with `:`", () => {
@@ -1131,8 +1211,11 @@ describe("wrapping a previously installed editor", () => {
     const { base, inputs } = recordingBase();
     const { editor } = createEditor(() => base);
 
-    send(editor, "x", PASTE, "\x7f", ENTER);
+    send(editor, "x", "\x7f", ENTER);
 
+    expect(inputs).toEqual([ENTER]);
+    // No insert mode is registered here: a paste then goes nowhere.
+    send(editor, PASTE);
     expect(inputs).toEqual([ENTER]);
   });
 
