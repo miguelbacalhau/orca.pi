@@ -857,17 +857,18 @@ What a Claude Code stage sees:
   run.
 - **Only the tools its stage grants.** Reading stages get Read, Grep and Glob. Stages that
   write also get Bash, Edit and Write. Research gets Bash beside the reading tools, to look
-  things up (git history, the issue tracker), and is told to change nothing. Every other call is denied, and a stage whose Claude
+  things up (git history, the issue tracker), and is told to change nothing. The final
+  inspection gets it too, to try what was built, under the same rule. Every other call is denied, and a stage whose Claude
   Code reports a different tool set fails instead of running. A few more are offered and may be
   missing: Yield, which waits for background work, to every stage, and TaskStop to those with Bash.
 - **The web where it helps.** The implementer, spikes and research also get WebSearch and
-  WebFetch. Planning, audits, reviews and verification do not: they judge the code in front of
-  them. On the `pi` harness no stage has web tools. The session's own model asks through
+  WebFetch. Planning, audits, reviews and the final inspection do not: they judge what is in
+  front of them. On the `pi` harness no stage has web tools. The session's own model asks through
   [web research](#web-research).
 - **MCP servers only with a shell or a tool that edits.** A stage that is granted Bash, Edit
   or Write gets the servers of the worktree's `.mcp.json`, with `${VAR}` references expanded
-  from the environment. Research is one of them, for its shell: a tracker may be such a server,
-  and its instructions let it only read there. A stage with the reading tools alone gets none,
+  from the environment. Research and the final inspection are among them, for their shell: a
+  tracker may be such a server, and their instructions let them only read there. A stage with the reading tools alone gets none,
   whatever the project's settings allow.
 
 Thinking `off` disables thinking, `minimal` and `low` run at low effort, and the other levels
@@ -1144,8 +1145,26 @@ check for one phase leaves final acceptance responsible for it, and the delivera
 then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
-final acceptance and all completed phases, including ad hoc and fix phases. The verifier
-reviews the result against the objective, its design points and decisions. When it fails:
+final acceptance and all completed phases, including ad hoc and fix phases. Then the verifier
+inspects the result against the objective, its design points and decisions:
+
+- An implementer records in its summary what it ran in the running product and what the
+  product answered, where the work asks for such a look. The verifier is handed the summaries
+  of every done phase's turns, marked as reported and not proven. A report may support what
+  only a running product can show. What it says about the code is judged from the code.
+- The verifier has a shell beside the reading tools, and no tool that edits. It does not repeat
+  what a report records, unless that looks wrong or incomplete, and does not run the checks
+  again. It reads the whole change, picks the riskiest cases that no report covers, and tries
+  them in the running product where the project can be run. A project with nothing to run, or
+  a product that does not start there, fails nothing by itself. Where a record is missing, it
+  makes that one look itself, and a look that nobody could make fails no entry by itself.
+- It is told to change nothing in the repository or in a tracker, and to leave nothing running.
+  Orca cannot hold it to that, and ends no process it left.
+- The stored assessment says of each verdict whether it came from reading or from running the
+  product (`by` in `loop/final/<attempt>/verification/final-inspection.json`), and the report
+  marks what is open and was found by running it.
+
+When it fails:
 
 - For a red check, and for a requirement, design point or constraint that is not met, the build adds a
   fix phase, runs it and verifies again. It adds two at most, and none for what one of its fix phases was for
@@ -1338,7 +1357,9 @@ does nothing of the kind.
   invalid answer and every failure Orca does not recognize count as attempts at once.
 
 Reopening the objective alone grants nothing. Finish interrupted attempts from an older
-contract with the build that created them before upgrading.
+contract with the build that created them before upgrading. A final acceptance in which the
+verifier of an Orca from before the inspection had begun is not gone on from: it runs again
+from the start.
 
 Records are never migrated. An objective whose records are of another record version than
 this build reads is refused by name, whatever you ask of it: start it again with

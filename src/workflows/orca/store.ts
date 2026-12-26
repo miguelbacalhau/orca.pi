@@ -142,6 +142,24 @@ const payloadSchemas: Record<string, TSchema> = {
       Type.Object({ id: string, line: string, inputs: string }),
     ),
   }),
+  // What the implementer of each done phase said, turn by turn, as a final
+  // acceptance hands it to its inspector: read once per attempt, before the
+  // inspection.
+  "final-reports": Type.Object({
+    reports: Type.Array(
+      Type.Object({
+        phase: string,
+        title: string,
+        turns: Type.Array(
+          Type.Object({
+            turn: string,
+            reported: string,
+            cut: Type.Optional(string),
+          }),
+        ),
+      }),
+    ),
+  }),
   // What a build put to whoever decides for it, each time it did, bound to the
   // step and the tree it is about; and what was decided, before any effect.
   "decision-asked": Type.Object({

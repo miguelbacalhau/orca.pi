@@ -336,11 +336,26 @@ export const repairSchema = Type.Object(
   { ...changeSchema.properties, declines: Type.Array(declineSchema) },
   { additionalProperties: false },
 );
+/**
+ * How the inspector came to a verdict: by what it ran in the product itself,
+ * or by reading (the code, the checks, a builder's report). Kept in the
+ * stored assessment, so that what trying finds can be told from what reading
+ * finds.
+ */
+const foundBy = Type.Union([Type.Literal("reading"), Type.Literal("trying")], {
+  description:
+    "`trying` when this rests on what you ran in the product yourself, `reading` for everything else.",
+});
 export const verificationSchema = Type.Object(
   {
     /** One entry per requirement (R*) and per design point (G*) of the brief. */
     coverage: Type.Array(
-      Type.Object({ briefId: identifier, met: Type.Boolean(), evidence: text }),
+      Type.Object({
+        briefId: identifier,
+        met: Type.Boolean(),
+        evidence: text,
+        by: foundBy,
+      }),
     ),
     differences: Type.Array(
       Type.Object({
@@ -363,10 +378,13 @@ export const verificationSchema = Type.Object(
           "What no change of the code resolves, only another spec: entries (R*, G*, C*, D*) that contradict each other, or one that cannot be met. `ids` names them all.",
       },
     ),
-    blockers: Type.Array(Type.Object({ briefId: identifier, problem: text }), {
-      description:
-        "What else stands in the way of the delivery, a violated constraint for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them).",
-    }),
+    blockers: Type.Array(
+      Type.Object({ briefId: identifier, problem: text, by: foundBy }),
+      {
+        description:
+          "What else stands in the way of the delivery, a violated constraint for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them).",
+      },
+    ),
   },
   { additionalProperties: false },
 );

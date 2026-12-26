@@ -628,6 +628,20 @@ the loaded objective and are named `obj_*`. Where things live:
   `verificationOf` (`notRunOf`, `notRunAt`), never from another record: none calls it passed, and
   none links what an earlier run of it wrote. What a check reads beside its paths is
   `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.
+- The verifier of a final acceptance inspects: alone of a build's one-shot stages it has a shell
+  beside the read tools (`inspectionTools`, chosen in `Runtime.spawnOptions`), to try the
+  delivery, and no `edit` or `write`. That it changes nothing, in the repository or in a
+  tracker, and leaves nothing running is its prompt's rule (`agents/verify.ts`), and Orca ends
+  no process it left: the worktree is the objective's, where the session's own Pi and the user
+  work. The code reviewer keeps `readTools`. It is handed what the implementer of each done
+  phase said (`builderReports`: the `summary` of every turn completed under `plans/` of the
+  last of the phase's attempts that has any, the phases by when their last turn ended, bounded, and never cut without `cut` naming the
+  file that has all of it), read once per attempt and journaled (`final-reports`), so a resume
+  hands it the same. Its step is `final/inspection`, never `final/assessment`, the step of an
+  Orca whose verifier only read: an attempt in which that one began is left behind
+  (`finalAttempt`), with whatever was decided on what it found. Change what the step is handed,
+  or `verificationSchema`, only with a new step name or a generation. `by` in the assessment
+  says what was found by trying (`Gap.tried`, said in the report's open items).
 - The spec stands alone (`specAlone` in `agents/instructions.ts`, `conversation.md`): whoever
   plans, builds or judges reads it and no issue. The implementer records in its `summary` what
   it ran in the product, which is all the inspector is handed of it.

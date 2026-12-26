@@ -3453,6 +3453,7 @@ describe("Orca objectives", () => {
               briefId: id,
               met: true,
               evidence: id,
+              by: "reading",
             })),
             differences: [],
             conflicts: [],

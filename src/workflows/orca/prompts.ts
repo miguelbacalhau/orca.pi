@@ -317,7 +317,7 @@ function cutContextChecks(checks: readonly CheckResult[]): CheckResult[] {
   return checks.map((c) => (c.ok ? passed : failed).shift() ?? c);
 }
 const outputCutNote = (ids: readonly string[]): string =>
-  `The output of ${ids.join(", ")} was too long and is cut in \`checks\`: ${cutOutput} \`ok\` is the controller's verdict on the whole run, and stands. Never read a missing part as a pass, nor the failures shown of a failed check as all it has: where a requirement or a design point depends on what is missing, establish it in the code, or judge it not met and say that the output was cut.`;
+  `The output of ${ids.join(", ")} was too long and is cut in \`checks\`: ${cutOutput} \`ok\` is the controller's verdict on the whole run, and stands. Never read a missing part as a pass, nor the failures shown of a failed check as all it has: where a requirement or a design point depends on what is missing, establish it in another way that you have, the code first, or judge it not met and say that the output was cut.`;
 
 /** The most of each run's output a comparison shows: some 30k tokens. */
 const COMPARED = 100_000;

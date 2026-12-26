@@ -1,6 +1,6 @@
 /**
- * The tools of an agent that inspects a checkout and drafts text from it:
- * reading and shell for `git`, nothing that edits a file.
+ * The tools of an agent that inspects a checkout: reading and a shell, to
+ * look things up or to try what is there, and nothing that edits a file.
  */
 export const inspectionTools = ["read", "grep", "find", "ls", "bash"] as const;
 

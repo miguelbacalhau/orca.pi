@@ -6,6 +6,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
+import { inspectionTools } from "../../agents/instructions.ts";
 import {
   type CheckEvidence,
   type Exec,
@@ -592,6 +593,8 @@ export class Runtime {
     cwd: string,
     phase: string,
     mutating: boolean,
+    /** The final inspection: a shell to try the delivery, and no tool that edits. */
+    inspecting = false,
   ): Omit<SpawnOptions, "prompt"> {
     return {
       cwd,
@@ -602,8 +605,12 @@ export class Runtime {
       },
       // The whole frozen choice: harness, model and thinking level.
       ...row,
-      tools: mutating ? writeTools : readTools,
-      // A review or verification judges the code in front of it, offline.
+      tools: mutating
+        ? writeTools
+        : inspecting
+          ? [...inspectionTools]
+          : readTools,
+      // A review or an inspection judges what is in front of it, offline.
       ...(mutating ? { web: true } : {}),
       noExtensions: true,
       approve: true,
@@ -658,7 +665,13 @@ export class Runtime {
           context,
           options: {
             prompt: "",
-            ...this.spawnOptions(row, cwd, key.split("/")[0] ?? key, mutating),
+            ...this.spawnOptions(
+              row,
+              cwd,
+              key.split("/")[0] ?? key,
+              mutating,
+              stage === "verify",
+            ),
           },
         }),
     );
@@ -783,12 +796,12 @@ export class Runtime {
               "The objective HEAD changed. Inspect it before resuming.",
             );
           await this.assertBranch(cwd);
-          if (!mutating && (label === "code-review" || label === "verify")) {
-            const checked = events(m.directory).findLast(
-              (e) => e.type === "candidate",
-            )?.data as Candidate | undefined;
-            if (checked) await this.assertCandidate(cwd, checked, label);
-          }
+          const checked =
+            !mutating && (label === "code-review" || label === "verify")
+              ? (events(m.directory).findLast((e) => e.type === "candidate")
+                  ?.data as Candidate | undefined)
+              : undefined;
+          if (checked) await this.assertCandidate(cwd, checked, label);
           const continuing = mutating && (await this.checkPartial(cwd, key));
           event(m.directory, "stage", { key, stage: label, cwd });
           // The first stage after a failed provisioning hears about it: it

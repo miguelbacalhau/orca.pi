@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, vi } from "vitest";
 import {
   acquireOwnership,
   ManualRecovery,
@@ -22,6 +22,7 @@ import {
 import {
   type ActiveLoop,
   adHocRefusal,
+  builderReports,
   buildOf,
   disputedItems,
   executorLock,
@@ -51,6 +52,7 @@ import {
 } from "../../../src/workflows/orca/loop.ts";
 import {
   emptyReport,
+  type InstalledPlan,
   recordPhase,
   verdict,
 } from "../../../src/workflows/orca/objective.ts";
@@ -207,6 +209,8 @@ interface Script {
   ) => Promise<unknown> | unknown;
   /** Requirement and design ids the verifier says are unmet. */
   unmet?: string[];
+  /** Those it says it judged by running the product. */
+  tried?: string[];
   /** What else the verifier returns. */
   blockers?: Assessment["blockers"];
   conflicts?: Assessment["conflicts"];
@@ -288,6 +292,7 @@ function scripted(script: Script = {}) {
               briefId: id,
               met: !script.unmet?.includes(id),
               evidence: id,
+              by: script.tried?.includes(id) ? "trying" : "reading",
             })),
             differences: script.differences ?? [],
             conflicts: script.conflicts ?? [],
@@ -526,6 +531,7 @@ describe("what a final acceptance found", () => {
       briefId,
       met: ok,
       evidence: `saw ${briefId}`,
+      by: "reading" as const,
     })),
     differences: [],
     conflicts: [],
@@ -562,7 +568,7 @@ describe("what a final acceptance found", () => {
       covered(
         { R1: true, R2: false, G1: false },
         {
-          blockers: [{ briefId: "C1", problem: "writes c.txt" }],
+          blockers: [{ briefId: "C1", problem: "writes c.txt", by: "reading" }],
           conflicts: [{ ids: ["G2", "D3"], why: "the code follows D3" }],
         },
       ),
@@ -589,8 +595,8 @@ describe("what a final acceptance found", () => {
   it("holds a requirement or design point judged twice to every judgment of it", () => {
     const twice = covered({ R1: true, R2: true, G1: false, G2: true });
     twice.coverage.push(
-      { briefId: "R2", met: true, evidence: "y" },
-      { briefId: "G1", met: true, evidence: "y" },
+      { briefId: "R2", met: true, evidence: "y", by: "reading" },
+      { briefId: "G1", met: true, evidence: "y", by: "reading" },
     );
     expect(failed(twice).gaps.map((g) => g.text)).toEqual([
       "spec: G1 Own name",
@@ -630,7 +636,10 @@ describe("what a final acceptance found", () => {
     const { R2: _, ...unjudged } = all;
     expect(failureLine(failed(covered(unjudged, said)))).toBe("R2 unmet");
     expect(minor(covered(unjudged, said))).toEqual(["G1"]);
-    const blocked = { ...said, blockers: [{ briefId: "R2", problem: "x" }] };
+    const blocked = {
+      ...said,
+      blockers: [{ briefId: "R2", problem: "x", by: "reading" as const }],
+    };
     expect(minor(covered(all, blocked))).toEqual(["G1"]);
     const torn = { ...said, conflicts: [{ ids: ["G1", "D1"], why: "x" }] };
     expect(minor(covered(all, torn))).toEqual(["R2"]);
@@ -2238,6 +2247,204 @@ describe("LoopExecutor", () => {
       (c: { id: string }) => c.id === "e2e",
     );
     expect(whole.detail.length).toBeGreaterThan(1024 * 1024);
+  });
+
+  it("gives the inspector a shell and no tool that edits, and what each phase's implementer said last", async () => {
+    const long = `Ran the product. ${"It answered as asked. ".repeat(600)}`;
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [high()] : []),
+      hook(request, context) {
+        const item = context.item as { id: string; title: string } | undefined;
+        if (request.stage !== "implement" || item?.id !== "P2") return;
+        fs.writeFileSync(path.join(String(request.options.cwd), "b.txt"), "P2");
+        return {
+          message: `feat: ${item.title}`,
+          summary: long,
+          declines: [],
+          status: "done",
+          questions: [],
+          readings: [],
+        };
+      },
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    const [verify] = calls("verify");
+    expect(verify.options.tools).toEqual([
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "bash",
+    ]);
+    expect(verify.options.web).toBeUndefined();
+    // The reviewer shares the verifier's kind of stage, and keeps its tools.
+    for (const review of calls("code-review"))
+      expect(review.options.tools).toEqual(["read", "grep", "find", "ls"]);
+    const { reports, base, commit, ran } = JSON.parse(verify.prompt).context;
+    // What ran is named by its line, the repository's own checks too.
+    expect(ran).toContainEqual({ id: "e2e", line: "bash -c true" });
+    expect(ran.map((c: { id: string }) => c.id)).toEqual(
+      contextOf(verify).checks.map((c: { id: string }) => c.id),
+    );
+    expect(base).toMatch(/^[0-9a-f]{40}$/);
+    expect(base).not.toBe(commit);
+    // Every turn of P1, which was repaired: what the first one saw in the
+    // product, the second need not repeat.
+    expect(reports[0]).toEqual({
+      phase: "P1",
+      title: s.state("P1")?.title,
+      turns: [
+        { turn: "implement", reported: "Wrote it" },
+        { turn: "repair/round-1", reported: "Repaired" },
+      ],
+    });
+    // Never cut without a word: what is left out is named with where it is.
+    const [, { turns, ...second }] = reports;
+    expect(second).toEqual({ phase: "P2", title: s.state("P2")?.title });
+    const [{ turn, reported, cut }] = turns;
+    expect(turn).toBe("implement");
+    expect(reported.length).toBeLessThanOrEqual(8000);
+    expect(long.startsWith(reported.slice(0, -1))).toBe(true);
+    const [, file] =
+      /^Cut after 8000 of \d+ characters\. The whole of it is the `summary` in (.+)$/.exec(
+        cut,
+      ) ?? [];
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).summary).toBe(long);
+  });
+
+  it("reads a phase's reports off its last attempt that has a turn, each turn once, the long ones cut evenly", async () => {
+    const s = await setup(scripted().agent);
+    const plan = s.plan() as InstalledPlan;
+    const [p1] = plan.phases;
+    const done = (id: string) => ({ ...p1, id, state: "done" as const });
+    const turn = (
+      phase: string,
+      attempt: number,
+      step: string,
+      text: string,
+    ) => {
+      const directory = path.join(loopDir(s.repo, s.key), phase, `${attempt}`);
+      const file = `${phase}-${step.replaceAll("/", "-")}.json`;
+      fs.mkdirSync(path.join(directory, "plans"), { recursive: true });
+      fs.writeFileSync(
+        path.join(directory, "plans", file),
+        JSON.stringify({ summary: text }),
+      );
+      event(directory, "stage-completed", {
+        key: `${phase}/${step}`,
+        digest: "d",
+      });
+      return directory;
+    };
+    // The clock of each turn is its own: the order of the phases is theirs.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2020-01-02") });
+    onTestFinished(() => void vi.useRealTimers());
+    // An attempt that only went on has the work of the one before it.
+    turn("P1", 1, "implement", "first");
+    fs.mkdirSync(path.join(loopDir(s.repo, s.key), "P1", "2"));
+    // P2 was finished before P1: what P1 changed, P2's record does not show.
+    vi.setSystemTime(Date.parse("2020-01-01"));
+    // A turn that was cut off as it completed, and so ran twice.
+    turn("P2", 1, "implement", "lost");
+    turn("P2", 1, "implement", "short");
+    turn("P2", 1, "repair/round-1", "word ".repeat(4000));
+    // Records that do not read say nothing, and no earlier attempt for them.
+    turn("P3", 1, "implement", "abandoned");
+    fs.writeFileSync(
+      path.join(turn("P3", 2, "implement", "x"), "events.jsonl"),
+      "{\n",
+    );
+    const reports = builderReports(s.repo, s.key, {
+      ...plan,
+      phases: [done("P1"), done("P2"), done("P3"), { ...p1, id: "P4" }],
+    });
+    expect(reports.map((r) => r.phase)).toEqual(["P2", "P1"]);
+    expect(reports[1].turns).toEqual([
+      { turn: "implement", reported: "first" },
+    ]);
+    const [first, second] = reports[0].turns;
+    expect(first).toEqual({ turn: "implement", reported: "short" });
+    expect(second.turn).toBe("repair/round-1");
+    expect(second.reported.length).toBeLessThanOrEqual(7995);
+    expect(second.reported.length).toBeGreaterThan(7900);
+    expect(second.cut).toMatch(/^Cut after 7995 of 19999 characters\./);
+  });
+
+  it("leaves behind an acceptance that the verifier of an Orca from before the inspection had begun", async () => {
+    const { s, calls } = await interruptedVerification();
+    // As that Orca journaled it: its one verifier step, with another input,
+    // and no reports.
+    const [attempt] = fs.readdirSync(
+      path.join(loopDir(s.repo, s.key), "final"),
+    );
+    const directory = path.join(loopDir(s.repo, s.key), "final", attempt);
+    const older = (file: string) => {
+      const text = fs.readFileSync(file, "utf8");
+      if (!text.includes("final/inspection")) return [];
+      fs.writeFileSync(
+        file,
+        text
+          .split("\n")
+          .filter((line) => !line.includes('"final-reports"'))
+          .join("\n")
+          .replaceAll("final/inspection", "final/assessment")
+          .replaceAll('"reports":', '"earlier":'),
+      );
+      return [path.basename(file)];
+    };
+    const rewritten = fs
+      .readdirSync(directory, { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith(".jsonl"))
+      .flatMap((name) => older(path.join(directory, name)));
+    expect(rewritten).toContain("checkpoints.jsonl");
+    expect(rewritten).toContain("events.jsonl");
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    // Nothing of it is gone on from: its step had another input.
+    expect(fs.readdirSync(path.dirname(directory))).toHaveLength(2);
+    expect(calls("verify")).toHaveLength(2);
+    expect(contextOf(calls("verify")[1]).reports).toHaveLength(2);
+  });
+
+  it("keeps how the inspector came to each verdict, and says in the report what it found by running the product", async () => {
+    const { agent } = scripted({ unmet: ["R2"], tried: ["R2"] });
+    const s = await setup(agent);
+    await run(s);
+    expect(loadReport(s.repo, s.key).final?.open).toEqual([
+      "R2 unmet (Deliver b.txt): R2 (found by running it)",
+    ]);
+    const [attempt] = fs.readdirSync(
+      path.join(loopDir(s.repo, s.key), "final"),
+    );
+    const stored = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          loopDir(s.repo, s.key),
+          "final",
+          attempt,
+          "verification",
+          "final-inspection.json",
+        ),
+        "utf8",
+      ),
+    );
+    expect(
+      stored.coverage.map((c: { briefId: string; by: string }) => [
+        c.briefId,
+        c.by,
+      ]),
+    ).toEqual([
+      ["R1", "reading"],
+      ["R2", "trying"],
+      ["G7", "reading"],
+    ]);
   });
 
   it("checks an ad-hoc phase's own rows, not an interrupted final acceptance's, before it is written", async () => {
@@ -5973,7 +6180,11 @@ describe("LoopExecutor", () => {
       ),
       conflicts: [{ ids: ["G7", "D1"], why: "the code follows D1" }],
       blockers: [
-        { briefId: "outcome", problem: "b.txt is thinner than it reads" },
+        {
+          briefId: "outcome",
+          problem: "b.txt is thinner than it reads",
+          by: "reading" as const,
+        },
       ],
     };
     const { agent, calls } = scripted(script);
