@@ -280,7 +280,7 @@ describe("a row that only read or loaded instructions", () => {
     }
     // Any other failure is shown as it is.
     expect(shownError("No plan waits")).toBe("No plan waits");
-    // The doctor's row is the repository's.
+    // The doctor's row is health's.
     expect(
       chatRow(
         doctorPresentation(),
@@ -288,7 +288,7 @@ describe("a row that only read or loaded instructions", () => {
         { text: refusals.doctorUnseen.model, isError: true },
       ).slice(2, -1),
     ).toEqual([
-      "ORCA  Doctor",
+      "HEALTH  Doctor",
       "",
       "Nothing was installed: your message was not sent with the",
       "doctor's proposal in front of you. Look at it in the chat,",

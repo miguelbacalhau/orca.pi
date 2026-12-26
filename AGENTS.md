@@ -700,7 +700,7 @@ the loaded objective and are named `obj_*`. Where things live:
   not on disk: stopped anywhere, its signal waits for the next holder. It has the read tools
   and no shell; what it would ask the machine, Orca copies into the evidence. It tells nobody
   what it does: no chat gets a line of a signal, and what it confirmed is an open entry, which
-  the list shows. The one `HEALTH_NOTICE` is `lostPill`, for a `health_signal` that could not be
+  the list shows. The one `HEALTH_NOTICE` about a signal is `lostPill`, for a `health_signal` that could not be
   saved, in the chat whose model called it: nothing of it is on disk to list. `told` in a signal or a mark is what an Orca that posted such lines wrote:
   it still reads, and nothing writes or goes by it. Signals,
   entries and evidence are never inside a checkout (`insideCheckout` for what is under the home), and nothing of them goes to a repository
@@ -709,7 +709,12 @@ the loaded objective and are named `obj_*`. Where things live:
   the one its id gives it. A mark's name has the version, since a live issue's id is the same
   in every one.
 - What the doctor and health say is in `doctor-words.ts`, from facts that somebody else read: the
-  finding and what to do first, the rest for whoever opens the row. What the doctor asks (what it
+  finding and what to do first, the rest for whoever opens the row. It wears the `HEALTH` chip:
+  the doctor's lines are `HEALTH_NOTICE` entries (`say` in `doctor.ts`, `/orca init` too), its
+  question a document with the source `health`, and its tool's row is health's. An
+  `ORCA_NOTICE` and a document without a source do not say whose they are, so what a chat has
+  from before keeps `ORCA`, as the stale host's line does (`tellStaleHost`). A short answer to a
+  command has no chip. What the doctor asks (what it
   could not work out, or the setup and checks it proved and would install) is a record of the
   repository (`doctor-question.ts`) and an entry in the user's own chat, never in a hosted
   session's: `core/answers` shows it beside an objective's question (`ask`, `withdraw`; the one

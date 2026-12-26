@@ -33,7 +33,7 @@ import {
   type HealthListing,
   listHealth,
 } from "../../../src/workflows/orca/health-view.ts";
-import { OBJECTIVE, ORCA } from "../../../src/workflows/orca/notice.ts";
+import { OBJECTIVE } from "../../../src/workflows/orca/notice.ts";
 import {
   spikeLeft,
   spikesOwed,
@@ -198,7 +198,7 @@ const draft = (): NoticeData => {
 const notices: [string, NoticeSource, NoticeData][] = [
   [
     "/orca doctor",
-    ORCA,
+    HEALTH,
     doctorReport(
       facts(
         [
@@ -218,7 +218,7 @@ const notices: [string, NoticeSource, NoticeData][] = [
   ],
   [
     "/orca doctor, nothing installed",
-    ORCA,
+    HEALTH,
     doctorReport(
       facts([], {
         setup: { state: "absent" },
@@ -227,10 +227,10 @@ const notices: [string, NoticeSource, NoticeData][] = [
       }),
     ),
   ],
-  ["/orca doctor <id>", ORCA, describeItem(item("orca"))],
+  ["/orca doctor <id>", HEALTH, describeItem(item("orca"))],
   [
     "a pass that failed",
-    ORCA,
+    HEALTH,
     failedPass(
       {
         rc: 1,
@@ -247,7 +247,7 @@ const notices: [string, NoticeSource, NoticeData][] = [
   ],
   [
     "an install",
-    ORCA,
+    HEALTH,
     installedSays({
       setup: true,
       checks: [{ id: "e2e", run: "make e2e", timeout: 1800, gate: "final" }],
@@ -335,7 +335,7 @@ const rowsOf = (
     .map((row) => row.trimEnd());
 
 /** The most rows a notice takes until it is opened. */
-const CLOSED_ROWS = { 60: 18, 100: 12 } as const;
+const CLOSED_ROWS = { 60: 19, 100: 12 } as const;
 
 describe("what a notice says", () => {
   for (const [name, source, data] of notices)
@@ -480,33 +480,33 @@ describe("what a notice says", () => {
         secrets: 2,
       }),
     );
-    expect(rowsOf(ORCA, report, false, 100)).toEqual([
-      "  ORCA  ! Setup script and checks may be out of date · builds still work",
-      "          7 files they were made from have changed, including Makefile and ci.yml.",
-      "          /orca doctor setup remakes both, tests them, and asks before installing.",
+    expect(rowsOf(HEALTH, report, false, 100)).toEqual([
+      "  HEALTH  ! Setup script and checks may be out of date · builds still work",
+      "            7 files they were made from have changed, including Makefile and ci.yml.",
+      "            /orca doctor setup remakes both, tests them, and asks before installing.",
       "",
-      "          1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
-      "          Fix phases lost the end of long problem descriptions.",
-      `          /orca doctor ${ID} shows it.`,
+      "            1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
+      "            Fix phases lost the end of long problem descriptions.",
+      `            /orca doctor ${ID} shows it.`,
     ]);
-    expect(rowsOf(ORCA, report, true, 100).slice(7)).toEqual([
+    expect(rowsOf(HEALTH, report, true, 100).slice(7)).toEqual([
       "",
-      "          Changed, and used for both:",
-      "            Makefile",
-      "            .github/workflows/ci.yml",
-      "          Changed, and used for the setup script:",
-      "            package.json",
-      "            bun.lock",
-      "            tools/bootstrap.sh",
-      "          Changed, and used for the checks:",
-      "            biome.json",
-      "            vitest.config.ts",
+      "            Changed, and used for both:",
+      "              Makefile",
+      "              .github/workflows/ci.yml",
+      "            Changed, and used for the setup script:",
+      "              package.json",
+      "              bun.lock",
+      "              tools/bootstrap.sh",
+      "            Changed, and used for the checks:",
+      "              biome.json",
+      "              vitest.config.ts",
       "",
-      "          Setup script: .orca/setup · 37 lines · tested 2026-12-20, which took 42 s",
-      "          Checks: .orca/checks.json · 2 checks (1 only at the end of a build) · made 2026-12-20",
-      "          Secrets folder: 2 files (.orca/secrets)",
-      "          Orca 110263d of 2026-12-25",
-      "          /Users/somebody/.pi/agent/git/github.com/somebody/orca.pi",
+      "            Setup script: .orca/setup · 37 lines · tested 2026-12-20, which took 42 s",
+      "            Checks: .orca/checks.json · 2 checks (1 only at the end of a build) · made 2026-12-20",
+      "            Secrets folder: 2 files (.orca/secrets)",
+      "            Orca 110263d of 2026-12-25",
+      "            /Users/somebody/.pi/agent/git/github.com/somebody/orca.pi",
     ]);
   });
 
@@ -580,8 +580,10 @@ describe("what a notice says", () => {
       checks: { ...checks([]), state: "current" } as ChecksStatus,
       secrets: 0,
     };
-    expect(rowsOf(ORCA, doctorReport(facts([], current)), false, 100)).toEqual([
-      "  ORCA  ✓ Setup and checks are up to date. No open problems.",
+    expect(
+      rowsOf(HEALTH, doctorReport(facts([], current)), false, 100),
+    ).toEqual([
+      "  HEALTH  ✓ Setup and checks are up to date. No open problems.",
     ]);
     // What could not be read is no "up to date".
     const unread = doctorReport({

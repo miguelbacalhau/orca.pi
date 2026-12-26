@@ -661,7 +661,7 @@ describe("Orca commands and conversation tools", () => {
       );
       await vi.waitFor(() =>
         expect(h.appendEntry).toHaveBeenCalledWith(
-          "orca:notice",
+          "health:notice",
           expect.objectContaining({
             closed: expect.stringMatching(/^Builds cannot start: /),
           }),
@@ -1389,6 +1389,8 @@ describe("Orca commands and conversation tools", () => {
       const notice = { level: "info", text: "Plan 1 installed" };
       expect(entry("obj:notice", notice)).toContain("[ OBJECTIVE ]");
       expect(entry("orca:notice", notice)).toContain("[ ORCA ]");
+      // What sets the repository up and fixes it speaks as health.
+      expect(entry("health:notice", notice)).toContain("[ HEALTH ]");
       expect(
         entry("orca:document", {
           title: "Plan",
@@ -1443,7 +1445,7 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("doctor", "setup");
       const [asked] = h.posted();
       expect(asked).toMatchObject({
-        source: "orca",
+        source: "health",
         title: "Install this setup script and these checks?",
       });
       expect(askedNow()).toBe(asked.question);

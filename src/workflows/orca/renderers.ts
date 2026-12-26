@@ -481,7 +481,7 @@ export const objectivePresentation = (
 /** The repository's tool for what the doctor asks in the chat, and how its rows draw. */
 export const DOCTOR_TOOL = "orca_doctor";
 export const doctorPresentation = () =>
-  toolPresentation("Doctor", { source: ORCA });
+  toolPresentation("Doctor", { source: HEALTH });
 
 /**
  * How a `health_signal` call draws: not at all. Its receipt is written for

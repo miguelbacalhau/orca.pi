@@ -41,7 +41,7 @@ describe("document entry", () => {
   });
 
   it("wears the OBJECTIVE chip for an objective's document, and ORCA otherwise", () => {
-    const head = (source?: "orca" | "objective") =>
+    const head = (source?: "orca" | "objective" | "health") =>
       renderDocument(
         theme,
         { title: "Plan", summary: "Body", ...(source ? { source } : {}) },
@@ -50,6 +50,9 @@ describe("document entry", () => {
     expect(head("objective")).toContain("OBJECTIVE");
     expect(head("orca")).toContain("ORCA");
     expect(head("orca")).not.toContain("OBJECTIVE");
+    // A question of the setup, and one asked before health had its chip.
+    expect(head("health")).toContain("HEALTH");
+    expect(head("health")).not.toContain("ORCA");
   });
 
   it("renders an old entry without a source with the ORCA chip", () => {
@@ -63,13 +66,14 @@ describe("document entry", () => {
     ).render(80);
     expect(rows[0]).toContain("ORCA");
     expect(rows[0]).not.toContain("OBJECTIVE");
-    expect(
-      render(
-        { data: { title: "Plan", summary: "Body", source: "elsewhere" } },
-        { expanded: false },
-        theme,
-      ),
-    ).toBeUndefined();
+    for (const source of ["elsewhere", ["health"], { toString: null }, 1])
+      expect(
+        render(
+          { data: { title: "Plan", summary: "Body", source } },
+          { expanded: false },
+          theme,
+        ),
+      ).toBeUndefined();
   });
 
   it("fits every row to widths below the chip's own", () => {

@@ -21,8 +21,9 @@ export const ORCA: NoticeSource = {
 
 /**
  * The objective's voice: what `/obj` and the `obj_*` tools say wears this
- * chip, in Orca's color, while `ORCA` stays with the repository (`/orca`'s
- * doctor, init, config and lock takeover).
+ * chip, in Orca's color, while `ORCA` stays with the repository: the stale
+ * host, and what a chat already has. What sets a repository up and fixes it
+ * speaks as `HEALTH` (`health-runner.ts`).
  */
 export const OBJECTIVE: NoticeSource = {
   name: "objective",

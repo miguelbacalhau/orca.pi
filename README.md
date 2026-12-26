@@ -479,8 +479,10 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
 
 - `OBJECTIVE` on an objective's context lines and its tool calls, a plan put to you or
   installed, a phase done or blocked, a build's end, and an archive.
-- `ORCA` on the repository's setup: the doctor's report and what came of it, and a lock taken
-  over.
+- `HEALTH` on what sets the repository up and fixes it: the doctor's report, what it asks and
+  what came of it, `/orca init` included.
+- `ORCA` on a Pi that hosts objectives with an older Orca than the one that is loaded, and on
+  the setup's lines of a chat from before health had a chip.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
   ready.
 - `AGENTS` on the model's [web research](#web-research) and [agents](#an-agent-on-a-model-you-name), and in an objective's chat when a
@@ -1493,8 +1495,8 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
 - **What you see.** Nothing in any chat. What a validator confirmed is open, and whatever is
   open is a row of the [notifications](#notifications-on-n) until it is fixed, marked done or
   dismissed; `h` shows all of it. That a signal was taken up, was too early, could not be told
-  or is no problem is only in the list on `h`. The one `HEALTH` line there is says that a
-  signal could not be saved, so that nobody looks into it, in the chat that noted it.
+  or is no problem is only in the list on `h`. The one `HEALTH` line about a signal says that
+  it could not be saved, so that nobody looks into it, in the chat that noted it.
 - **Where it is kept.** A signal is a file in `<root>/.orca/pi/health/signals/`. A confirmed
   problem of the project, the machine or your own choices is an entry in
   `<root>/.orca/pi/health/entries/`. One of Orca itself goes to `~/.orca/improvements/entries/`,

@@ -5,22 +5,26 @@ import {
   type MarkdownTheme,
 } from "@earendil-works/pi-tui";
 import { ChipLines, chip, chipFit, clipRows } from "../../core/notice/api.ts";
+import { HEALTH } from "./health-runner.ts";
 import { OBJECTIVE, ORCA } from "./notice.ts";
 
 /** The entry type of a document the user decides on. */
 export const ORCA_DOCUMENT = "orca:document";
 
 /**
- * Whose document it is: the repository's (the doctor's report, a lock
- * takeover) wears the ORCA chip, an objective's (a proposed plan) the
- * OBJECTIVE one.
+ * Whose document it is: health's (what a setup asks or would install) wears
+ * the HEALTH chip, an objective's (a proposed plan) the OBJECTIVE one, and
+ * the repository's the ORCA one.
  */
-export type DocumentSource = "orca" | "objective";
+export type DocumentSource = "orca" | "objective" | "health";
+
+const CHIPS = { orca: ORCA, objective: OBJECTIVE, health: HEALTH } as const;
 
 /**
  * What a document entry persists: the summary, the full text if any, and
  * whose it is. An entry without `source`, as every one written before it
- * existed, is the repository's.
+ * existed, is the repository's: so is a question of the setup that was
+ * asked before health had a chip of its own.
  */
 export interface DocumentData {
   title: string;
@@ -58,15 +62,15 @@ function isDocumentData(data: unknown): data is DocumentData {
     (candidate.details === undefined ||
       typeof candidate.details === "string") &&
     (candidate.source === undefined ||
-      candidate.source === "orca" ||
-      candidate.source === "objective") &&
+      (typeof candidate.source === "string" &&
+        Object.hasOwn(CHIPS, candidate.source))) &&
     (candidate.question === undefined || typeof candidate.question === "string")
   );
 }
 
 /**
- * A document in the chat: its source's chip (ORCA unless it is an
- * objective's) and its title, then the Markdown
+ * A document in the chat: its source's chip (ORCA where it names none)
+ * and its title, then the Markdown
  * hung under the title's first column. Collapsed it shows the summary and
  * says how to see the rest, but under a question; expanded, the full document.
  */
@@ -76,7 +80,7 @@ export function renderDocument(
   expanded: boolean,
   pad = 1,
 ): Component {
-  const lead = `${chip(theme, data.source === "objective" ? OBJECTIVE : ORCA)} `;
+  const lead = `${chip(theme, CHIPS[data.source ?? "orca"])} `;
   // What asks a question shows only that: the key is the user's to know.
   const more =
     data.details !== undefined && !expanded && data.question === undefined;

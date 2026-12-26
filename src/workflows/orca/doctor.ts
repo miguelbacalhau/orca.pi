@@ -16,7 +16,7 @@ import {
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import { visibleText } from "../../core/layout/api.ts";
-import { errorMessage } from "../../core/notice/api.ts";
+import { announce, errorMessage } from "../../core/notice/api.ts";
 import {
   type CheckProof,
   checkInputs,
@@ -83,9 +83,9 @@ import {
 } from "./doctor-words.ts";
 import { type Board, healthPlace, readBoard } from "./health-board.ts";
 import { liveIssues, readLiveFacts } from "./health-live.ts";
+import { HEALTH_NOTICE } from "./health-runner.ts";
 import { decide, reopen } from "./health-store.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
-import { orcaNotice } from "./notice.ts";
 import { asQuestion } from "./objective-questions.ts";
 import { refusal, refusals } from "./refusals.ts";
 import { readTools, type StageRunner } from "./stage-runner.ts";
@@ -806,14 +806,17 @@ export interface DoctorCommandDeps {
 }
 
 /**
- * A line of the doctor in the chat. What it says holds a model's words and
+ * A line of the doctor in the chat, under health's chip: an entry of health's
+ * own type, since one of Orca's does not say whose it is. What it says holds a model's words and
  * a command's output, so a control character in it is drawn, never obeyed.
  */
 const say = (pi: ExtensionAPI, said: Said): void =>
-  orcaNotice(
+  announce(
     pi,
+    HEALTH_NOTICE,
     visibleText(said.text),
     said.level,
+    undefined,
     said.closed === undefined ? {} : { closed: visibleText(said.closed) },
   );
 
@@ -880,7 +883,7 @@ function questionEntry(question: DoctorQuestion): DocumentData {
     { id: question.id, title: question.document.title },
     question.document,
     asks,
-    "orca",
+    "health",
   );
 }
 

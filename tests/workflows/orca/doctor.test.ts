@@ -151,9 +151,9 @@ async function setup(ui: Partial<ExtensionContext["ui"]> = {}) {
       .mocked(f.pi.appendEntry)
       .mock.calls.filter(([kind]) => kind === type)
       .map(([, data]) => data as T);
-  /** What Orca said in the chat, as lasting notices. */
+  /** What the doctor said in the chat, as lasting notices under health's chip. */
   const said = () =>
-    entries<{ text: string; level: string; closed?: string }>("orca:notice");
+    entries<{ text: string; level: string; closed?: string }>("health:notice");
   const notices = () => said().map((notice) => notice.text);
   /** The documents the doctor put in the chat. */
   const documents = () =>
@@ -286,7 +286,7 @@ describe("/orca doctor", () => {
     // The proposal is a document of the repository's in the chat, which asks.
     expect(f.documents()).toEqual([
       {
-        source: "orca",
+        source: "health",
         question: question.id,
         title: "Install this setup script?",
         summary: expect.stringMatching(
@@ -451,7 +451,7 @@ describe("/orca doctor", () => {
     const open = readDoctorQuestion(f.repo);
     expect(open).toMatchObject({ kind: "open" });
     expect(f.documents().at(-1)).toMatchObject({
-      source: "orca",
+      source: "health",
       question: open?.id,
       title: "Could not work out how to set up a worktree here",
       summary:
@@ -807,7 +807,7 @@ describe("/orca doctor", () => {
     expect(readDoctorQuestion(f.repo)).toBeUndefined();
     expect(askedNow()).toBeUndefined();
     // One quiet line says what became of it, and nothing after it.
-    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("health:notice", {
       level: "quiet",
       text: "Declined: the doctor's proposal. Nothing was installed.",
     });
