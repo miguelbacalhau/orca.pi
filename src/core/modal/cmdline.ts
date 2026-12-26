@@ -19,7 +19,13 @@ import {
 } from "../theme/api.ts";
 import { tell } from "./pick.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
-import { currentRoom, giveBack, leaveRoom, quitPi } from "./room.ts";
+import {
+  currentRoom,
+  giveBack,
+  leaveRoom,
+  quitPi,
+  type Target,
+} from "./room.ts";
 import type {
   CommandDefinition,
   ModeContext,
@@ -109,7 +115,25 @@ function askProvider(
 function executeLine(buffer: string, mode: ModeContext): void {
   const line = buffer.trim();
   // Checking the line takes its time, and the user may be elsewhere by then.
-  const { target } = mode;
+  const pressed = mode.target;
+  const room = currentRoom();
+  const space = line.indexOf(" ");
+  const name = space === -1 ? line : line.slice(0, space);
+  const args = space === -1 ? "" : line.slice(space + 1).trim();
+  const slash = args === "" ? `/${name}` : `/${name} ${args}`;
+  // What was typed with words and the room refused goes back to its input,
+  // as a refused line of that does: here, for whatever hands the line on.
+  const worded = line.startsWith("!") || args !== "";
+  const target: Target =
+    room && worded
+      ? {
+          deliver: (text, how, toHub) =>
+            pressed.deliver(text, how, toHub).then((taken) => {
+              if (!taken) giveBack(room, text);
+              return taken;
+            }),
+        }
+      : pressed;
   // First, so what the line opens stays open.
   mode.switchTo("normal");
   if (line === "" || line === "!") return;
@@ -118,12 +142,6 @@ function executeLine(buffer: string, mode: ModeContext): void {
     void target.deliver(line);
     return;
   }
-
-  const space = line.indexOf(" ");
-  const name = space === -1 ? line : line.slice(0, space);
-  const args = space === -1 ? "" : line.slice(space + 1).trim();
-  const slash = args === "" ? `/${name}` : `/${name} ${args}`;
-  const room = currentRoom();
 
   const command = commandByName(name);
   if (command !== undefined) {

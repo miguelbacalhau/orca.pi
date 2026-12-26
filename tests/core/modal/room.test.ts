@@ -486,6 +486,54 @@ describe("what is typed in a room", () => {
     expect(a.room.input.draft).toBe("one\n\ntwo");
   });
 
+  it("gives the words of a refused : line back too, and none of a line that had no words", async () => {
+    const a = fakeRoom("a");
+    a.state.answer = { refused: "/new takes no words" };
+    enterRoom(a.room);
+    h.send("i", ..."a draft", ESC);
+    h.send(":", ..."new please look at this", ENTER);
+    await flush();
+    expect(a.sent).toEqual(["/new please look at this"]);
+    expect(a.said).toEqual(["warning: /new takes no words"]);
+    // In front of the draft, which stays.
+    expect(a.room.input.draft).toBe("/new please look at this\n\na draft");
+    h.send(":", ..."new", ENTER);
+    await flush();
+    expect(a.said).toHaveLength(2);
+    expect(a.room.input.draft).toBe("/new please look at this\n\na draft");
+    // One that was taken leaves nothing.
+    a.state.answer = undefined;
+    h.send(":", ..."compact keep it", ENTER);
+    await flush();
+    expect(a.room.input.draft).toBe("/new please look at this\n\na draft");
+  });
+
+  it("gives back what an alias or a shell line of the : line was refused with, once", async () => {
+    const a = fakeRoom("a");
+    // As while its session is still starting.
+    a.state.answer = { refused: "Still starting" };
+    enterRoom(a.room);
+    h.send("i", ..."a draft", ESC);
+    h.send(":", ..."obj start with care", ENTER);
+    await flush();
+    expect(a.sent).toEqual(["/obj start with care"]);
+    expect(a.room.input.draft).toBe("/obj start with care\n\na draft");
+    h.send(":", ..."!make all", ENTER);
+    await flush();
+    expect(a.sent.at(-1)).toBe("!make all");
+    const draft = "!make all\n\n/obj start with care\n\na draft";
+    expect(a.room.input.draft).toBe(draft);
+    expect(a.said).toEqual(Array(2).fill("warning: Still starting"));
+    // Neither has anything to give back without words, nor once it was taken.
+    h.send(":", ..."obj", ENTER);
+    a.state.answer = undefined;
+    await flush();
+    h.send(":", ..."obj start again", ENTER);
+    await flush();
+    expect(a.room.input.draft).toBe(draft);
+    expect(h.hub).toEqual([]);
+  });
+
   /** The two conversations, each as where a key is pressed and as elsewhere. */
   const both = [
     ["the hub", "a room"],
