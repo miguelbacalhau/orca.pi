@@ -587,7 +587,11 @@ the loaded objective and are named `obj_*`. Where things live:
   asked again), and `pr_open` passes a reply on. Its word opens nothing: `answerDraft` opens only
   while `userBehind`, only when the message was sent with that very draft before the user
   (`userSaw`), and only what the draft showed, at the commit it was shown for, after every check a
-  publication had before. A changed draft is a new question. Final acceptance runs for a pull
+  publication had before. A changed draft is a new question: its id ends in a digest of all that
+  is acted on (`draftDigest`), checked when it is restored and when it is answered (`intact`).
+  Right before the push everything is looked up afresh and must succeed: where origin pushes
+  to, that no pull request is open, the objective's delivery. The recorded commit is what is
+  pushed, and the reply is used up once publishing begins (`spendDraft`). Final acceptance runs for a pull
   request only where it is to be ready, said before it starts; a draft says that it is unverified.
 - Health (`README.md`, Health) is `health-store.ts` (signals and entries, pure over a directory),
   `health-runner.ts` (the one validator of a directory, and the words of its pills),
@@ -607,7 +611,8 @@ the loaded objective and are named `obj_*`. Where things live:
   entries and evidence are never inside a checkout (`insideCheckout` for what is under the home), and nothing of them goes to a repository
   or an issue tracker. `HEALTH_VERSION` is the records' one version: a file of another is
   neither read nor touched, only counted (`Unread`), and so is a record under any name but
-  the one its id gives it.
+  the one its id gives it. A mark's name has the version, since a live issue's id is the same
+  in every one.
 - What the doctor and health say is in `doctor-words.ts`, from facts that somebody else read: the
   finding and what to do first, the rest for whoever opens the row. What the doctor asks (what it
   could not work out, or the setup and checks it proved and would install) is a record of the
@@ -617,7 +622,10 @@ the loaded objective and are named `obj_*`. Where things live:
   (`askDoctorAgain`), and `orca_doctor` passes a reply on under the rules of `obj_start`
   (`userBehind`, `userSaw` of that very id). An install takes the script and the checks from the
   record alone, so what is installed is what was shown, and refuses a proposal that is out of date
-  (`proposalOutdated`). A refusal that a tool throws for the model has other words for the user's
+  (`proposalOutdated`). The record's id ends in a digest of what it shows and installs
+  (`identified`), so one whose content is another is no question (`readDoctorQuestion`); it is
+  written and withdrawn under its own lock, and each file is compared with what was shown right
+  before it is written (`assertDestination`), from the one commit that was verified. A refusal that a tool throws for the model has other words for the user's
   row (`refusals.ts`): add both.
 - Health says what is wrong, and the doctor is how it is fixed. The list is `listHealth`
   (`health-view.ts`, pure) over the records and the live issues (`health-live.ts`): what is
