@@ -139,8 +139,14 @@ export interface Diagnosis {
   verification: Verification | undefined;
   /** How many revision requests the agent received. */
   repairs: number;
-  /** The trunk the candidate was verified at. */
+  /** The main branch the pass was made for, by name. */
   trunk: string | undefined;
+  /**
+   * The commit of it that the pass began at, and the only one it goes by:
+   * the candidate and the checks were verified there, and the proposal says
+   * what it was made from there, wherever the branch went meanwhile.
+   */
+  commit: string | undefined;
   /** The last answer's checks this code proved, in its order. */
   proven: RepoCheck[];
   /** The last answer's checks it could not prove: red, too slow, or dirtying. */
@@ -310,6 +316,8 @@ export async function deriveSetup(
   try {
     const exec: Exec = { exec: scopedExec(scope) };
     const trunk = await resolveTrunk(options.exec, repo.root);
+    // Once: a branch that moves under the pass changes nothing of it.
+    const commit = await commitOf(options.exec, repo.root, trunk);
     const cwd = await trunkWorktree(options.exec, ctx, trunk);
     const file = setupFile(repo.root);
     const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
@@ -372,12 +380,13 @@ export async function deriveSetup(
           verification: undefined,
           repairs,
           trunk,
+          commit,
           proven: [],
           leftOut: [],
           alwaysRun: [],
         };
       const first = distinct(answer.checks);
-      const refused = await refusedPaths(exec, repo.root, trunk, first);
+      const refused = await refusedPaths(exec, repo.root, commit, first);
       scope.assertOpen();
       verification = await verifySetup(exec, repo.root, answer.candidate, {
         check: answer.check,
@@ -400,7 +409,7 @@ export async function deriveSetup(
           const checks = new ExecutionScope();
           return { scope: checks, end: () => endTurn(checks, release) };
         },
-        trunk,
+        trunk: commit,
         signal: scope.signal,
         timeoutMs: options.timeoutMs,
       });
@@ -416,6 +425,7 @@ export async function deriveSetup(
           verification,
           repairs,
           trunk,
+          commit,
           ...sorted,
         };
       const failed = !verified(verification) || sorted.leftOut.length > 0;
@@ -825,6 +835,21 @@ function questionNote(question: DoctorQuestion): string {
 }
 
 /**
+ * The doctor's question that this session's chat asks (`core/answers`): one
+ * at most, and only the record's. Whoever reads the record sets it right
+ * (`asksOnly`), so that none whose record is gone, replaced or out of date
+ * goes on as the question before the user, in the place of another.
+ */
+let asked: string | undefined;
+
+/** Has this chat ask the doctor's question `id` and no other of the doctor's; none without one. */
+function asksOnly(id?: string, at?: number, tells?: string): void {
+  if (asked !== undefined && asked !== id) withdraw(asked);
+  asked = id;
+  if (id !== undefined) ask(id, at, tells);
+}
+
+/**
  * Has `question` wait: its record first, which a later session asks again
  * from, then its document in this chat. A question that waited is replaced.
  */
@@ -837,6 +862,7 @@ function putQuestion(
   const question = identified(asked);
   const before = writeDoctorQuestion(repo, question);
   if (before) withdraw(before.id);
+  asksOnly();
   // A session that ended, or one whose chat is another's, shows nothing: the
   // record waits, and the next session of this repository asks from it.
   try {
@@ -847,7 +873,7 @@ function putQuestion(
   if (deps.asks?.() === false) return;
   postDocument(deps.pi, questionEntry(question));
   // The model hears of it with the user's next message, if it still waits then.
-  ask(question.id, undefined, questionNote(question));
+  asksOnly(question.id, undefined, questionNote(question));
 }
 
 /** The entry of the chat of `ctx` with the document that asks `id`, as it shows it now. */
@@ -866,7 +892,9 @@ function askedBy(ctx: ExtensionContext, id: string) {
  * Asks again what the doctor's record of `repo` says still waits: as a
  * session begins, and after the chat lost its entry. It is put in the chat
  * only where that does not show it. A proposal that no longer fits the
- * repository is dropped, with a line that says so.
+ * repository is dropped, with a line that says so. Whatever this chat asked
+ * of the doctor before goes when the record is gone, another, or out of
+ * date: also when there is no record at all.
  */
 export async function askDoctorAgain(
   ctx: ExtensionContext,
@@ -874,11 +902,13 @@ export async function askDoctorAgain(
   repo: Repository,
 ): Promise<boolean> {
   const question = readDoctorQuestion(repo);
+  if (!question || question.id !== asked) asksOnly();
   if (!question) return false;
   if (question.kind === "proposal") {
     const outdated = await proposalOutdated(deps.pi, repo.root, question);
     deps.live?.();
     if (outdated !== undefined) {
+      asksOnly();
       if (withdrawDoctorQuestion(repo, question.id))
         say(deps.pi, {
           level: "quiet",
@@ -888,12 +918,15 @@ export async function askDoctorAgain(
     }
   }
   // Another pass, here or elsewhere, may have replaced it meanwhile.
-  if (readDoctorQuestion(repo)?.id !== question.id) return false;
+  if (readDoctorQuestion(repo)?.id !== question.id) {
+    asksOnly();
+    return false;
+  }
   const entry = askedBy(ctx, question.id);
   if (!entry) postDocument(deps.pi, questionEntry(question));
   // By when it was put there: beside another question the later one is asked.
   // Told again: what the model heard before went with the session that ended.
-  ask(
+  asksOnly(
     question.id,
     (entry && Date.parse(entry.timestamp)) || undefined,
     questionNote(question),
@@ -917,12 +950,6 @@ async function deepPass(
     "The doctor works out the setup script and the checks. This takes a few minutes…",
     "info",
   );
-  // What the proposal is bound to: the main branch as it was before the pass.
-  const before = await commitOf(
-    deps.pi,
-    repo.root,
-    await resolveTrunk(deps.pi, repo.root),
-  );
   const diagnosis = await deriveSetup(ctx, repo, {
     agent: deps.agent,
     exec: deps.pi,
@@ -932,7 +959,8 @@ async function deepPass(
     scopes: deps.scopes,
   });
   const { answer, verification } = diagnosis;
-  const against = await proposedAgainst(deps.pi, repo.root, before, {
+  // Bound to the very commit that was read and verified.
+  const against = await proposedAgainst(deps.pi, repo.root, diagnosis.commit, {
     setup: answer.sources,
     checks: answer.checkSources,
   });
@@ -1026,6 +1054,7 @@ export async function answerDoctor(
   saw: Seen | undefined,
 ): Promise<{ summary: string; told: boolean }> {
   const question = readDoctorQuestion(repo);
+  if (!question || question.id !== asked) asksOnly();
   if (!question) throw refusal(refusals.doctorNothingWaits);
   // Their word is for the question they sent it with before them, no other.
   if (saw?.question !== question.id) throw refusal(refusals.doctorUnseen);
@@ -1035,6 +1064,7 @@ export async function answerDoctor(
     if (!withdrawDoctorQuestion(repo, question.id))
       throw refusal(refusals.doctorNothingWaits);
     withdraw(question.id);
+    asksOnly();
   };
   if (reply === "decline") {
     settle();
@@ -1264,10 +1294,14 @@ export async function runDoctor(
   // A question that waits is said to wait here only once this chat asks it:
   // one that another Pi's pass left is put here first, so a reply answers it.
   let waits: "here" | "outside" | undefined;
-  if (repo && readDoctorQuestion(repo) !== undefined)
+  // Asked of the record also where none waits: what this chat asked before
+  // and the record no longer holds is withdrawn there.
+  if (repo)
     waits =
       deps.asks?.() === false
-        ? "outside"
+        ? readDoctorQuestion(repo) !== undefined
+          ? "outside"
+          : undefined
         : (await askDoctorAgain(ctx, deps, repo).catch(() => false))
           ? "here"
           : undefined;

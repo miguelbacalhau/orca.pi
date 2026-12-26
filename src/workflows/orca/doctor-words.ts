@@ -589,6 +589,12 @@ export function installedSays(facts: InstalledFacts): Said {
   const usable =
     checks === undefined || checks.some((check) => check.gate === "phase");
   const secrets = facts.setup ? facts.secrets.trim() : "";
+  // A second entry under a name that is installed was never run: it is no
+  // check that failed, and the one of that name did pass.
+  const names = new Set(checks?.map((check) => check.id));
+  const left = [...new Set(facts.leftOut.map(({ id }) => id))];
+  const repeated = left.filter((id) => names.has(id));
+  const unproven = left.filter((id) => !names.has(id));
   const lines = [
     ...(facts.setup
       ? ["New worktrees are set up with the script from now on."]
@@ -598,9 +604,14 @@ export function installedSays(facts: InstalledFacts): Said {
       : [
           'Add a check with "gate": "phase" to .orca/checks.json, or run /orca doctor setup again, before starting a build.',
         ]),
-    ...(checks && facts.leftOut.length
+    ...(checks && unproven.length
       ? [
-          `Not installed, because ${facts.leftOut.length === 1 ? "it" : "they"} could not be shown to pass: ${listed(facts.leftOut.map(({ id }) => id))}. The report above says why.`,
+          `Not installed, because ${unproven.length === 1 ? "it" : "they"} could not be shown to pass: ${listed(unproven)}. The report above says why.`,
+        ]
+      : []),
+    ...(checks && repeated.length
+      ? [
+          `The proposal named ${listed(repeated)} more than once: the first check of that name is the one that was run and installed, and the others were left out.`,
         ]
       : []),
     ...(checks && facts.alwaysRun.length

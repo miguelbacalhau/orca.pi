@@ -2510,9 +2510,10 @@ export default function orcaExtension(
       if (!currentRepo) return;
       // The doctor's goes by its record: posted again where the chat lost it.
       const repo = currentRepo;
-      const waits = readDoctorQuestion(repo);
-      if (waits && hostedObjective(pi) === undefined) {
-        withdraw(waits.id);
+      // Also with no record: what this chat still asked of it goes then.
+      if (hostedObjective(pi) === undefined) {
+        const waits = readDoctorQuestion(repo);
+        if (waits) withdraw(waits.id);
         void askDoctorAgain(ctx, { pi, live: assertLive }, repo).catch(
           () => {},
         );

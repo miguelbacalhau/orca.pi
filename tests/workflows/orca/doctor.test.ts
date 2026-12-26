@@ -66,7 +66,7 @@ import type {
   AgentRequest,
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
-import { commitFile } from "../../core/worktree/fixture.ts";
+import { commitFile, git } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
@@ -691,9 +691,19 @@ describe("/orca doctor", () => {
     fs.rmSync(setupFile(f.bare.root));
     await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
     commitFile(f.bare.main, "package.json", '{"scripts":{}}\n');
-    showQuestion(() => undefined);
+    // This chat still asks it: it goes with the record, and hides no other
+    // question from then on.
+    const stale = askedNow();
+    expect(stale).toBe(readDoctorQuestion(f.repo)?.id);
     await askDoctorAgain(chat([]), { pi: f.pi }, f.repo);
     expect(readDoctorQuestion(f.repo)).toBeUndefined();
+    expect(askedNow()).toBeUndefined();
+    // And where another Pi answered it meanwhile: no record, no question.
+    fs.rmSync(setupFile(f.bare.root), { force: true });
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    expect(askedNow()).toBe(readDoctorQuestion(f.repo)?.id);
+    fs.rmSync(doctorQuestionFile(f.repo));
+    expect(await askDoctorAgain(chat([]), { pi: f.pi }, f.repo)).toBe(false);
     expect(askedNow()).toBeUndefined();
     expect(f.said().at(-1)).toEqual({
       level: "quiet",
@@ -1207,6 +1217,43 @@ describe("/orca doctor", () => {
     });
   });
 
+  it("goes by the commit the pass began at, wherever the main branch moves meanwhile", async () => {
+    const f = await setup();
+    const began = git(f.bare.main, "rev-parse", "HEAD");
+    const { agent } = doctorAgent(
+      answer({ check: "test ! -f late.txt", checks: [good] }),
+    );
+    // The main branch gets a commit while the agent reads.
+    const moving: typeof agent = async (request) => {
+      commitFile(f.bare.main, "late.txt", "late\n");
+      return agent(request);
+    };
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent: moving, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
+    // Verified at the commit it was made from: the later one would fail it.
+    expect(git(f.bare.main, "rev-parse", "HEAD")).not.toBe(began);
+    expect(readDoctorQuestion(f.repo)).toMatchObject({ kind: "proposal" });
+  });
+
+  it("says of a name the proposal used twice that the first check is installed", async () => {
+    const f = await setup();
+    const { agent } = doctorAgent(
+      answer({ checks: [good, { ...good, run: "false" }] }),
+    );
+    await pass(f, { pi: f.pi, agent, home: f.home });
+    const read = readChecks(f.bare.root);
+    if (read.state !== "valid") throw new Error(read.state);
+    expect(read.file.checks).toEqual([good]);
+    const { text } = f.said().at(-1) as { text: string };
+    expect(text).toContain(
+      "The proposal named readme more than once: the first check of that name is the one that was run and installed, and the others were left out.",
+    );
+    expect(text).not.toContain("could not be shown to pass");
+  });
+
   it("leaves out a check still red after the repair rounds and names it", async () => {
     const f = await setup();
     const { agent, requests } = doctorAgent(
@@ -1403,7 +1450,7 @@ describe("/orca doctor", () => {
       "`red` (`echo broken >&2; exit 3`): failed on the main branch (exit code 3)",
     );
     expect(f.said().at(-1)?.text).toContain(
-      "Not installed, because they could not be shown to pass: readme and red. The report above says why.\nabsent and gated run at the end of every build: the list of files they read could not be used.",
+      "Not installed, because it could not be shown to pass: red. The report above says why.\nThe proposal named readme more than once: the first check of that name is the one that was run and installed, and the others were left out.\nabsent and gated run at the end of every build: the list of files they read could not be used.",
     );
   });
 

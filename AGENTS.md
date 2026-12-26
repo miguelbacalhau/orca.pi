@@ -635,7 +635,12 @@ the loaded objective and are named `obj_*`. Where things live:
   (`proposalOutdated`). The record's id ends in a digest of what it shows and installs
   (`identified`), so one whose content is another is no question (`readDoctorQuestion`); it is
   written and withdrawn under its own lock, and each file is compared with what was shown right
-  before it is written (`assertDestination`), from the one commit that was verified. A refusal that a tool throws for the model has other words for the user's
+  before it is written (`assertDestination`), from the one commit that was verified. A pass
+  resolves the main branch to a commit once, as it begins (`Diagnosis.commit`): the paths are
+  validated, the script and the checks proven and the proposal bound there, wherever the branch
+  moves meanwhile. This chat asks one question of the doctor's at most, the record's
+  (`asksOnly`): whoever reads the record withdraws what the chat asked before when the record is
+  gone, another or out of date. A refusal that a tool throws for the model has other words for the user's
   row (`refusals.ts`): add both.
 - Health says what is wrong, and the doctor is how it is fixed. The list is `listHealth`
   (`health-view.ts`, pure) over the records and the live issues (`health-live.ts`): what is
