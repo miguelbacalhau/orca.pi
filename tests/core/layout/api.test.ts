@@ -18,6 +18,7 @@ import {
   visibleText,
   windowed,
   wordsCapped,
+  wordsWithin,
 } from "../../../src/core/layout/api.ts";
 
 const red = (text: string) => `\x1b[31m${text}\x1b[39m`;
@@ -44,6 +45,24 @@ describe("padding", () => {
 });
 
 describe("cutting at a word", () => {
+  it("keeps the words that fit whole, with … for the rest, by terminal columns", () => {
+    expect(wordsWithin("Build plan 1?", 13)).toBe("Build plan 1?");
+    expect(wordsWithin("Build plan 1?", 12)).toBe("Build plan…");
+    expect(wordsWithin("Build plan 1?", 6)).toBe("Build…");
+    // No mark is left before the …, and a wide character counts as two.
+    expect(wordsWithin("checks: drifted", 10)).toBe("checks…");
+    expect(wordsWithin("日本 語語 x", 6)).toBe("日本…");
+    // Only a first word wider than the room is cut inside.
+    expect(wordsWithin("Build plan", 4)).toBe("Bui…");
+    expect(wordsWithin("Build", 0)).toBe("");
+    // One that fits whole stays whole, where the … has no room beside it.
+    expect(wordsWithin("Build plan", 5)).toBe("Build");
+    expect(wordsWithin("Build plan", 6)).toBe("Build…");
+    expect(wordsWithin("Internationalization support", 20)).toBe(
+      "Internationalization",
+    );
+  });
+
   it("caps a text of any length by characters, the … included", () => {
     expect(wordsCapped("one two three", 13)).toBe("one two three");
     expect(wordsCapped("one two three", 12)).toBe("one two…");

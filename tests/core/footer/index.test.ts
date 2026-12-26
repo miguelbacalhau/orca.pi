@@ -12,6 +12,7 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   setStatusColor,
+  setStatusShorter,
   VERSION_STATUS,
 } from "../../../src/core/footer/api.ts";
 import { createFooter } from "../../../src/core/footer/component.ts";
@@ -194,6 +195,105 @@ describe("single-line footer", () => {
     footer.render(180);
     expect(f.theme.fg).toHaveBeenCalledWith("muted", "Running");
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "! needs input");
+  });
+
+  it("shortens a status that may say less before anything else is cut: its end first, then by what it says instead", () => {
+    const f = fixture();
+    const full = "! 4 need you · gear-sockets: Build plan 1?";
+    const forms = ["! 4 need you · gear-sockets", "! 4 need you"];
+    // Set first, and still drawn after the others.
+    f.data.getExtensionStatuses = () =>
+      new Map([
+        ["waits-test", full],
+        ["worker", "Running"],
+      ]);
+    setStatusShorter("waits-test", (text) => (text === full ? forms : []));
+    setStatusColor("waits-test", (text) =>
+      text === full ? "warning" : undefined,
+    );
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const drawn = (width: number) =>
+      stripTerminalSequences(footer.render(width)[0] ?? "");
+    /** The row with the gap between its sides as two columns. */
+    const row = (width: number) => drawn(width).replace(/ {2,}(?=42)/, "  ");
+    const right = "  42.0% · test-model · high ";
+    const lead = " orca · main · Running · ";
+    const whole = visibleWidth(lead + full + right);
+    expect(row(whole)).toBe(lead + full + right);
+    // Its text is cut, and it keeps the color of all it has to say.
+    vi.mocked(f.theme.fg).mockClear();
+    expect(row(whole - 1)).toBe(
+      `${lead}! 4 need you · gear-sockets: Build plan…${right}`,
+    );
+    expect(f.theme.fg).toHaveBeenCalledWith(
+      "warning",
+      "! 4 need you · gear-sockets: Build plan…",
+    );
+    // Between two words, never inside one.
+    for (const less of [3, 7])
+      expect(row(whole - less).trimEnd()).toMatch(
+        /^ orca · main · Running · ! 4 need you · gear-sockets: Build… {2,}42\.0% · test-model · high$/,
+      );
+    // Where no word more fits, the name alone, for as long as it fits, and
+    // then the count.
+    const named = visibleWidth(lead + forms[0] + right);
+    for (let width = whole - 8; width >= named; width--)
+      expect(row(width).trimEnd()).toMatch(
+        /^ orca · main · Running · ! 4 need you · gear-sockets {2,}42\.0% · test-model · high$/,
+      );
+    const counted = visibleWidth(lead + forms[1] + right);
+    for (let width = named - 1; width >= counted; width--)
+      expect(row(width).trimEnd()).toMatch(
+        /^ orca · main · Running · ! 4 need you {2,}42\.0% · test-model · high$/,
+      );
+    // Narrower still, the count outlasts where one is, and the model both.
+    const tight = row(counted - 8);
+    expect(tight).toContain("... · ! 4 need you  42.0% · test-model · high");
+    expect(tight).not.toContain("Running");
+    for (let width = 0; width <= whole; width++) {
+      expect(visibleWidth(footer.render(width)[0] ?? "")).toBeLessThanOrEqual(
+        width,
+      );
+      if (width >= visibleWidth(right) + 1)
+        expect(row(width)).toContain("42.0% · test-model · high");
+    }
+    expect(row(visibleWidth(right) + 14).trimStart()).toMatch(/^! 4 need you /);
+
+    // In a room that says nothing at the right end, what is left of it has
+    // the row to itself, to the last column.
+    f.data.getExtensionStatuses = () => new Map();
+    enterRoom({
+      place: { cwd: "/repo/orca-stream", branch: "feature/stream" },
+      statuses: new Map([["waits-test", full]]),
+    } as unknown as Room);
+    try {
+      expect(drawn(14)).toBe(" ! 4 need you ");
+      expect(drawn(13)).toBe(" ! 4 need... ");
+      expect(drawn(22)).toBe(" or... · ! 4 need you ");
+    } finally {
+      leaveRoom();
+    }
+
+    // What it says instead is cleaned as the status is: one row, no controls.
+    const dirty = "dirty status that is long enough to give way";
+    setStatusShorter("dirty-test", () => ["dirty\nsta\x07tus\x1b[2J", "\x07"]);
+    f.data.getExtensionStatuses = () => new Map([["dirty-test", dirty]]);
+    const narrow = footer.render(58);
+    expect(narrow).toHaveLength(1);
+    expect(stripTerminalSequences(narrow[0] ?? "")).toMatch(
+      /^ orca · main · dirty status {2,}42/,
+    );
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: that none is left is the point.
+    expect(narrow[0]?.replace(/\x1b\[\d+m/g, "")).not.toMatch(/[\x00-\x1f]/);
+
+    // With a text it has nothing shorter for it is a status like any other.
+    f.data.getExtensionStatuses = () =>
+      new Map([
+        ["waits-test", "another text"],
+        ["worker", "Running"],
+      ]);
+    expect(row(70)).toMatch(/^ orca · main · another text · Running {2}42/);
+    expect(row(62)).toMatch(/^ orca · main · another text · R\.\.\. {2}42/);
   });
 
   it("reads live session data and releases the branch subscription", () => {

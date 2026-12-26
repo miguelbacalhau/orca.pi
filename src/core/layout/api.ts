@@ -1,5 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
+  sliceByColumn,
   stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
@@ -42,9 +43,20 @@ export function atWords(text: string, limit: number): string {
 }
 
 /**
- * `text`, one plain line of any length, in at most `limit` characters, the
- * `…` included: its words up to the last that fits whole, and only a first
- * word longer than that is cut inside. Only its beginning is looked at.
+ * `text`, one plain line, on at most `columns` of a row: whole where it
+ * fits, and else its words up to the last that fits whole, with `…`. Only a
+ * first word wider than the row is cut inside.
+ */
+export function wordsWithin(text: string, columns: number): string {
+  return visibleWidth(text) <= columns
+    ? text
+    : cutAtWord(text, columns, visibleWidth) ||
+        (columns > 0 ? `${sliceByColumn(text, 0, columns - 1, true)}…` : "");
+}
+
+/**
+ * The same by characters, for a text of any length that is kept: at most
+ * `limit` of them, the `…` included, and only its beginning is looked at.
  */
 export function wordsCapped(text: string, limit: number): string {
   if (text.length <= limit) return text;

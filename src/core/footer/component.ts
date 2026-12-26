@@ -4,11 +4,11 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { plainText } from "../layout/api.ts";
+import { plainText, wordsWithin } from "../layout/api.ts";
 import { currentRoom } from "../modal/api.ts";
 import { GIT_COLOR, paint, themeColor } from "../theme/api.ts";
 import { projectName } from "./project.ts";
-import { statusColor, VERSION_STATUS } from "./status.ts";
+import { shorterStatus, statusColor, VERSION_STATUS } from "./status.ts";
 
 /** Columns kept clear at either end of the row. */
 const PADDING_X = 1;
@@ -59,13 +59,28 @@ export function createFooter(
       ]);
       const own = data.getExtensionStatuses();
       const said = room?.statuses ?? own;
-      const statuses = join(
-        Array.from(said, ([key, status]) => {
-          if (key === VERSION_STATUS) return "";
-          const text = singleLine(status);
-          return theme.fg(statusColor(key, text), text);
-        }),
-      );
+      // A status that has less to say instead comes after the others,
+      // whatever the order they were set in: it is what gives way.
+      const fixed: string[] = [];
+      const loose: { key: string; text: string; forms: readonly string[] }[] =
+        [];
+      for (const [key, status] of said) {
+        if (key === VERSION_STATUS) continue;
+        const text = singleLine(status);
+        // What it says instead is its extension's too, and as little trusted.
+        const forms = shorterStatus(key, text)?.map(singleLine).filter(Boolean);
+        if (forms?.length) loose.push({ key, text, forms });
+        else fixed.push(theme.fg(statusColor(key, text), text));
+      }
+      /** What each of `loose` says on this row. */
+      const shown = loose.map(({ text }) => text);
+      const head = join([location, ...fixed]);
+      const tail = () =>
+        join(
+          loose.map(({ key, text }, at) =>
+            theme.fg(statusColor(key, text), shown[at] ?? ""),
+          ),
+        );
       // Which Orca runs is said only of a room whose session runs another
       // than this one, once both are known.
       const running = room && said.get(VERSION_STATUS);
@@ -98,27 +113,47 @@ export function createFooter(
             theme.fg("accent", singleLine(ctx.model?.id ?? "no-model")),
             ctx.model?.reasoning ? theme.fg("warning", thinkingLevel()) : "",
           ]);
-      let left = join([location, statuses]);
       let right = join([model, version]);
+      const left = () => join([head, tail()]);
       // Two columns keep the sides apart, and none where the right has nothing.
       const gap = () => (right ? 2 : 0);
-      const fits = () =>
-        visibleWidth(left) + gap() + visibleWidth(right) <= width;
-      // The other Orca gives way first, and then the end of the left side:
-      // the context window's share stays with the model.
-      if (!fits()) right = model;
-      if (!fits()) {
+      const over = () =>
+        visibleWidth(left()) + gap() + visibleWidth(right) - width;
+      // The other Orca gives way first, then what a status may leave out,
+      // the last of them first, and only then the left side is cut: the
+      // context window's share stays with the model.
+      if (over() > 0) right = model;
+      for (let at = loose.length - 1; at >= 0 && over() > 0; at--) {
+        const { text, forms } = loose[at] as (typeof loose)[number];
+        const room = visibleWidth(text) - over();
+        const first = forms[0] as string;
+        // Cut between two words, while that says a word more than the next form.
+        const cut = wordsWithin(text, room);
+        shown[at] =
+          visibleWidth(cut) > visibleWidth(first) + 1
+            ? cut
+            : (forms.find((form) => visibleWidth(form) <= room) ??
+              (forms.at(-1) as string));
+      }
+      let row = left();
+      if (over() > 0) {
         const available = width - visibleWidth(right) - gap();
         if (available <= 0) {
           return [gutter + truncateToWidth(right, width) + gutter];
         }
-        left = truncateToWidth(left, available);
+        // What is left of such a status outlasts where one is.
+        const least = tail();
+        const room = available - visibleWidth(least) - 3;
+        row =
+          least && room > 0
+            ? join([truncateToWidth(head, room), least])
+            : truncateToWidth(least || head, available);
       }
       return [
         gutter +
-          left +
+          row +
           " ".repeat(
-            Math.max(gap(), width - visibleWidth(left) - visibleWidth(right)),
+            Math.max(gap(), width - visibleWidth(row) - visibleWidth(right)),
           ) +
           right +
           gutter,

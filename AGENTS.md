@@ -741,7 +741,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
    `[rule]` tag. Commands are spelled as typed: `/orca …`, `/obj …`, `/worktree …`, `/pr …`.
 3. A fact is said once per message. A list of more than three is a count with an example, and the
    whole list is in the opened text (`closed` beside `text`). Nothing is cut in the middle of a word
-   (`atWords` and `wordsCapped` of `core/layout`).
+   (`atWords`, `wordsCapped` and, by a row's columns, `wordsWithin` of `core/layout`: add no
+   other cut of prose).
 4. A model's long text is never a headline: it goes under a line of ours, through `plainText`.
 5. What is said to a model is never shown to the user as such. A failure has a text for each
    (`refusals.ts`, a tool's `details`).
@@ -928,7 +929,10 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
 - The footer (`core/footer`) is one row: the project (`projectName`: the repository's name, read
   from `.git` once per directory, never the path and never by a git call), the branch, the
   statuses, and at the right end the context share, the model and the thinking level. It shows no
-  session name, no tokens and no cost.
+  session name, no tokens and no cost. A status is plain text under a key, also for a client over
+  RPC, and the footer knows nothing of what one is about: its color and what it may say instead on
+  a narrow row are its extension's to register (`setStatusColor`, `setStatusShorter`), and one that
+  has less to say gives way before anything else is cut.
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
   re-seeding the modal registry or registering a second `g`, `a` or `h` mode.
