@@ -15,6 +15,7 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
   provisionSays,
@@ -42,6 +43,7 @@ import {
   resolveScratch,
   resolveWorktree,
   stagedFiles,
+  unmatched,
   type WorktreeEntry,
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
@@ -249,8 +251,13 @@ async function tellSwitch(
   if (snapshot === undefined) {
     throw new Error(`${root} does not read as a bare-repo layout after all`);
   }
+  // The command works only from inside the layout: a clone lies beside
+  // where this session is, and no command of ours goes there.
+  const inside = !path.relative(root, inv.ctx.cwd).startsWith("..");
   inv.ctx.ui.notify(
-    `To work there: /worktree switch ${path.basename(worktree)}`,
+    inside
+      ? `To work there: /worktree switch ${path.basename(worktree)}`
+      : `To work there, start Pi in ${worktree}`,
     "info",
   );
 }
@@ -302,9 +309,15 @@ async function convertCheckout(
 
   await provision(inv, root, result.worktree);
   const rest = leftovers(report);
-  const unknown = rest.refused.map(
-    (name) => `${name} is neither a file git tracked nor one that was moved`,
-  );
+  // Looked at only now, after provisioning, and all the way down: what was
+  // written there meanwhile is in no worktree.
+  const alone = unmatched(root, result.worktree, rest.deletable);
+  const unknown = [
+    ...rest.refused.map(
+      (name) => `${name} is neither a file git tracked nor one that was moved`,
+    ),
+    ...alone.map((name) => `${name} is not in ${slug} as it is here`),
+  ];
   if (problems.length > 0 || unknown.length > 0) {
     // Not everything is known to be in the worktree: no command to delete with.
     ctx.ui.notify(
@@ -537,10 +550,23 @@ const command = defineCommand<WorktreeInvocation>({
         await claimRemoval(ctx, entry.path, async () => {
           // Looked at again with the claim held: what changed since is not lost.
           if ((await kept()).length > 0) return;
-          // Forced only for changes that were seen, and that the user gave up.
-          const force = (await pendingChanges(pi, entry.path)).length > 0;
-          await removeWorktree(pi, snapshot.commonDir, entry.path, { force });
+          // Forced only by the flag. Without it git's own removal refuses
+          // whatever was written there since the look, and nothing is lost.
+          const changed =
+            discard && (await pendingChanges(pi, entry.path)).length > 0;
+          try {
+            await removeWorktree(pi, snapshot.commonDir, entry.path, {
+              force: discard,
+            });
+          } catch (error) {
+            if (discard) throw error;
+            throw new Error(
+              `Not removed: git refused to remove ${entry.name}, which changed while it was looked at (${errorMessage(error)}). Nothing was deleted.\n/worktree remove ${entry.name} --discard removes it with whatever is uncommitted there.`,
+            );
+          }
+          // Only once the worktree is gone.
           removeSessionDir(entry.path);
+          const force = changed;
           await refreshWorktrees(pi, ctx.cwd, location);
           worktreeNotice(
             pi,

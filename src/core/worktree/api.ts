@@ -47,6 +47,7 @@ export {
   convertToBare,
   inspectCheckout,
   leftovers,
+  unmatched,
 } from "./init.ts";
 export { integrationGit } from "./integration-git.ts";
 export {

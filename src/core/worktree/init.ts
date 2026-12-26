@@ -358,6 +358,58 @@ export function leftovers(report: CheckoutReport): Leftovers {
   return { deletable, refused };
 }
 
+/** Most paths `unmatched` names: whoever reads them needs to know that some are, not all. */
+const UNMATCHED_SHOWN = 10;
+
+/**
+ * The paths under the top-level `names` of `root` that `worktree` does not
+ * hold as they are there: missing, of another kind, or with other content.
+ * Looked at all the way down, since a file written into a tracked directory
+ * is in no worktree. None means that deleting those names loses nothing.
+ */
+export function unmatched(
+  root: string,
+  worktree: string,
+  names: readonly string[],
+): string[] {
+  const found: string[] = [];
+  const same = (relative: string): boolean => {
+    const here = fs.lstatSync(path.join(root, relative));
+    const there = fs.lstatSync(path.join(worktree, relative), {
+      throwIfNoEntry: false,
+    });
+    if (!there) return false;
+    if (here.isSymbolicLink())
+      return (
+        there.isSymbolicLink() &&
+        fs.readlinkSync(path.join(root, relative)) ===
+          fs.readlinkSync(path.join(worktree, relative))
+      );
+    if (here.isDirectory()) return there.isDirectory();
+    return (
+      here.isFile() &&
+      there.isFile() &&
+      here.size === there.size &&
+      fs
+        .readFileSync(path.join(root, relative))
+        .equals(fs.readFileSync(path.join(worktree, relative)))
+    );
+  };
+  const walk = (relative: string) => {
+    if (found.length >= UNMATCHED_SHOWN) return;
+    if (!same(relative)) {
+      found.push(relative);
+      return;
+    }
+    const at = path.join(root, relative);
+    if (fs.lstatSync(at).isDirectory())
+      for (const name of fs.readdirSync(at).sort())
+        walk(path.join(relative, name));
+  };
+  for (const name of names) walk(name);
+  return found;
+}
+
 /** The repository name a clone URL implies: its last path segment without `.git`. */
 export function repositoryNameFromUrl(url: string): string {
   const trimmed = url.replace(/\/+$/, "");

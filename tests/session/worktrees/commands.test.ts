@@ -648,6 +648,34 @@ describe("runWorktreeCommand", () => {
     );
   });
 
+  it("discards nothing that was written after the look unless --discard says so, and keeps the sessions then", async () => {
+    const topicP = path.join(repo.root, "topic-p");
+    const sessionDir = sessionDirFor(topicP, agent.dir);
+    fs.mkdirSync(sessionDir, { recursive: true });
+    // An editor saves a file between the look and git's removal.
+    const racing = {
+      ...pi,
+      exec: (command: string, args: string[], options?: object) => {
+        if (args.includes("worktree") && args.includes("remove")) {
+          expect(args).not.toContain("--force");
+          fs.writeFileSync(path.join(topicP, "late.txt"), "late\n");
+        }
+        return pi.exec(command, args, options);
+      },
+    } as unknown as ExtensionAPI;
+    const { ctx } = fakeCtx(repo.main);
+    await expect(
+      runWorktreeCommand(racing, ctx, "remove topic-p"),
+    ).rejects.toThrow(
+      /^Not removed: git refused to remove topic-p, which changed while it was looked at \(.*\)\. Nothing was deleted\.\n\/worktree remove topic-p --discard removes it with whatever is uncommitted there\.$/s,
+    );
+    expect(fs.readFileSync(path.join(topicP, "late.txt"), "utf8")).toBe(
+      "late\n",
+    );
+    expect(fs.existsSync(sessionDir)).toBe(true);
+    expect(appendEntry).not.toHaveBeenCalled();
+  });
+
   it("stays in an active worktree with uncommitted changes, and carries --discard to the removal after it left", async () => {
     fs.writeFileSync(path.join(repo.feature, "wip.txt"), "wip\n");
     const kept = fakeCtx(repo.feature);
@@ -865,6 +893,30 @@ describe("runWorktreeCommand", () => {
       expect(fs.existsSync(path.join(plainRepo.root, "README.md"))).toBe(true);
     });
 
+    it("prints no command to delete with when a file was written into a tracked folder meanwhile", async () => {
+      const plainRepo = plain();
+      fs.mkdirSync(path.join(plainRepo.root, "docs"));
+      fs.writeFileSync(path.join(plainRepo.root, "docs", "a.md"), "a\n");
+      git(plainRepo.root, "add", "docs");
+      git(plainRepo.root, "commit", "-q", "-m", "docs");
+      // Written while the worktree is provisioned, under a name git tracks.
+      fs.mkdirSync(path.join(plainRepo.root, ".orca"));
+      fs.writeFileSync(
+        path.join(plainRepo.root, ".orca", "setup"),
+        'echo new > "$ORCA_REPO_ROOT/docs/new.md"\n',
+      );
+      const { ctx, notify } = fakeCtx(plainRepo.root);
+      await runWorktreeCommand(pi, ctx, "init --convert");
+      const said = notify.mock.calls.map((call) => String(call[0]));
+      expect(said).toContain(
+        [
+          `The old files are still at ${plainRepo.root}, and nothing was deleted. Check before you delete any of them:`,
+          "  docs/new.md is not in main as it is here",
+        ].join("\n"),
+      );
+      expect(said.join("\n")).not.toContain("rm -rf");
+    });
+
     it("needs a url outside a repository, and clones one that is given", async () => {
       const dir = tempDir();
       const none = fakeCtx(dir);
@@ -891,8 +943,9 @@ describe("runWorktreeCommand", () => {
           "success",
         ),
       );
+      // The session is beside the layout, where /worktree switch finds nothing.
       expect(accepted.notify).toHaveBeenLastCalledWith(
-        "To work there: /worktree switch main",
+        `To work there, start Pi in ${path.join(root, "main")}`,
         "info",
       );
       expect(fs.existsSync(path.join(root, "main", "README.md"))).toBe(true);
