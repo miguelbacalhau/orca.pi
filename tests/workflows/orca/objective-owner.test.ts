@@ -52,6 +52,11 @@ const others: ChildProcess[] = [];
 /** Ends the spike that runs. */
 let endSpike: (() => void) | undefined;
 
+/** The git calls of `/worktree` that wait, and for what. */
+let heldGit:
+  | (((args: string[]) => boolean) & { let: Promise<void> })
+  | undefined;
+
 const create = async (idea: string) =>
   (
     await createObjectiveWorktree(f.pi, repo, {
@@ -120,7 +125,17 @@ const start = async (cwd: string) => {
     cwd,
     wire: (api) => {
       wireOrigin(api);
-      wireWorktrees(api);
+      // Its git waits where a test holds it: a removal that is under way.
+      wireWorktrees(
+        Object.create(api, {
+          exec: {
+            value: async (...args: Parameters<typeof api.exec>) => {
+              if (heldGit?.(args[1])) await heldGit.let;
+              return api.exec(...args);
+            },
+          },
+        }),
+      );
       wireOrca(api, {
         agent: scriptRunner((async (request: AgentRequest) => {
           if (request.stage === "planner") return draft();
@@ -493,6 +508,41 @@ describe("/worktree remove", () => {
     expect(session.said().at(-1)).not.toContain("/worktree remove");
   });
 
+  it("lets nothing start on the objective while it is removed", async () => {
+    const session = await start(f.bare.main);
+    const at = worktree();
+    await load(session, key);
+    const go = Promise.withResolvers<void>();
+    let reached = false;
+    heldGit = Object.assign(
+      (args: string[]) => {
+        const held = args.includes("worktree") && args.includes("remove");
+        reached ||= held;
+        return held;
+      },
+      { let: go.promise },
+    );
+    try {
+      const removal = session.say(`/worktree remove ${path.basename(at)}`);
+      await vi.waitFor(() => expect(reached).toBe(true));
+      // Git has not removed it yet, and the objective is held for that long.
+      expect(fs.existsSync(at)).toBe(true);
+      await session.say("/obj start");
+      expect(session.said().at(-1)).toContain(
+        "in use here by /worktree remove",
+      );
+      go.resolve();
+      await removal;
+    } finally {
+      go.resolve();
+      heldGit = undefined;
+    }
+    expect(fs.existsSync(at)).toBe(false);
+    // Once it is over nothing holds the objective.
+    await session.say("/obj start");
+    expect(session.said().at(-1)).not.toContain("/worktree remove");
+  });
+
   it("refuses the worktree of an objective another live session owns, from inside it too", async () => {
     const owner = await other();
     const session = await start(f.bare.main);
@@ -606,12 +656,16 @@ describe("a list based on an old read", () => {
       }),
     );
     expect(Object.keys(first.revisions)).toEqual(["requirements"]);
+    // The model gets the id it has to keep, and the scope's ids in its digest.
+    expect(first.assigned).toEqual({ requirements: ["R1"] });
+    expect(first.digest).toContain("Scope: 1 requirement (R1), ");
     const more = {
       write: { requirements: [{ id: "R1", text: "Stream" }, { text: "Cap" }] },
       revisions: first.revisions,
     };
     const second = json(await use("obj_update", more));
     expect(second.revisions).not.toEqual(first.revisions);
+    expect(second.assigned).toEqual({ requirements: ["R2"] });
     const stale = await use("obj_update", {
       ...more,
       write: { ...more.write, outcome: "Lost" },
@@ -636,7 +690,7 @@ describe("a list based on an old read", () => {
         write: { requirements: [{ id: "R2", text: "Cap" }] },
         revisions: read.revisions,
       }),
-    ).toContain("Scope: 1 requirement, ");
+    ).toContain("Scope: 1 requirement (R2), ");
   });
 
   it("is refused to the second of two writes in one reply, which run in turn", async () => {

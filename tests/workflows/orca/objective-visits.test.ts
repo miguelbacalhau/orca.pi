@@ -339,10 +339,18 @@ describe("an objective the user is in", () => {
     h.change(a, { name: "owned" });
     h.change(a, { name: "provisioning" });
     expect(screen()).toContain("still being set up");
-    h.change(a, { name: "ready", warning: "Setup failed: no bun" });
+    // What its model is told is not what the room says.
+    h.change(a, {
+      name: "ready",
+      warning: "Provisioning: FAILED (rc 3) — no bun",
+      says: "The setup script failed in orca-stream-export (exit code 3).\nIts last output:\n  no bun",
+    });
     expect(h.session(a).calls).toEqual([]);
     expect(screen()).toContain("· waits for a prompt");
-    expect(screen()).toContain("Setup failed: no bun");
+    expect(screen()).toMatch(
+      /The setup script failed in orca-stream-export \(exit code 3\)\.\s*\n\s*Its last output:\s*\n\s+no bun/,
+    );
+    expect(screen()).not.toContain("FAILED (rc 3)");
     expect(h.told).toEqual([]);
   });
 

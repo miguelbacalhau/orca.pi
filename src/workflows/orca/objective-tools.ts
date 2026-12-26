@@ -303,6 +303,24 @@ export function objectiveChanges(prior: Objective, saved: Objective): string {
   return `Spec · ${parts.join(" · ") || "nothing changed"}`;
 }
 
+/**
+ * The ids a write gave to new entries, by list: what the model has to keep
+ * in its next write of that list, and cannot work out once an entry was
+ * removed, since an id is never given twice.
+ */
+export function assignedIds(
+  prior: Objective,
+  saved: Objective,
+): Partial<Record<"requirements" | "constraints" | "design", string[]>> {
+  const assigned: ReturnType<typeof assignedIds> = {};
+  for (const list of ["requirements", "constraints", "design"] as const) {
+    const was = new Set(prior[list].map(({ id }) => id));
+    const added = saved[list].map(({ id }) => id).filter((id) => !was.has(id));
+    if (added.length) assigned[list] = added;
+  }
+  return assigned;
+}
+
 /** A decision as the one line of its row: what was decided, or else what it asks. */
 export const decisionRow = (decision: Decision): string =>
   `${decision.id} ${decision.state} · ${rowText(

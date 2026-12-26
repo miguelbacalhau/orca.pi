@@ -1740,7 +1740,7 @@ describe("Orca objectives", () => {
       );
       expect(written.state).toBe("discussing");
       expect(written.digest).toContain("Outcome: Retries back off");
-      expect(written.digest).toContain("Scope: 1 requirement, ");
+      expect(written.digest).toContain("Scope: 1 requirement (R1), ");
       expect(
         data(await h.call("obj_update", { objective: key, read: "objective" }))
           .objective.requirements,

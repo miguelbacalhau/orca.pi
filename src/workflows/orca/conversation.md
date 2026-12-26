@@ -34,7 +34,8 @@ session has ended, the next change made here takes it over: read the records aga
   reuse an id. A write that replaces a list passes `revisions`: for each such list, the
   value returned with it by `read: objective`, `obj_context`, `obj_interview` or your last
   write of it. Only a list that is still empty needs none. When it is refused because the
-  list changed since, read again and apply your change to what is there now. A design point may carry `evidence`: the ids of the spikes it rests on.
+  list changed since, read again and apply your change to what is there now. A write returns
+  in `assigned` the ids it gave to new entries, by list. A design point may carry `evidence`: the ids of the spikes it rests on.
 - `obj_decide {objective, id?, question?, state, source?, options?, decision?, why?, evidence?}`:
   without `id` adds the next `D<n>` (question required); with `id` updates it.
   `state` is `open`, `decided` (needs `decision`) or `deferred`. `source` says where

@@ -19,6 +19,10 @@ import {
   saveProposal,
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
+import {
+  shownError,
+  refusals as words,
+} from "../../../src/workflows/orca/refusals.ts";
 import { selectObjective } from "../../../src/workflows/orca/selection.ts";
 import type { AgentRequest } from "../../../src/workflows/orca/stage-runner.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
@@ -208,8 +212,13 @@ describe("stopping a build with obj_stop", () => {
     running();
     pi.script(call("obj_stop"), say());
     await pi.say("Stop it");
-    expect(pi.results().at(-1)).toContain(
-      "Ask the user in the chat which they want, after P1 or now, and call again with after: P1 or mode now",
+    const refused = pi.results().at(-1) ?? "";
+    expect(refused).toContain(
+      `${words.stopUnsaid.model} It works on P1: after: P1, or mode now.`,
+    );
+    // The user's row says what they can do, never what the model was told to.
+    expect(shownError(refused.slice(refused.indexOf("Not stopped")))).toBe(
+      words.stopUnsaid.user,
     );
     expect(pi.ui.select).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();

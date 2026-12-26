@@ -67,7 +67,7 @@ export type SessionState =
   | { name: "owned" }
   /** Usable already: only the worktree's setup still runs. */
   | { name: "provisioning" }
-  | { name: "ready"; warning?: string }
+  | { name: "ready"; warning?: string; says?: string }
   /** It never got ready. */
   | { name: "failed"; reason: string }
   | { name: "exited"; reason: string };

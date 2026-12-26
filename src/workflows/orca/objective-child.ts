@@ -71,8 +71,11 @@ export type Announcement =
   /** It holds the objective's lease, the one with this token. */
   | { state: "owned"; token: string }
   | { state: "provisioning" }
-  /** With what went wrong in the worktree's provisioning, if anything did. */
-  | { state: "ready"; warning?: string }
+  /**
+   * With what went wrong in the worktree's provisioning, if anything did:
+   * `warning` as a model is told it, `says` as the user reads it in the room.
+   */
+  | { state: "ready"; warning?: string; says?: string }
   | { state: "failed"; reason: string }
   /** Not of its start: the hub's message `id` will not be delivered. */
   | { state: "undelivered"; id: string }

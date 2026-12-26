@@ -3,9 +3,12 @@ import * as path from "node:path";
 import type { Exec, ExecutionScope } from "../../core/execution/api.ts";
 import { holderOf, scopedExec } from "../../core/execution/api.ts";
 import {
+  provisionSays,
   provisionWarning,
   provisionWorktree,
+  refusedSecrets,
   resolveTrunk,
+  secretSays,
 } from "../../core/provision/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { renderDigest } from "./documents.ts";
@@ -183,38 +186,56 @@ export async function createObjectiveWorktree(
  * Provisions the objective worktree as it arrives: secrets, then
  * `.orca/setup`. Journals the outcome, and resolves the warning (undefined
  * when provisioning succeeded); never rejects, a cancelled scope included.
+ * The warning is for a model. `says` gets what a person is told of the same,
+ * and of each secret file that was not linked, when there is something.
  */
 export async function provisionObjective(
   repo: Repository,
   objective: Objective,
   scope: ExecutionScope,
+  says?: (text: string) => void,
 ): Promise<string | undefined> {
   let warning: string | undefined;
+  const name = path.basename(objective.worktree);
   try {
-    warning = provisionWarning(
-      await noteSetupFailure(
+    const result = await noteSetupFailure(
+      { exec: scopedExec(scope) },
+      repo,
+      await provisionWorktree(
         { exec: scopedExec(scope) },
-        repo,
-        await provisionWorktree(
-          { exec: scopedExec(scope) },
-          repo.root,
-          objective.worktree,
-          "created",
-          {
-            secrets: true,
-            signal: scope.signal,
-            onSpawn: (child) =>
-              scope.registerChild({
-                kill: child.kill,
-                drain: () => child.exited,
-              }),
-          },
-        ),
-        { cwd: objective.worktree, objective: objective.key },
+        repo.root,
+        objective.worktree,
+        "created",
+        {
+          secrets: true,
+          signal: scope.signal,
+          onSpawn: (child) =>
+            scope.registerChild({
+              kill: child.kill,
+              drain: () => child.exited,
+            }),
+        },
       ),
+      { cwd: objective.worktree, objective: objective.key },
     );
+    warning = provisionWarning(result);
+    const refused = refusedSecrets(result).flatMap(
+      (secret) => secretSays(secret) ?? [],
+    );
+    const said = [
+      ...(refused.length
+        ? [
+            `${refused.length} secret file${refused.length === 1 ? " was" : "s were"} not linked into ${name}:`,
+            ...refused.map((line) => `  ${line}`),
+          ]
+        : []),
+      ...(provisionSays(result, name)?.split("\n") ?? []),
+    ];
+    if (said.length) says?.(said.join("\n"));
   } catch (error) {
-    warning = `Provisioning: interrupted — ${error instanceof Error ? error.message : String(error)}`;
+    const why = error instanceof Error ? error.message : String(error);
+    warning = `Provisioning: interrupted — ${why}`;
+    says?.(setupCutOff(name, why));
   }
   try {
     journal(repo, objective.key, "provisioned", { warning: warning ?? null });
@@ -223,6 +244,14 @@ export async function provisionObjective(
   }
   return warning;
 }
+
+/** What a person is told of a worktree whose setup did not run to its end. */
+export const setupCutOff = (name: string, why?: string): string =>
+  `The setup of ${name} did not run to its end${why ? ` (${why})` : ""}, so it may lack dependencies. /orca doctor says whether the setup script is at fault.`;
+
+/** The same of one that failed in a session before this one, whose output is not at hand. */
+export const setupFailedBefore = (name: string): string =>
+  `The setup of ${name} failed when it ran, so it may lack dependencies. /orca doctor says whether the setup script is at fault.`;
 
 /** Whether `feature/<slug>` is in the trunk: the `landed` question. */
 export async function mergedIntoTrunk(
@@ -340,11 +369,15 @@ export const behindLines = (objective: Objective, behind?: number): string[] =>
       ]
     : [];
 
-/** The digest of objective `key`, with its derived state. */
+/**
+ * The digest of objective `key`, with its derived state: for the user, or
+ * `forModel`, which gets the ids of the scope with its counts.
+ */
 export async function objectiveDigest(
   exec: Exec,
   repo: Repository,
   key: string,
+  forModel = false,
 ): Promise<{
   records: ObjectiveRecords;
   state: ObjectiveState;
@@ -359,7 +392,7 @@ export async function objectiveDigest(
     records,
     state,
     digest: [
-      renderDigest(records, state),
+      renderDigest(records, state, undefined, forModel),
       `Deliverable: ${verdict(records.report, records.verification)}`,
       ...behindLines(
         records.objective,

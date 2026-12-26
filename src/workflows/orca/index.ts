@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ExtensionAPI,
@@ -152,6 +153,8 @@ import {
   objectiveAtPath,
   objectiveDigest,
   provisionObjective,
+  setupCutOff,
+  setupFailedBefore,
 } from "./objective-session.ts";
 import { MAX_MINUTES, SpikeRunner, spikeLeft } from "./objective-spike.ts";
 import {
@@ -167,6 +170,7 @@ import {
   withRecords,
 } from "./objective-store.ts";
 import {
+  assignedIds,
   decide,
   decideParameters,
   decisionRow,
@@ -580,7 +584,12 @@ export default function orcaExtension(
     const key = loadedObjective(repo);
     if (!key) return { objective: null };
     try {
-      const { records, state, digest } = await objectiveDigest(pi, repo, key);
+      const { records, state, digest } = await objectiveDigest(
+        pi,
+        repo,
+        key,
+        true,
+      );
       return {
         objective: {
           key,
@@ -734,14 +743,19 @@ export default function orcaExtension(
    * A later session reads the outcome from the objective's journal.
    */
   const provisioning = new Map<string, Promise<string | undefined>>();
+  /** What the user is told of a provisioning that ran here and went wrong, by key. */
+  const setupSaid = new Map<string, string>();
   const provision = (repo: Repository, objective: Objective) => {
     assertLive();
     const release = owner.hold(repo, objective.key, "provisioning");
     const scope = new ExecutionScope();
     researchScopes.add(scope);
+    setupSaid.delete(objective.key);
     provisioning.set(
       objective.key,
-      provisionObjective(repo, objective, scope).finally(async () => {
+      provisionObjective(repo, objective, scope, (text) =>
+        setupSaid.set(objective.key, text),
+      ).finally(async () => {
         scope.close();
         await scope.drain();
         researchScopes.delete(scope);
@@ -1827,15 +1841,23 @@ export default function orcaExtension(
           withRecords(repo, key, () => {
             const prior = loadObjective(repo, key);
             const saved = writeObjective(repo, key, write, params.revisions);
-            return { saved, changes: objectiveChanges(prior, saved) };
+            return {
+              saved,
+              changes: objectiveChanges(prior, saved),
+              assigned: assignedIds(prior, saved),
+            };
           });
         // Of the lists written only: the digest does not show the others.
+        // With the ids this write gave, which the next one has to keep.
         const revisions = written && {
           revisions: listRevisions(written.saved, write),
+          ...(Object.keys(written.assigned).length
+            ? { assigned: written.assigned }
+            : {}),
         };
         const section = params.read ?? "digest";
         if (section === "digest") {
-          const { state, digest } = await objectiveDigest(pi, repo, key);
+          const { state, digest } = await objectiveDigest(pi, repo, key, true);
           return toolResult(
             { objective: key, state, digest, ...revisions },
             written ? written.changes : digest.split("\n")[0],
@@ -2154,8 +2176,9 @@ export default function orcaExtension(
         const { mode = params.after ? "after" : undefined, after } = params;
         if (!mode) {
           const phase = loop.current();
+          // The user's row has `refusals.stopUnsaid.user`, by how this begins.
           throw new Error(
-            `Not stopped: a build runs, and the call does not say when to stop it. Ask the user in the chat which they want, after ${phase ?? "the current phase"} or now, and call again with ${phase ? `after: ${phase}` : "mode after"} or mode now.`,
+            `${refusals.stopUnsaid.model} ${phase ? `It works on ${phase}: after: ${phase}, or mode now.` : "It is at no phase: mode after, or mode now."}`,
           );
         }
         loop.stop(mode, after);
@@ -2188,8 +2211,21 @@ export default function orcaExtension(
       announce(ctx, { state: "provisioning" });
     }
     const warning = await provisioningWarning(repo, key);
+    // For the room: what ran here said it; of an earlier run only that it failed.
+    const name = path.basename(loadObjective(repo, key).worktree);
+    const says =
+      setupSaid.get(key) ??
+      (warning
+        ? provisioningOutcome(repo, key) === undefined
+          ? setupCutOff(name)
+          : setupFailedBefore(name)
+        : undefined);
     if (!ended)
-      announce(ctx, { state: "ready", ...(warning ? { warning } : {}) });
+      announce(ctx, {
+        state: "ready",
+        ...(warning ? { warning } : {}),
+        ...(says ? { says } : {}),
+      });
   };
   pi.on("session_start", async (event, ctx) => {
     const hosted = hostedObjective(pi);

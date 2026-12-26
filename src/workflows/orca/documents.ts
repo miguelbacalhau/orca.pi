@@ -502,9 +502,18 @@ export function renderDigest(
   state: ObjectiveState,
   /** Live phase marks by id, in place of the recorded ones. */
   marks?: ReadonlyMap<string, string>,
+  /**
+   * For a model, which writes the lists by their ids: each count of the
+   * scope with the ids it stands for. A person reads the counts alone.
+   */
+  forModel = false,
 ): string {
   const count = (n: number, noun: string) =>
     `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const ids = (entries: readonly { id: string }[]) =>
+    forModel && entries.length
+      ? ` (${entries.map((e) => e.id).join(", ")})`
+      : "";
   const open = decisions.filter((d) => d.state === "open");
   const phases = plan?.phases ?? [];
   const done = phases.filter((p) => p.state === "done").length;
@@ -518,7 +527,7 @@ export function renderDigest(
       PART,
     ),
     `Outcome: ${objective.outcome || "not written yet"}`,
-    `Scope: ${count(objective.requirements.length, "requirement")}, ${count(objective.constraints.length, "constraint")}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.design.length, "design point")}`,
+    `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.design.length, "design point")}${ids(objective.design)}`,
     `Decisions: ${open.length} open, ${decisions.filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,
     ...open.map((d) => `  ${d.id}: ${d.question}`),
     ...(spikes.length ? [`Spikes: ${spikes.map(spikeMark).join(", ")}`] : []),

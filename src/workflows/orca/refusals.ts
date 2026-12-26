@@ -66,6 +66,12 @@ export const refusals = {
       "Nothing installed, and nothing decided: the doctor's question waits in the chat, and the message this turn answers was not sent with it before the user. It came before the document did, while another question was the last in the chat, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the doctor's document in the chat and to reply to it.",
     user: "Nothing was installed: your message was not sent with the doctor's proposal in front of you. Look at it in the chat, then reply again.",
   },
+  /** A stop of a build that does not say when. What follows says the phase it is at. */
+  stopUnsaid: {
+    model:
+      "Not stopped: a build runs, and the call does not say when to stop it. Ask the user in the chat which they want, once the phase it works on is committed or now at its next checkpoint, and call again with what they say.",
+    user: "The build was not stopped: it was not said when. /obj stop stops it once the phase it works on is committed, and /obj stop now at its next checkpoint. You can also just say which.",
+  },
 } as const satisfies Record<string, Refusal>;
 
 /** The error a tool throws to refuse with `one`. */

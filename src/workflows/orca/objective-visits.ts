@@ -507,8 +507,9 @@ export class Visits {
       });
       void this.readCommands(visit, session);
     }
-    if (state.name === "ready" && state.warning && !visit.why)
-      visit.why = state.warning;
+    // In the words for a person: `warning` is what its model is told.
+    if (state.name === "ready" && state.says && !visit.why)
+      visit.why = state.says;
     if ("reason" in state)
       this.over(
         visit,
@@ -1052,7 +1053,9 @@ export class Visits {
       ];
     if (session && !session.over) {
       if (session.state.name === "ready")
-        return why === undefined ? [] : [theme.fg("warning", why)];
+        return why === undefined
+          ? []
+          : why.split("\n").map((line) => theme.fg("warning", line));
       return [
         theme.fg(
           "muted",

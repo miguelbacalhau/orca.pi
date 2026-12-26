@@ -231,12 +231,30 @@ describe("provisionObjective", () => {
       path.join(f.repo.root, ".orca", "setup"),
       "echo broken >&2\nexit 3\n",
     );
+    // A secret that cannot be linked is said too, though it is no failure.
+    fs.mkdirSync(path.join(f.repo.root, ".orca", "secrets"), {
+      recursive: true,
+    });
+    fs.writeFileSync(path.join(f.repo.root, ".orca", "secrets", ".env"), "A=1");
+    let said: string | undefined;
     const warning = await provisionObjective(
       f.repo,
       objective,
       new ExecutionScope(),
+      (text) => {
+        said = text;
+      },
     );
     expect(warning).toMatch(/^Provisioning: FAILED \(rc 3\)/);
+    // The user reads other words than the model, with what to do.
+    expect(said?.split("\n")).toEqual([
+      `1 secret file was not linked into ${path.basename(objective.worktree)}:`,
+      "  .env: git does not ignore this path, so it was not linked (add it to .gitignore)",
+      `The setup script failed in ${path.basename(objective.worktree)} (exit code 3).`,
+      "Its last output:",
+      "  broken",
+      "The worktree exists but may lack dependencies. /orca doctor setup makes the script again.",
+    ]);
     expect(provisioningOutcome(f.repo, objective.key)).toBe(warning);
     expect(
       journalEvents(f.repo, objective.key).filter(
