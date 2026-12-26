@@ -393,18 +393,23 @@ describe("the writing calls", () => {
 
   it("pushes the named commit and no other, and names the command and its stderr when that fails", async () => {
     const ok = stubExec(() => ({}));
-    await pushBranch(ok, "/r/feature-x", "feature/x", "abc123", {
+    const url = "git@github.com:o/r.git";
+    await pushBranch(ok, "/r/feature-x", url, "feature/x", "abc123", {
       track: true,
     });
+    // To the URL that was checked, never to whatever origin names by then.
     expect(ok.calls.map((call) => call.args)).toEqual([
-      ["push", "origin", "abc123:refs/heads/feature/x"],
+      ["push", url, "abc123:refs/heads/feature/x"],
+      ["update-ref", "refs/remotes/origin/feature/x", "abc123"],
       ["branch", "--set-upstream-to=origin/feature/x", "feature/x"],
     ]);
     const exec = stubExec(() => ({ code: 1, stderr: "rejected" }));
     await expect(
-      pushBranch(exec, "/r/feature-x", "feature/x", "abc123", { track: true }),
+      pushBranch(exec, "/r/feature-x", url, "feature/x", "abc123", {
+        track: true,
+      }),
     ).rejects.toThrow(
-      /git push origin abc123:refs\/heads\/feature\/x failed \(exit 1\): rejected/,
+      /git push git@github\.com:o\/r\.git abc123:refs\/heads\/feature\/x failed \(exit 1\): rejected/,
     );
     expect(exec.calls).toHaveLength(1);
   });
@@ -418,8 +423,14 @@ describe("the writing calls", () => {
           : undefined,
     );
     expect(
-      (await pushDestinations(exec, "/r/feature-x")).map((to) => to?.slug),
-    ).toEqual(["o/r", undefined]);
+      (await pushDestinations(exec, "/r/feature-x")).map((to) => [
+        to.url,
+        to.repo?.slug,
+      ]),
+    ).toEqual([
+      ["git@github.com:o/r.git", "o/r"],
+      ["/tmp/elsewhere", undefined],
+    ]);
     expect(exec.calls[0]?.args).toEqual([
       "remote",
       "get-url",

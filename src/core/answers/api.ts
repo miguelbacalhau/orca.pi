@@ -23,6 +23,8 @@ let others = false;
 const asked = new Set<string>();
 /** When each question was last put in the chat, by id. */
 const put = new Map<string, number>();
+/** What the model has not been told yet of a question that waits, by id. */
+const untold = new Map<string, string>();
 
 /**
  * Has `asking` say which question the chat shows now, and forgets all that was
@@ -38,6 +40,7 @@ export function showQuestion(
   others = asking !== undefined && more;
   asked.clear();
   put.clear();
+  untold.clear();
   sent.length = 0;
   handed = undefined;
   arrived.length = 0;
@@ -47,10 +50,23 @@ export function showQuestion(
  * Has question `id` wait in the chat beside what `showQuestion` says, put
  * there at `at`: one of the repository's, which no objective asks. Whoever
  * asks keeps its record and asks again from that as a session begins.
+ *
+ * The model does not read the chat's entries: `tells` is what it hears of the
+ * question, once, with the next message that is put to it (`toTell`), and
+ * never by a turn of its own. Only while the question still waits: one that
+ * was withdrawn or replaced before then is never told.
  */
-export function ask(id: string, at = Date.now()): void {
+export function ask(id: string, at = Date.now(), tells?: string): void {
   asked.add(id);
   put.set(id, at);
+  if (tells !== undefined) untold.set(id, tells);
+}
+
+/** What the model is to hear of the questions that wait, each once: taken as it is read. */
+export function toTell(): string[] {
+  const told = [...untold.values()];
+  untold.clear();
+  return told;
 }
 
 /** Notes that question `id`, which `showQuestion` tells of, was put in the chat at `at`. */
@@ -62,6 +78,7 @@ export function posted(id: string, at = Date.now()): void {
 export function withdraw(id: string): void {
   asked.delete(id);
   put.delete(id);
+  untold.delete(id);
 }
 
 /**

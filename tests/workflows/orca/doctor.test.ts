@@ -7,7 +7,11 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askedNow, showQuestion } from "../../../src/core/answers/api.ts";
+import {
+  askedNow,
+  showQuestion,
+  toTell,
+} from "../../../src/core/answers/api.ts";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import {
   parseHeader,
@@ -266,8 +270,7 @@ describe("/orca doctor", () => {
   it("derives, verifies, asks in the chat, and installs behind a header only by the user's reply", async () => {
     const f = await setup();
     const { agent, requests } = doctorAgent(answer());
-    const note = vi.fn();
-    const deps = { pi: f.pi, agent, home: f.home, note };
+    const deps = { pi: f.pi, agent, home: f.home };
 
     await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
 
@@ -292,7 +295,8 @@ describe("/orca doctor", () => {
     expect(f.documents()[0].summary).not.toMatch(/rc=|check_rc|clean=/);
     expect(askedNow()).toBe(question.id);
     // The model is told, with their next message, what the chat asks.
-    expect(note).toHaveBeenCalledWith(expect.stringContaining("orca_doctor"));
+    expect(toTell()).toEqual([expect.stringContaining("orca_doctor")]);
+    expect(toTell()).toEqual([]);
     // A message that was not sent with it before them installs nothing.
     for (const saw of [undefined, { question: "another", words: "yes" }])
       await expect(
@@ -648,7 +652,6 @@ describe("/orca doctor", () => {
     // A new session: nothing waits in its chat until the record is asked again.
     showQuestion(() => undefined);
     expect(askedNow()).toBeUndefined();
-    const note = vi.fn();
     const chat = (entries: object[]) =>
       ({
         ...f.ctx,
@@ -668,15 +671,16 @@ describe("/orca doctor", () => {
           timestamp: "2026-12-25T10:00:00.000Z",
         },
       ]),
-      { pi: f.pi, note },
+      { pi: f.pi },
       f.repo,
     );
     expect(f.documents()).toHaveLength(1);
     expect(askedNow()).toBe(question.id);
-    expect(note).toHaveBeenCalledTimes(1);
+    // Told again: what the model heard before went with the session that ended.
+    expect(toTell()).toHaveLength(1);
     // A chat without it gets it again, as it was shown.
     showQuestion(() => undefined);
-    await askDoctorAgain(chat([]), { pi: f.pi, note }, f.repo);
+    await askDoctorAgain(chat([]), { pi: f.pi }, f.repo);
     expect(f.documents()).toEqual([posted, posted]);
     expect(askedNow()).toBe(question.id);
     // A reply in this session installs what the first one proved.
@@ -688,7 +692,7 @@ describe("/orca doctor", () => {
     await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
     commitFile(f.bare.main, "package.json", '{"scripts":{}}\n');
     showQuestion(() => undefined);
-    await askDoctorAgain(chat([]), { pi: f.pi, note }, f.repo);
+    await askDoctorAgain(chat([]), { pi: f.pi }, f.repo);
     expect(readDoctorQuestion(f.repo)).toBeUndefined();
     expect(askedNow()).toBeUndefined();
     expect(f.said().at(-1)).toEqual({

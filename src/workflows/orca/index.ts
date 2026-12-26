@@ -1430,7 +1430,6 @@ export default function orcaExtension(
     // The footer and the view follow at once, with what git says now:
     // the doctor may have seen the trunk move, which no file shows.
     changed: () => void refreshHealth(),
-    note,
     // An objective's session shows its user nothing: its hub's chat asks.
     asks: () => hostedObjective(pi) === undefined,
   });
@@ -2327,7 +2326,7 @@ export default function orcaExtension(
       tick();
       // What the doctor asked and nobody answered still waits, over sessions.
       if (hosted === undefined)
-        await askDoctorAgain(ctx, { pi, note, live: assertLive }, repo).catch(
+        await askDoctorAgain(ctx, { pi, live: assertLive }, repo).catch(
           (error) => tell(ctx, errorMessage(error), "warning"),
         );
       if (ended) return;
@@ -2514,7 +2513,7 @@ export default function orcaExtension(
       const waits = readDoctorQuestion(repo);
       if (waits && hostedObjective(pi) === undefined) {
         withdraw(waits.id);
-        void askDoctorAgain(ctx, { pi, note, live: assertLive }, repo).catch(
+        void askDoctorAgain(ctx, { pi, live: assertLive }, repo).catch(
           () => {},
         );
       }

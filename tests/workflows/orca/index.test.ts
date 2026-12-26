@@ -13,7 +13,7 @@ import type {
 import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, type Mock, vi } from "vitest";
-import { askedNow, sentWith } from "../../../src/core/answers/api.ts";
+import { askedNow, sentWith, toTell } from "../../../src/core/answers/api.ts";
 import wireAnswers from "../../../src/core/answers/index.ts";
 import {
   acquireOwnership,
@@ -1447,14 +1447,7 @@ describe("Orca commands and conversation tools", () => {
       });
       expect(askedNow()).toBe(asked.question);
       // The model hears of it with the next message, and by no turn.
-      expect(h.sendMessage).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          customType: "orca:context",
-          display: false,
-          content: expect.stringContaining("orca_doctor"),
-        }),
-        { triggerTurn: false, deliverAs: "nextTurn" },
-      );
+      expect(toTell()).toEqual([expect.stringContaining("orca_doctor")]);
       const installed = () => [
         fs.existsSync(setupFile(h.bare.root)),
         fs.existsSync(checksFile(h.bare.root)),

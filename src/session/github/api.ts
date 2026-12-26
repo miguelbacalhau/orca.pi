@@ -5,6 +5,8 @@
  * question (whoever shows questions asks it again with `restoreDraft`), and
  * the display helpers `/pr` and the git mode share.
  */
+
+export { restoreDraft } from "./commands.ts";
 export {
   type PullRequestAnswer,
   type PullRequestContext,
@@ -13,12 +15,7 @@ export {
   registerPullRequestContext,
 } from "./context.ts";
 export { checkGlyph, hiddenThreadCount } from "./display.ts";
-export {
-  draftAsked,
-  draftQuestion,
-  onDraft,
-  restoreDraft,
-} from "./draft.ts";
+export { draftAsked, draftQuestion, onDraft } from "./draft.ts";
 export { GITHUB_NOTICE } from "./notice.ts";
 export {
   currentPullRequest,

@@ -147,8 +147,13 @@ worktree's pull request; `:pr` is the alias. Only `/pr create` leads to a new on
 title and body with a subagent and puts the draft in the chat as a question that waits, like a
 plan: nothing is pushed or opened by the command. A reply of yours, sent with that draft before
 you, opens it exactly as shown, or changes the title or the text, which shows the changed draft
-again, or drops it. Before it opens anything it checks again that the branch has no pull request
-and has not moved since the draft was shown. `/pr ready` asks nothing and says what it did.
+again, or drops it. Before it opens anything it asks GitHub again which repository `origin` is
+and that the branch has no pull request, and checks that the branch has not moved since the
+draft was shown; the commit goes to the very address that was checked. When a push or the
+opening fails, or the session ends in between, the chat says what GitHub has by then, and "may
+have been pushed" where GitHub does not say. `/pr ready` asks nothing, checks that GitHub has
+the pull request at the commit that is meant, and says which pull request it marked and what
+that merges into. A branch with several open pull requests needs the number (`/pr 128 ready`).
 Everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing.
 
 ### Only discussing

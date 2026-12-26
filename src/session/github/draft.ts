@@ -46,10 +46,36 @@ export interface PullRequestDraft {
   title: string;
   /** The text, without the line on the final acceptance. */
   body: string;
-  /** What a workflow that owns the branch said of its delivery. */
-  delivery?: { tip: string; verdict: string; objective?: string };
-  /** An earlier reply pushed `head` to origin, and the opening failed after it. */
-  pushed?: true;
+  /**
+   * What a workflow that owns the branch said of its delivery. `verifiable`:
+   * it offered to run the final acceptance, which `/pr ready` then does.
+   */
+  delivery?: {
+    tip: string;
+    verdict: string;
+    objective?: string;
+    verifiable?: true;
+  };
+  /**
+   * What an earlier reply, whose opening failed, left on GitHub: `head` is
+   * there, or nobody could tell whether it is.
+   */
+  pushed?: true | "unknown";
+}
+
+/**
+ * `text` as a draft holds it: one kind of line ending and no control
+ * character, so that what is hashed, what is shown and what is published
+ * are the same text, and whoever copies the entry cleaned has it as it is.
+ */
+export function normalized(text: string): string {
+  return (
+    text
+      .replace(/\r\n?/g, "\n")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: taking them out is the point.
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
+      .trim()
+  );
 }
 
 /** The digest of all of `draft` that is acted on, in one fixed order. */
@@ -68,9 +94,14 @@ function draftDigest(draft: Omit<PullRequestDraft, "id">): string {
         draft.title,
         draft.body,
         delivery
-          ? [delivery.tip, delivery.verdict, delivery.objective ?? null]
+          ? [
+              delivery.tip,
+              delivery.verdict,
+              delivery.objective ?? null,
+              delivery.verifiable === true,
+            ]
           : null,
-        draft.pushed === true,
+        draft.pushed ?? null,
       ]),
     )
     .digest("hex")
@@ -101,18 +132,24 @@ function wellFormed(value: unknown): value is PullRequestDraft {
   if (texts.some((key) => typeof one[key] !== "string")) return false;
   if (typeof one.commits !== "number" || typeof one.ready !== "boolean")
     return false;
-  if (one.pushed !== undefined && one.pushed !== true) return false;
+  if (
+    one.pushed !== undefined &&
+    one.pushed !== true &&
+    one.pushed !== "unknown"
+  )
+    return false;
   const { delivery } = one;
   if (delivery === undefined) return true;
   if (typeof delivery !== "object" || delivery === null) return false;
   const of = delivery as Record<string, unknown>;
   return (
     Object.keys(of).every((key) =>
-      ["tip", "verdict", "objective"].includes(key),
+      ["tip", "verdict", "objective", "verifiable"].includes(key),
     ) &&
     typeof of.tip === "string" &&
     typeof of.verdict === "string" &&
-    (of.objective === undefined || typeof of.objective === "string")
+    (of.objective === undefined || typeof of.objective === "string") &&
+    (of.verifiable === undefined || of.verifiable === true)
   );
 }
 
@@ -120,6 +157,8 @@ function wellFormed(value: unknown): value is PullRequestDraft {
 type DraftEntry = NoticeData & { question: string; draft: PullRequestDraft };
 /** A notice that settles the draft `settles`: opened, dropped, or out of date. */
 type SettledEntry = NoticeData & { settles: string };
+/** A notice that says the publication of the draft `begins` began: its reply is used up. */
+type BegunEntry = NoticeData & { begins: string };
 
 /**
  * Whether `data` is the entry of a draft as it was posted: the whole draft,
@@ -193,13 +232,19 @@ function draftSays(draft: PullRequestDraft): { text: string; closed: string } {
       : `${commits} commit${commits === 1 ? "" : "s"}`;
   const kind = ready ? "ready for review" : "as a draft";
   const lines = [
-    draft.pushed
+    draft.pushed === true
       ? `Pull request drafted for ${branch} → ${base} (${count}). ${branch} is pushed to origin already, and no pull request is open: reply to open it, or say what to change.`
-      : `Pull request drafted for ${branch} → ${base} (${count}). Nothing is pushed yet: reply to open it, or say what to change.`,
+      : draft.pushed === "unknown"
+        ? `Pull request drafted for ${branch} → ${base} (${count}). ${branch} may be pushed to origin already, which GitHub did not say: reply to open it, or say what to change.`
+        : `Pull request drafted for ${branch} → ${base} (${count}). Nothing is pushed yet: reply to open it, or say what to change.`,
     `Title: ${plainText(draft.title)}`,
     ...(delivery && delivery.verdict !== "verified"
       ? [
-          `Unverified: final acceptance has not passed for this commit (${delivery.verdict}), and the text says so. /pr ready runs it before it marks the pull request ready.`,
+          `Unverified: final acceptance has not passed for this commit (${delivery.verdict}), and the text says so. ${
+            delivery.verifiable
+              ? "/pr ready runs it before it marks the pull request ready."
+              : "/pr ready is refused until it has: /obj status says what is open."
+          }`,
         ]
       : []),
     `A reply that says to open it pushes ${draft.head.slice(0, 7)} to ${branch} on origin and opens this in ${draft.repo}, ${kind}.`,
@@ -218,9 +263,15 @@ export function postDraft(
   pi: ExtensionAPI,
   draft: Omit<PullRequestDraft, "id">,
 ): PullRequestDraft {
-  const asked: PullRequestDraft = {
+  // Once, before it is hashed, shown or published.
+  const whole = {
     ...draft,
-    id: `pr-${randomUUID()}-${draftDigest(draft)}`,
+    title: normalized(draft.title),
+    body: normalized(draft.body),
+  };
+  const asked: PullRequestDraft = {
+    ...whole,
+    id: `pr-${randomUUID()}-${draftDigest(whole)}`,
   };
   if (waiting) withdraw(waiting.id);
   const { text, closed } = draftSays(asked);
@@ -229,32 +280,18 @@ export function postDraft(
     question: asked.id,
     draft: asked,
   });
-  tellModel(pi, asked);
   waiting = asked;
-  ask(asked.id);
+  // The model hears of it with the user's next message, if it still waits then.
+  ask(asked.id, undefined, draftContext(asked));
   changed();
   return asked;
-}
-
-/** The hidden message that tells the model of a draft. */
-export const DRAFT_CONTEXT = "github:context";
-
-/**
- * Tells the model of `draft`. It does not read the chat's entries: it hears
- * what waits with the user's next message, and never by a turn of its own.
- */
-function tellModel(pi: ExtensionAPI, draft: PullRequestDraft): void {
-  pi.sendMessage(
-    { customType: DRAFT_CONTEXT, content: draftContext(draft), display: false },
-    { triggerTurn: false, deliverAs: "nextTurn" },
-  );
 }
 
 /** What the model is told of a draft: that it waits, what it shows, and whose it is to answer. */
 function draftContext(draft: PullRequestDraft): string {
   const appended = acceptanceLine(draft);
   return [
-    `The draft of a pull request for ${draft.branch} into ${draft.base}, which /pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${draft.pushed ? `${draft.branch} is pushed to origin already, and no pull request is open.` : "Nothing is pushed and nothing is opened."}`,
+    `The draft of a pull request for ${draft.branch} into ${draft.base}, which /pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${draft.pushed === true ? `${draft.branch} is pushed to origin already, and no pull request is open.` : draft.pushed === "unknown" ? `${draft.branch} may be pushed to origin already, which GitHub did not say.` : "Nothing is pushed and nothing is opened."}`,
     "It is theirs to answer. When their next message clearly says to open it, call pr_open with reply `open`. When it says what to change, call pr_open with reply `change` and the whole new `title` and/or `body`: the changed draft is shown to them again, and nothing is opened. When they clearly do not want it, reply `decline`. For anything else, a question about it included, answer them and call nothing.",
     ...(appended
       ? [
@@ -271,11 +308,14 @@ function draftContext(draft: PullRequestDraft): string {
 }
 
 /**
- * The draft `id` is no question any more, without a word in the chat yet:
- * a reply is used up as the publication it asked for begins, whatever comes
- * of that. Whoever calls this says what came of it (`settleDraft`).
+ * The publication of the draft `id` begins, and `text` says so in the chat:
+ * the reply is used up from here on, whatever comes of it, and a session
+ * that finds this entry without one that settles the draft knows that
+ * something of it may be public (`restoreDraft`). Whoever calls this says
+ * what came of it (`settleDraft`).
  */
-export function spendDraft(id: string): void {
+export function beginDraft(pi: ExtensionAPI, id: string, text: string): void {
+  announce(pi, GITHUB_NOTICE, text, "quiet", undefined, { begins: id });
   withdraw(id);
   if (waiting?.id !== id) return;
   waiting = undefined;
@@ -307,33 +347,40 @@ export function settleDraft(
  * there; nothing is posted. An entry that is not a draft as it was shown
  * (`isDraft`) is none. The model is told of it again: what it was told
  * before waited in memory, or went with what the chat lost.
+ *
+ * One whose publication began and was never settled is no question: its
+ * reply is used up. It is returned, for whoever can look at GitHub to say
+ * what came of it.
  */
-export function restoreDraft(pi: ExtensionAPI, ctx: ExtensionContext): void {
+export function findDraft(ctx: ExtensionContext): PullRequestDraft | undefined {
   const before = waiting;
   let found: { draft: PullRequestDraft; at: number | undefined } | undefined;
   const settled = new Set<string>();
+  const begun = new Set<string>();
   for (const entry of ctx.sessionManager.buildContextEntries()) {
     if (entry.type !== "custom" || entry.customType !== GITHUB_NOTICE) continue;
     const { data } = entry;
     const settles = (data as Partial<SettledEntry> | undefined)?.settles;
     if (typeof settles === "string") settled.add(settles);
+    const begins = (data as Partial<BegunEntry> | undefined)?.begins;
+    if (typeof begins === "string") begun.add(begins);
     if (isDraft(data))
       found = {
         draft: data.draft,
         at: Date.parse(entry.timestamp) || undefined,
       };
   }
-  const draft =
+  const open =
     found && !settled.has(found.draft.id) && found.draft.cwd === ctx.cwd
       ? found
       : undefined;
+  const cut = open && begun.has(open.draft.id) ? open.draft : undefined;
+  const draft = cut ? undefined : open;
   if (before && before.id !== draft?.draft.id) withdraw(before.id);
   waiting = draft?.draft;
-  if (draft) {
-    ask(draft.draft.id, draft.at);
-    tellModel(pi, draft.draft);
-  }
+  if (draft) ask(draft.draft.id, draft.at, draftContext(draft.draft));
   if (before?.id !== waiting?.id) changed();
+  return cut;
 }
 
 /** Forgets what waited: for tests, as a new session does. */

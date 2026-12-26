@@ -21,6 +21,7 @@ import {
   type PrResolution,
   type PullRequest,
   type PullRequestDetail,
+  pullRequestHead,
   pushBranch,
   pushDestinations,
   type RepoRef,
@@ -45,17 +46,22 @@ import {
 } from "./context.ts";
 import { checkGlyph, hiddenThreadCount } from "./display.ts";
 import {
+  beginDraft,
   draftBody,
+  findDraft,
   intact,
+  normalized,
+  type PullRequestDraft,
   postDraft,
   settleDraft,
-  spendDraft,
   waitingDraft,
 } from "./draft.ts";
 import { githubNotice } from "./notice.ts";
 import {
   currentPullRequest,
   ensureDetail,
+  freshPullRequest,
+  freshRepository,
   github,
   refreshIndex,
 } from "./store.ts";
@@ -411,6 +417,10 @@ const command = defineCommand<PrInvocation>({
       usage: "",
       description: "refetch the index and this pull request",
       run: async (_rest, inv) => {
+        // The repository too: origin may be another one than it was.
+        const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd);
+        if (snapshot !== undefined)
+          await freshRepository(inv.pi, snapshot.commonDir);
         const at = await locate(inv);
         if (at === undefined) return;
         await refreshIndex(inv.pi, at.snapshot.commonDir, { force: true });
@@ -456,9 +466,8 @@ const command = defineCommand<PrInvocation>({
       description:
         "take it out of draft, once final acceptance passed where an objective owns the branch",
       run: async (_rest, inv) => {
-        const at = await locate(inv);
-        if (at === undefined) return;
-        await runReady(inv.pi, inv.ctx, at.snapshot, inv.number);
+        const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd);
+        await runReady(inv.pi, inv.ctx, snapshot, inv.number);
       },
     }),
   },
@@ -582,29 +591,36 @@ async function recheck(
 }
 
 /**
- * `/pr ready`: revalidates the one pull request before acting and refuses
- * while the branch has commits GitHub has not seen. It asks nothing: where
- * a workflow owns the branch it marks the pull request ready only when its
- * final acceptance passed for the very commit the pull request points at,
- * running it first where it is due, and says what it did.
+ * `/pr ready`: looks the repository and the one pull request up afresh
+ * (`freshPullRequest`) and refuses while the branch has commits GitHub has
+ * not seen. It asks nothing: where a workflow owns the branch it marks the
+ * pull request ready only when its final acceptance passed for the very
+ * commit the pull request points at, running it first where it is due.
+ * Right before it marks, GitHub is asked which commit the pull request is
+ * at, with or without such a workflow. What it did names the pull request
+ * and what it merges into.
  */
 async function runReady(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
-  snapshot: WorktreeSnapshot,
+  snapshot: WorktreeSnapshot | undefined,
   number: number | undefined,
 ): Promise<void> {
-  await refreshIndex(pi, snapshot.commonDir, { force: true });
-  const resolution = requirePr(
-    await currentPullRequest(pi, snapshot, { number }),
-  );
+  const fresh = await freshPullRequest(pi, snapshot, { number });
+  if (fresh.kind === "unknown") {
+    ctx.ui.notify(`/pr ready: ${fresh.reason}`, "warning");
+    return;
+  }
+  const { repo } = fresh;
+  const resolution = requirePr(fresh.resolution);
   const note = aheadNote(resolution);
   if (note !== "") {
     throw new Error(`/pr ready refused: ${note}`);
   }
   const { pr } = resolution;
+  const named = `#${pr.number} (${pr.branch} into ${pr.base})`;
   if (!pr.isDraft) {
-    ctx.ui.notify(`#${pr.number} is already ready for review`, "info");
+    ctx.ui.notify(`${named} is already ready for review`, "info");
     return;
   }
   const delivery = await deliveryFor(
@@ -615,36 +631,24 @@ async function runReady(
       throw error;
     }),
   );
-  if (delivery) {
-    // Right before it is published: the objective as it was verified, and
-    // the pull request on GitHub at that very commit.
-    await recheck(ctx, pr.branch, delivery);
-    const result = await pi.exec(
-      "gh",
-      [
-        "pr",
-        "view",
-        String(pr.number),
-        "--repo",
-        requireRepo().slug,
-        "--json",
-        "headRefOid",
-      ],
-      { cwd: ctx.cwd },
+  // Right before it is published: the objective as it was verified, and
+  // the pull request on GitHub at that very commit, or at the checkout's.
+  if (delivery) await recheck(ctx, pr.branch, delivery);
+  const expected = delivery?.tip ?? resolution.localHead;
+  const there = await pullRequestHead(pi, repo, pr.number);
+  if (there !== expected)
+    throw new Error(
+      delivery
+        ? `Not marked ready: ${named} on GitHub does not point at the verified commit ${expected.slice(0, 7)}. Push it first.`
+        : `Not marked ready: ${named} on GitHub is at ${there.slice(0, 7)}, and this checkout at ${expected.slice(0, 7)}. Push or fetch first.`,
     );
-    if (result.code !== 0) throw new Error(result.stderr);
-    if (JSON.parse(result.stdout).headRefOid !== delivery.tip)
-      throw new Error(
-        `Not marked ready: #${pr.number} on GitHub does not point at the verified commit ${delivery.tip.slice(0, 7)}. Push it first.`,
-      );
-  }
-  await markReady(pi, requireRepo(), pr.number);
-  await refreshIndex(pi, snapshot.commonDir, { force: true });
+  await markReady(pi, repo, pr.number);
+  if (snapshot) await refreshIndex(pi, snapshot.commonDir, { force: true });
   githubNotice(
     pi,
     delivery
-      ? `#${pr.number} is ready for review: final acceptance passed for ${delivery.tip.slice(0, 7)}`
-      : `#${pr.number} is ready for review`,
+      ? `${named} is ready for review: final acceptance passed for ${delivery.tip.slice(0, 7)}`
+      : `${named} is ready for review`,
     "success",
   );
 }
@@ -666,8 +670,9 @@ async function headOf(pi: ExtensionAPI, cwd: string): Promise<string> {
  * context provider that refuses the branch (a workflow whose work on it is
  * unfinished) stops it before the drafter runs.
  *
- * The index is force-refreshed first: a stale `none` is what would send
- * `gh pr create` at a branch that already has a pull request.
+ * The repository and its pull requests are looked up afresh first
+ * (`freshPullRequest`): a stale `none` is what would draft for a branch
+ * that already has a pull request, or for a repository origin has left.
  */
 async function runCreate(
   pi: ExtensionAPI,
@@ -676,15 +681,12 @@ async function runCreate(
   requestedBase: string | undefined,
   ready: boolean,
 ): Promise<void> {
-  const commonDir = snapshot?.commonDir;
-  if (commonDir !== undefined) {
-    await refreshIndex(pi, commonDir, { force: true });
-  }
-  const resolution = await currentPullRequest(pi, snapshot);
-  if (resolution.kind === "unknown") {
-    ctx.ui.notify(`/pr create: ${resolution.reason}`, "warning");
+  const fresh = await freshPullRequest(pi, snapshot);
+  if (fresh.kind === "unknown") {
+    ctx.ui.notify(`/pr create: ${fresh.reason}`, "warning");
     return;
   }
+  const { repo, resolution } = fresh;
   if (resolution.kind === "pr") {
     ctx.ui.notify(
       `${resolution.branch} already has ${headline(resolution.pr)}`,
@@ -693,7 +695,6 @@ async function runCreate(
     return;
   }
 
-  const repo = requireRepo();
   const branch = resolution.branch;
   const base = requestedBase ?? (await defaultBranch(pi, repo));
 
@@ -760,14 +761,15 @@ async function runCreate(
     head,
     commits,
     ready,
-    title: result.value.title.trim(),
-    body: result.value.body.trim(),
+    title: result.value.title,
+    body: result.value.body,
     ...(delivery
       ? {
           delivery: {
             tip: delivery.tip,
             verdict: delivery.verdict,
             ...(delivery.objective ? { objective: delivery.objective } : {}),
+            ...(delivery.verify ? { verifiable: true as const } : {}),
           },
         }
       : {}),
@@ -829,7 +831,10 @@ export async function answerDraft(
     );
   // What is public of it already, wherever the draft's end is told.
   const { pushed } = draft;
-  const kept = `${draft.branch} stays pushed to origin`;
+  const kept =
+    pushed === "unknown"
+      ? `${draft.branch} may be pushed to origin, which GitHub did not say`
+      : `${draft.branch} stays pushed to origin`;
   if (reply === "decline") {
     settleDraft(
       pi,
@@ -849,8 +854,8 @@ export async function answerDraft(
     };
   }
   if (reply === "change") {
-    const title = change.title?.trim();
-    const body = change.body?.trim();
+    const title = change.title && normalized(change.title);
+    const body = change.body && normalized(change.body);
     if (!title && !body)
       return refused(
         "Nothing changed: `change` needs the new `title`, the new `body`, or both, whole, as the user asked for them.",
@@ -910,27 +915,21 @@ export async function answerDraft(
       `git does not say where origin pushes to (${errorMessage(error)})`,
     );
   }
-  const elsewhere = destinations.find((to) => to?.slug !== draft.repo);
-  if (
-    destinations.length === 0 ||
-    elsewhere !== undefined ||
-    destinations.includes(undefined)
-  )
+  const elsewhere = destinations.find((to) => to.repo?.slug !== draft.repo);
+  if (destinations.length === 0 || elsewhere !== undefined)
     return stale(
-      `origin pushes to ${elsewhere?.slug ?? "a place that is no repository on GitHub"} now, not to ${draft.repo}`,
+      `origin pushes to ${elsewhere?.repo?.slug ?? "a place that is no repository on GitHub"} now, not to ${draft.repo}`,
     );
-  const repo = requireRepo();
+  // The repository as it is now, and a list GitHub gave just now: only
+  // that says that the branch has no pull request.
+  const fresh = await freshPullRequest(pi, snapshot);
+  if (fresh.kind === "unknown")
+    return unsure(
+      `GitHub did not say whether ${draft.branch} has a pull request (${fresh.reason.replace(/\.$/, "")})`,
+    );
+  const { repo, resolution } = fresh;
   if (repo.slug !== draft.repo)
     return stale(`the repository is ${repo.slug} now, not ${draft.repo}`);
-  // Only a list GitHub gave just now says that the branch has no pull request.
-  if (
-    (await refreshIndex(pi, snapshot.commonDir, { force: true })) === undefined
-  )
-    return unsure(
-      `GitHub did not say whether ${draft.branch} has a pull request (${github.get().lastFailure ?? "it is out of reach"})`,
-    );
-  const resolution = await currentPullRequest(pi, snapshot);
-  if (resolution.kind === "unknown") return unsure(resolution.reason);
   if (resolution.kind === "pr")
     return stale(
       `${resolution.branch} already has #${resolution.pr.number} ${resolution.pr.title}`,
@@ -968,63 +967,149 @@ export async function answerDraft(
     return stale(
       `the objective on ${draft.branch} is not as the draft showed it (${now ? `final acceptance: ${now.verdict}` : "none owns the branch now"}). /obj status says where it stands`,
     );
-  // The reply is used up here, whatever comes of the publication.
-  spendDraft(draft.id);
-  ctx.ui.notify(
-    `Pushing ${draft.head.slice(0, 7)} to ${draft.branch} on origin…`,
-    "info",
-  );
-  let reached = pushed === true;
+  // The reply is used up here, whatever comes of the publication, and the
+  // chat says that it began before anything leaves this machine.
+  publishing.add(draft.id);
   try {
-    // The commit that was shown and no other, whatever the branch holds by now.
-    await pushBranch(pi, ctx.cwd, draft.branch, draft.head, {
-      track: !draft.delivery,
-    });
-    reached = true;
-    const there = await remoteHead(pi, repo, draft.branch);
-    if (there !== draft.head)
-      throw new Error(
-        `GitHub has ${there.slice(0, 7)} for ${draft.branch}, not the ${draft.head.slice(0, 7)} of the draft`,
+    beginDraft(
+      pi,
+      draft.id,
+      `Pushing ${draft.head.slice(0, 7)} to ${draft.branch} on origin, and opening the pull request…`,
+    );
+    try {
+      // The commit that was shown and no other, whatever the branch holds
+      // by now, to the very places that were checked.
+      for (const to of destinations)
+        await pushBranch(pi, ctx.cwd, to.url, draft.branch, draft.head, {
+          track: !draft.delivery,
+        });
+      const there = await remoteHead(pi, repo, draft.branch);
+      if (there !== draft.head)
+        throw new Error(
+          `GitHub has ${there?.slice(0, 7) ?? "no commit"} for ${draft.branch}, not the ${draft.head.slice(0, 7)} of the draft`,
+        );
+      const url = await createPullRequest(pi, repo, {
+        head: draft.branch,
+        base: draft.base,
+        title: draft.title,
+        body: draftBody(draft),
+        draft: !draft.ready,
+      });
+      settleDraft(
+        pi,
+        draft.id,
+        `Opened ${draft.ready ? "" : "draft "}${url}`,
+        "success",
       );
-    const url = await createPullRequest(pi, repo, {
-      head: draft.branch,
-      base: draft.base,
-      title: draft.title,
-      body: draftBody(draft),
-      draft: !draft.ready,
-    });
-    await refreshIndex(pi, snapshot.commonDir, { force: true });
-    settleDraft(
-      pi,
-      draft.id,
-      `Opened ${draft.ready ? "" : "draft "}${url}`,
-      "success",
-    );
-    return {
-      model: `Opened ${draft.ready ? "the pull request" : "the draft pull request"} ${url}, as the draft showed it.`,
-      user: "",
-      level: "success",
-      told: true,
-    };
-  } catch (error) {
-    const why = errorMessage(error).replace(/\.$/, "");
-    const public_ = reached
-      ? `${draft.branch} is pushed to origin`
-      : "Nothing was pushed";
-    settleDraft(
-      pi,
-      draft.id,
-      `The pull request was not opened: ${why}. ${public_}. The draft is asked again below: a new reply tries again.`,
-      "error",
-    );
-    // A new question, which says what is public by now: the old reply opens nothing more.
-    const { id: _id, pushed: _pushed, ...rest } = draft;
-    postDraft(pi, { ...rest, ...(reached ? { pushed: true as const } : {}) });
-    return {
-      model: `The pull request was not opened: ${why}. ${public_}. The draft is in the chat again as a new question; this reply is used up, so stop here and let the user reply to it.`,
-      user: "",
-      level: "error",
-      told: true,
-    };
+      await refreshIndex(pi, snapshot.commonDir, { force: true });
+      return {
+        model: `Opened ${draft.ready ? "the pull request" : "the draft pull request"} ${url}, as the draft showed it.`,
+        user: "",
+        level: "success",
+        told: true,
+      };
+    } catch (error) {
+      const said = await afterCut(
+        pi,
+        ctx,
+        draft,
+        `The pull request was not opened: ${errorMessage(error).replace(/\.$/, "")}`,
+      );
+      return {
+        model: `${said} This reply is used up, so stop here.`,
+        user: "",
+        level: "error",
+        told: true,
+      };
+    }
+  } finally {
+    publishing.delete(draft.id);
   }
+}
+
+/** The drafts whose publication, or the look after it, runs in this process now. */
+const publishing = new Set<string>();
+
+/**
+ * Says what came of a publication of `draft` that did not end with an open
+ * pull request (`why`, without its period), by looking at GitHub: nothing
+ * of what a failed command printed says what it left there. What GitHub
+ * does not say is said as not known, never as nothing. Unless a pull
+ * request is open by now, the draft is asked again as a new question that
+ * says what is public. Returns what was said.
+ */
+async function afterCut(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  draft: PullRequestDraft,
+  why: string,
+): Promise<string> {
+  const snapshot = await refreshWorktrees(pi, draft.cwd).catch(() => undefined);
+  const fresh = await freshPullRequest(pi, snapshot).catch(
+    (): Awaited<ReturnType<typeof freshPullRequest>> => ({
+      kind: "unknown",
+      reason: "",
+    }),
+  );
+  // Only of the very repository and branch the draft was for.
+  const known =
+    fresh.kind === "fresh" &&
+    fresh.repo.slug === draft.repo &&
+    fresh.resolution.branch === draft.branch
+      ? fresh
+      : undefined;
+  if (known?.resolution.kind === "pr") {
+    const { pr } = known.resolution;
+    const said = `${why}. GitHub has #${pr.number} open for ${draft.branch} all the same: ${pr.url}`;
+    settleDraft(pi, draft.id, said, "warning");
+    return `${said}.`;
+  }
+  let there: string | undefined | "unknown" = "unknown";
+  if (known)
+    there = await remoteHead(pi, known.repo, draft.branch).catch(
+      () => "unknown" as const,
+    );
+  const pushed =
+    there === draft.head ? true : there === "unknown" ? "unknown" : undefined;
+  const branch = `${draft.branch}`;
+  const public_ =
+    pushed === true
+      ? `${branch} is pushed to origin`
+      : pushed === "unknown"
+        ? `${branch} may have been pushed to origin: GitHub did not say`
+        : there === undefined
+          ? `GitHub has no ${branch}: nothing was pushed`
+          : `GitHub has ${String(there).slice(0, 7)} for ${branch}, not the ${draft.head.slice(0, 7)} of the draft`;
+  const opened = known
+    ? "No pull request is open"
+    : "A pull request may have been opened, which /pr refresh shows";
+  const said = `${why}. ${public_}. ${opened}. The draft is asked again below: a new reply tries again.`;
+  settleDraft(pi, draft.id, said, "error");
+  // A new question, which says what is public by now: the old reply opens nothing more.
+  if (ctx.cwd === draft.cwd) {
+    const { id: _id, pushed: _pushed, ...rest } = draft;
+    postDraft(pi, { ...rest, ...(pushed ? { pushed } : {}) });
+  }
+  return said;
+}
+
+/**
+ * Has the draft that waited in the chat of `ctx` wait again (`findDraft`): as a
+ * session begins, and after the chat lost entries. One whose publication a
+ * session that ended had begun is looked at on GitHub first (`afterCut`),
+ * beside whatever the session does: nobody waits for it.
+ */
+export function restoreDraft(pi: ExtensionAPI, ctx: ExtensionContext): void {
+  const cut = findDraft(ctx);
+  if (!cut || publishing.has(cut.id)) return;
+  publishing.add(cut.id);
+  void afterCut(
+    pi,
+    ctx,
+    cut,
+    `The publication of the pull request for ${cut.branch} was cut off before its end`,
+  )
+    // A session that ended meanwhile says nothing: its successor looks again.
+    .catch(() => {})
+    .finally(() => publishing.delete(cut.id));
 }

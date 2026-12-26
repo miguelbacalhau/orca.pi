@@ -732,12 +732,6 @@ export interface DoctorCommandDeps {
    * have it over what its successor recorded since.
    */
   live?(): void;
-  /**
-   * Tells the model, with the user's next message and never by a turn, what
-   * the chat asks them now. Without it nobody is told: the question waits all
-   * the same.
-   */
-  note?(content: string): void;
   /** Whether this session's chat can show a question; a hosted one's cannot. */
   asks?(): boolean;
 }
@@ -852,8 +846,8 @@ function putQuestion(
   }
   if (deps.asks?.() === false) return;
   postDocument(deps.pi, questionEntry(question));
-  ask(question.id);
-  deps.note?.(questionNote(question));
+  // The model hears of it with the user's next message, if it still waits then.
+  ask(question.id, undefined, questionNote(question));
 }
 
 /** The entry of the chat of `ctx` with the document that asks `id`, as it shows it now. */
@@ -876,7 +870,7 @@ function askedBy(ctx: ExtensionContext, id: string) {
  */
 export async function askDoctorAgain(
   ctx: ExtensionContext,
-  deps: Pick<DoctorCommandDeps, "pi" | "note" | "live">,
+  deps: Pick<DoctorCommandDeps, "pi" | "live">,
   repo: Repository,
 ): Promise<boolean> {
   const question = readDoctorQuestion(repo);
@@ -898,9 +892,12 @@ export async function askDoctorAgain(
   const entry = askedBy(ctx, question.id);
   if (!entry) postDocument(deps.pi, questionEntry(question));
   // By when it was put there: beside another question the later one is asked.
-  ask(question.id, (entry && Date.parse(entry.timestamp)) || undefined);
   // Told again: what the model heard before went with the session that ended.
-  deps.note?.(questionNote(question));
+  ask(
+    question.id,
+    (entry && Date.parse(entry.timestamp)) || undefined,
+    questionNote(question),
+  );
   return true;
 }
 

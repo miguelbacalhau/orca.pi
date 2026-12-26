@@ -589,9 +589,19 @@ the loaded objective and are named `obj_*`. Where things live:
   (`userSaw`), and only what the draft showed, at the commit it was shown for, after every check a
   publication had before. A changed draft is a new question: its id ends in a digest of all that
   is acted on (`draftDigest`), checked when it is restored and when it is answered (`intact`).
-  Right before the push everything is looked up afresh and must succeed: where origin pushes
-  to, that no pull request is open, the objective's delivery. The recorded commit is what is
-  pushed, and the reply is used up once publishing begins (`spendDraft`). Final acceptance runs for a pull
+  Its title and text are normalized once, as it is posted (`normalized`), before they are hashed.
+  Whatever drafts, opens or marks ready first takes the one fresh look (`freshPullRequest` of the
+  store): the repository probed again, what was cached of another one dropped, a list GitHub gave
+  just now, and no choice among several pull requests of a branch. Right before the push
+  everything must have answered: where origin pushes to, that no pull request is open, the
+  objective's delivery. The recorded commit is what is pushed, to the very URLs that were checked
+  and never to `origin` by name, and the reply is used up once publishing begins: `beginDraft`
+  says so in the chat before the push. Whatever then ends without an open pull request, a
+  session's end included (`restoreDraft` finds the entry), is said from a look at GitHub
+  (`afterCut`): what it does not say is "may have been pushed", never "nothing was".
+  What the model hears of a question in the chat (a draft, the doctor's) goes with `ask`
+  (`core/answers`' `tells`), handed over once as its next run begins and only while the question
+  still waits; never queue it in Pi, where nothing takes it back. Final acceptance runs for a pull
   request only where it is to be ready, said before it starts; a draft says that it is unverified.
 - Health (`README.md`, Health) is `health-store.ts` (signals and entries, pure over a directory),
   `health-runner.ts` (the one validator of a directory, and the words of its pills),

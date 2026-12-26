@@ -89,6 +89,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       // The answers' first: mentions rewrites what is sent.
       ["on", "input"],
+      ["on", "before_agent_start"],
       ["on", "input"],
       ["on", "before_agent_start"],
       ["registerMessageRenderer", "mentions"],

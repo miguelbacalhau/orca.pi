@@ -9,6 +9,7 @@ import {
   type PullRequestDetail,
   probe,
   pullRequestTarget,
+  type RepoRef,
   resolvePullRequest,
 } from "../../core/github/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
@@ -164,6 +165,87 @@ export async function currentPullRequest(
   } catch (error) {
     recordFailure(reasonOf(error));
     return { kind: "unknown", reason: unavailableReason() };
+  }
+}
+
+/** What `freshPullRequest` found: the repository as it is now, and the pull request. */
+export type Fresh =
+  | {
+      kind: "fresh";
+      repo: RepoRef;
+      resolution: Exclude<PrResolution, { kind: "unknown" }>;
+    }
+  | { kind: "unknown"; reason: string };
+
+/**
+ * The repository behind `commonDir` as it is now, probed again: nothing a
+ * session remembers says where origin points by now. What was cached of
+ * another repository is dropped with it.
+ */
+export async function freshRepository(
+  exec: Exec,
+  commonDir: string,
+): Promise<Capability> {
+  const capability = await probe(exec, commonDir);
+  const state = store.get();
+  const was = state.capability;
+  const same =
+    was?.kind === "ready" &&
+    capability.kind === "ready" &&
+    was.repo.slug === capability.repo.slug;
+  store.set(
+    same ? { ...state, capability } : { ...initialGithubState(), capability },
+  );
+  return capability;
+}
+
+/**
+ * The one look before anything is drafted, published or marked ready: the
+ * repository probed again (`freshRepository`), a list GitHub gave just now,
+ * and the pull request of the worktree's branch, or the one `number` names.
+ * Whatever does not answer is `unknown`, and so is a branch with several
+ * open pull requests when none was named: which one is meant is not ours
+ * to choose.
+ */
+export async function freshPullRequest(
+  exec: Exec,
+  snapshot: WorktreeSnapshot | undefined,
+  opts: { number?: number } = {},
+): Promise<Fresh> {
+  const target = pullRequestTarget(snapshot);
+  if (target.kind === "unknown") return target;
+  const capability = await freshRepository(exec, target.commonDir);
+  if (capability.kind !== "ready")
+    return { kind: "unknown", reason: capability.reason };
+  const { repo } = capability;
+  try {
+    const prs = await listOpenPullRequests(exec, repo);
+    store.set({
+      ...store.get(),
+      index: { prs, fetchedAt: Date.now() },
+      lastFailure: undefined,
+    });
+    const several = prs.filter((pr) => pr.branch === target.branch);
+    if (opts.number === undefined && several.length > 1)
+      return {
+        kind: "unknown",
+        reason: `${target.branch} has ${several.length} open pull requests (${several.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /pr ${several[0]?.number} ready`,
+      };
+    const resolution = await resolvePullRequest(
+      exec,
+      snapshot,
+      { prs, repo },
+      opts,
+    );
+    return resolution.kind === "unknown"
+      ? resolution
+      : { kind: "fresh", repo, resolution };
+  } catch (error) {
+    recordFailure(reasonOf(error));
+    return {
+      kind: "unknown",
+      reason: reasonOf(error),
+    };
   }
 }
 

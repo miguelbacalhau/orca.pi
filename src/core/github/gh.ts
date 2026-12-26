@@ -667,20 +667,24 @@ export async function openInBrowser(
 }
 
 /**
- * Pushes the commit `tip` to `branch` on origin, and no other: whatever the
- * branch came to hold since is not sent. `git push -u` sets no upstream for
- * a commit, so with `track` the branch is pointed at what was pushed
- * afterwards, as `-u` would have. It is git rather than `gh`, and `/pr`
- * needs it, so it lives here instead of reaching into `core/worktree`.
+ * Pushes the commit `tip` to `branch` at `url`, and no other: whatever the
+ * branch came to hold since is not sent. It goes to the URL that was checked
+ * (`pushDestinations`), not to `origin` by name, which may be another place
+ * by the time git resolves it. A push to a URL moves no remote-tracking
+ * branch, so origin's is set to what was pushed, as a push to origin would
+ * have, and with `track` the branch is pointed at it, as `-u` would have.
+ * It is git rather than `gh`, and `/pr` needs it, so it lives here instead
+ * of reaching into `core/worktree`.
  */
 export async function pushBranch(
   exec: Exec,
   cwd: string,
+  url: string,
   branch: string,
   tip: string,
   opts: { track?: boolean } = {},
 ): Promise<void> {
-  const args = ["push", "origin", `${tip}:refs/heads/${branch}`];
+  const args = ["push", url, `${tip}:refs/heads/${branch}`];
   const result = await exec.exec("git", args, {
     cwd,
     timeout: PUSH_TIMEOUT_MS,
@@ -689,6 +693,9 @@ export async function pushBranch(
     throw new GhError("git", args, result);
   }
   // The push went through: a branch that tracks nothing is no failure of it.
+  await exec.exec("git", ["update-ref", `refs/remotes/origin/${branch}`, tip], {
+    cwd,
+  });
   if (opts.track)
     await exec.exec(
       "git",
@@ -697,16 +704,22 @@ export async function pushBranch(
     );
 }
 
+/** Where a push to origin goes: the URL git would use, and the repository it names. */
+export interface PushDestination {
+  url: string;
+  /** Undefined for a URL that names no repository on GitHub. */
+  repo: RepoRef | undefined;
+}
+
 /**
- * Every repository a push to origin from `cwd` goes to, as git resolves it
- * now: `pushurl` where one is set, `insteadOf` applied. Asked afresh, since
- * a cached remote says nothing of where the next push lands. One that does
- * not parse is undefined.
+ * Every place a push to origin from `cwd` goes to, as git resolves it now:
+ * `pushurl` where one is set, `insteadOf` applied. Asked afresh, since a
+ * cached remote says nothing of where the next push lands.
  */
 export async function pushDestinations(
   exec: Exec,
   cwd: string,
-): Promise<(RepoRef | undefined)[]> {
+): Promise<PushDestination[]> {
   const args = ["remote", "get-url", "--push", "--all", "origin"];
   const result = await exec.exec("git", args, { cwd });
   if (result.code !== 0) throw new GhError("git", args, result);
@@ -714,22 +727,47 @@ export async function pushDestinations(
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "")
-    .map(parseRemoteUrl);
+    .map((url) => ({ url, repo: parseRemoteUrl(url) }));
 }
 
-/** The commit GitHub has for `branch` of `repo`. */
+/**
+ * The commit GitHub has for `branch` of `repo`: undefined when it says that
+ * there is no such branch, and a throw when it does not say.
+ */
 export async function remoteHead(
   exec: Exec,
   repo: RepoRef,
   branch: string,
-): Promise<string> {
-  return gh(exec, [
+): Promise<string | undefined> {
+  const args = [
     "api",
     ...(repo.host === "github.com" ? [] : ["--hostname", repo.host]),
     `repos/${repo.owner}/${repo.name}/git/ref/heads/${branch}`,
     "--jq",
     ".object.sha",
+  ];
+  const result = await exec.exec("gh", args, { timeout: TIMEOUT_MS });
+  if (result.code === 0) return result.stdout.trim();
+  if (/\b404\b/.test(result.stderr)) return undefined;
+  throw new GhError("gh", args, result);
+}
+
+/** The commit GitHub has as the head of pull request `number` of `repo`. */
+export async function pullRequestHead(
+  exec: Exec,
+  repo: RepoRef,
+  number: number,
+): Promise<string> {
+  const output = await gh(exec, [
+    "pr",
+    "view",
+    String(number),
+    "--repo",
+    repo.slug,
+    "--json",
+    "headRefOid",
   ]);
+  return text(record(JSON.parse(output)).headRefOid);
 }
 
 /**
