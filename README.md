@@ -210,24 +210,35 @@ works: "Discuss only: talk this through and make no code changes."
 
 ### A git view on `g`
 
-A screen in place of the chat. Worktrees are on the left. The active worktree's status, and as
-much of its log as fits, are on the right. The mode box and the input stay at the bottom. With
-GitHub reachable, a Pull requests box under the worktrees lists every open pull request: its
-number, check verdict, review decision, and branch. The number is a link, so clicking it opens
-the pull request.
+A screen in place of the chat. The worktrees are in one box, with the cursor on the active
+one as it opens. With GitHub reachable, a Pull requests box under them lists every open pull
+request: its number, check verdict, review decision, branch and title. The number is a link, so
+clicking it opens the pull request. The status of the active worktree, and as much of its log
+as fits, are beside them from 120 columns and under them on a narrower screen; their titles say
+whose they are.
 
 | Key | Action |
 |---|---|
-| `w` | Focus the worktree list |
-| `j` / `k` | Move |
-| `tab` | Move between the worktree and pull request lists |
-| `enter` | Switch to the worktree, or open the pull request in the browser |
-| `d` / `x` | Set default, remove the selection |
-| `a` / `c` / `r` | Add a worktree, commit, refresh |
+| `tab` / `shift+tab` | Move between the worktree and pull request lists; each keeps its cursor |
+| `enter` | Switch to the selected worktree, or review the selected pull request here |
+| `v` | Review the pull request of the selected worktree, or the selected pull request |
 | `o` | Open the selected pull request in the browser |
-| `v` | Open the pull request's review: its unresolved threads fill the screen |
-| `A` / `p` | In a review: include resolved and bot threads, refetch |
-| `esc` | Pop the review, then clear focus, then leave |
+| `d` / `X` | Make the selected worktree the default, remove it |
+| `a` / `c` | Add a worktree, commit |
+| `r` | Read everything again: the worktrees, the status and log, and GitHub |
+| `esc` | From a review back to the lists; from the lists, close |
+
+The last row offers what does something for the selected row: on the active worktree there is
+nothing to switch to or to remove, and `v` is there only for a worktree that has a
+pull request. A key is not offered, and does nothing, where its command would only refuse: `X`
+on the default worktree or a locked one, `o` while the session is at the bare root or on a
+detached HEAD, `c` with no active worktree to commit in.
+Inside an objective the keys that change the worktrees are not on the last row: the objective
+answers each with why it does not run it. A review is one box with every unresolved thread whole, by file, and the
+submitted reviews; `j` / `k` and the page keys scroll it, and its bottom border says how much
+is below. There, `o` opens the browser and `A` shows resolved threads and those of bots too.
+What could not be read is said in the box, and `r` reads again; threads that could not be read
+again stay, under a line that says they are the read before.
 
 ### Live agents on `a`
 

@@ -14,7 +14,7 @@ import {
   type GitPanel,
   type PullRequestIndex,
 } from "../../../src/modes/git/mode.ts";
-import { detail, index, pullRequest } from "./fixture.ts";
+import { detail, index, pullRequest, thread } from "./fixture.ts";
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -42,6 +42,11 @@ const panel: GitPanel = {
   snapshot,
   status: [" M a.ts", "?? b.ts"],
   log: ["abc1234 feat: one"],
+};
+/** The same with the active worktree as the default one: `main` is one that can go. */
+const loose: GitPanel = {
+  ...panel,
+  snapshot: { ...snapshot, default: "/r/feature-x" },
 };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 function deferred() {
@@ -80,9 +85,14 @@ function setup(prs: PullRequestIndex | undefined = undefined) {
   };
   /** A key that comes before the frame its predecessor asked for. */
   const fast = (key: string) => def.handleInput(key, mode);
-  /** The screen at 100×40, its blank fill rows trimmed away. */
-  const render = () =>
-    def.renderScreen?.(100, 40, theme).join("\n").trimEnd() ?? "";
+  /** The screen at 100×40. */
+  const render = (width = 100, height = 40) =>
+    def.renderScreen?.(width, height, theme).join("\n") ?? "";
+  /** Its last row: the keys. */
+  const hint = () =>
+    (def.renderScreen?.(160, 40, theme).at(-1) ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
   /** A key of somebody who saw the screen: a frame is drawn before it. */
   const send = (key: string) => {
     render();
@@ -98,6 +108,7 @@ function setup(prs: PullRequestIndex | undefined = undefined) {
     send,
     fast,
     render,
+    hint,
     enter,
     dispatch,
     readPanel,
@@ -118,70 +129,69 @@ beforeEach(() => {
 });
 
 describe("git focus and actions", () => {
-  it("opens unfocused, ignores navigation and row actions, and w selects active", async () => {
+  it("opens with the cursor on the active worktree, moves it with the keys every list has, and stops at the ends", async () => {
     const t = setup();
     expect(t.def.entryKey).toBe("g");
     await t.enter();
-    for (const key of [
-      "j",
-      "k",
-      "\x1b[A",
-      "\x1b[B",
-      "\r",
-      "d",
-      "x",
-      "m",
-      "s",
-      "l",
-      "o",
-    ])
-      t.send(key);
-    expect(t.render()).not.toContain("›");
-    expect(t.dispatch).not.toHaveBeenCalled();
-    t.send("w");
-    expect(t.render()).toContain("› feature-x");
-    t.send("j");
-    expect(t.render()).toContain("› main");
-    t.send("j");
-    expect(t.render()).toContain("› feature-x");
-    t.send("\x1b[B");
-    expect(t.render()).toContain("› main");
-    t.send("\x1b[A");
-    expect(t.render()).toContain("› feature-x");
+    expect(t.render()).toContain("› feature-x *");
     t.send("k");
     expect(t.render()).toContain("› main");
-    expect(t.render()).toContain("Status");
-    expect(t.render()).toContain("Log");
+    // A list stops at its ends: it does not wrap.
+    t.send("k");
+    expect(t.render()).toContain("› main");
+    t.send("j");
+    expect(t.render()).toContain("› feature-x");
+    t.send("j");
+    expect(t.render()).toContain("› feature-x");
+    t.send("\x1b[A");
+    expect(t.render()).toContain("› main");
+    t.send("\x1b[B");
+    expect(t.render()).toContain("› feature-x");
+    t.send("g");
+    expect(t.render()).toContain("› main");
+    t.send("G");
+    expect(t.render()).toContain("› feature-x");
+    t.send("\x15");
+    expect(t.render()).toContain("› main");
+    t.send("\x04");
+    expect(t.render()).toContain("› feature-x");
+    // Pi's own scroll keys and the wheel move it too: the chat beneath never scrolls.
+    const scroll = t.def.scroller?.();
+    scroll?.({ pages: -1 });
+    expect(t.render()).toContain("› main");
+    scroll?.("end");
+    expect(t.render()).toContain("› feature-x");
+    scroll?.({ rows: -1 }, { x: 3, y: 1 });
+    expect(t.render()).toContain("› main");
+    // Over the status or the log the wheel moves nothing.
+    scroll?.({ rows: 1 }, { x: 3, y: 20 });
+    expect(t.render()).toContain("› main");
+    expect(t.render()).toContain("Status of feature-x · 2 changed");
+    expect(t.render()).toContain("Log of feature-x");
+    expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.readPanel).toHaveBeenCalledTimes(1);
     expect(t.readPanel).toHaveBeenCalledWith("/r/feature-x", false);
   });
 
-  it("clears focus on Escape, lets the second escape leave, and reopens unfocused", async () => {
+  it("closes on Escape from the overview: no step only clears a highlight, and a visit starts on the active worktree again", async () => {
     const t = setup();
     await t.enter();
-    t.send("w");
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).not.toContain("›");
-    t.send("d");
-    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("k");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
-    t.send("w");
     t.def.onExit?.(t.mode);
     await t.enter();
-    expect(t.render()).not.toContain("›");
+    expect(t.render()).toContain("› feature-x *");
   });
 
-  it("dispatches each row action only after selection and returns to normal", async () => {
+  it("dispatches each row action for the selected worktree and returns to normal", async () => {
     for (const [key, command] of [
       ["\r", "/git worktree switch main"],
       ["d", "/git worktree default main"],
-      ["x", "/git worktree remove main"],
+      ["X", "/git worktree remove main"],
     ] as const) {
       const t = setup();
+      t.readPanel.mockResolvedValue(loose);
       await t.enter();
-      t.send(key);
-      expect(t.dispatch).not.toHaveBeenCalled();
-      t.send("w");
       t.send("k");
       t.send(key);
       expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(command);
@@ -189,7 +199,155 @@ describe("git focus and actions", () => {
     }
   });
 
-  it("keeps add and commit available without a selection", async () => {
+  it("offers and does nothing that the command would only refuse", async () => {
+    // The default worktree is never removed.
+    const t = setup();
+    await t.enter();
+    t.send("k");
+    expect(t.hint()).toBe(
+      "enter switch · c commit · a add · d default ? keys · esc close",
+    );
+    t.send("X");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // Nor a locked one.
+    const stuck = setup();
+    stuck.readPanel.mockResolvedValue({
+      ...loose,
+      snapshot: {
+        ...snapshot,
+        default: "/r/feature-x",
+        entries: [
+          { ...entry("main"), locked: true, branch: undefined },
+          entry("feature-x"),
+        ],
+      },
+    });
+    await stuck.enter();
+    stuck.send("k");
+    expect(stuck.hint()).toBe(
+      "enter switch · c commit · a add · d default ? keys · esc close",
+    );
+    for (const key of ["X", "m"]) stuck.send(key);
+    expect(stuck.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps both lists where both fit, whichever has the focus: tab finds the way back", async () => {
+    const many = index();
+    const three = {
+      ...many,
+      prs: [1, 2, 3].map((number) => ({ ...pullRequest, number })),
+    };
+    const t = setup(three);
+    t.readPanel.mockResolvedValue({
+      ...panel,
+      snapshot: { ...snapshot, entries: [entry("feature-x")] },
+    });
+    await t.enter();
+    await flush();
+    const boxes = () =>
+      t
+        .render(80, 7)
+        .split("\n")
+        .filter((row) => row.startsWith("┌")).length;
+    expect(boxes()).toBe(2);
+    expect(t.render(80, 7).split("\n").at(-1)).toContain("tab pull requests");
+    t.fast("\t");
+    expect(boxes()).toBe(2);
+    expect(t.render(80, 7)).toMatch(/│ › \S*#1\S* /);
+    expect(t.render(160, 7).split("\n").at(-1)).toContain("tab worktrees");
+    t.fast("\t");
+    expect(t.render(80, 7)).toContain("│ › feature-x");
+  });
+
+  it("acts on no row too narrow to say which it is, and offers on one row what its keys do there", async () => {
+    const t = setup(index());
+    await t.enter();
+    await flush();
+    t.send("\t");
+    // Six columns: the cursor and `#`, no number.
+    t.render(6, 12);
+    for (const key of ["o", "\r", "v"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.screens.depth).toBe(1);
+    t.render(10, 12);
+    t.fast("\r");
+    expect(t.def.screens.depth).toBe(2);
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    // One row, the keys': no list is drawn, and nothing of them is offered.
+    const row = t.render(120, 1);
+    expect(row).toMatch(/^ +\? keys · esc close $/);
+    for (const key of ["c", "a"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.input).not.toHaveBeenCalled();
+  });
+
+  it("offers the browser only where the command opens it: not on a detached HEAD, nor at the bare root", async () => {
+    for (const snap of [
+      {
+        ...snapshot,
+        entries: [entry("main"), { ...entry("feature-x"), branch: undefined }],
+      },
+      { ...snapshot, active: undefined },
+    ]) {
+      const t = setup(index());
+      t.readPanel.mockResolvedValue({ ...panel, snapshot: snap });
+      await t.enter();
+      await flush();
+      t.send("\t");
+      // Nor a commit where no worktree is active to commit in.
+      expect(t.hint()).toBe(
+        snap.active === undefined
+          ? "enter review · a add · tab worktrees ? keys · esc close"
+          : "enter review · c commit · a add · tab worktrees ? keys · esc close",
+      );
+      t.send("c");
+      if (snap.active === undefined) expect(t.dispatch).not.toHaveBeenCalled();
+      else {
+        expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git commit");
+        t.dispatch.mockClear();
+        await t.enter();
+        await flush();
+        t.send("\t");
+      }
+      t.send("o");
+      expect(t.dispatch).not.toHaveBeenCalled();
+      t.send("\r");
+      await flush();
+      expect(t.render()).toContain("┌ #128");
+      expect(t.hint()).not.toContain("browser");
+      t.send("o");
+      expect(t.dispatch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("has no key that was retired: x removes nothing, w and p do nothing", async () => {
+    const t = setup(index());
+    await t.enter();
+    await flush();
+    t.send("k");
+    const before = t.render();
+    for (const key of ["x", "w", "p", "s", "l"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.render()).toBe(before);
+    expect(t.readPullRequests).toHaveBeenCalledTimes(1);
+    expect(t.readPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers on the last row what the keys do for the selected row, and does no more than it offers", async () => {
+    const t = setup();
+    await t.enter();
+    // The active worktree: nothing to switch to or to remove.
+    expect(t.hint()).toBe("c commit · a add · d default ? keys · esc close");
+    t.readPanel.mockResolvedValue(loose);
+    t.send("r");
+    await flush();
+    t.send("k");
+    expect(t.hint()).toBe(
+      "enter switch · c commit · a add · d default · X remove ? keys · esc close",
+    );
+  });
+
+  it("keeps add and commit available whatever is selected", async () => {
     const t = setup();
     await t.enter();
     t.send("c");
@@ -202,17 +360,17 @@ describe("git focus and actions", () => {
     expect(t.mode.switchTo).toHaveBeenCalledTimes(2);
   });
 
-  it("selects the first row at a bare root only after w, and handles an empty list", async () => {
+  it("selects the first row at a bare root, and handles an empty list", async () => {
     const t = setup();
     t.readPanel.mockResolvedValue({
       ...panel,
       snapshot: { ...snapshot, active: undefined },
     });
     await t.enter();
-    expect(t.render()).not.toContain("›");
-    t.send("w");
     expect(t.render()).toContain("› main");
     // Merging is git's own: the key of before does nothing.
+    t.send("j");
+    expect(t.hint()).not.toContain("merge");
     t.send("m");
     expect(t.dispatch).not.toHaveBeenCalled();
     t.readPanel.mockResolvedValue({
@@ -220,24 +378,55 @@ describe("git focus and actions", () => {
       snapshot: { ...snapshot, entries: [] },
     });
     await t.enter();
-    t.send("w");
-    t.send("j");
-    t.send("k");
-    t.send("d");
+    expect(t.render()).toContain("No worktrees.");
+    for (const key of ["j", "k", "d", "\r", "X", "m", "v"]) t.send(key);
     expect(t.render()).not.toContain("›");
     expect(t.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("shows its keys on ?, every group of them, and Escape is back at the lists", async () => {
+    const t = setup(index());
+    await t.enter();
+    await flush();
+    t.send("?");
+    const keys = t.render(120, 40);
+    expect(keys).toContain("┌ Git · keys ─");
+    for (const text of [
+      "A worktree",
+      "switch to it",
+      "review its pull request here",
+      "make it the default",
+      "X      remove it",
+      "A pull request",
+      "enter  v  review it here",
+      "open it in the browser",
+      "The repository",
+      "commit what is changed in the active worktree",
+      "add a worktree",
+    ])
+      expect(keys).toContain(text);
+    // tab is one of the keys of every mode: it is listed once.
+    expect(keys.match(/tab {2}shift\+tab/g)).toHaveLength(1);
+    // No key acts from there.
+    for (const key of ["c", "d", "X", "\r"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    // Nor on a row before the lists are drawn again: the last frame was the keys.
+    for (const key of ["d", "X", "\r", "m"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.render()).toContain("┌ Worktrees · 2");
   });
 });
 
 describe("a key acts only on what a frame drew", () => {
   it("acts on no worktree the cursor moved to since the last frame", async () => {
-    for (const key of ["\r", "d", "x"]) {
+    for (const key of ["\r", "d", "X"]) {
       const t = setup();
+      t.readPanel.mockResolvedValue(loose);
       await t.enter();
-      t.send("w");
       // The frame has feature-x selected: the next two keys come before another.
       expect(t.render()).toContain("› feature-x");
-      t.fast("j");
+      t.fast("k");
       t.fast(key);
       expect(t.dispatch).not.toHaveBeenCalled();
       expect(t.render()).toContain("› main");
@@ -264,23 +453,57 @@ describe("a key acts only on what a frame drew", () => {
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #7 web");
   });
 
-  it("acts on nothing before the first frame", async () => {
+  it("acts on nothing before the first frame, nor on a row a frame had no room for", async () => {
     const t = setup(index());
     await t.enter();
-    for (const key of ["w", "\r", "x", "o", "v"]) t.fast(key);
+    for (const key of ["k", "\r", "X", "o", "v", "d", "m"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
+    // Two rows: the keys, and no row of any list.
+    t.render();
+    t.fast("k");
+    t.render(100, 2);
+    for (const key of ["\r", "X", "d", "m"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("d");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "/git worktree default main",
+    );
+  });
+
+  it("does not take the keys into a list that is not on screen", async () => {
+    const t = setup(index());
+    await t.enter();
+    await flush();
+    // Four rows have the worktrees and the keys, and no pull request.
+    const small = stripTerminalSequences(t.render(100, 4));
+    expect(small).not.toContain("Pull requests");
+    t.fast("\t");
+    for (const key of ["\r", "o", "v"]) t.fast(key);
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // The keys are still in the worktrees.
+    expect(t.hint()).toContain("tab pull requests");
+    t.send("d");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "/git worktree default feature-x",
+    );
+  });
+
+  it("switches to and removes no worktree that is the active one", async () => {
+    const t = setup();
+    await t.enter();
+    expect(t.render()).toContain("› feature-x *");
+    for (const key of ["\r", "m", "X"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 });
 
 describe("refresh and lifecycle", () => {
-  it("preserves an unfocused view and a focused selection by path after reorder", async () => {
+  it("keeps the selection by path after a reorder", async () => {
     const t = setup();
     await t.enter();
-    t.send("r");
-    await flush();
-    expect(t.render()).not.toContain("›");
-    t.send("w");
     t.send("k");
     t.readPanel.mockResolvedValue({
       ...panel,
@@ -293,48 +516,51 @@ describe("refresh and lifecycle", () => {
     expect(t.dispatch).toHaveBeenCalledWith("/git worktree default main");
   });
 
-  it.each(["k", "w"])(
-    "clears a vanished selection until explicit %s",
-    async (key) => {
-      const t = setup();
-      await t.enter();
-      t.send("w");
-      t.readPanel.mockResolvedValue({
-        ...panel,
-        snapshot: { ...snapshot, entries: [entry("main"), entry("other")] },
-      });
-      t.send("r");
-      await flush();
-      expect(t.render()).not.toContain("›");
-      for (const action of ["\r", "d", "x", "m"]) t.send(action);
-      expect(t.dispatch).not.toHaveBeenCalled();
-      t.send(key);
-      expect(t.render()).toContain(key === "k" ? "› other" : "› main");
-    },
-  );
-
-  it("ignores navigation while loading and a pending read respects Escape", async () => {
+  it("puts a vanished selection back on the active worktree, where a frame must show it before a key acts", async () => {
     const t = setup();
     await t.enter();
-    t.send("w");
+    t.send("k");
+    expect(t.render()).toContain("› main");
+    t.readPanel.mockResolvedValue({
+      ...panel,
+      snapshot: {
+        ...snapshot,
+        active: "/r/other",
+        entries: [entry("other"), entry("feature-x")],
+      },
+    });
+    t.send("r");
+    await flush();
+    // The cursor is on another row than the last frame drew: no key acts yet.
+    for (const action of ["\r", "d", "X", "m"]) t.fast(action);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.render()).toContain("› other *");
+    t.send("d");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "/git worktree default other",
+    );
+  });
+
+  it("ignores navigation and actions while it reads again", async () => {
+    const t = setup();
+    await t.enter();
     const pending = deferred();
     t.readPanel.mockReturnValueOnce(pending.promise);
     t.send("r");
-    t.send("j");
-    t.send("k");
-    t.send("d");
+    expect(t.render()).toContain("Reading the worktrees…");
+    for (const key of ["j", "k", "d", "X", "c", "a", "\r"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
-    // Navigation while unavailable left the selection where it was.
-    const again = deferred();
-    t.readPanel.mockReturnValueOnce(again.promise);
+    expect(t.input).not.toHaveBeenCalled();
     pending.resolve(panel);
     await flush();
+    // It is read, and not drawn yet: the frame on screen offered no key.
+    for (const key of ["c", "a", "d", "X"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.input).not.toHaveBeenCalled();
+    // Navigation while unavailable left the selection where it was.
     expect(t.render()).toContain("› feature-x");
-    t.send("r");
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    again.resolve(panel);
-    await flush();
-    expect(t.render()).not.toContain("›");
+    t.fast("c");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git commit");
   });
 
   for (const event of ["refresh", "exit", "reentry", "session"] as const) {
@@ -377,14 +603,25 @@ describe("refresh and lifecycle", () => {
     await flush();
     expect(t.notify).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
+    expect(t.render()).not.toContain("old host");
   });
 
-  it("reports a current failure and leaves the mode", async () => {
+  it("says a failed read in its box and stays, and r reads again", async () => {
     const t = setup();
-    t.readPanel.mockRejectedValue(new Error("boom"));
+    t.readPanel.mockRejectedValueOnce(new Error("boom"));
     await t.enter();
-    expect(t.notify).toHaveBeenCalledWith("boom", "error");
-    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    expect(t.render()).toContain("The repository could not be read: boom");
+    expect(t.render()).toContain("r reads it again");
+    // Nothing closes by itself, and no toast says it a second time.
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+    for (const key of ["c", "a", "d", "\r", "X"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.input).not.toHaveBeenCalled();
+    t.send("r");
+    await flush();
+    expect(t.render()).toContain("› feature-x *");
+    expect(t.render()).not.toContain("boom");
   });
 });
 
@@ -413,21 +650,25 @@ describe("pull requests", () => {
       .map(stripTerminalSequences)
       .find((line) => line.includes(` ${name}`)) ?? "";
 
-  it("lists the index under the worktrees once it lands, and again on p", async () => {
+  it("lists the index under the worktrees once it lands, and r asks GitHub again", async () => {
     const t = setup(prIndex());
     await open(t);
-    expect(row(t, "#128")).toContain("#128  ✓  approved  feature-x");
+    expect(row(t, "#128")).toContain(
+      "#128  ✓ approved  feature-x  feat: add auth",
+    );
     expect(row(t, "feature-x *")).not.toContain("#");
     expect(t.readPullRequests).toHaveBeenCalledExactlyOnceWith({
       force: false,
     });
-    t.send("p");
-    expect(t.readPullRequests).toHaveBeenLastCalledWith({ force: true });
+    // One key reads everything again: the repository, and GitHub past its cache.
+    t.send("r");
     await settle();
+    expect(t.readPanel).toHaveBeenCalledTimes(2);
+    expect(t.readPullRequests).toHaveBeenLastCalledWith({ force: true });
     expect(row(t, "#128")).toContain("feature-x");
   });
 
-  it("moves between the lists on tab, and opens the selected pull request on Enter", async () => {
+  it("moves between the lists on tab and shift+tab, each keeping its place, and reviews the selected pull request on Enter", async () => {
     const t = setup({
       prs: [
         { ...index().prs[0], number: 9, branch: "someone/else" },
@@ -436,30 +677,46 @@ describe("pull requests", () => {
       ahead: new Map([[128, 0]]),
     });
     await open(t);
-    // Tab lands on the pull request the active checkout already pointed at.
-    t.send("\t");
-    expect(row(t, "#128")).toContain("› #128");
-    expect(row(t, "feature-x *")).not.toContain("›");
-    t.send("k");
+    // Both lists show where their cursor is; the keys work in the worktrees.
+    expect(row(t, "feature-x *")).toContain("› feature-x");
     expect(row(t, "#9")).toContain("› #9");
-    // Worktree verbs mean nothing here.
-    t.send("x");
-    expect(t.dispatch).not.toHaveBeenCalled();
-    // Tab back selects the worktree on the pull request's branch, else active.
-    t.send("j");
+    expect(t.hint()).toContain("tab pull requests");
     t.send("\t");
-    expect(row(t, "feature-x *")).toContain("›");
-    expect(row(t, "#128")).not.toContain("›");
+    expect(t.hint()).toBe(
+      "enter review · o open in the browser · c commit · a add · tab worktrees ? keys · esc close",
+    );
+    t.send("j");
+    expect(row(t, "#128")).toContain("› #128");
+    t.send("j");
+    expect(row(t, "#128")).toContain("› #128");
+    // Worktree verbs mean nothing here.
+    for (const key of ["X", "d", "m"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // Back, and the worktrees' cursor is where it was; so is this one.
+    t.send("\x1b[Z");
+    expect(t.hint()).toContain("tab pull requests");
+    t.send("k");
+    expect(row(t, "main")).toContain("› main");
+    expect(row(t, "#128")).toContain("› #128");
     t.send("\t");
     t.send("k");
-    t.send("\r");
+    t.send("o");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #9 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    // Enter reviews it here, and opens no browser.
+    await open(t);
+    t.send("\t");
+    t.send("\r");
+    await settle();
+    expect(t.def.screens.depth).toBe(2);
+    expect(t.render()).toContain("#9 feat: add auth");
+    expect(t.dispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("reviews the selected pull request, checked out or not, and Escape clears the focus", async () => {
+  it("reviews the selected pull request, checked out or not, and Escape is back at the lists with the cursor where it was", async () => {
     const t = setup(index(0, { number: 9, branch: "someone/else" }));
     await open(t);
+    // The selected worktree has no pull request: v does nothing there.
     t.send("v");
     expect(t.def.screens.depth).toBe(1);
     t.send("\t");
@@ -468,9 +725,11 @@ describe("pull requests", () => {
     expect(t.def.screens.depth).toBe(2);
     expect(t.readDetail.mock.calls.at(-1)?.[0]).toBe(9);
     expect(t.render()).toContain("#9 feat: add auth");
-    t.def.onEscape?.(t.mode);
     expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(row(t, "#9")).not.toContain("›");
+    expect(t.def.screens.depth).toBe(1);
+    expect(row(t, "#9")).toContain("› #9");
+    expect(t.hint()).toContain("tab worktrees");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 
   it("stays exactly as it was when GitHub is unavailable", async () => {
@@ -478,15 +737,21 @@ describe("pull requests", () => {
     await open(t);
     await vi.advanceTimersByTimeAsync(500);
     expect(t.render()).not.toContain("#");
-    expect(t.render()).toContain("Log");
+    expect(t.render()).not.toContain("Pull requests");
+    expect(t.render()).toContain("Log of feature-x");
     expect(t.readDetail).not.toHaveBeenCalled();
     expect(t.notify).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
-    // With nothing to list, tab takes no focus and Enter does nothing.
+    // With nothing to list, tab goes nowhere and is not offered, and o and v do nothing.
+    expect(t.hint()).not.toContain("tab");
     t.send("\t");
-    t.send("\r");
+    t.send("o");
+    t.send("v");
     expect(t.dispatch).not.toHaveBeenCalled();
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
+    expect(t.def.screens.depth).toBe(1);
+    // The keys still work in the worktrees.
+    t.send("k");
+    expect(row(t, "main")).toContain("› main");
   });
 
   it.each(["empty", "throwing"])(
@@ -503,17 +768,19 @@ describe("pull requests", () => {
         t.readPullRequests.mockResolvedValueOnce(undefined);
       else
         t.readPullRequests.mockRejectedValueOnce(new Error("connection reset"));
-      t.send("p");
+      t.send("r");
       await settle();
       expect(t.render()).not.toContain("#128");
       expect(t.render()).not.toContain("Pull requests");
-      // The focus went with the list: Escape leaves rather than clearing it.
-      expect(t.def.onEscape?.(t.mode)).toBe(false);
+      // The keys went back to the list that is left.
+      expect(t.hint()).toBe("c commit · a add · d default ? keys · esc close");
+      t.send("k");
+      expect(row(t, "main")).toContain("› main");
       expect(t.notify).not.toHaveBeenCalled();
     },
   );
 
-  it("lets only the newest of two index loads land", async () => {
+  it("lets only the newest of two reads land", async () => {
     const t = setup(prIndex());
     await open(t);
     const release: Array<(value: PullRequestIndex | undefined) => void> = [];
@@ -523,8 +790,10 @@ describe("pull requests", () => {
           release.push(resolve);
         }),
     );
-    t.send("p");
-    t.send("p");
+    t.send("r");
+    await settle();
+    t.send("r");
+    await settle();
     release[1]?.(prIndex());
     await settle();
     release[0]?.(undefined);
@@ -535,11 +804,14 @@ describe("pull requests", () => {
 
   it("fires nothing after the mode is left mid-read", async () => {
     const t = setup(prIndex());
+    await open(t);
+    t.readPullRequests.mockClear();
     const pending = deferred();
     t.readPanel.mockReturnValueOnce(pending.promise);
-    t.def.onEnter?.(t.mode);
+    t.send("r");
     await settle();
-    t.send("c");
+    // Left before the read came back.
+    t.mode.switchTo("normal");
     const renders = (t.mode.requestRender as ReturnType<typeof vi.fn>).mock
       .calls.length;
     pending.resolve(panel);
@@ -552,7 +824,7 @@ describe("pull requests", () => {
     ).toBe(renders);
   });
 
-  it("warms the active checkout's pull request only once the cursor settles", async () => {
+  it("warms the selected worktree's pull request only once the cursor settles", async () => {
     const t = setup(prIndex());
     await open(t);
     await vi.advanceTimersByTimeAsync(100);
@@ -560,11 +832,10 @@ describe("pull requests", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(t.readDetail).toHaveBeenCalledTimes(1);
     expect(t.readDetail.mock.calls[0]?.[0]).toBe(128);
-    // Selecting the same row warms nothing new; six keypresses over two rows
-    // cost one warm, not six: only the row the cursor came to rest on is
-    // fetched, and it is the one whose detail was dropped on leaving it.
-    t.send("w");
-    for (let i = 0; i < 6; i++) t.send(i % 2 === 0 ? "j" : "k");
+    // Six keypresses over two rows cost one warm, not six: only the row the
+    // cursor came to rest on is fetched, and it is the one whose detail was
+    // dropped on leaving it.
+    for (let i = 0; i < 6; i++) t.send(i % 2 === 0 ? "k" : "j");
     await vi.advanceTimersByTimeAsync(100);
     expect(t.readDetail).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(200);
@@ -586,10 +857,9 @@ describe("pull requests", () => {
     expect(t.signals[0]?.aborted).toBe(false);
     // Onto `main`, which has no pull request: the in-flight fetch is not
     // merely ignored, it is cancelled through `ExecOptions.signal`.
-    t.send("w");
-    t.send("j");
-    expect(t.signals[0]?.aborted).toBe(true);
     t.send("k");
+    expect(t.signals[0]?.aborted).toBe(true);
+    t.send("j");
     await vi.advanceTimersByTimeAsync(100);
     t.def.reset();
     await vi.advanceTimersByTimeAsync(1000);
@@ -599,54 +869,431 @@ describe("pull requests", () => {
   it("v pushes the review and fetches it at once, Escape pops it, and the next visit starts over", async () => {
     const t = setup(prIndex());
     await open(t);
-    expect(t.render()).toContain("Log");
+    expect(t.render()).toContain("Log of feature-x");
+    expect(t.hint()).toBe(
+      "v review · c commit · a add · d default · tab pull requests ? keys · esc close",
+    );
     // The review fetches as soon as it opens, without the cursor debounce.
     expect(t.readDetail).not.toHaveBeenCalled();
     t.send("v");
     expect(t.readDetail).toHaveBeenCalledTimes(1);
     expect(t.def.screens.depth).toBe(2);
-    expect(t.render()).toContain("loading…");
+    expect(t.render()).toContain("Reading the review…");
     await settle();
     const review = t.render();
-    expect(review).toContain("Pull request");
+    expect(review).toContain("┌ #128 feat: add auth · 1 thread is open");
     expect(review).toContain("src/auth.ts");
-    expect(review).not.toContain("Log");
+    expect(review).not.toContain("Log of");
     expect(review).not.toContain("Worktrees");
+    expect(t.hint()).toBe(
+      "o open in the browser · A show resolved and bots too ? keys · esc back",
+    );
     t.send("A");
-    expect(t.render()).toContain("Pull request");
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.def.screens.depth).toBe(1);
-    expect(t.render()).toContain("Log");
-    // Unfocused, the subject is the active checkout.
+    expect(t.render()).toContain("1 thread in all");
+    expect(t.hint()).toContain("A leave out resolved and bots");
+    // The browser, from the review too.
     t.send("o");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #128 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     await open(t);
     expect(t.def.screens.depth).toBe(1);
-    expect(t.render()).toContain("Log");
+    expect(t.render()).toContain("Log of feature-x");
+    t.send("v");
+    await settle();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.render()).toContain("Log of feature-x");
+    // o is the browser for a pull request's row, not for a worktree's.
+    t.send("o");
+    expect(t.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls the review with the keys every text has, and the wheel", async () => {
+    const t = setup(prIndex());
+    t.readDetail.mockImplementation(async (number: number) =>
+      detail({
+        number,
+        threads: Array.from({ length: 30 }, (_, i) =>
+          thread({ id: `T_${i}`, line: i }),
+        ),
+      }),
+    );
+    await open(t);
+    t.send("v");
+    await settle();
+    const shown = () => t.render(100, 20);
+    expect(shown()).toContain("line 0  bob");
+    expect(shown()).not.toContain("line 29  bob");
+    expect(shown()).toMatch(/\d+ more below/);
+    t.send("G");
+    expect(shown()).toContain("line 29  bob");
+    expect(shown()).not.toContain("more below");
+    t.send("g");
+    expect(shown()).toContain("line 0  bob");
+    for (let i = 0; i < 6; i++) t.send("j");
+    expect(shown()).not.toContain("line 0  bob");
+    expect(shown()).toContain("line 5  bob");
+    t.send("\x04");
+    expect(shown()).not.toContain("line 5  bob");
+    t.send("k");
+    t.send("\x15");
+    expect(shown()).toContain("line 4  bob");
+    const scroll = t.def.scroller?.();
+    expect(scroll).toBeTypeOf("function");
+    scroll?.("end");
+    expect(shown()).toContain("line 29  bob");
+    scroll?.({ pages: -1 }, { x: 4, y: 4 });
+    expect(shown()).not.toContain("line 29  bob");
+    // Scrolling asks nobody anything and acts on nothing.
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.readDetail).toHaveBeenCalledTimes(1);
+    // Other threads start at the top again.
+    t.send("G");
+    t.send("A");
+    expect(shown()).toContain("feature-x → main");
   });
 
   it("opens the review for the selection only when it has a pull request", async () => {
     const t = setup(prIndex());
     await open(t);
-    t.send("w");
-    t.send("j");
+    t.send("k");
     expect(t.render()).toContain("› main");
+    expect(t.hint()).not.toContain("v review");
     t.send("v");
     expect(t.def.screens.depth).toBe(1);
     t.send("o");
     expect(t.dispatch).not.toHaveBeenCalled();
-    t.send("k");
+    t.send("j");
     t.send("v");
     expect(t.def.screens.depth).toBe(2);
     await settle();
     expect(t.render()).toContain("src/auth.ts");
-    // Escape pops the review; the selection is still there underneath.
+    // Escape pops the review; the selection is still there underneath, and
+    // the next one closes.
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).toContain("› feature-x");
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).not.toContain("›");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+
+  it("says in the review that its pull request is gone, and acts on it no more", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.send("v");
+    await settle();
+    t.readPullRequests.mockResolvedValue({ prs: [], ahead: new Map() });
+    t.send("r");
+    await settle();
+    expect(t.def.screens.depth).toBe(2);
+    expect(t.render()).toContain(
+      "This pull request is not among the open ones GitHub lists any more.",
+    );
+    t.send("o");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toContain("No open pull requests.");
+  });
+
+  it("never turns a review into that of another pull request when its own closed", async () => {
+    const other = { ...pullRequest, number: 9, branch: "someone/else" };
+    const t = setup({
+      prs: [...prIndex().prs, other],
+      ahead: new Map(),
+    });
+    await open(t);
+    t.send("\t");
+    expect(row(t, "#128")).toContain("› #128");
+    t.send("\r");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth");
+    // #128 closes; #9 is still open.
+    t.readPullRequests.mockResolvedValue({ prs: [other], ahead: new Map() });
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain(
+      "This pull request is not among the open ones GitHub lists any more.",
+    );
+    expect(t.render()).not.toContain("#9");
+    t.send("o");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // Back at the list its cursor is where a list that lost its row puts it: on the first.
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    // The frame on screen is still the review's: a key is for nothing in the list yet.
+    for (const key of ["\r", "o"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.screens.depth).toBe(1);
+    expect(row(t, "#9")).toContain("› #9");
+  });
+
+  it("removes no worktree by a key that comes right after a review, before the lists are drawn again", async () => {
+    const t = setup(index(0, { branch: "main" }));
+    t.readPanel.mockResolvedValue(loose);
+    await open(t);
+    t.send("k");
+    expect(t.render()).toContain("› main");
+    t.send("v");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    for (const key of ["X", "\r", "m", "d"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("X");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "/git worktree remove main",
+    );
+  });
+
+  it("keeps a review on the pull request it was opened for when its worktree is gone", async () => {
+    const mine = index(0, { branch: "feature-x" }).prs[0];
+    const other = { ...pullRequest, number: 9, branch: "main" };
+    if (!mine) throw new Error("no pull request");
+    const t = setup({ prs: [mine, other], ahead: new Map() });
+    await open(t);
+    t.send("v");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth");
+    // Its worktree is removed elsewhere: the cursor goes to another row, the review does not.
+    t.readPanel.mockResolvedValue({
+      ...panel,
+      snapshot: { ...snapshot, active: "/r/main", entries: [entry("main")] },
+    });
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth");
+    expect(t.render()).not.toContain("#9");
+    t.send("o");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #128 web");
+  });
+
+  it("asks GitHub for the threads again on r in a review, though no commit came", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.send("v");
+    await settle();
+    expect(t.readDetail).toHaveBeenCalledExactlyOnceWith(
+      128,
+      expect.anything(),
+      undefined,
+    );
+    t.readDetail.mockImplementationOnce(async (number: number) =>
+      detail({ number, threads: [] }),
+    );
+    t.send("r");
+    await settle();
+    expect(t.readDetail).toHaveBeenLastCalledWith(128, expect.anything(), {
+      force: true,
+    });
+    expect(t.render()).toContain("┌ #128 feat: add auth · no thread is open");
+  });
+
+  it("says in the review when it or the pull requests could not be read, and reads again on r", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.readDetail.mockRejectedValueOnce(new Error("gh: timed\nout"));
+    t.send("v");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth");
+    expect(t.render()).toContain(
+      "│ The review could not be read: gh: timed out",
+    );
+    expect(t.render()).toContain("│ r reads it again");
+    expect(t.render()).not.toContain("Reading the review…");
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain("· 1 thread is open");
+    // GitHub answering nothing is not the pull request being closed.
+    t.readPullRequests.mockRejectedValueOnce(new Error("no network"));
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain(
+      "│ The pull requests could not be read: no network",
+    );
+    expect(t.render()).not.toContain("not among the open ones");
+    t.send("o");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth · 1 thread is open");
+    // A later read that fails leaves what was read, and says that it is the read before.
+    t.readDetail.mockRejectedValueOnce(new Error("gh: timed out"));
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth · 1 thread is open");
+    expect(t.render()).toContain(
+      "│ It could not be read again: gh: timed out · r tries again",
+    );
+    // Closed and opened again it still says so, and asks once more by itself.
+    t.readDetail.mockRejectedValueOnce(new Error("gh: timed out"));
+    t.send("r");
+    await settle();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    const asked = t.readDetail.mock.calls.length;
+    let land!: (value: ReturnType<typeof detail>) => void;
+    t.readDetail.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    t.send("v");
+    expect(t.render()).toContain(
+      "│ It could not be read again: gh: timed out · r tries again",
+    );
+    await settle();
+    expect(t.readDetail).toHaveBeenCalledTimes(asked + 1);
+    land(detail({ number: 128 }));
+    await settle();
+    expect(t.render()).not.toContain("could not be read");
+  });
+
+  it("reads past the cache what r asked for, when the review is opened before that was sent", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.send("v");
+    await settle();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    t.send("r");
+    await settle();
+    // The index is back, and the threads wait their moment: opened now, they are asked for at once, anew.
+    const calls = t.readDetail.mock.calls.length;
+    t.send("v");
+    await settle();
+    expect(t.readDetail).toHaveBeenCalledTimes(calls + 1);
+    expect(t.readDetail).toHaveBeenLastCalledWith(128, expect.anything(), {
+      force: true,
+    });
+  });
+
+  it("still owes the read r asked for when the cursor left before it came back", async () => {
+    const second = { ...pullRequest, number: 7, branch: "main" };
+    const t = setup({ prs: [pullRequest, second], ahead: new Map() });
+    await open(t);
+    t.send("\t");
+    t.send("\r");
+    await settle();
+    // Read again, and the threads do not come back before the cursor is elsewhere.
+    t.readDetail.mockImplementation(() => new Promise(() => {}));
+    t.send("r");
+    await settle();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    t.send("j");
+    await vi.advanceTimersByTimeAsync(1000);
+    t.send("k");
+    t.readDetail.mockImplementation(async (number: number) =>
+      detail({ number, threads: [] }),
+    );
+    t.send("\r");
+    await settle();
+    // Never the threads of before as if they were of now.
+    expect(t.readDetail).toHaveBeenLastCalledWith(128, expect.anything(), {
+      force: true,
+    });
+    expect(t.render()).toContain("┌ #128 feat: add auth · no thread is open");
+  });
+
+  it("shows the status and log of a scratch worktree the session is in, which is on no list", async () => {
+    const t = setup();
+    t.readPanel.mockResolvedValue({
+      ...panel,
+      snapshot: {
+        ...snapshot,
+        active: "/r/.scratch/spike-1",
+        scratch: [{ ...entry("spike-1"), path: "/r/.scratch/spike-1" }],
+      },
+    });
+    await open(t);
+    const text = stripTerminalSequences(t.render());
+    expect(text).not.toContain("No active worktree.");
+    expect(text).toContain("┌ Status of spike-1");
+    expect(text).toContain("a.ts");
+    expect(text).toContain("feat: one");
+    expect(text).toContain("┌ Worktrees · 2");
+  });
+
+  it("asks again on the next visit for threads that could not be read again on this one", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.send("v");
+    await settle();
+    t.readDetail.mockRejectedValueOnce(new Error("gh: timed out"));
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain("It could not be read again: gh: timed out");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    t.def.onExit?.(t.mode);
+    // The session still has what it read before: opened again, that is not taken as new.
+    await open(t);
+    t.send("v");
+    await settle();
+    expect(t.readDetail).toHaveBeenLastCalledWith(128, expect.anything(), {
+      force: true,
+    });
+    expect(t.render()).not.toContain("could not be read");
+  });
+
+  it("goes on saying that threads are the read before after the cursor was on another pull request", async () => {
+    const second = { ...pullRequest, number: 7, branch: "main" };
+    const t = setup({ prs: [pullRequest, second], ahead: new Map() });
+    await open(t);
+    t.send("\t");
+    t.send("\r");
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth");
+    t.readDetail.mockRejectedValueOnce(new Error("gh: timed out"));
+    t.send("r");
+    await settle();
+    expect(t.render()).toContain("It could not be read again: gh: timed out");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    t.send("j");
+    await vi.advanceTimersByTimeAsync(1000);
+    // Back, away while it is asked for again, and back once more: still not forgotten.
+    t.readDetail.mockImplementationOnce(() => new Promise(() => {}));
+    t.send("k");
+    await vi.advanceTimersByTimeAsync(1000);
+    t.send("j");
+    await vi.advanceTimersByTimeAsync(1000);
+    t.send("k");
+    const calls = t.readDetail.mock.calls.length;
+    t.send("\r");
+    await settle();
+    // Asked for again, past the cache: never the old threads as if they were new.
+    expect(t.readDetail).toHaveBeenCalledTimes(calls + 1);
+    expect(t.readDetail).toHaveBeenLastCalledWith(128, expect.anything(), {
+      force: true,
+    });
+    expect(t.render()).not.toContain("could not be read");
+  });
+
+  it("goes on with the read r asked for when the review is opened before it is back", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.send("v");
+    await settle();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    // Read again from the lists: the index is back, the threads are still out.
+    let land!: (value: ReturnType<typeof detail>) => void;
+    t.readDetail.mockImplementationOnce(
+      (_number: number, signal: AbortSignal) => {
+        t.signals.push(signal);
+        return new Promise((resolve) => {
+          land = resolve;
+        });
+      },
+    );
+    t.send("r");
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.readDetail).toHaveBeenLastCalledWith(128, expect.anything(), {
+      force: true,
+    });
+    const calls = t.readDetail.mock.calls.length;
+    t.send("v");
+    expect(t.def.screens.depth).toBe(2);
+    // Neither cancelled nor asked a second time.
+    expect(t.signals.at(-1)?.aborted).toBe(false);
+    expect(t.readDetail).toHaveBeenCalledTimes(calls);
+    land(detail({ number: 128, threads: [] }));
+    await settle();
+    expect(t.render()).toContain("┌ #128 feat: add auth · no thread is open");
   });
 });
 
@@ -668,5 +1315,19 @@ describe("the git screen inside an objective", () => {
     // Nothing reaches the hub, and no dialog opens for what will be refused.
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.input).not.toHaveBeenCalled();
+  });
+
+  it("offers on its last row nothing that the objective only refuses: the keys of the worktrees get its answer, without a hint", async () => {
+    enterRoom({ id: "o", place: { cwd: "/r/feature-o" } } as Room);
+    const t = setup();
+    await t.enter();
+    t.send("k");
+    expect(t.render()).toContain("› main");
+    expect(t.hint()).toBe("c commit ? keys · esc close");
+    // The key still says why not, in the objective's own words.
+    t.send("d");
+    expect(vi.mocked(t.mode.target.deliver).mock.calls).toEqual([
+      ["/git worktree default main"],
+    ]);
   });
 });

@@ -48,16 +48,46 @@ describe("git wiring", () => {
     expect(modeByName("git")?.entryKey).toBe("g");
   });
 
-  it("keeps the mode usable with the live host after every session replacement", () => {
+  it("keeps the mode usable with the live host after every session replacement", async () => {
     const first = wire();
     first.start("startup");
     const mode = modeByName("git");
     const switchTo = vi.fn();
+    const theme = {
+      fg: (_role: string, text: string) => text,
+      bg: (_role: string, text: string) => text,
+      bold: (text: string) => text,
+      style: (text: string) => text,
+      appearance: "dark",
+    } as unknown as Theme;
     for (const reason of ["reload", "new", "resume", "fork"] as const) {
       const next = wire();
       next.start(reason);
       expect(modeByName("git")).toBe(mode);
-      mode?.handleInput("c", { switchTo } as unknown as ModeContext);
+      gitModeHost().readPanel = async () => ({
+        snapshot: {
+          root: "/r",
+          commonDir: "/r/.bare",
+          // Somewhere to commit in: without one the key is not offered.
+          active: "/r/main",
+          default: undefined,
+          scratch: [],
+          entries: [],
+        },
+        status: [],
+        log: [],
+      });
+      gitModeHost().readPullRequests = async () => undefined;
+      const context = {
+        ctx: { cwd: "/r", ui: {} },
+        switchTo,
+        requestRender: vi.fn(),
+      } as unknown as ModeContext;
+      mode?.onEnter?.(context);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The keys are for what a frame shows: one is drawn before the key.
+      mode?.renderScreen?.(80, 20, theme);
+      mode?.handleInput("c", context);
       expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
         "/git commit",
         {
@@ -114,7 +144,7 @@ describe("git wiring", () => {
       requestRender: vi.fn(),
     } as unknown as ModeContext;
     def?.onEnter?.(mode);
-    def?.handleInput("w", mode);
+    def?.handleInput("k", mode);
     wire().start(reason);
     reject(new Error("old session"));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -123,7 +153,13 @@ describe("git wiring", () => {
     expect(def?.onEscape?.(mode)).toBe(false);
     const theme = {
       fg: (_role: string, text: string) => text,
+      bg: (_role: string, text: string) => text,
+      bold: (text: string) => text,
+      style: (text: string) => text,
+      appearance: "dark",
     } as unknown as Theme;
-    expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
+    const frame = def?.renderScreen?.(80, 20, theme) ?? [];
+    expect(frame[1]).toContain("Reading the worktrees…");
+    expect(frame.join("\n")).not.toContain("old session");
   });
 });

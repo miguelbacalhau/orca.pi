@@ -930,11 +930,23 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   never names a key the screen does not declare, and a key that is not offered does nothing
   (`runKey` skips it): one that only answers why it cannot act has no `hint` instead. A key
   acts only on what the last frame drew selected: a list returns it (`ListFrame.shown`), a
-  screen keeps it beside its cursor, and drops it when another screen is put over it
-  (`Screen.onCover`), the `?` screen included. A title or an aside too long for its box is cut
+  screen keeps it beside its cursor, and drops it when its frame is on screen no more
+  (`Screen.onCover`: another screen was put over it, the `?` screen included, or the one over it
+  was just closed). And it does only what that frame offered: a screen gives `runKey` the stack's
+  `offered`, so a key that became possible, or that would do another thing, since the frame
+  waits for the next one. A title or an aside too long for its box is cut
   after a whole word by the box itself.
   `x` only takes a row off a list; what ends something is a capital. `esc` is one real step
   back, never a step that only clears a highlight.
+- The `g` mode (`src/modes/git/`) reads through its host and decides nothing: a key gives a
+  `/git worktree` or `/git pr` line. Its two lists each keep a cursor, and `panel.ts` returns what a
+  frame drew them on (`OverviewFrame`), which is all a key acts on; a list that has no box on a
+  small screen takes no key. `overviewKeys` declares the keys once, with the order the last
+  row offers them in. A review (`renderReview`) is a `textBox` and scrolls: never leave a
+  thread out for want of room. It is of the pull request it was opened for (`reviewing`), whatever
+  the cursors come to be on, keeps what its own frames named, and `r` there asks GitHub for the
+  threads again (`force`), since they change without a commit. A read that failed is said in the box, and the mode never
+  closes by itself.
 - A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
 - Nothing of ours takes the input to ask (Words on screen, rule 7). `pick`, `confirm` and `input`

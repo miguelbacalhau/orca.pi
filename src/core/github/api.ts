@@ -27,6 +27,7 @@ export {
   createPullRequest,
   defaultBranch,
   fetchDetail,
+  INDEX_LIMIT,
   listChecks,
   listOpenPullRequests,
   markReady,
