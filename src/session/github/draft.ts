@@ -16,7 +16,7 @@ import { GITHUB_NOTICE } from "./notice.ts";
  * The pull request `/git pr create` drafted, as the question it puts to the user
  * in the chat. Nothing is pushed or opened by the command: the draft is an
  * entry that waits while the input stays theirs, and a reply they sent with
- * it before them opens it (`pr_open`), changes it, which asks anew, or drops
+ * it before them opens it (`git_pr_answer`), changes it, which asks anew, or drops
  * it.
  *
  * The entry is the record. What is opened is taken from the entry that was
@@ -323,7 +323,7 @@ function draftContext(draft: PullRequestDraft): string {
   const appended = acceptanceLine(draft);
   return [
     `The draft of a pull request for ${draft.branch} into ${draft.base}, which /git pr create made, is in the chat before the user as a question. It is the only draft that waits: whatever you were told of an earlier one is over. ${leftPublic(draft) ?? "Nothing is pushed and nothing is opened"}.`,
-    "It is theirs to answer. When their next message clearly says to open it, call pr_open with reply `open`. When it says what to change, call pr_open with reply `change` and the whole new `title` and/or `body`: the changed draft is shown to them again, and nothing is opened. When they clearly do not want it, reply `decline`. For anything else, a question about it included, answer them and call nothing.",
+    "It is theirs to answer. When their next message clearly says to open it, call git_pr_answer with reply `open`. When it says what to change, call git_pr_answer with reply `change` and the whole new `title` and/or `body`: the changed draft is shown to them again, and nothing is opened. When they clearly do not want it, reply `decline`. For anything else, a question about it included, answer them and call nothing.",
     ...(appended
       ? [
           "Orca appends `appended` to the text by itself: never put it into `body`.",

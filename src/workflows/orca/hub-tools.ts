@@ -7,6 +7,7 @@ import type {
 import { type TSchema, Type } from "typebox";
 import { errorMessage } from "../../core/notice/api.ts";
 import { userAsked, userBehind } from "../../session/origin/api.ts";
+import { worktreeTool } from "../../session/worktrees/api.ts";
 import type { ObjActions } from "./commands.ts";
 import { type LastWords, lastWords } from "./last-words.ts";
 import { buildOf } from "./loop.ts";
@@ -633,5 +634,6 @@ export function hubTools(
     },
   });
 
-  return [look, create, send, start, stop, archive];
+  // A worktree is the repository's, so its tool is the hub's alone.
+  return [look, create, send, start, stop, archive, worktreeTool(pi)];
 }

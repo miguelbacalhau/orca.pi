@@ -1,64 +1,127 @@
-import type {
-  ExtensionAPI,
-  ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { plainText } from "../../core/layout/api.ts";
-import { type NoticeLevel, renderNotice } from "../../core/notice/api.ts";
 import { userBehind, userSaw } from "../origin/api.ts";
-import { GIT } from "../worktrees/api.ts";
-import { answerDraft, DRAFT_REPLIES, type DraftOutcome } from "./commands.ts";
+import { gitToolPresentation, heardText, hearing } from "../worktrees/api.ts";
+import {
+  answerDraft,
+  DRAFT_REPLIES,
+  type DraftOutcome,
+  runPrCommand,
+} from "./commands.ts";
+import { waitingDraft } from "./draft.ts";
 
 /** The tool that passes the user's reply to a pull request draft on, as the model calls it. */
-export const PR_TOOL = "pr_open";
+export const PR_TOOL = "git_pr_answer";
 
-/** A row that draws nothing, and so takes no space. */
-const NOTHING: Component = { render: () => [], invalidate() {} };
+/** The name it had before, under which a chat from then still draws its rows. */
+export const OLD_PR_TOOL = "pr_open";
 
-/**
- * How a `pr_open` call draws: nothing while it runs or where a notice in the
- * chat says what came of it, else one row in git's voice with what the user
- * is to know. What the model is told is never the row.
- */
-export function prPresentation(): Pick<
-  ToolDefinition,
-  "renderShell" | "renderCall" | "renderResult"
-> {
-  return {
-    renderShell: "self",
-    renderCall: () => NOTHING,
-    renderResult: (output, { isPartial }, theme, context) => {
-      if (isPartial) return NOTHING;
-      const details = output.details as
-        | { user?: unknown; level?: unknown; told?: unknown }
-        | undefined;
-      if (context?.isError)
-        return renderNotice(theme, GIT, {
-          level: "error",
-          text: `The pull request was not opened: ${plainText(
-            output.content
-              .map((part) => (part.type === "text" ? part.text : ""))
-              .join("\n"),
-          ).trim()}`,
-        });
-      if (details?.told === true || typeof details?.user !== "string")
-        return NOTHING;
-      return renderNotice(theme, GIT, {
-        level: (details.level as NoticeLevel | undefined) ?? "info",
-        text: plainText(details.user),
-      });
-    },
-  };
-}
+/** The tool that drafts a pull request or marks one ready, on the user's word. */
+export const PR_ACT_TOOL = "git_pr";
+
+/** How a `git_pr_answer` call draws, and one under its old name in a chat from before. */
+export const prPresentation = () =>
+  gitToolPresentation("The pull request was not opened");
+
+/** How a `git_pr` call draws. */
+export const prActPresentation = () =>
+  gitToolPresentation("Nothing was done about a pull request");
+
+/** One word of a command line that is no option: a ref. */
+const isName = (word: string) => /^[^\s-]\S*$/.test(word);
 
 /**
- * Registers `pr_open`, by which the model passes on what the user replied to
+ * Registers `git_pr_answer`, by which the model passes on what the user replied to
  * the draft `/git pr create` put in the chat. Its word opens nothing: the reply
  * counts only while the user is behind the run and only when their message
- * was sent with that very draft before them (`answerDraft`).
+ * was sent with that very draft before them (`answerDraft`). And `git_pr`,
+ * the model's way to `/git pr create` and `/git pr ready`: it runs the verb's
+ * own code only in a turn that came from the user, so a draft is never made
+ * because work is finished, and `create` only puts the draft in the chat,
+ * whose answer stays the user's. The rows under the first one's old name
+ * (`OLD_PR_TOOL`) keep their renderer, so a chat from then still draws.
  */
 export function registerPrTool(pi: ExtensionAPI): void {
+  pi.registerToolRenderer(
+    (name, next) =>
+      next() ?? (name === OLD_PR_TOOL ? prPresentation() : undefined),
+  );
+  pi.registerTool({
+    name: PR_ACT_TOOL,
+    label: "Pull request",
+    ...prActPresentation(),
+    executionMode: "sequential",
+    description:
+      "Drafts a pull request for the branch (`create`) or takes its pull request out of draft (`ready`), as /git pr create and /git pr ready do. Call it only when the user asks for a pull request, or for theirs to be marked ready, in the message this turn answers: it is refused in a turn that did not come from them. Never call it, and never offer it, because work is finished or a build ended: how work lands is the project's own way and the user's word. `create` publishes nothing: it puts the draft in the chat before the user, whose reply decides (git_pr_answer), so end your turn after it. With `ready: true` the draft is for a pull request that is ready for review at once; `base` names the branch it merges into, when it is not the default. `ready` asks nothing and takes `number` where the branch has several pull requests. Reading a pull request, its comments and its checks is gh's own, in a shell.",
+    parameters: Type.Object(
+      {
+        action: Type.Union([Type.Literal("create"), Type.Literal("ready")]),
+        ready: Type.Optional(Type.Boolean()),
+        base: Type.Optional(Type.String({ minLength: 1 })),
+        number: Type.Optional(Type.Integer({ minimum: 1 })),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      const refused = (model: string, user: string) => ({
+        content: [{ type: "text" as const, text: model }],
+        details: { user, level: "warning" },
+      });
+      if (!userBehind())
+        return refused(
+          "Nothing done: a pull request is drafted or marked ready only when the user asks for it, and this turn did not come from them. Do not try again now, and do not offer one because work is finished. If they ask for one, call this then, without asking again.",
+          "Nothing was done about a pull request: one is drafted or marked ready only when you ask for it, and this did not come from a message of yours.",
+        );
+      const create = params.action === "create";
+      if (
+        create
+          ? params.number !== undefined
+          : params.ready !== undefined || params.base !== undefined
+      )
+        return refused(
+          create
+            ? "Nothing done: `create` drafts a new pull request, so it takes no `number`."
+            : "Nothing done: `ready` takes only `number`; `ready: true` and `base` are for `create`.",
+          "Nothing was done about a pull request: the agent's request was not one.",
+        );
+      if (params.base !== undefined && !isName(params.base))
+        return refused(
+          "Nothing done: `base` is the name of one branch.",
+          "Nothing was done about a pull request: the agent's request was not one.",
+        );
+      const before = waitingDraft()?.id;
+      const heard = hearing(pi, ctx);
+      await runPrCommand(
+        heard.pi,
+        heard.ctx,
+        create
+          ? `create${params.ready ? " --ready" : ""}${params.base === undefined ? "" : ` --base ${params.base}`}`
+          : `${params.number === undefined ? "" : `#${params.number} `}ready`,
+        signal,
+      );
+      const said = heard.said.filter(
+        (one) => !/^Drafting the pull request/.test(one.text),
+      );
+      // A usage error is said, not thrown.
+      if (said.some((one) => one.level === "error"))
+        throw new Error(heardText(said));
+      const drafted = waitingDraft();
+      const asks = create && drafted !== undefined && drafted.id !== before;
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: asks
+              ? "The draft is in the chat before the user, as a question. Nothing was pushed and nothing was opened. It is theirs to answer: end your turn, and pass on only a reply of theirs, with git_pr_answer."
+              : heardText(said),
+          },
+        ],
+        // The command said it in the chat.
+        details: { told: true },
+      };
+    },
+  });
   pi.registerTool({
     name: PR_TOOL,
     label: "Pull request",

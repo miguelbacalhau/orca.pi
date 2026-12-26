@@ -33,4 +33,10 @@ export {
   github,
   refreshIndex,
 } from "./store.ts";
-export { PR_TOOL, prPresentation } from "./tool.ts";
+export {
+  OLD_PR_TOOL,
+  PR_ACT_TOOL,
+  PR_TOOL,
+  prActPresentation,
+  prPresentation,
+} from "./tool.ts";

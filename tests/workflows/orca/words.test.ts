@@ -636,7 +636,7 @@ describe("the names of commands and tools", () => {
     // A command of before is a slash and its name where a line could begin:
     // after a path's segment it is a directory, and after `/git ` it has no slash.
     const old =
-      /\/orca doctor|orca_doctor|(?<![\w./}-])[/:](worktree|pr|commit|wt)(?![\w/-])|(?<=\\[nt])\/(worktree|pr|commit|wt)\b|\/git worktree merge/;
+      /\/orca doctor|orca_doctor|pr_open|(?<![\w./}-])[/:](worktree|pr|commit|wt)(?![\w/-])|(?<=\\[nt])\/(worktree|pr|commit|wt)\b|\/git worktree merge/;
     const found = files.flatMap(({ name, text }) =>
       text
         .split("\n")
@@ -644,6 +644,7 @@ describe("the names of commands and tools", () => {
         .map((line) => `${name}: ${line.trim()}`),
     );
     expect(found).toEqual([
+      'session/github/tool.ts: export const OLD_PR_TOOL = "pr_open";',
       'workflows/orca/renderers.ts: const OLD_ANSWER_TOOL = "orca_doctor";',
     ]);
   });

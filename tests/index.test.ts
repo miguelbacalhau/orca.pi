@@ -39,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect([...renderers.entries.keys()].sort()).toEqual(entries.sort());
     // And the old names of tools that were renamed, whose rows a chat from then has.
     expect(Object.keys(renderers.tools).sort()).toEqual(
-      [...tools, "orca_doctor"].sort(),
+      [...tools, "orca_doctor", "pr_open"].sort(),
     );
   });
 
@@ -133,7 +133,9 @@ describe("orca.pi extension root entry", () => {
       ["registerEntryRenderer", "worktree:notice"],
       ["on", "session_start"],
       ["registerEntryRenderer", "github:notice"],
-      ["registerTool", "pr_open"],
+      ["registerToolRenderer", ""],
+      ["registerTool", "git_pr"],
+      ["registerTool", "git_pr_answer"],
       // The one command over both, after them.
       ["registerCommand", "git"],
       ["registerEntryRenderer", "agents:notice"],

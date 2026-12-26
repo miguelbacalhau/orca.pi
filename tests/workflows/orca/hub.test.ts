@@ -80,6 +80,7 @@ let pi: PiSession;
 let planned: string;
 let bare: string;
 const TOOLS = [
+  "git_worktree",
   "hub_archive",
   "hub_look",
   "hub_new",
@@ -121,8 +122,11 @@ const start = (
         },
       }),
   });
+// A worktree is the repository's: its tool is the hub's too, and nobody else's.
 const hubTools = (of = pi) =>
-  of.active().filter((name) => name.startsWith("hub_"));
+  of
+    .active()
+    .filter((name) => name.startsWith("hub_") || name === "git_worktree");
 
 const { start: startPatience } = patience;
 beforeAll(async () => {

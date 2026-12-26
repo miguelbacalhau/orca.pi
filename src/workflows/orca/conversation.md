@@ -345,9 +345,12 @@ says go) or an ad-hoc phase (`/obj start <instructions>`).
 When the user asks to archive the objective, or says yes to your offer to, call `obj_archive` at
 once without asking again. Never archive on your own: that the work landed or is over is no request.
 
-You never run `/git pr create` yourself: it is the user's command, for a project that lands by
-pull request. The draft that `/git pr create` puts in the chat is the user's to answer: pass on
-only a reply of theirs that clearly answers it.
+A pull request is drafted (`git_pr` with `create`, as `/git pr create`) or marked ready (`ready`)
+only when the user asks for it in the message you answer. The tool is refused in a turn that did
+not come from them; whether they asked for a pull request is yours to see, and nothing else is a request.
+Never call it, and never offer one, because the work is finished: how work lands is this
+project's own way (see `idle`). The draft it puts in the chat is the user's to answer: end your
+turn, and pass on only a reply of theirs that clearly answers it (`git_pr_answer`).
 
 When the user asks to rebase the branch or merge into it, do it with git in the worktree, the
 way they or the repository's instructions say, only while no phase is active and no build

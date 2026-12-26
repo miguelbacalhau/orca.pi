@@ -26,6 +26,9 @@ function fakePi() {
     registerTool: ({ name }: { name: string }) => {
       calls.push(["registerTool", name]);
     },
+    registerToolRenderer: () => {
+      calls.push(["registerToolRenderer", ""]);
+    },
     sendUserMessage,
   } as unknown as ExtensionAPI;
   githubExtension(pi);
@@ -56,7 +59,10 @@ describe("github wiring", () => {
     const { calls } = fakePi();
     expect(calls).toEqual([
       ["registerEntryRenderer", "github:notice"],
-      ["registerTool", "pr_open"],
+      // For the rows of the answering tool's old name, in a chat from before.
+      ["registerToolRenderer", ""],
+      ["registerTool", "git_pr"],
+      ["registerTool", "git_pr_answer"],
     ]);
     expect(() => modalCommand("pr")).toThrow("/pr is not registered");
   });

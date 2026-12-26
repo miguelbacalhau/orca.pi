@@ -118,6 +118,8 @@ export interface PrInvocation {
   ctx: ExtensionCommandContext;
   /** The `#123` (or `123`) before the verb, when one was given. */
   number: number | undefined;
+  /** The call's, when a tool runs the verb: once it stops, no draft is made. */
+  signal?: AbortSignal;
 }
 
 /** The leading `#123` or `123`, shifted off `list` when it is there. */
@@ -463,7 +465,7 @@ const command = defineCommand<PrInvocation>({
         }
         const { ready, base } = createOptions(rest);
         const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd);
-        await runCreate(inv.pi, inv.ctx, snapshot, base, ready);
+        await runCreate(inv.pi, inv.ctx, snapshot, base, ready, inv.signal);
       },
     },
     ready: noArgs({
@@ -472,7 +474,7 @@ const command = defineCommand<PrInvocation>({
         "take it out of draft, once final acceptance passed where an objective owns the branch",
       run: async (_rest, inv) => {
         const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd);
-        await runReady(inv.pi, inv.ctx, snapshot, inv.number);
+        await runReady(inv.pi, inv.ctx, snapshot, inv.number, inv.signal);
       },
     }),
   },
@@ -500,10 +502,16 @@ export async function runPrCommand(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   args: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const list = words(args);
   const number = leadingNumber(list);
-  const inv: PrInvocation = { pi, ctx, number };
+  const inv: PrInvocation = {
+    pi,
+    ctx,
+    number,
+    ...(signal ? { signal } : {}),
+  };
   if (list.length === 0 && number !== undefined) {
     await command.handler("show", inv);
     return;
@@ -616,6 +624,7 @@ async function runReady(
   ctx: ExtensionCommandContext,
   snapshot: WorktreeSnapshot | undefined,
   number: number | undefined,
+  signal?: AbortSignal,
 ): Promise<void> {
   const fresh = await freshPullRequest(pi, snapshot, { number });
   if (fresh.kind === "unknown") {
@@ -653,6 +662,8 @@ async function runReady(
         ? `Not marked ready: ${named} on GitHub does not point at the verified commit ${expected.slice(0, 7)}. Push it first.`
         : `Not marked ready: ${named} on GitHub is at ${there.slice(0, 7)}, and this checkout at ${expected.slice(0, 7)}. Push or fetch first.`,
     );
+  // A tool's call that was stopped marks nothing.
+  signal?.throwIfAborted();
   await markReady(pi, repo, pr.number);
   if (snapshot) await refreshIndex(pi, snapshot.commonDir, { force: true });
   githubNotice(
@@ -691,6 +702,7 @@ async function runCreate(
   snapshot: WorktreeSnapshot | undefined,
   requestedBase: string | undefined,
   ready: boolean,
+  signal?: AbortSignal,
 ): Promise<void> {
   const fresh = await freshPullRequest(pi, snapshot);
   if (fresh.kind === "unknown") {
@@ -751,14 +763,23 @@ async function runCreate(
   // Filled by the agents wiring's `session_start`, or here on first use
   // when this module is loaded without it.
   await ensureLogRoot(pi, ctx.cwd);
+  const choice = spawnChoice(await defaultChoice(pi, ctx));
+  // A tool's call that was stopped launches no drafter, ends one that runs
+  // and posts no draft.
+  signal?.throwIfAborted();
   const handle = spawnAgent(spawnOptions(ctx), prDrafterAgent, {
     // The drafter belongs to no stage: it runs on the default row.
-    ...spawnChoice(await defaultChoice(pi, ctx)),
+    ...choice,
     prompt: prDraftPrompt(base, branch, context),
     reportsFailure: true,
     outputSchema: pullRequestDraftSchema,
   });
-  const result = await handle.wait();
+  const stop = () => handle.kill();
+  signal?.addEventListener("abort", stop, { once: true });
+  const result = await handle
+    .wait()
+    .finally(() => signal?.removeEventListener("abort", stop));
+  signal?.throwIfAborted();
   if (result.status !== "completed") {
     throw new Error(
       `The pull request could not be drafted: its agent ${result.status === "aborted" ? "was stopped" : "failed"}${result.errorMessage === undefined ? "" : ` (${result.errorMessage})`}. Nothing was pushed or opened.\n${TRANSCRIPT_HINT}`,

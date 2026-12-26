@@ -163,7 +163,8 @@ lists all of it.
   by the time the draft is written, nothing is committed and the drafted message is printed.
 - `pi --worktree <name>` starts in a worktree.
 
-Outside the layout, every verb, and `/orca` and `/obj`, point at `/git worktree init`.
+Outside the layout, every verb of `/git worktree`, and `/orca` and `/obj`, point at
+`/git worktree init`.
 
 ### Pull requests through `gh`
 
@@ -180,6 +181,19 @@ have been pushed" where GitHub does not say. `/git pr ready` asks nothing, check
 the pull request at the commit that is meant, and says which pull request it marked and what
 that merges into. A branch with several open pull requests needs the number (`/git pr 128 ready`).
 Everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing.
+
+The session's model reaches these through tools, as it reaches `/obj` and `/health`:
+
+| Tool | What it does |
+|---|---|
+| `git_pr` | `/git pr create` and `/git pr ready`, only when you ask for a pull request in a message of yours. It is never called because work is finished, and `create` only puts the draft in the chat: opening it stays your reply |
+| `git_pr_answer` | passes your reply to a draft on: open, change or decline |
+| `git_worktree` | `/git worktree add` and `remove` with their setup and guards, in the hub only and only when you ask. A removal deletes Pi's saved sessions of that worktree, as the command does. It discards no uncommitted work and does not remove the worktree you are in: for those it names the line you type |
+
+The rest has no tool on purpose: a switch, the view and `/git pr web` move you or show you
+something, the default worktree is your setting, `/git worktree init` rebuilds the repository,
+and listing, merging, committing and reading a pull request are what git and `gh` do in the
+agent's shell.
 
 ### Only discussing
 
@@ -1042,7 +1056,8 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
 one a spike's findings began, it cannot start one: it says what it would build and waits. It
-never approves a plan, never runs `/git pr create`, and archives only when you ask it to.
+never approves a plan, drafts a pull request only when you ask for one, and archives only when
+you ask it to.
 
 The discussion is a hub. For a question it cannot settle by talking, it proposes a route, and
 you can always choose another:

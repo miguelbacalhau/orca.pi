@@ -682,6 +682,22 @@ describe("runPrCommand", () => {
       (call) => call.args[0] === "push" || call.args[1] === "create",
     );
 
+  it("drafts nothing for a tool's call that was stopped", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    const stopped = new AbortController();
+    stopped.abort(new Error("Stopped"));
+    const before = drafts.prompts.length;
+    await expect(
+      runPrCommand(exec, ctx, "create", stopped.signal),
+    ).rejects.toThrow("Stopped");
+    // No drafter was launched, and no draft waits.
+    expect(drafts.prompts).toHaveLength(before);
+    expect(waitingDraft()).toBeUndefined();
+    expect(exec.appendEntry).not.toHaveBeenCalled();
+    expect(published(exec)).toEqual([]);
+  });
+
   it("drafts a pull request into the chat as a question, and pushes and opens nothing", async () => {
     const exec = creatable();
     const { ctx, confirm } = fakeCtx();

@@ -14,7 +14,14 @@ export {
   WORKTREE_VERBS,
   worktreeArgumentCompletions,
 } from "./commands.ts";
+export { heardText, hearing } from "./heard.ts";
 export { announceWorktreeAdded, GIT, WORKTREE_NOTICE } from "./notice.ts";
 export { registerRemovalClaim } from "./removal.ts";
 export { sessionDirFor } from "./session.ts";
 export { refreshWorktrees, setDefault, worktrees } from "./store.ts";
+export {
+  gitToolPresentation,
+  WORKTREE_TOOL,
+  worktreeTool,
+  worktreeToolPresentation,
+} from "./tool.ts";

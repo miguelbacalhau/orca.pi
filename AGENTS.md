@@ -427,7 +427,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
   lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
   publishing. A tool that passes the user's reply on (`obj_start`, `health_answer`,
-  `pr_open`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
+  `git_pr_answer`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
   `newsOf` adds to it, and `lose` what failed after a tool returned. What of it is the user's is taken in up
   to `told` (`Visits.note`), and the model is told, with the user's next message and never by a turn of its own, up to `heard`: from
@@ -662,7 +662,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   right before anything is published (`recheck`).
 - `/git pr create` publishes nothing: its draft is an entry in the chat that asks (`session/github`'s
   `draft.ts`, the entry being its only record, found again by `restoreDraft` wherever a plan is
-  asked again), and `pr_open` passes a reply on. Its word opens nothing: `answerDraft` opens only
+  asked again), and `git_pr_answer` passes a reply on. Its word opens nothing: `answerDraft` opens only
   while `userBehind`, only when the message was sent with that very draft before the user
   (`userSaw`), and only what the draft showed, at the commit it was shown for, after every check a
   publication had before. A changed draft is a new question: its id ends in a digest of all that
@@ -885,6 +885,22 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   shell. In a room the second word decides (`REPOSITORY` in `objective-visits.ts`):
   `/git worktree` is refused, the rest runs in the objective. A prompt writes
   `/git worktree add` with its slash, since without it the words are git's own command.
+- The git tools are an agent's way to `/git`, and exist only where Orca does more than git or
+  `gh` in a shell: `git_pr` (`create`, `ready`), `git_pr_answer` (the reply to a draft) and
+  `git_worktree` (`add`, `remove`). Each runs the verb's own code through `hearing`
+  (`session/worktrees`), which keeps what the command says for the model's answer while the
+  chat gets it as after the user's own line, so its row draws nothing (`gitToolPresentation`).
+  `git_pr` and `git_worktree` act only while `userBehind`, without asking again, and return a
+  refusal with a text for each reader rather than throw. `git_pr` is called only when the user
+  asks for a pull request, never because work is finished: its description, `conversation.md`
+  and `hub.md` say so, and nothing may word it as a way to finish. Its `create` only posts the
+  draft, whose answer stays the user's (`userSaw` of that very draft, which a turn that made
+  it never has). `git_worktree` is the hub's (`hubTools`), since a worktree is the
+  repository's, and takes no option: `--discard`, `init`, a switch and the worktree the
+  session is in are refused with the line to type. A tool's context cannot wait for idle or
+  replace the session, so no tool runs a verb that does. No tool opens a view, switches,
+  commits, lists or merges. `git_pr_answer` was `pr_open`: that name keeps its renderer
+  (`OLD_PR_TOOL`), and `words.test.ts` reads `src/` for it.
 - A paste is text, in every mode, and is never read as keys or run: `pasteOf` (`router.ts`) tells
   one by its marker, which Pi's terminal layer puts around every paste, whole, however many
   chunks it came in. A line mode types it as one line (`pastedLine`), normal mode opens insert

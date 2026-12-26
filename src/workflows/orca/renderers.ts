@@ -32,12 +32,20 @@ import type { ToolRenderers } from "../../core/subagents/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
 import {
   GITHUB_NOTICE,
+  OLD_PR_TOOL,
+  PR_ACT_TOOL,
   PR_TOOL,
+  prActPresentation,
   prPresentation,
 } from "../../session/github/api.ts";
 import { SPAWN_AGENT, spawnPresentation } from "../../session/spawn/api.ts";
 import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
-import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
+import {
+  GIT,
+  WORKTREE_NOTICE,
+  WORKTREE_TOOL,
+  worktreeToolPresentation,
+} from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
 import { HEALTH, HEALTH_NOTICE, HEALTH_TOOL } from "./health-runner.ts";
 import { HUB, OBJ_NOTICE, OBJECTIVE, ORCA, ORCA_NOTICE } from "./notice.ts";
@@ -537,7 +545,9 @@ export function registerHubRows(
         ? hubPresentation(name as HubTool)
         : name === OLD_ANSWER_TOOL
           ? oldAnswerPresentation()
-          : undefined),
+          : name === WORKTREE_TOOL
+            ? worktreeToolPresentation()
+            : undefined),
   );
 }
 
@@ -656,6 +666,8 @@ export function objectiveRenderers(): ConversationRenderers {
       ),
       [OLD_ANSWER_TOOL]: oldAnswerPresentation(),
       [PR_TOOL]: prPresentation(),
+      [OLD_PR_TOOL]: prPresentation(),
+      [PR_ACT_TOOL]: prActPresentation(),
     },
     new Map([[OBJ_NOTICE, PHASE_JOIN]]),
   );
