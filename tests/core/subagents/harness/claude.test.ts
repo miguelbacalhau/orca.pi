@@ -1331,6 +1331,39 @@ describe("a claude session", () => {
     await expect(session.send("late")).resolves.toMatchObject({ ok: false });
   });
 
+  it("gives a turn that ended without totals none, never those of an earlier one", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness({
+      turn: (_prompt, n) => {
+        if (n === 1)
+          return [
+            init(["Glob", "Grep", "Read"]),
+            success({ modelUsage: usage(10, 20) }),
+          ];
+        // A crash's result has zeroes; the last turn gets no result at all.
+        return n === 2
+          ? [
+              {
+                type: "result",
+                subtype: "error_during_execution",
+                is_error: true,
+                modelUsage: {},
+              },
+            ]
+          : new Promise(() => {});
+      },
+    });
+    const { context: ctx, abort } = context(cwd);
+    const session = await adapter.launch?.(launchOf(cwd), ctx);
+    if (!session) throw new Error("no session");
+    expect(await session.send("one")).toHaveProperty("tokens");
+    expect(await session.send("two")).not.toHaveProperty("tokens");
+    const cut = session.send("three");
+    await vi.waitFor(() => expect(seen.prompts).toHaveLength(3));
+    abort.abort();
+    expect(await cut).not.toHaveProperty("tokens");
+  });
+
   it("refuses a turn while another runs", async () => {
     const cwd = worktree();
     let release: (messages: unknown[]) => void = () => {};

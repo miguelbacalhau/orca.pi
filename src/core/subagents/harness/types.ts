@@ -102,7 +102,8 @@ export interface HarnessOutcome {
   /**
    * The harness's own final totals, when it reports them: they replace the
    * counts summed off the stream. A session's turn reports the session's
-   * totals so far, never the turn's alone.
+   * totals so far, never the turn's alone; one that ended without a report
+   * has none, since an earlier turn's would leave its own replies out.
    */
   tokens?: TokenUsage;
   /** Set for a schema request that ended cleanly; the runner validates it. */

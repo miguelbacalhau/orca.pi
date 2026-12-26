@@ -52,6 +52,7 @@ import type {
   SubagentSession,
   ThinkingLevel,
 } from "./types.ts";
+import { addUsage, emptyUsage, usageBeyond } from "./usage.ts";
 
 export type {
   SpawnChildOptions,
@@ -507,6 +508,10 @@ function createLaunch(
     kill,
     register,
     assertStartable,
+    /** What the replies reported so far. */
+    get reported(): TokenUsage {
+      return live.transcript.usage;
+    },
     get settled() {
       return settled;
     },
@@ -656,6 +661,13 @@ export function openSubagentSession<T extends TSchema>(
   let lastOutput = "";
   /** The harness's own totals as of its last answer. */
   let totals: TokenUsage | undefined;
+  /** What its replies had reported by then. */
+  let reportedThen = emptyUsage();
+  /** Those totals, and what the replies of a turn since cut off reported. */
+  const totalsNow = (): TokenUsage | undefined =>
+    totals === undefined
+      ? undefined
+      : addUsage(totals, usageBeyond(launch.reported, reportedThen));
   let compacted = false;
   /** The last turn met an outage, and none completed since. */
   let outage: Verdict | undefined;
@@ -698,7 +710,7 @@ export function openSubagentSession<T extends TSchema>(
         output,
         exitCode: host.exitCode,
         ...(final.error === undefined ? {} : { error: final.error }),
-        ...(totals === undefined ? {} : { totals }),
+        totals: totalsNow(),
         turns,
       });
       if (stopFailure !== undefined) throw stopFailure;
@@ -757,7 +769,10 @@ export function openSubagentSession<T extends TSchema>(
       thrown = error;
     }
     busy = false;
-    if (outcome?.tokens !== undefined) totals = outcome.tokens;
+    if (outcome?.tokens !== undefined) {
+      totals = outcome.tokens;
+      reportedThen = launch.reported;
+    }
     const output = outcome?.output ?? "";
     let verdict: Verdict;
     try {
@@ -765,7 +780,7 @@ export function openSubagentSession<T extends TSchema>(
     } catch (error) {
       verdict = { status: "failed", error: errorText(error) };
     }
-    const usage = launch.usageOf(totals);
+    const usage = launch.usageOf(totalsNow());
     const reported = usage === undefined ? {} : { usage };
     // The provider failed, and not the session: a harness that is still up
     // holds the conversation, and takes the turn again when it is asked to.

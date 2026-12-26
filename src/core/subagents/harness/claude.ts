@@ -814,8 +814,6 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     const outage = createClaudeOutage();
     /** The running turn's answer, once. */
     let settleTurn: ((outcome: HarnessOutcome) => void) | undefined;
-    /** The session's totals as of the last result that reported any. */
-    let totals: TokenUsage | undefined;
     /** Why the session cannot go on, whatever Claude Code does next. */
     let fatal: string | undefined;
     let closing = false;
@@ -834,19 +832,16 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       resolve?.(outcome);
     }
 
-    const reported = (): { tokens?: TokenUsage } =>
-      totals === undefined ? {} : { tokens: totals };
-
     /** A turn's `result` message as its outcome. */
     function answer(result: Record<string, unknown>): HarnessOutcome {
       // Cumulative over the session's turns, side calls included. A crash
       // result may carry zeroes, which say nothing.
       const sum = totalTokens(result.modelUsage);
-      if (
+      const reported: { tokens?: TokenUsage } =
         sum !== undefined &&
         sum.input + sum.output + sum.cacheRead + sum.cacheWrite > 0
-      )
-        totals = sum;
+          ? { tokens: sum }
+          : {};
       const output = typeof result.result === "string" ? result.result : "";
       failedResult = !(
         result.subtype === "success" && result.is_error !== true
@@ -856,7 +851,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           ok: true,
           output,
           exitCode: null,
-          ...reported(),
+          ...reported,
           ...(schema === undefined
             ? {}
             : {
@@ -883,7 +878,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
             ? output || "Claude Code reported an error"
             : `Claude Code ended the turn with ${subtype}${errors === "" ? "" : `: ${errors}`}`,
         ...(kind === undefined ? {} : { outage: kind }),
-        ...reported(),
+        ...reported,
       };
     }
 
@@ -990,7 +985,6 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         output: "",
         exitCode: gone?.exitCode ?? null,
         ...(error === undefined ? {} : { error }),
-        ...reported(),
       };
     }
 

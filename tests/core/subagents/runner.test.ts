@@ -42,6 +42,7 @@ import type {
   AgentDefinition,
   SpawnOptions,
 } from "../../../src/core/subagents/types.ts";
+import { addUsage } from "../../../src/core/subagents/usage.ts";
 import {
   piCompaction,
   piReply,
@@ -2469,6 +2470,92 @@ describe("a multi-turn session", () => {
       status: "aborted",
       abortReason: "owner",
     });
+  });
+
+  it("adds what a cut-off turn's replies reported to the totals of the one before", async () => {
+    const reply = (output: number) => ({
+      type: "message" as const,
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: "hm" }],
+      stopReason: "toolUse" as const,
+      tokens: { input: 10, output, cacheRead: 7, cacheWrite: 3 },
+    });
+    let turns = 0;
+    let second: () => void = () => {};
+    const running = new Promise<void>((resolve) => {
+      second = resolve;
+    });
+    const adapter: HarnessAdapter = {
+      thinking: [],
+      available: async () => ({ ok: true }),
+      run: () => Promise.reject(new Error("one turn at a time")),
+      launch: async (_request, context) => ({
+        send: async () => {
+          turns += 1;
+          context.emit(reply(turns));
+          if (turns === 1)
+            return {
+              ok: true,
+              output: answer(),
+              exitCode: null,
+              // Its side calls are in it, which no reply reports.
+              tokens: { input: 100, output: 50, cacheRead: 40, cacheWrite: 30 },
+              structured: { value: JSON.parse(answer()) as unknown },
+            };
+          second();
+          return new Promise((resolve) => {
+            context.signal.addEventListener("abort", () =>
+              resolve({ ok: false, output: "", exitCode: null }),
+            );
+          });
+        },
+        close: async () => {},
+        exited: new Promise(() => {}),
+      }),
+    };
+    const cwd = makeTempDir();
+    const session = openSubagentSession(
+      {
+        definition: definition(),
+        opts: { cwd, model: "anthropic/claude" },
+        parentCwd: cwd,
+        logRoot: makeTempDir(),
+        sessionId: "s1",
+        outputSchema: answerSchema,
+      },
+      { adapter },
+    );
+    expect(await session.send("one")).toMatchObject({
+      status: "completed",
+      usage: { input: 100, output: 50 },
+    });
+    const cut = session.send("two");
+    await running;
+    session.kill();
+    const all = { input: 110, output: 52, cacheRead: 47, cacheWrite: 33 };
+    expect((await cut).usage).toEqual(all);
+    const kept = readRecords(session) as unknown as {
+      type: string;
+      timestamp?: string;
+      message?: {
+        role: string;
+        model?: string;
+        usage: typeof all;
+      };
+      tokens?: typeof all;
+    }[];
+    expect(kept.at(-1)?.tokens).toEqual(all);
+    // What a tool that counts them adds up to is the same.
+    const rows = kept.flatMap(({ type, timestamp, message }) =>
+      type === "message" &&
+      timestamp !== undefined &&
+      message?.role === "assistant" &&
+      message.model === "claude"
+        ? [message.usage]
+        : [],
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows.reduce(addUsage)).toEqual(all);
   });
 
   it("never launches a session killed before its harness started", async () => {
