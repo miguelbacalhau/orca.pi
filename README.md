@@ -96,7 +96,7 @@ The extension takes over Pi's editor with four modes:
   references.
 
 From normal mode, `g` opens the git view, `a` the live agents, `o` the objectives (the
-obj mode), and `h` [what is wrong](#health). `d` is insert for
+obj mode), `h` [what is wrong](#health), and `n` [what waits for you](#notifications-on-n). `d` is insert for
 [only discussing](#only-discussing).
 
 No command of Orca's takes the input to ask you something. One that says enough is done, and
@@ -299,6 +299,23 @@ the project's `.claude/skills` itself, and never your own: the agents of an obje
 planning, reviews, the build, spikes) and the doctor's, where they have a tool to read a file
 with. The drafters of `/commit` and `/pr create` get none.
 
+### Notifications on `n`
+
+Whatever comes up by itself and is yours to look at is in one list, and in no chat. The footer
+says its head, and `n` in normal mode shows all of it, the newest first.
+
+Each row has a mark, where it comes from, a title, what there is to say and since when. The mark
+is `!` for what needs you, `✕` for what failed, `■` for a warning, `✓` for what finished and `·`
+for what is only to know.
+
+- A row stays until what it says is over. Nothing is marked as seen, and nothing is kept of what
+  is gone: the list is what is true now, so a `/reload` shows the same.
+- **`enter`** opens the row, and **`x`** hides it where that is yours to do. On a row that
+  cannot be hidden, one line says why. `x` is for what the row says: when it says something
+  else by the time you press, nothing is hidden and the row is drawn anew. A title or a reason
+  too long for its column ends in `…` after its last whole word.
+- `j` / `k` and the other scroll keys move, and `esc` goes back.
+
 ### A status footer
 
 One line. From left to right the footer shows:
@@ -316,7 +333,8 @@ repository it is the directory's own name, and `~` at home. It is read from `.gi
 directory, and git is not asked. A submodule reads as itself.
 
 The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a narrow terminal
-the left side is cut at its end; the share, the model and the thinking level stay. The session's
+a status that has less to say gives way first, as the one about what waits for you below, and
+then the left side is cut at its end; the share, the model and the thinking level stay. The session's
 name, token totals and cost are not shown.
 
 Which Orca runs is not shown either, with one exception. Inside an objective whose session runs
@@ -327,6 +345,23 @@ extension loads, so again after `/reload`. A `+` follows it when tracked files t
 that commit (`orca 6db4b9f+`); a copy whose commit cannot be read, as one that is no git
 checkout, shows the package's version instead. `/orca doctor` begins with the running Orca in
 full: the commit, its day and the directory.
+
+What waits for you is one status, last on the left side, and no line in the chat:
+
+```
+ orca.pi · main · ! 6 · gear-sockets-seals: Build plan 1?                          34.1% · opus · high
+```
+
+It is the head of the [notifications](#notifications-on-n): how many there are, then one of
+them, by its short name where it has one.
+
+- **Which one is named.** The newest of what needs you; with none, the newest of what failed;
+  else the newest of the rest. One alone has no count: `! gear-sockets-seals: Build plan 1?`.
+  With none there is no status.
+- **The color.** That of the one it names, with the `!`, while something needs you or failed.
+  Otherwise it is dim and has no `!`: `3 · checks: The checks may be out of date`.
+- **On a narrow terminal** the text it quotes is cut first, between two words, then the name goes, and the count
+  stays longest. The model's side is not pushed out.
 
 When an objective you are not in needs you, the footer names it:
 `! add-rate-limiting needs you`. It does when it asks you something, and, like an unread message,
@@ -1500,6 +1535,7 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 | git | orange | `syntaxString` |
 | obj (and the `OBJECTIVE` and `ORCA` chips) | purple | `customMessageLabel` |
 | agents | pink | `thinkingMedium` |
+| notifications | the theme's `accent` | `accent` |
 | pick | yellow | `warning` |
 | no mode: the `SKILL` and `RULES` chips | mint | `syntaxType` |
 
@@ -1532,12 +1568,12 @@ Everything that ships is under `src/`, in four layers that import only downward:
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, conversation,
   picker, menu, layout, command, questions, state, theme, workflow, execution,
   provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
-  registrars.
+  registrars, and the list of notifications, which whoever knows of something that waits registers with.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
   read models, `/worktree`, `/commit`, `/pr`, the agents' notices, the model's web research,
   whether you are behind the current run, and which Orca runs.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
-- `modes/` holds four modes, which own no more than their view.
+- `modes/` holds the modes, which own no more than their view.
 
 `src/index.ts` wires them in a fixed order; nothing is discovered at runtime. Each module is
 consumed only through its `api.ts`. The rules are in [`AGENTS.md`](AGENTS.md). Tests live under

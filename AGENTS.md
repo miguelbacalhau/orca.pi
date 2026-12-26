@@ -101,9 +101,9 @@ A core module is one of two kinds:
 
 - A **registering module** registers something with Pi and has `core/<name>/index.ts`
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
-  and calls. These are the modal substrate (`modal`) and nine leaf registrars that hold no read
+  and calls. These are the modal substrate (`modal`) and ten leaf registrars that hold no read
   model (`footer`, `header`, `answers`, `mentions`, `rules`, `skills`, `shell`, `thinking`,
-  `claude-provider`).
+  `claude-provider`, `notifications`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `questions`, `rpc`, `state`,
   `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
@@ -933,9 +933,37 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   RPC, and the footer knows nothing of what one is about: its color and what it may say instead on
   a narrow row are its extension's to register (`setStatusColor`, `setStatusShorter`), and one that
   has less to say gives way before anything else is cut.
+- What comes up by itself and is the user's to look at is a notification, never a line in a
+  chat: `core/notifications` is the one list of them, the one status in the footer
+  (`NOTIFICATIONS_STATUS`) and what the `n` mode draws. Whoever knows of such a thing registers
+  a source in `session_start` and takes it away in `session_shutdown` (`registerSource`: `list`
+  says what is true now, `follow` when that may be another thing, and each item how it is
+  opened and, where the user may, dismissed), so a new source takes no edit in the list, the
+  footer or the mode.
+  The list stores nothing and has no seen state: an item is there
+  until its source says it no more, so a source keeps what a reload must bring back where its
+  facts are. It is asked of the sources once
+  per change one of them announced (`notifications()`), never on a timer and never with a git
+  call: a source says so when its part may be another, never per frame or per streamed update
+  (one that hears more often than its list changes compares what it would list), and the footer
+  is set no status that is the one it has. The `n` mode has them asked as it is
+  entered (`refreshNotifications`), for what changed without a word, as records another Pi
+  wrote; add no watcher for that. An id may be of two things over time, and the item says which
+  (`revision`): `x` acts only on the one a frame drew, and `dismiss` takes away no more than
+  that one covers. `enter` goes by the id, since opening shows all there is. `list.ts` is the pure part: the order (newest first), the footer's choice (`footerStatus`:
+  the newest of what needs the user, else of what failed, else of the rest, coloured only for
+  the first two) and the ages. A line in a chat is for an answer to what the user just asked,
+  for an objective's own chat, and for the stale host (`tellStaleHost`).
+- The `n` mode (`src/modes/notifications/`) decides nothing: `enter` calls the selected item's
+  `open` and `x` its `dismiss`, on the row a frame drew the cursor on and no other. An item
+  that cannot be dismissed says why (`stays`), and one opens in another mode with itself
+  selected through `selectIn`, which that mode takes once as it is entered (`takeSelection`).
+  A title or a reason is a model's or a file's, so it is drawn through `plainText`, and cut
+  between two words (`wordsWithin`). A mode
+  whose name is wider than the mode's box (`MODE_LABEL_WIDTH`) has a `label`, as this one.
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
-  re-seeding the modal registry or registering a second `g`, `a` or `h` mode.
+  re-seeding the modal registry or registering a second `g`, `a`, `h` or `n` mode.
 - `.pi/extensions` is a committed relative symlink to `..` used for dogfooding: Pi finds the root
   `package.json` through it and loads `src/index.ts` as exactly one extension. Never add real files
   under `.pi/`, which every tool config excludes so that no file is seen twice.

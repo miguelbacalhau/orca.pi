@@ -94,6 +94,8 @@ const NO_ROOM =
 
 /** Fixed outer box width: longest built-in name (NORMAL/INSERT = 6) + 4. */
 const BOX_WIDTH = 10;
+/** How many columns the box has for a mode's name or `label`. */
+export const MODE_LABEL_WIDTH = BOX_WIDTH - 2;
 
 /**
  * Outer input-region minimum: the 20-column inner content floor plus the 2
