@@ -324,6 +324,15 @@ export class ObjectiveSession {
     return this.stopping && this.state.name === "exited";
   }
 
+  /**
+   * Whether it sets its worktree up: from when it said so, which may be
+   * before its Pi answers and the state shows it (`said`).
+   */
+  get settingUp(): boolean {
+    return (
+      this.state.name === "provisioning" || this.said?.name === "provisioning"
+    );
+  }
   /** What it does now, oldest first. */
   get work(): readonly Work[] {
     return this.doing;
@@ -573,7 +582,9 @@ export class ObjectiveSession {
         () => {
           clearTimeout(this.starting);
           this.reachable = true;
-          if (this.said) this.enter(this.said);
+          const { said } = this;
+          this.said = undefined;
+          if (said) this.enter(said);
         },
         () => {},
       );

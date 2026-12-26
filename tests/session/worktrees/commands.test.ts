@@ -963,7 +963,8 @@ describe("runWorktreeCommand", () => {
       fs.mkdirSync(path.join(plainRepo.root, ".orca"));
       fs.writeFileSync(
         path.join(plainRepo.root, ".orca", "setup"),
-        'echo new > "$ORCA_REPO_ROOT/docs/new.md"\n',
+        // And a tracked file made runnable there, its bytes as they were.
+        'echo new > "$ORCA_REPO_ROOT/docs/new.md"\nchmod +x "$ORCA_REPO_ROOT/docs/a.md"\n',
       );
       const { ctx, notify } = fakeCtx(plainRepo.root);
       await runWorktreeCommand(pi, ctx, "init --convert");
@@ -971,6 +972,7 @@ describe("runWorktreeCommand", () => {
       expect(said).toContain(
         [
           `The old files are still at ${plainRepo.root}, and nothing was deleted. Check before you delete any of them:`,
+          "  docs/a.md is not in main as it is here",
           "  docs/new.md is not in main as it is here",
         ].join("\n"),
       );

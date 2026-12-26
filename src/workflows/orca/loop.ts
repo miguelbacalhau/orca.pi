@@ -3243,6 +3243,11 @@ export interface ActiveLoop {
   adHoc?: Phase;
   /** The phase it works on now. */
   current(): string | undefined;
+  /**
+   * Whether it runs the final acceptance now, at no phase: a stop that is not
+   * `now` lets that finish, and its result is recorded.
+   */
+  accepting(): boolean;
   stopping(): StopMode | undefined;
   /** Now: stop at the next checkpoint. After: let the current phase commit. */
   stop(mode: StopMode, until?: string): void;
@@ -3788,6 +3793,7 @@ export class LoopExecutor {
     let ahead: string | undefined;
     const stops = () =>
       stopping === "now" || (stopping === "after" && ahead === undefined);
+    let accepting = false;
     let handle: WorkflowHandle<unknown> | undefined;
     /** Ends a wait between two phases, where no workflow can be stopped. */
     const between = new AbortController();
@@ -3883,6 +3889,15 @@ export class LoopExecutor {
       added?: Phase;
       /** It judged the tip, for good or ill. */
       settled?: true;
+    };
+    /** `finalAcceptance`, said to run for as long as it does (`ActiveLoop.accepting`). */
+    const accepted = async (): Promise<FinalOutcome> => {
+      accepting = true;
+      try {
+        return await finalAcceptance();
+      } finally {
+        accepting = false;
+      }
     };
     const finalAcceptance = async (): Promise<FinalOutcome> => {
       current = undefined;
@@ -4192,7 +4207,7 @@ export class LoopExecutor {
               settled = true;
               break;
             }
-            const final = await finalAcceptance();
+            const final = await accepted();
             // Its fix phase runs in this pass, and acceptance again after it.
             if (final.added && !stopping && !options.finalOnly) {
               phases.push(final.added.id);
@@ -4453,7 +4468,7 @@ export class LoopExecutor {
           if (until === phase.id || stopping === "after") {
             const stopped = `Stopped after ${phase.id}${until === phase.id ? " (--until)" : ""}`;
             if (loadRecords(repo, key).verification.pending) {
-              const final = await finalAcceptance();
+              const final = await accepted();
               reason = final.added
                 ? `${stopped}. ${final.reason}`
                 : final.reason;
@@ -4583,6 +4598,7 @@ export class LoopExecutor {
       phases,
       ...(adHoc ? { adHoc } : {}),
       current: () => current,
+      accepting: () => accepting,
       stopping: () => stopping,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {

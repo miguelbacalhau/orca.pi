@@ -137,7 +137,9 @@ session has ended, the next change made here takes it over: read the records aga
 - `obj_stop {objective, mode?, after?}`: stops the running build; the objective stays.
   `after` lets the current phase commit, then stops (`after: P<n>` stops once that
   later phase is done); `now` cancels: it stops at the next checkpoint and leaves the
-  phase `active` for the next build to resume. Only the user may have that done, so `now`
+  phase `active` for the next build to resume. During final acceptance there is no
+  phase: `after` lets it finish and records what it finds, `now` ends it at once with
+  nothing recorded. Only the user may have that done, so `now`
   is refused in a turn that did not come from them. While a build runs, a call with
   neither is refused: when they did not say which, ask in the chat first, after the phase
   it is in, by its id (`after: P<n>`), or now. Without a build it stops the planning or

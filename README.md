@@ -654,7 +654,10 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
 - `/obj stop` stops the running build after its current phase, and says which that is;
-  `/obj stop now` stops it at its next checkpoint, and the phase stays active. One that is still
+  `/obj stop now` stops it at its next checkpoint, and the phase stays active. During final
+  acceptance there is no phase: `/obj stop` lets it run to its end and records what it finds (a
+  fix phase it adds waits for `/obj start`), and `/obj stop now` ends it at once with nothing
+  recorded. One that is still
   starting never begins, and its plan stays installed. Without a build it stops
   the planning or, without that, the investigations, at once. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
@@ -924,8 +927,8 @@ its agent has answered, if its objective is still loaded in that session. They a
     you stop that, and the next spike or an archive removes it then.
   - Until you have judged it, no plan is made: while it waits, and while a turn of it runs,
     `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say to skip it once it waits, or type `/obj spike stop S1`, which
-    ends it without a judgement, also while its turn runs. Building a plan you approved is not held up. An archive ends
-    it too.
+    ends it without a judgement, also while its turn runs. Building a plan you approved is not held up. An archive
+    refuses while it waits, and names that command.
   - It is not counted as work that runs: quitting and switching ask nothing about it.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
   as inconclusive when they held nothing. `/obj spike stop S1` ends one early, as abandoned.

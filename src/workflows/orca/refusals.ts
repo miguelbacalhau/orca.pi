@@ -69,8 +69,8 @@ export const refusals = {
   /** A stop of a build that does not say when. What follows says the phase it is at. */
   stopUnsaid: {
     model:
-      "Not stopped: a build runs, and the call does not say when to stop it. Ask the user in the chat which they want, once the phase it works on is committed or now at its next checkpoint, and call again with what they say.",
-    user: "The build was not stopped: it was not said when. /obj stop stops it once the phase it works on is committed, and /obj stop now at its next checkpoint. You can also just say which.",
+      "Not stopped: a build runs, and the call does not say when to stop it. Ask the user in the chat which they want, and call again with what they say. What follows says where the build is and what each way does there.",
+    user: "The build was not stopped: it was not said when. /obj stop lets what it works on finish first (a phase up to its commit, or final acceptance), and /obj stop now stops it at once. You can also just say which.",
   },
 } as const satisfies Record<string, Refusal>;
 

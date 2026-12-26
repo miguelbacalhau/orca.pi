@@ -179,6 +179,9 @@ class FakeSession {
   get up() {
     return this.state.name === "provisioning" || this.state.name === "ready";
   }
+  get settingUp() {
+    return this.state.name === "provisioning";
+  }
   private async took<T>(call: string, result: T): Promise<T> {
     this.calls.push(call);
     if (this.refuse) throw new Error(this.refuse);
@@ -352,6 +355,23 @@ describe("an objective the user is in", () => {
     );
     expect(screen()).not.toContain("FAILED (rc 3)");
     expect(h.told).toEqual([]);
+    // A long one keeps to a few rows, and the conversation keeps its own.
+    const other = start();
+    other.visits.enter(f.repo, b);
+    await settled();
+    other.change(b, { name: "owned" });
+    other.change(b, {
+      name: "ready",
+      says: Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n"),
+    });
+    const rows = room().render(100, 12, theme);
+    expect(rows).toHaveLength(12);
+    expect(rows.slice(-4).map((row) => row.trim())).toEqual([
+      "line 1",
+      "line 2",
+      "line 3",
+      "… the whole warning is in the conversation above",
+    ]);
   });
 
   it("says on its first row that the hub waits, however narrow it is", async () => {
@@ -1662,6 +1682,28 @@ describe("/obj in a hub", () => {
     }
   });
 
+  it("goes out of another objective's room to the objective this conversation has loaded", async () => {
+    // A terminal Pi in the worktree of an objective has that one loaded.
+    const pi = await startPi({
+      cwd: loadObjective(f.repo, b).worktree,
+      mode: "tui",
+      wire: (api) => wireOrca(api, { sessions: { entry: ENTRY, pi: PI } }),
+    });
+    try {
+      expect(loadedObjective(f.repo)).toBe(b);
+      await pi.say(`/obj open ${a}`);
+      expect(path.basename(room().id)).toBe(a);
+      // As an archive's refusal says to: what is typed next is that one's.
+      await pi.say(`/obj open ${b}`);
+      expect(currentRoom()).toBeUndefined();
+      expect(loadedObjective(f.repo)).toBe(b);
+    } finally {
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  });
+
   it("names each build and command that closing would stop, whether or not its lock beats", async () => {
     const pi = await hub(ENTRY);
     const lock = executorLock(f.repo, a);
@@ -1688,6 +1730,14 @@ describe("/obj in a hub", () => {
       );
       expect(session.over).toBe(false);
       session.state = ready;
+      // Said already, while its Pi has not answered yet and the state lags.
+      const heard = session as unknown as { said?: { name: string } };
+      heard.said = { name: "provisioning" };
+      await pi.say(`/obj close ${a}`);
+      expect(pi.said().at(-1)).toMatch(
+        /^Not closed: the session of .* is running the setup of its worktree\./,
+      );
+      heard.said = undefined;
       const command = session.control("bash", { command: "sleep 300" });
       command.catch(() => {});
       await vi.waitFor(async () => {

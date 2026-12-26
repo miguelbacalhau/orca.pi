@@ -57,7 +57,12 @@ export function atWords(text: string, limit: number): string {
   if (whole.length <= limit) return whole;
   const cut = whole.slice(0, limit);
   const end = cut.lastIndexOf(" ");
-  return `${(end > 0 ? cut.slice(0, end) : cut).replace(/[,;:.\s]+$/, "")}…`;
+  // A first word longer than the limit stays whole: nothing is cut inside one.
+  const next = whole.indexOf(" ", limit);
+  const kept =
+    end > 0 ? cut.slice(0, end) : next < 0 ? whole : whole.slice(0, next);
+  if (kept === whole) return whole;
+  return `${kept.replace(/[,;:.\s]+$/, "")}…`;
 }
 
 /** Those of `files` that say the most in a line: the ones nearest the root first. */

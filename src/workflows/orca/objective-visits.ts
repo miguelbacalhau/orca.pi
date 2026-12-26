@@ -197,6 +197,11 @@ export interface VisitDeps {
   health?(): string | undefined;
 }
 
+/** How many rows what holds a session up may take under its conversation. */
+const BELOW_ROWS = 4;
+/** How many rows the conversation keeps, whatever is said under it. */
+const CONVERSATION_ROWS = 4;
+
 export class Visits {
   private readonly visits = new Map<string, Visit>();
   private readonly unlisten: () => void;
@@ -993,9 +998,26 @@ export class Visits {
   ): string[] {
     // A blank row keeps the title off the terminal's edge.
     const head = ["", this.title(visit, width, theme), ""];
-    const below = this.below(visit, theme).flatMap((line) =>
+    const all = this.below(visit, theme).flatMap((line) =>
       wrapTextWithAnsi(line, Math.max(1, width - 2)).map((row) => ` ${row}`),
     );
+    // A few rows at most, and never the conversation's last ones: what it
+    // asks has to be seen to be answered. The session's chat has the whole.
+    const most = Math.max(
+      1,
+      Math.min(BELOW_ROWS, height - head.length - CONVERSATION_ROWS),
+    );
+    const below =
+      all.length <= most
+        ? all
+        : [
+            ...all.slice(0, Math.max(1, most - 1)),
+            ...(most > 1
+              ? [
+                  ` ${theme.fg("dim", visit.session?.state.name === "ready" ? "… the whole warning is in the conversation above" : "…")}`,
+                ]
+              : []),
+          ];
     const room = Math.max(0, height - head.length - below.length);
     return [...head, ...visit.view.render(width, room, theme), ...below];
   }

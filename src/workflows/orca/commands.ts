@@ -166,7 +166,9 @@ export interface OrcaCommandDeps {
   session(
     repo: Repository,
     key: string,
-  ): Pick<ObjectiveSession, "stop" | "work" | "beside" | "state"> | undefined;
+  ):
+    | Pick<ObjectiveSession, "stop" | "work" | "beside" | "settingUp">
+    | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** The loaded objective's spikes that wait for the user's judgement, for completion. */
@@ -635,6 +637,9 @@ export function createObjCommand(
         await visit(ctx, repo, key, from);
         return;
       }
+      // This conversation's own objective: asked for from another one's
+      // room, the user goes out to it, so that what they type next is its.
+      if (movable(from)) leaveRoom();
       await ctx.waitForIdle();
       // Selecting reads it whole, before its worktree is touched: one that
       // cannot be read leaves the session on the objective it had.
@@ -1029,13 +1034,17 @@ export function createObjCommand(
           // a build that went on meanwhile stops no later than there.
           const phase = loop.current();
           // At no phase there is none to commit, and none that stays active:
-          // the final checks, or the step between two phases.
-          const nowhere =
-            "It is at no phase (between two, or at the final checks), and /obj start goes on from there.";
+          // the final acceptance, which only `now` cuts off, or the step
+          // between two phases. Read before the stop, which may end it.
+          const accepting = loop.accepting();
           if (now) {
             loop.stop("now");
             ctx.ui.notify(
-              `The build stops at its next checkpoint. ${phase ? `${phase} stays active, and /obj start resumes it.` : nowhere}`,
+              phase
+                ? `The build stops at its next checkpoint. ${phase} stays active, and /obj start resumes it.`
+                : accepting
+                  ? "The build stops now, in the middle of final acceptance: nothing of that is recorded, and /obj start runs it again."
+                  : "The build stops now, between two phases. /obj start goes on with the next one.",
               "info",
             );
             return;
@@ -1052,7 +1061,12 @@ export function createObjCommand(
                   `The build stops once ${phase} is committed.`,
                   `/obj stop now stops it at the next checkpoint instead: ${phase} then stays active, and /obj start resumes it.`,
                 ].join("\n")
-              : `The build stops at its next checkpoint. ${nowhere}`,
+              : accepting
+                ? [
+                    "The build stops once final acceptance has run to its end: what it finds is recorded, and a fix phase it adds waits for /obj start.",
+                    "/obj stop now ends it at once instead: nothing of it is recorded then, and /obj start runs it again.",
+                  ].join("\n")
+                : "The build stops before its next phase begins. /obj start goes on with that one.",
             "info",
           );
         },

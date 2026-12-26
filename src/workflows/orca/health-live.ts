@@ -142,7 +142,7 @@ function checksIssue(checks: ChecksStatus): LiveIssue | undefined {
         level: "warning",
         title: "The checks may be out of date",
         cause:
-          "Files that .orca/checks.json was made from have changed on the main branch since, so the checks may no longer be the ones this repository needs. Builds still work.",
+          "Files that .orca/checks.json was made from have changed on the main branch since, so the checks may no longer be the ones this repository needs. This by itself stops no build.",
         state: `drifted:${checks.current}`,
         evidence: checks.changed.map((source) => `${source}: changed`),
       };
@@ -165,7 +165,7 @@ function setupIssue(setup: SetupStatus): LiveIssue | undefined {
         title:
           "No setup script yet: new worktrees get only the files git tracks",
         cause:
-          "There is no .orca/setup, so a new worktree has no dependencies and nothing that is generated. Builds still work.",
+          "There is no .orca/setup, so a new worktree has no dependencies and nothing that is generated. This by itself stops no build.",
         state: "absent",
         evidence: [".orca/setup: absent"],
       };
@@ -175,7 +175,7 @@ function setupIssue(setup: SetupStatus): LiveIssue | undefined {
         title:
           "The setup script was edited by hand: Orca cannot tell when it goes out of date",
         cause:
-          ".orca/setup was written by hand, or edited since Orca installed it, so Orca cannot tell when the repository has moved on from it. Builds still work.",
+          ".orca/setup was written by hand, or edited since Orca installed it, so Orca cannot tell when the repository has moved on from it. This by itself stops no build.",
         state: "unstamped",
         evidence: [`.orca/setup: unstamped (${setup.lines} lines)`],
       };
@@ -184,7 +184,7 @@ function setupIssue(setup: SetupStatus): LiveIssue | undefined {
         ...base,
         title: "The setup script may be out of date",
         cause:
-          "Files that .orca/setup was made from have changed on the main branch since, so it may no longer set up a worktree. Builds still work.",
+          "Files that .orca/setup was made from have changed on the main branch since, so it may no longer set up a worktree. This by itself stops no build.",
         state: `drifted:${setup.current}`,
         evidence: setup.changed.map((source) => `${source}: changed`),
       };

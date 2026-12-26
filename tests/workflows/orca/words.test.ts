@@ -16,6 +16,7 @@ import { postDraft } from "../../../src/session/github/draft.ts";
 import { GIT } from "../../../src/session/worktrees/api.ts";
 import type { ChecksStatus } from "../../../src/workflows/orca/checks.ts";
 import {
+  atWords,
   describeItem,
   doctorReport,
   failedPass,
@@ -410,14 +411,39 @@ describe("what a notice says", () => {
           // No fact twice: no line, no path and no id is said again.
           const lines = shown.split("\n").filter((line) => line.trim());
           expect(new Set(lines).size).toBe(lines.length);
-          for (const fact of shown.match(/\S*\/\S+\.\w+|[HS]-\d{14}-\w+/g) ??
-            [])
-            expect(shown.split(fact), `${fact} twice`).toHaveLength(2);
+          // A path with an extension or without (`.orca/setup`), never a
+          // command, which has its one slash in front, nor a branch.
+          const tokens = shown
+            .split(/\s+/)
+            .map((word) => word.replace(/^[("'`[]+|[)"'`\],;:.…]+$/g, ""));
+          const fact = (token: string) =>
+            /^[HS]-\d{14}-\w+$/.test(token) ||
+            (token.indexOf("/", 1) > 0 &&
+              (/^[/.~]/.test(token) || /\.\w+$/.test(token)));
+          for (const token of new Set(tokens.filter(fact)))
+            expect(
+              tokens.filter((one) => one === token),
+              `${token} twice`,
+            ).toHaveLength(1);
           // The first line is the finding: no path, no version.
           expect(lines[0]).not.toMatch(/^\/|^\S+\/\S+\/|^Orca[: ]\S*\d/);
           if (!expanded)
             expect(rows.length).toBeLessThanOrEqual(CLOSED_ROWS[width]);
         });
+
+  it("shortens a text between its words only, whatever their length", () => {
+    // Against what went in, not against what came out.
+    const path = `packages/${"deep/".repeat(60)}file.ts`;
+    expect(path.length).toBeGreaterThan(200);
+    expect(atWords(path, 200)).toBe(path);
+    expect(atWords(`${path}, and more of it`, 200)).toBe(`${path}…`);
+    const said = "one two three four";
+    for (let limit = 1; limit <= said.length; limit++) {
+      const cut = atWords(said, limit);
+      const words = cut.replace(/…$/, "").split(" ");
+      expect(said.split(" ").slice(0, words.length)).toEqual(words);
+    }
+  });
 
   it("is, for the doctor, the finding and what to do, and under it the rest", () => {
     const seven = {

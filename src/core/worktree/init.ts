@@ -363,7 +363,8 @@ const UNMATCHED_SHOWN = 10;
 
 /**
  * The paths under the top-level `names` of `root` that `worktree` does not
- * hold as they are there: missing, of another kind, or with other content.
+ * hold as they are there: missing, of another kind, with other content, or
+ * a file that may be run in one and not in the other.
  * Looked at all the way down, since a file written into a tracked directory
  * is in no worktree. None means that deleting those names loses nothing.
  */
@@ -389,6 +390,8 @@ export function unmatched(
     return (
       here.isFile() &&
       there.isFile() &&
+      // What git keeps of a mode: whether its owner may run it.
+      (here.mode & 0o100) === (there.mode & 0o100) &&
       here.size === there.size &&
       fs
         .readFileSync(path.join(root, relative))

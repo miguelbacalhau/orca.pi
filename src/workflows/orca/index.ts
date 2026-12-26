@@ -745,6 +745,14 @@ export default function orcaExtension(
   const provisioning = new Map<string, Promise<string | undefined>>();
   /** What the user is told of a provisioning that ran here and went wrong, by key. */
   const setupSaid = new Map<string, string>();
+  /**
+   * `text` about a failed setup as a hosted session says it: the doctor it
+   * names runs in the hub, not in the room where this is read.
+   */
+  const inRoom = (text: string): string =>
+    hostedObjective(pi) === undefined
+      ? text
+      : `${text}\nesc goes to the hub, where /orca doctor runs.`;
   const provision = (repo: Repository, objective: Objective) => {
     assertLive();
     const release = owner.hold(repo, objective.key, "provisioning");
@@ -753,9 +761,17 @@ export default function orcaExtension(
     setupSaid.delete(objective.key);
     provisioning.set(
       objective.key,
-      provisionObjective(repo, objective, scope, (text) =>
-        setupSaid.set(objective.key, text),
-      ).finally(async () => {
+      provisionObjective(repo, objective, scope, (text) => {
+        const said = inRoom(text);
+        setupSaid.set(objective.key, said);
+        // Whole, where it scrolls: a room shows only its first rows.
+        try {
+          if (!ended && hostedObjective(pi) !== undefined)
+            objNotice(pi, said, "warning");
+        } catch {
+          // The session is over: the next one says that the setup failed.
+        }
+      }).finally(async () => {
         scope.close();
         await scope.drain();
         researchScopes.delete(scope);
@@ -2177,9 +2193,17 @@ export default function orcaExtension(
           const phase = loop.current();
           // The user's row has `refusals.stopUnsaid.user`, by how this begins.
           throw new Error(
-            `${refusals.stopUnsaid.model} ${phase ? `It works on ${phase}: after: ${phase}, or mode now.` : "It is at no phase: mode after, or mode now."}`,
+            `${refusals.stopUnsaid.model} ${
+              phase
+                ? `It works on ${phase}: after: ${phase} stops it once that phase is committed, mode now at its next checkpoint, and the phase stays active.`
+                : loop.accepting()
+                  ? "It runs final acceptance, at no phase: mode after lets that finish and records what it finds, mode now ends it at once with nothing recorded."
+                  : "It is between two phases: mode after and mode now both stop it before the next one begins."
+            }`,
           );
         }
+        // Read before the stop, which may end it.
+        const accepting = loop.accepting();
         loop.stop(mode, after);
         return toolResult(
           {
@@ -2190,7 +2214,7 @@ export default function orcaExtension(
           },
           mode === "now"
             ? "Build stopping at its next checkpoint"
-            : `Build stops after ${after ?? loop.current() ?? "the current phase"}`,
+            : `Build stops after ${after ?? loop.current() ?? (accepting ? "final acceptance, whose result is recorded" : "what it is at; no further phase begins")}`,
         );
       },
     }),
@@ -2215,9 +2239,11 @@ export default function orcaExtension(
     const says =
       setupSaid.get(key) ??
       (warning
-        ? provisioningOutcome(repo, key) === undefined
-          ? setupCutOff(name)
-          : setupFailedBefore(name)
+        ? inRoom(
+            provisioningOutcome(repo, key) === undefined
+              ? setupCutOff(name)
+              : setupFailedBefore(name),
+          )
         : undefined);
     if (!ended)
       announce(ctx, {

@@ -184,7 +184,14 @@ describe("stopping a build with obj_stop", () => {
     const [executor] = start.mock.contexts as LoopExecutor[];
     const asked = new AbortController();
     const current = () => "P1";
-    const loop = { key, stop, asked, current } as unknown as ActiveLoop;
+    const accepting = () => false;
+    const loop = {
+      key,
+      stop,
+      asked,
+      current,
+      accepting,
+    } as unknown as ActiveLoop;
     executor.active.set(key, loop);
     return executor.active;
   };
@@ -214,7 +221,7 @@ describe("stopping a build with obj_stop", () => {
     await pi.say("Stop it");
     const refused = pi.results().at(-1) ?? "";
     expect(refused).toContain(
-      `${words.stopUnsaid.model} It works on P1: after: P1, or mode now.`,
+      `${words.stopUnsaid.model} It works on P1: after: P1 stops it once that phase is committed, mode now at its next checkpoint, and the phase stays active.`,
     );
     // The user's row says what they can do, never what the model was told to.
     expect(shownError(refused.slice(refused.indexOf("Not stopped")))).toBe(

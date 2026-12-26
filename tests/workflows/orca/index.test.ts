@@ -2776,6 +2776,7 @@ describe("Orca objectives", () => {
         const loops = executor as LoopExecutor;
         loops.active.set(h.key, {
           asked: new AbortController(),
+          accepting: () => false,
           ...loop,
         } as never);
         deps.onStarting?.();
@@ -2975,15 +2976,36 @@ describe("Orca objectives", () => {
       expect(stop).toHaveBeenCalledTimes(2);
       expect(select).not.toHaveBeenCalled();
       ends();
-      // At the final checks there is no phase to commit or to keep active.
-      const final = h.begins({ current: () => undefined, stop });
-      const nowhere =
-        "The build stops at its next checkpoint. It is at no phase (between two, or at the final checks), and /obj start goes on from there.";
+      // Between two phases there is none to commit or to keep active.
+      const between = h.begins({ current: () => undefined, stop });
       await h.obj("stop");
       expect(stop.mock.calls.at(-1)).toEqual(["after", undefined]);
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(nowhere, "info");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "The build stops before its next phase begins. /obj start goes on with that one.",
+        "info",
+      );
       await h.obj("stop", "now");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(nowhere, "info");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "The build stops now, between two phases. /obj start goes on with the next one.",
+        "info",
+      );
+      between();
+      // Final acceptance runs to its end unless the stop is now.
+      const final = h.begins({
+        current: () => undefined,
+        accepting: () => true,
+        stop,
+      });
+      await h.obj("stop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "The build stops once final acceptance has run to its end: what it finds is recorded, and a fix phase it adds waits for /obj start.\n/obj stop now ends it at once instead: nothing of it is recorded then, and /obj start runs it again.",
+        "info",
+      );
+      await h.obj("stop", "now");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "The build stops now, in the middle of final acceptance: nothing of that is recorded, and /obj start runs it again.",
+        "info",
+      );
       final();
     } finally {
       await h.stop();
