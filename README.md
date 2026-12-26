@@ -734,7 +734,8 @@ runs every tool, compacts and forks, while your own signed-in `claude` only answ
 the same two things as a `claude` row, and loads none of your Claude Code settings, tools,
 memory or MCP servers: its instructions are the ones Pi and Orca give any model. Orca reads no sign-in data and puts nothing between `claude` and
 Anthropic. Pi shows no cost for it: what you pay depends on how your `claude` is signed in and
-on its usage settings.
+on its usage settings. Pi's session file says 0 for it, which `ccusage` takes as the price;
+`--mode calculate` has it work one out from the tokens.
 
 One `claude` process holds the conversation and ends with the session. After a fork, a
 compaction, a restart, or a change of model, thinking level or tools, the conversation is

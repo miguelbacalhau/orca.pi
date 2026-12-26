@@ -2025,6 +2025,8 @@ describe("runSubagent live transcript", () => {
         "session.init",
         "notice",
         "message",
+        // The tokens, which a reply that was cut off does not report.
+        "message",
         "session.end",
       ]);
       expect(readRecords(handle)[4]).toMatchObject({ partial: true });
@@ -2830,6 +2832,7 @@ describe("a multi-turn session", () => {
         "session.input",
         "session.init",
         "session.input",
+        "message",
         "session.end",
       ]);
       expect(records[0]).toMatchObject({ harness: "claude", cwd: target });

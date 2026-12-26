@@ -235,11 +235,22 @@ export interface SessionEnd {
   error?: string;
 }
 
+/**
+ * What a child used that none of its replies reported, in the shape that tools
+ * which count tokens read (`countable` in `recording.ts`). Only the writer of a
+ * recording makes one, right before `session.end`; it replays as nothing.
+ */
+export interface UsageRecord {
+  type: "message";
+  role: "usage";
+}
+
 /** What a recording line carries besides `seq` and `at`. */
 export type SessionEvent =
   | SessionStart
   | SessionInput
   | PersistedEvent
+  | UsageRecord
   | SessionEnd;
 
 /** One line of a recording. */

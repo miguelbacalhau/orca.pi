@@ -177,12 +177,14 @@ describe("createRecording", () => {
       [0, "session.start"],
       [1, "session.input"],
       [2, "notice"],
-      [3, "session.end"],
+      // The tokens, which no reply reported.
+      [3, "message"],
+      [4, "session.end"],
     ]);
     expect(readRecording(recording.file)).toMatchObject({
       status: "completed",
       exitCode: 0,
-      endedAt: all[3]?.at,
+      endedAt: all[4]?.at,
       usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
     });
   });
@@ -273,7 +275,8 @@ describe("short and failed writes", () => {
     expect(() =>
       recording.write({ type: "notice", level: "stderr", lines: ["lost"] }),
     ).toThrow(/ENOSPC/);
-    // The torn line is all there is of it: the session still lists running.
+    // Nothing is left of it, and the session still lists running.
+    expect(records(recording.file)).toHaveLength(1);
     expect(readRecording(recording.file)?.status).toBe("running");
 
     writes.plan.push(12, 0);
@@ -317,6 +320,110 @@ describe("short and failed writes", () => {
     expect(fs.readFileSync(recording.file, "utf8")).not.toMatch(
       /cost|totalTokens/,
     );
+  });
+});
+
+describe("counting a child's tokens", () => {
+  const usage = (input: number, output: number) => ({
+    input,
+    output,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  const reply = (tokens: ReturnType<typeof usage>, model?: string) => ({
+    type: "message" as const,
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text: "hi" }],
+    ...(model === undefined ? {} : { model }),
+    tokens,
+  });
+  /** What a tool that reads Pi's session files finds in the lines of `file`. */
+  const seen = (file: string) =>
+    (records(file) as unknown as Record<string, unknown>[])
+      .filter((record) => record.type === "message" && "message" in record)
+      .map(({ at, timestamp, message }) => {
+        expect(timestamp).toBe(at);
+        return message;
+      });
+
+  it("gives each reply its tokens, and what no reply reported one line before the end", async () => {
+    const recording = createRecording(makeTempDir(), {
+      ...start,
+      model: "openai-codex/gpt",
+    });
+    recording.write({ type: "message", role: "user", content: [] });
+    recording.write(reply(usage(10, 1)));
+    recording.write(reply(usage(20, 2), "openrouter/anthropic/claude"));
+    recording.write({
+      type: "notice",
+      level: "info",
+      lines: [],
+      tokens: usage(5, 0),
+    });
+    recording.end({
+      status: "completed",
+      exitCode: 0,
+      // Less input than counted is nothing to take back.
+      tokens: usage(25, 40),
+    });
+    expect(seen(recording.file)).toEqual([
+      { role: "assistant", model: "gpt", usage: usage(10, 1) },
+      { role: "assistant", model: "anthropic/claude", usage: usage(20, 2) },
+      { role: "assistant", model: "anthropic/claude", usage: usage(0, 37) },
+    ]);
+    expect(records(recording.file).at(-1)?.type).toBe("session.end");
+    // The line is for others: a replay draws the two replies alone.
+    const replayed = await replayRecording(recording.file);
+    expect(replayed?.summary.usage).toEqual(usage(25, 40));
+    expect(replayed?.transcript.usage).toEqual(usage(25, 40));
+    expect(replayed?.transcript.entries).toHaveLength(3);
+  });
+
+  it("names a model that has a price: the one that came up, and never a failure's", () => {
+    const recording = createRecording(makeTempDir(), start);
+    recording.write({ type: "session.init", model: "claude-opus" });
+    recording.write(reply(usage(10, 1)));
+    // An API failure, as Claude Code words it.
+    recording.write(reply(usage(0, 0), "<synthetic>"));
+    recording.end({ status: "failed", exitCode: 1, tokens: usage(10, 5) });
+    expect(seen(recording.file)).toEqual([
+      { role: "assistant", model: "claude-opus", usage: usage(10, 1) },
+      { role: "assistant", model: "claude-opus", usage: usage(0, 4) },
+    ]);
+  });
+
+  it("adds no line when the replies are the whole of it, or nothing was reported", () => {
+    const whole = createRecording(makeTempDir(), start);
+    whole.write(reply(usage(10, 1)));
+    whole.end({ status: "completed", exitCode: 0, tokens: usage(10, 1) });
+    expect(seen(whole.file)).toHaveLength(1);
+    const silent = createRecording(makeTempDir(), start);
+    silent.end({ status: "failed", exitCode: 1 });
+    expect(seen(silent.file)).toEqual([]);
+  });
+
+  it("counts nothing of an interactive session, which Pi's own file has", () => {
+    const main = createRecording(makeTempDir(), {
+      ...start,
+      session: { id: "pi-1", reason: "startup" },
+    });
+    main.write(reply(usage(10, 1)));
+    main.end({ status: "completed", exitCode: null, tokens: usage(30, 3) });
+    expect(seen(main.file)).toEqual([]);
+  });
+
+  it("still ends the recording when that last line cannot be written", () => {
+    const recording = createRecording(makeTempDir(), start);
+    // Half of it goes down first: the end must not be glued to that.
+    writes.plan.push(12, new Error("no space"));
+    expect(() =>
+      recording.end({ status: "completed", exitCode: 0, tokens: usage(1, 1) }),
+    ).toThrow("no space");
+    expect(records(recording.file).map((record) => record.type)).toEqual([
+      "session.start",
+      "session.end",
+    ]);
+    expect(readRecording(recording.file)?.status).toBe("completed");
   });
 });
 
@@ -550,6 +657,25 @@ describe("activity", () => {
 
     recording.end({ status: "completed", exitCode: 0 });
     expect(readRecording(recording.file)).not.toHaveProperty("activity");
+  });
+
+  it("keeps it over the line that counts what no reply reported, read before the end", () => {
+    const recording = createRecording(
+      makeTempDir(),
+      { ...start, parent: "main-1" },
+      now,
+    );
+    recording.write(call("bash", { command: "ls" }));
+    recording.end({
+      status: "completed",
+      exitCode: 0,
+      tokens: { input: 5, output: 7, cacheRead: 0, cacheWrite: 0 },
+    });
+    const lines = fs.readFileSync(recording.file, "utf8").trimEnd().split("\n");
+    expect(JSON.parse(lines.at(-2) ?? "")).toMatchObject({ role: "usage" });
+    // As a reader finds the file between that line and the end's.
+    fs.writeFileSync(recording.file, `${lines.slice(0, -1).join("\n")}\n`);
+    expect(activity(recording)?.text).toBe("Bash ls");
   });
 
   it("leaves out a line still being written, and one longer than the tail", () => {

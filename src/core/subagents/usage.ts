@@ -35,6 +35,16 @@ export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   };
 }
 
+/** What of `total` is beyond `part`, no count below zero. */
+export function usageBeyond(total: TokenUsage, part: TokenUsage): TokenUsage {
+  return {
+    input: Math.max(0, total.input - part.input),
+    output: Math.max(0, total.output - part.output),
+    cacheRead: Math.max(0, total.cacheRead - part.cacheRead),
+    cacheWrite: Math.max(0, total.cacheWrite - part.cacheWrite),
+  };
+}
+
 /**
  * Sums every session's tokens, grouped by the agent definition's name and
  * split by outcome. Each recording counts once by id, whatever its outcome

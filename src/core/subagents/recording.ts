@@ -19,9 +19,11 @@ import {
   type TextBlock,
   type TokenUsage,
   tokensOf,
+  type UsageRecord,
 } from "./events.ts";
 import { createTranscript, type Transcript } from "./transcript.ts";
 import type { SpawnAttribution } from "./types.ts";
+import { addUsage, emptyUsage, usageBeyond } from "./usage.ts";
 
 /**
  * The most bytes a `session.start` or `session.end` line takes, its LF
@@ -117,21 +119,56 @@ function stored<T extends object>(record: T): T {
 }
 
 /**
+ * The fields by which a tool that counts tokens (ccusage) reads a line of a
+ * recording as a reply in one of Pi's session files, beside which the log
+ * root is. They name no cost: such a tool then works out its own. The
+ * model is without its provider, as Pi's files have it: `gpt`, not
+ * `openai-codex/gpt`.
+ */
+function countable(at: string, model: string | undefined, usage: TokenUsage) {
+  return {
+    timestamp: at,
+    message: {
+      role: "assistant",
+      ...(model === undefined
+        ? {}
+        : { model: model.slice(model.indexOf("/") + 1) }),
+      usage,
+    },
+  };
+}
+
+function isNothing(usage: TokenUsage): boolean {
+  return Object.values(usage).every((count) => count === 0);
+}
+
+/**
  * Writes the whole of `line`, however many writes that takes: a short write
  * under disk pressure must not leave half a record that reads as success.
+ * What a failed one left is taken back, or the next line would be part of it.
  */
 function writeLine(fd: number, line: string): void {
   const bytes = Buffer.from(line, "utf8");
   let offset = 0;
-  while (offset < bytes.length) {
-    const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
-    if (written <= 0) throw new Error("recording write made no progress");
-    offset += written;
+  try {
+    while (offset < bytes.length) {
+      const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+      if (written <= 0) throw new Error("recording write made no progress");
+      offset += written;
+    }
+  } catch (error) {
+    try {
+      if (offset > 0) fs.ftruncateSync(fd, fs.fstatSync(fd).size - offset);
+    } catch {}
+    throw error;
   }
 }
 
 /** What a writer appends between a recording's first and last record. */
-export type RecordedEvent = Exclude<SessionEvent, SessionStart | SessionEnd>;
+export type RecordedEvent = Exclude<
+  SessionEvent,
+  SessionStart | UsageRecord | SessionEnd
+>;
 
 /**
  * The one writer of a recording. It holds the file open from allocation to
@@ -154,6 +191,11 @@ export interface RecordingWriter {
  * the claim one filesystem operation, so two spawns of the same name in the
  * same second cannot share a file, and a file that exists always has its
  * header: a failed header write removes the file again.
+ *
+ * A child's replies are countable, each by its own tokens. What its total has
+ * beyond them (a harness's side calls, a compaction, output that a reply did
+ * not report in full) is one more line before `session.end`, which replays as
+ * nothing. An interactive session's are not: Pi's own file has them already.
  */
 export function createRecording(
   dir: string,
@@ -163,11 +205,49 @@ export function createRecording(
   privateDirectory(dir);
   const prefix = `${timestampSlug(now())}-${sanitizeName(start.agent)}`;
   let seq = 0;
-  const stamp = (event: object) => ({
+  const stamp = <T extends object>(event: T) => ({
     seq: seq++,
     at: now().toISOString(),
     ...event,
   });
+  const child = start.session === undefined;
+  // The last one that ran, for what no reply reports.
+  let { model } = start;
+  let counted = emptyUsage();
+
+  /** Writes `event`, countable when it is a child's reply. */
+  function append(fd: number, event: RecordedEvent): void {
+    const record = stamp(stored(event));
+    const reply =
+      child && record.type === "message" && record.role === "assistant"
+        ? record
+        : undefined;
+    const named = record.type === "session.init" ? record.model : reply?.model;
+    // Claude Code words an API failure as a reply of the model `<synthetic>`.
+    if (named !== undefined && !named.startsWith("<")) model = named;
+    const tokens = reply?.tokens;
+    if (tokens === undefined || isNothing(tokens)) {
+      writeLine(fd, lineOf(record, false));
+      return;
+    }
+    writeLine(
+      fd,
+      lineOf({ ...record, ...countable(record.at, model, tokens) }, false),
+    );
+    counted = addUsage(counted, tokens);
+  }
+
+  /** Writes what a child's `total` has that none of its replies counted. */
+  function appendRest(fd: number, total: TokenUsage | undefined): void {
+    if (!child || total === undefined) return;
+    const rest = usageBeyond(total, counted);
+    if (isNothing(rest)) return;
+    const record = stamp<UsageRecord>({ type: "message", role: "usage" });
+    writeLine(
+      fd,
+      lineOf({ ...record, ...countable(record.at, model, rest) }, true),
+    );
+  }
 
   for (let attempt = 0; attempt < ID_ALLOCATION_ATTEMPTS; attempt++) {
     const id = `${prefix}-${randomBytes(3).toString("hex")}`;
@@ -197,18 +277,22 @@ export function createRecording(
       file,
       write(event) {
         if (!open) return;
-        writeLine(fd, lineOf(stamp(stored(event)), false));
+        append(fd, event);
       },
       end(end) {
         if (!open) return;
         open = false;
         try {
-          writeLine(
-            fd,
-            lineOf(stamp(stored({ type: "session.end", ...end })), true),
-          );
+          appendRest(fd, tokensOf(end.tokens));
         } finally {
-          fs.closeSync(fd);
+          try {
+            writeLine(
+              fd,
+              lineOf(stamp(stored({ type: "session.end", ...end })), true),
+            );
+          } finally {
+            fs.closeSync(fd);
+          }
         }
       },
     };
@@ -399,7 +483,8 @@ function lastActivity(
     if (typeof record?.type !== "string") return undefined;
     // Notices, prompts and the like are nothing the agent did.
     if (record.type !== "message" && record.type !== "tool.result") continue;
-    if (record.role === "user") continue;
+    // Nor is the line that counts what no reply reported.
+    if (record.role === "user" || record.role === "usage") continue;
     const step = replayable(record);
     // A partial one is written as the session is settled.
     if (step === undefined || record.partial === true) return undefined;
