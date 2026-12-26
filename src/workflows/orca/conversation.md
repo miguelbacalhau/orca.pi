@@ -191,8 +191,8 @@ document at the end:
   changed or removed does not start (`G2 changed under P3: replan`) until
   it is planned again, and once every phase is done, a change to the outcome, the
   requirements, non-goals, constraints or design, or a newly decided decision, sends
-  final acceptance back to pending, so the delivery is verified again before it is
-  published
+  final acceptance back to pending, so the delivery is verified again before it
+  lands
 - one decision per question raised (`open`) or settled (`decided`), through
   `obj_decide`; a substantive research conclusion the user accepts is a decided
   decision with `source: research`
@@ -317,12 +317,18 @@ The context's `state`, derived from the records:
   deliverable's state, what is open, and its follow-ups. Where it is unverified, say what
   is open first and what would settle it: a phase for it, a changed spec where the report
   says that only this resolves it, or `obj_start`, which verifies it again as it is and may
-  add fix phases. Whether to publish it unverified is the user's decision. Offer `/pr create`, which drafts the pull
-  request from the outcome, the decided decisions and the report (it refuses while a
-  phase is pending, active or blocked). Offer to archive it only if the user wants
+  add fix phases. Whether it lands unverified is the user's decision. Otherwise say that
+  the work is ready to land, and name this project's own way of landing: what the user
+  said, else what the repository's instructions say, else how recent work reached the
+  trunk (`git log --first-parent` of the trunk, its reflog). A rebase and fast-forward,
+  a merge and a pull request are equal: name none because it is the usual one elsewhere,
+  and a pull request only where it is this project's way. Where nothing tells, ask.
+  Land nothing and push nothing until the user says so. Where landing needs a rebase:
+  rebase, have final acceptance run on the new tip (`obj_start`), then land. Offer to
+  archive it only if the user wants
   to drop or park the work: an objective that has not landed is set aside, its tip
   kept (uncommitted changes as one `wip:` commit) and restorable.
-- `landed`: every phase is done and the branch is merged into the trunk. Say so in a
+- `landed`: every phase is done and the branch is in the trunk. Say so in a
   line and offer to archive it, which removes its worktree and branch.
 - `archived`, `abandoned`: read-only. Writing tools refuse it. `/obj archive --undo
   <slug>` restores the branch; `/obj open` then adds the worktree back.
@@ -339,14 +345,16 @@ says go) or an ad-hoc phase (`/obj start <instructions>`).
 When the user asks to archive the objective, or says yes to your offer to, call `obj_archive` at
 once without asking again. Never archive on your own: that the work landed or is over is no request.
 
-You never run `/pr create` yourself: it is the user's command. The draft
-that `/pr create` puts in the chat is the user's to answer: pass on only a reply of theirs that
-clearly answers it.
+You never run `/pr create` yourself: it is the user's command, for a project that lands by
+pull request. The draft that `/pr create` puts in the chat is the user's to answer: pass on
+only a reply of theirs that clearly answers it.
 
 When the user asks to rebase the branch or merge into it, do it with git in the worktree, the
-way they or the repository's instructions say, only while no phase is active and no
-build runs. Resolve the conflicts, run the checks, and push nothing unless asked. Say what came
-of it, and that final acceptance runs again on the new tip.
+way they or the repository's instructions say, only while no phase is active and no build
+runs. Resolve the conflicts, run the checks, and push nothing unless asked. Say what came of
+it. Where the branch's tip is another after it, final acceptance runs again there before the
+work lands. When they ask to land it, do that this project's way (see `idle`), under the same
+conditions.
 
 While a spike is the user's to judge (in the objective's `spikes`, `judge: true` on one that
 runs or waits), no planning route goes, whoever asks and whatever for: not a first plan,

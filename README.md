@@ -79,8 +79,14 @@ TypeScript directly.
    you say so there, in your own words.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
    progress, open decisions and agent transcripts.
-7. **Deliver.** From the objective's worktree, `/pr create` drafts a pull request from its
-   report and shows it in the chat; reply to open it. Merge it yourself, then `/obj archive`.
+7. **Deliver.** Once every phase is done and the delivery is verified, the work is ready to
+   land. Ask the objective's session, which names your project's own way: what you said, else
+   what the repository's instructions say, else how recent work reached the trunk. Rebase and fast-forward, a merge and a pull request are
+   equal, and where nothing tells, it asks. It lands and pushes nothing until you say so; where
+   landing needs a rebase, it rebases and final acceptance runs on the new tip first. Where the
+   delivery is unverified it says what is open first: whether that lands is your decision. For a
+   project that lands by pull request, `/pr create` drafts one from the report and shows it in
+   the chat; reply to open it. Once the work is in the trunk, `/obj archive`.
 
 ## What you get
 
@@ -812,7 +818,7 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   it says what was removed, what is kept and where, and the `--undo` that brings it back.
   You can also just ask for it, in the hub or in the objective's chat.
   - An objective that landed loses its worktree and branch. Landed means every phase is done,
-    `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
+    `feature/<slug>` is in the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
     at `refs/orca/archive/<slug>`, then the worktree and branch go.
   - It refuses while another session owns the objective, while a build or planning pass holds it,
@@ -969,7 +975,7 @@ holds:
 | `blocked` | a phase was set aside and waits on a decision; `/obj start` builds what does not depend on it |
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
-| `landed` | every phase is done and `feature/<slug>` is merged into the trunk |
+| `landed` | every phase is done and `feature/<slug>` is in the trunk |
 | `verify` | every phase is done and no final acceptance was settled since the last one, or the branch, the spec or a decision changed since: `/obj start` runs it |
 | `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed, or failed and left the deliverable unverified: `/obj start` runs that one again |
 
