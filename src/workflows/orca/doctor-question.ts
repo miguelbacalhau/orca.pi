@@ -255,12 +255,34 @@ export async function proposedAgainst(
 ): Promise<DoctorProposal["against"]> {
   const manifest = await probeManifest(exec, root, rev, sources.setup);
   const digests = await sourceDigests(exec, root, rev, sources.checks);
+  // The mode and type of each too, which neither of the two holds: a script
+  // that lost its executable bit has the same content.
+  const all = [...new Set([...sources.setup, ...sources.checks])].sort();
+  const entries =
+    rev === undefined || all.length === 0
+      ? { code: 0, stdout: "", stderr: "" }
+      : await exec.exec(
+          "git",
+          [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            rev,
+            "--",
+            ...all,
+          ],
+          { cwd: root },
+        );
+  if (entries.code !== 0)
+    throw new Error(`git ls-tree ${rev} failed: ${entries.stderr.trim()}`);
   return {
     sources: createHash("sha256")
       .update(
         JSON.stringify([
           await fingerprint(exec, root, manifest),
           Object.entries(digests).sort(),
+          entries.stdout,
         ]),
       )
       .digest("hex"),

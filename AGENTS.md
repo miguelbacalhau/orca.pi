@@ -642,8 +642,11 @@ the loaded objective and are named `obj_*`. Where things live:
   written and withdrawn under its own lock, and each file is compared with what was shown right
   before it is written (`assertDestination`), from the one commit that was verified. A pass
   resolves the main branch to a commit once, as it begins (`Diagnosis.commit`): the paths are
-  validated, the script and the checks proven and the proposal bound there, wherever the branch
-  moves meanwhile. This chat asks one question of the doctor's at most, the record's
+  validated, the script and the checks proven and the proposal bound there (`proposedAgainst`,
+  with the mode and type of each file it was made from), wherever the branch moves meanwhile.
+  Its agent reads the branch's checkout, though, so a pass during which the branch moved
+  proposes nothing and says so (`movedPass`). A reply whose run was stopped before it is used up
+  leaves the question waiting, and one stopped later writes no further file (`signal`). This chat asks one question of the doctor's at most, the record's
   (`asksOnly`): whoever reads the record withdraws what the chat asked before when the record is
   gone, another or out of date. A refusal that a tool throws for the model has other words for the user's
   row (`refusals.ts`): add both.

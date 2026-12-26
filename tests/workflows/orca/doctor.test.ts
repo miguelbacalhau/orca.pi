@@ -8,9 +8,11 @@ import type {
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ask,
   askedNow,
   showQuestion,
   toTell,
+  withdraw,
 } from "../../../src/core/answers/api.ts";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import {
@@ -49,6 +51,7 @@ import {
 import { fixOf, objectiveOf } from "../../../src/workflows/orca/doctor-fix.ts";
 import {
   doctorQuestionFile,
+  proposedAgainst,
   readDoctorQuestion,
   withdrawDoctorQuestion,
 } from "../../../src/workflows/orca/doctor-question.ts";
@@ -302,6 +305,17 @@ describe("/orca doctor", () => {
       await expect(
         answerDoctor(f.ctx, deps, f.repo, "install-both", saw),
       ).rejects.toThrow(refusals.doctorUnseen.model);
+    // Under a question put in the chat later, it says whose turn it is.
+    ask("later", Date.now() + 60_000);
+    await expect(
+      answerDoctor(f.ctx, deps, f.repo, "install-both", {
+        question: "later",
+        words: "yes",
+      }),
+    ).rejects.toThrow(refusals.doctorUnder.model);
+    // That one settled, the doctor's is the one before the user again.
+    withdraw("later");
+    expect(askedNow()).toBe(question.id);
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
     expect(readDoctorQuestion(f.repo)?.id).toBe(question.id);
 
@@ -1233,9 +1247,65 @@ describe("/orca doctor", () => {
       { pi: f.pi, agent: moving, home: f.home },
       { verb: "fix", id: "setup" },
     );
-    // Verified at the commit it was made from: the later one would fail it.
+    // Verified at the commit it began at, which the later one would fail.
+    // But the agent read a checkout that moved: nothing is proposed of it.
     expect(git(f.bare.main, "rev-parse", "HEAD")).not.toBe(began);
-    expect(readDoctorQuestion(f.repo)).toMatchObject({ kind: "proposal" });
+    expect(readDoctorQuestion(f.repo)).toBeUndefined();
+    expect(f.said().at(-1)).toEqual({
+      level: "warning",
+      text: "Nothing proposed: main moved while the doctor worked, so what it read is not what it tested\n/orca doctor setup runs it again.",
+    });
+  });
+
+  it("binds a proposal to the mode of what it was made from, and writes nothing once the run is stopped", async () => {
+    const f = await setup();
+    const { agent } = doctorAgent(answer());
+    const deps = { pi: f.pi, agent, home: f.home };
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    const question = readDoctorQuestion(f.repo);
+    if (question?.kind !== "proposal") throw new Error("no proposal");
+    const saw = { question: question.id, words: "yes" };
+    // Stopped before the reply is used up: the question still waits.
+    await expect(
+      answerDoctor(
+        f.ctx,
+        deps,
+        f.repo,
+        "install-both",
+        saw,
+        AbortSignal.abort(),
+      ),
+    ).rejects.toThrow(refusals.doctorStopped.model);
+    expect(readDoctorQuestion(f.repo)?.id).toBe(question.id);
+    // Stopped after it: the reply is used up, and no file is written.
+    let asked = 0;
+    const later = {
+      get aborted() {
+        asked += 1;
+        return asked > 1;
+      },
+    } as AbortSignal;
+    await expect(
+      answerDoctor(f.ctx, deps, f.repo, "install-both", saw, later),
+    ).rejects.toThrow(
+      "Nothing was installed: the run was stopped. The proposal is over; /orca doctor setup makes a new one.",
+    );
+    expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
+    expect(readDoctorQuestion(f.repo)).toBeUndefined();
+    // The same content, executable now: another thing to have proved.
+    const against = async () =>
+      (
+        await proposedAgainst(
+          f.pi,
+          f.bare.root,
+          git(f.bare.main, "rev-parse", "HEAD"),
+          { setup: ["README.md"], checks: ["README.md"] },
+        )
+      ).sources;
+    const before = await against();
+    git(f.bare.main, "update-index", "--chmod=+x", "README.md");
+    git(f.bare.main, "commit", "-q", "-m", "chmod");
+    expect(await against()).not.toBe(before);
   });
 
   it("says of a name the proposal used twice that the first check is installed", async () => {

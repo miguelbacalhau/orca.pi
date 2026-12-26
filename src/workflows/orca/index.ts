@@ -1474,6 +1474,7 @@ export default function orcaExtension(
         repo,
         params.reply,
         userSaw(),
+        signal,
       );
       const result = toolResult(
         { reply: params.reply, result: summary },

@@ -66,6 +66,18 @@ export const refusals = {
       "Nothing installed, and nothing decided: the doctor's question waits in the chat, and the message this turn answers was not sent with it before the user. It came before the document did, while another question was the last in the chat, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the doctor's document in the chat and to reply to it.",
     user: "Nothing was installed: your message was not sent with the doctor's proposal in front of you. Look at it in the chat, then reply again.",
   },
+  /** The doctor's question waits under one that was put in the chat later, which takes every reply. */
+  doctorUnder: {
+    model:
+      "Nothing installed, and nothing decided: another question was put in the chat after the doctor's, and the user's replies go to that one now. Do not try again in this turn. Tell them in a line to answer or decline the later question first: their next message after that is for the doctor's.",
+    user: "Nothing was installed: another question came into the chat after the doctor's and takes your replies now. Answer or decline that one first; your next message is then for the doctor's.",
+  },
+  /** The run was stopped before the reply to the doctor's question was used up. */
+  doctorStopped: {
+    model:
+      "Nothing installed, and nothing decided: the run was stopped before the reply was used. The doctor's question still waits.",
+    user: "Nothing was installed: you stopped the run before anything was written. The doctor's question still waits: reply again.",
+  },
   /** A stop of a build that does not say when. What follows says the phase it is at. */
   stopUnsaid: {
     model:

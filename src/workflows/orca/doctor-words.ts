@@ -570,6 +570,15 @@ export function failedPass(
   };
 }
 
+/** A pass during which the main branch moved: what was read is not known to be what was tested. */
+export function movedPass(trunk: string | undefined): Said {
+  const headline = `Nothing proposed: ${trunk ?? "the main branch"} moved while the doctor worked, so what it read is not what it tested`;
+  return {
+    level: "warning",
+    text: `${headline}\n${SETUP_COMMAND} runs it again.`,
+  };
+}
+
 /** What was installed, by file. */
 export interface InstalledFacts {
   setup: boolean;

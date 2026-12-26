@@ -6,7 +6,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { ask, withdraw } from "../../core/answers/api.ts";
+import { ask, askedNow, withdraw } from "../../core/answers/api.ts";
 import {
   acquireOwnership,
   type Exec,
@@ -76,6 +76,7 @@ import {
   doctorReport,
   failedPass,
   installedSays,
+  movedPass,
   NOTHING_TO_SET_UP,
   type Said,
   verificationSays,
@@ -959,6 +960,14 @@ async function deepPass(
     scopes: deps.scopes,
   });
   const { answer, verification } = diagnosis;
+  // The agent read the main branch's checkout, which goes where the branch
+  // goes: what it read is the commit that was tested only while that stood.
+  if (
+    (await commitOf(deps.pi, repo.root, diagnosis.trunk)) !== diagnosis.commit
+  ) {
+    say(deps.pi, movedPass(diagnosis.trunk));
+    return;
+  }
   // Bound to the very commit that was read and verified.
   const against = await proposedAgainst(deps.pi, repo.root, diagnosis.commit, {
     setup: answer.sources,
@@ -1044,7 +1053,10 @@ async function deepPass(
  * installed is the record's script and checks, which is what its document
  * showed, and only while the files it was made from and the installed files
  * are as they were then. Resolves with the line of the call's row; what was
- * installed, or declined, is a notice of its own (`told`).
+ * installed, or declined, is a notice of its own (`told`). `signal` is the
+ * run's: stopped before the reply is used up, nothing happens and the
+ * question still waits; stopped later, no further file is written, and
+ * what was is said.
  */
 export async function answerDoctor(
   ctx: ExtensionContext,
@@ -1052,14 +1064,26 @@ export async function answerDoctor(
   repo: Repository,
   reply: DoctorReply,
   saw: Seen | undefined,
+  signal?: AbortSignal,
 ): Promise<{ summary: string; told: boolean }> {
   const question = readDoctorQuestion(repo);
   if (!question || question.id !== asked) asksOnly();
   if (!question) throw refusal(refusals.doctorNothingWaits);
   // Their word is for the question they sent it with before them, no other.
-  if (saw?.question !== question.id) throw refusal(refusals.doctorUnseen);
+  // Under a question that was put in the chat later, no reply reaches this
+  // one until that one is settled.
+  if (saw?.question !== question.id) {
+    const now = askedNow();
+    throw refusal(
+      now !== undefined && now !== question.id
+        ? refusals.doctorUnder
+        : refusals.doctorUnseen,
+    );
+  }
   deps.live?.();
   const settle = (): void => {
+    // A run that was stopped uses no reply up: the question still waits.
+    if (signal?.aborted) throw refusal(refusals.doctorStopped);
     // A message answers once: whatever comes of it, the question is over.
     if (!withdrawDoctorQuestion(repo, question.id))
       throw refusal(refusals.doctorNothingWaits);
@@ -1147,14 +1171,18 @@ export async function answerDoctor(
       );
     }
     settle();
+    /** Right before a file is replaced: the run goes on, and what is there is as it was shown. */
+    const before = (which: "setup" | "checks") => (): void => {
+      if (signal?.aborted) throw new Error("the run was stopped");
+      assertDestination(repo.root, question, which);
+    };
     try {
       if (reply !== "install-checks") {
         await installSetup(deps.pi, repo.root, question.setup.candidate, {
           sources: question.setup.sources,
           verified: question.setup.verified,
           trunk: rev,
-          // What is there is looked at again as it is replaced.
-          before: () => assertDestination(repo.root, question, "setup"),
+          before: before("setup"),
         });
         wrote.push("setup");
       }
@@ -1162,7 +1190,7 @@ export async function answerDoctor(
         await installChecks(deps.pi, repo.root, proven, {
           sources: question.checks.sources,
           trunk: rev,
-          before: () => assertDestination(repo.root, question, "checks"),
+          before: before("checks"),
         });
         wrote.push("checks");
       }
