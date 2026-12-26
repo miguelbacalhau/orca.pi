@@ -8,7 +8,9 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
   spawnAgent: (...args: unknown[]) => spawnAgent(...args),
 }));
 
-const { refreshLogRoot } = await import("../../../src/session/agents/api.ts");
+const { logRoot, refreshLogRoot } = await import(
+  "../../../src/session/agents/api.ts"
+);
 const { AgentOutage, stageRunner } = await import(
   "../../../src/workflows/orca/stage-runner.ts"
 );
@@ -52,7 +54,7 @@ describe("stageRunner", () => {
 
     expect(spawnAgent.mock.calls[0][2].model).toBe("azure/gpt-5");
     // The child inherits the session's log root.
-    expect(spawnAgent.mock.calls[0][0].logRoot).toMatch(/\.orca\/logs\//);
+    expect(spawnAgent.mock.calls[0][0].logRoot).toBe(logRoot());
   });
 
   it.each(["certain", "doubtful", undefined])(

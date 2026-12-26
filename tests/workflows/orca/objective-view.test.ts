@@ -124,7 +124,7 @@ function objective(repo: Repository, slug = "two-files", plan = true) {
   );
   return created.key;
 }
-/** The log root of `repo`, as the session would resolve it. */
+/** A log root for `repo`: these read whichever directory they are handed. */
 const logsOf = (repo: Repository) => path.join(repo.commonDir, "orca", "logs");
 let journalCount = 0;
 /**

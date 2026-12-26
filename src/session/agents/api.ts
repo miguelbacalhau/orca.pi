@@ -36,6 +36,7 @@ export {
   logRoot,
   logs,
   refreshLogRoot,
+  repositoryKey,
   type SessionLogs,
 } from "./logs.ts";
 export { AGENTS, AGENTS_NOTICE, elapsed, TRANSCRIPT_HINT } from "./notice.ts";

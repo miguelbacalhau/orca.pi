@@ -174,7 +174,8 @@ describe("web_research", () => {
     );
     expect((await result).details).toEqual({ links: 1 });
     const root = logRoot();
-    expect(root?.startsWith(fs.realpathSync(repo.root))).toBe(true);
+    // Beside Pi's sessions, as every recording of the session is.
+    expect(root?.startsWith(fs.realpathSync(repo.root))).toBe(false);
     expect(listRecordings(root as string)).toMatchObject([
       {
         name: "web-research",

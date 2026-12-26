@@ -265,11 +265,13 @@ describe("an objective's session", () => {
     // Its conversation is still the one that is saved, and Pi's own way out is shut.
     await run(() => session.fromUser("Still here"));
     expect(fs.readFileSync(file, "utf8")).toContain("Still here");
-    // No copy of the conversation is left where the switch would have gone.
+    // No copy of the conversation is left where the switch would have gone:
+    // there are only the recordings, which are no sessions of Pi's.
     expect(
       fs
         .readdirSync(path.join(f.agentDir, "sessions"), { recursive: true })
-        .filter((name) => String(name).endsWith(".jsonl")),
+        .filter((name) => String(name).endsWith(".jsonl"))
+        .filter((name) => !String(name).startsWith(`orca${path.sep}`)),
     ).toEqual([]);
   });
 

@@ -59,7 +59,11 @@ export {
   SETTLED_KEPT,
   subscribeLiveAgents,
 } from "./live.ts";
-export { type LogRootInput, resolveLogRoot } from "./log-root.ts";
+export {
+  type LogRootInput,
+  repositoryPlace,
+  resolveLogRoot,
+} from "./log-root.ts";
 export {
   type MainRecording,
   type MainRecordingStart,

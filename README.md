@@ -200,17 +200,37 @@ line per event of the session, from its `session.start` to its `session.end`. To
 recorded, never a cost. The interactive session records itself the same way, one recording per
 session instance, holding only what happens while that instance runs.
 
+The recording is the only file an agent leaves, whichever harness ran it: neither Pi nor Claude
+Code saves a session of its own for it, so neither offers one to resume. `ccusage` counts the
+agents from their recordings, and works out the price: they are under Pi's sessions, in
+`~/.pi/agent/sessions/orca/` (with another agent directory, there, and `ccusage pi` takes it as
+`--pi-agent-dir`), so they show as Pi's, with the project `orca`. The interactive session's own
+recording is not counted there, since Pi's session file already is.
+
 A log reads like the chat, whichever harness ran the agent. Claude Code's calls have the rows of
 Pi's own tools, folded the same way; an edit shows the replaced text without line numbers, which
 Claude does not report. Any other tool has Pi's short row, and an agent's answer in JSON is drawn
 as a written reply, with headings and lists.
 
-Every recording of a repository goes to one directory, `<git-common-dir>/orca/logs/`: `.git`
-in an ordinary clone, `.bare` in the bare layout. Linked worktrees share it, and no checkout
-ever holds a log, so `/commit` cannot pick one up. Outside Git, and for a checkout whose git
-directory is kept apart from `.git` (`git init --separate-git-dir`, where Git cannot tell a
-linked worktree where the main checkout is), the directory is `~/.orca/logs/<hash>/` instead. Directories are private to you (`0700`), files `0600`.
-Objectives and workflow journals refer to a recording by its session id.
+Every recording of a repository goes to one directory beside Pi's own sessions,
+`~/.pi/agent/sessions/orca/<name>/`, so whoever looks through sessions finds both in one place.
+The name is the repository's and a short id, such as `my-project-3fa9c1`. Linked worktrees share
+the directory, and no checkout ever holds a log, so `/commit` cannot pick one up. Pi's `/resume`
+does not list the recordings.
+
+The repository remembers the name in `<git-common-dir>/orca/log-root` (`.git` in an ordinary
+clone, `.bare` in the bare layout), so it keeps its recordings when you move or rename it, and
+over `/worktree init`. A copy of the repository records into the same directory as the original
+until you delete that file in the copy. Outside Git, and for a checkout whose git directory is
+kept apart from `.git` (`git init --separate-git-dir`, where Git cannot tell a linked worktree
+where the main checkout is), nothing is written there, and the id comes from the path: such a
+directory starts a new one when it is moved.
+
+Deleting a repository leaves its recordings: remove its directory under `sessions/orca/`
+yourself. Should Pi's agent directory lie inside a checkout of the repository, the recordings go
+to `<git-common-dir>/orca/logs/` instead, or to `~/.orca/logs/<hash>/` when a checkout could
+stage that too, and `ccusage` does not find them there. Directories are private to you (`0700`), files `0600`. Objectives and workflow
+journals refer to a recording by its session id.
 
 ### Web research
 

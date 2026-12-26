@@ -15,6 +15,7 @@ import { spawnOptions } from "../src/session/agents/api.ts";
 import { objectiveRenderers } from "../src/workflows/orca/api.ts";
 import { spawnScripted } from "./core/subagents/fixtures/children.ts";
 import { createConventionalRepo, exec, git } from "./core/worktree/fixture.ts";
+import { logRootOf } from "./log-root.ts";
 
 describe("orca.pi extension root entry", () => {
   it("draws nothing in Pi's chat that a view of an objective's session cannot", () => {
@@ -290,7 +291,7 @@ describe("orca.pi extension root entry", () => {
       await starts[8]?.[1](start, ctx);
 
       const before = spawnOptions(ctx);
-      expect(before.logRoot).toBe(path.join(repo.root, ".git", "orca", "logs"));
+      expect(before.logRoot).toBe(logRootOf(path.join(repo.root, ".git")));
       expect(before.recording).toBeDefined();
       const definition = { name: "worker", description: "", systemPrompt: "" };
       // A child that is still running while the layout is converted.
@@ -312,9 +313,11 @@ describe("orca.pi extension root entry", () => {
       expect(answers).toEqual([]);
       expect(switchSession).not.toHaveBeenCalled();
 
-      // The session stayed where it was; its spawns follow the rename and
-      // still name the session's recording as their parent.
-      const after = path.join(repo.root, ".bare", "orca", "logs");
+      // The session stayed where it was, and so did the log root: the name
+      // it has went with the common directory. Its spawns still name the
+      // session's recording as their parent.
+      const after = before.logRoot;
+      expect(logRootOf(path.join(repo.root, ".bare"))).toBe(after);
       expect(spawnOptions(ctx)).toMatchObject({
         cwd: repo.root,
         logRoot: after,

@@ -709,11 +709,25 @@ the loaded objective and are named `obj_*`. Where things live:
   Add no question before a quit, and no stop of another kind to these limits: `/obj stop`,
   `/obj close`, an archive and `/reload` keep their own. A test file ends many a Pi as a quit,
   so `tests/setup-hooks.ts` has the process quit no more after each test (`forgetQuit`).
-- Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`
-  (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, or git
-  cannot locate every checkout), and never into a worktree. `session/agents` owns it: it resolves it
+- Every recording goes to the session's log root, a real directory beside Pi's own sessions,
+  `<agent dir>/sessions/orca/<name>/<session-id>.jsonl`, and never into a worktree. The `orca`
+  level keeps it out of Pi's `/resume`, which lists every directory right under `sessions`. The
+  repository remembers `<name>`, what it is called and a short id, in
+  `<git-common-dir>/orca/log-root`, so a move, a rename and `/worktree init` keep the directory;
+  what that file says is anyone's, and only a plain directory name is taken from it. Where a
+  checkout could stage the file, git cannot locate every checkout, or there is no Git, nothing is
+  written and the id is a hash of the path. `resolveLogRoot` (`core/subagents`) gets the agent
+  directory as an input and returns nothing a worktree could stage: with the agent directory
+  inside a checkout the log root is the repository's own place (`repositoryPlace`:
+  `<git-common-dir>/orca/logs`, or `~/.orca/logs/<hash>/`). That place is also the key of what is
+  kept under the home for a repository without the bare layout (`repositoryKey`, the health
+  directory): never key such a thing by `logRoot()`. Nothing moves or reads recordings of another
+  place. `session/agents` owns the log root: it resolves it
   in `session_start`, opens the session's own recording there, and hands both to every spawn through
-  `spawnOptions(ctx)`. Whoever moves the Git common directory calls `refreshLogRoot` afterwards. A
+  `spawnOptions(ctx)`. Whoever moves the Git common directory calls `refreshLogRoot` afterwards,
+  for the repository's own place. A test's agent directory is its file's own (`tests/setup.ts`),
+  removed after it, and `logRootOf` (`tests/log-root.ts`) says where a repository of a test
+  records. A
   journal stores a session's id, never a path; readers resolve it under the log root, count a
   repeated reference once, and leave the session's own recording out of an objective's agents. A pi
   child loads no discovered extension, so it never opens a recording of its own.
@@ -724,6 +738,11 @@ the loaded objective and are named `obj_*`. Where things live:
   only normalized events (`events.ts`), copying named fields, so no harness's price field
   reaches a recording. It never inspects a login, selects credentials, or falls back to
   another harness.
+  A harness saves no session of its own: the recording is the one file of an agent, in the one
+  directory for every harness. Tools that count tokens (ccusage) read it there, since the log root
+  is under Pi's sessions: a child's reply has the fields they go by
+  (`countable` in `recording.ts`), and one line before `session.end` what no reply reported. Orca
+  computes no price, and a main session's recording is never countable, since Pi's file is.
 - The Claude adapter (`claude.ts`, `claude-events.ts`, `claude-project.ts`) imports
   `@anthropic-ai/claude-agent-sdk` only by dynamic `import()`, so a `pi` row never loads it. It is a
   dependency, pinned to the version that matches the supported `claude`, with its required peers

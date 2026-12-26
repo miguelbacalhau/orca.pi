@@ -5,6 +5,7 @@
  * `setupFiles` before each test file.
  */
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -20,9 +21,19 @@ fs.fdatasyncSync = () => {};
 syncBuiltinESMExports();
 
 // Never the user's own Pi: no test reads their settings, nor could a session
-// one starts by mistake log in with their accounts. A test that needs an agent
-// directory stubs its own.
-process.env.PI_CODING_AGENT_DIR = path.join(tmpdir(), "orca-pi-no-agent");
+// one starts by mistake log in with their accounts. Each test file has its
+// own, since the recordings of its sessions go there. `setup-hooks.ts`
+// removes the one that was made up here, which it finds on `globalThis`; a
+// process that a test started keeps the one it was given, and removes none.
+// A test that needs something in an agent directory stubs its own.
+const agents = path.join(fs.realpathSync(tmpdir()), "orca-pi-no-agent");
+if (!process.env.PI_CODING_AGENT_DIR?.startsWith(agents + path.sep)) {
+  const own = path.join(agents, randomUUID());
+  process.env.PI_CODING_AGENT_DIR = own;
+  (globalThis as Record<symbol, unknown>)[
+    Symbol.for("orca.pi/test-agent-dir")
+  ] = own;
+}
 
 // No build under test keeps the machine awake: `awake.test.ts` has a fake.
 process.env.ORCA_AWAKE = "0";

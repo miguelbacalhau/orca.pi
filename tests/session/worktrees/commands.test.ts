@@ -20,6 +20,7 @@ import { openMainRecording } from "../../../src/core/subagents/api.ts";
 import { scratchName } from "../../../src/core/worktree/api.ts";
 import {
   refreshLogRoot,
+  repositoryKey,
   spawnOptions,
 } from "../../../src/session/agents/api.ts";
 import {
@@ -43,6 +44,7 @@ import {
   exec,
   git,
 } from "../../core/worktree/fixture.ts";
+import { logRootOf } from "../../log-root.ts";
 
 describe("worktreeArgumentCompletions", () => {
   const entry = (p: string, branch: string | undefined) => ({
@@ -492,9 +494,7 @@ describe("runWorktreeCommand", () => {
     it("commits no log with nothing staged in an ordinary clone", async () => {
       const root = checkout();
       const file = await record(root);
-      expect(file.startsWith(path.join(root, ".git", "orca", "logs"))).toBe(
-        true,
-      );
+      expect(path.dirname(file)).toBe(logRootOf(path.join(root, ".git")));
       fs.writeFileSync(path.join(root, "edit.txt"), "x\n");
       await runCommitCommand(pi, fakeCtx(root).ctx, "chore: edit");
       expect(committed(root)).toEqual(["edit.txt"]);
@@ -516,11 +516,9 @@ describe("runWorktreeCommand", () => {
       commitFile(root, "README.md", "# plain\n", "initial");
       const file = await record(root);
       // `git add -A` stages what it finds under the checkout, that git
-      // directory included, so the logs are kept out of it altogether.
+      // directory included, so nothing of ours is in it at all.
       expect(file.startsWith(root)).toBe(false);
-      expect(
-        file.startsWith(path.join(process.env.HOME, ".orca", "logs")),
-      ).toBe(true);
+      expect(fs.existsSync(path.join(root, "gitdir", "orca"))).toBe(false);
       fs.writeFileSync(path.join(root, "edit.txt"), "x\n");
       await runCommitCommand(pi, fakeCtx(root).ctx, "chore: edit");
       const names = committed(root);
@@ -757,16 +755,19 @@ describe("runWorktreeCommand", () => {
       expect(worktrees.get()?.default).toBe(path.join(plainRepo.root, "main"));
     });
 
-    it("moves the session's log root with the conversion when the switch is declined", async () => {
+    it("keeps the session's log root over the conversion, and follows the repository's own place, when the switch is declined", async () => {
       // The children that record across it run in the entry's suite, where
       // the agents module is wired beside this one.
       const plainRepo = plain();
       const { ctx } = fakeCtx(plainRepo.root, [true, false, false]);
-      expect(await refreshLogRoot(pi, plainRepo.root)).toBe(
+      const before = await refreshLogRoot(pi, plainRepo.root);
+      expect(before).toBe(logRootOf(path.join(plainRepo.root, ".git")));
+      expect(repositoryKey()).toBe(
         path.join(plainRepo.root, ".git", "orca", "logs"),
       );
       await runWorktreeCommand(pi, ctx, "init");
-      expect(spawnOptions(ctx).logRoot).toBe(
+      expect(spawnOptions(ctx).logRoot).toBe(before);
+      expect(repositoryKey()).toBe(
         path.join(plainRepo.root, ".bare", "orca", "logs"),
       );
       // The pointer file took `.git`'s place: nothing was recreated there.

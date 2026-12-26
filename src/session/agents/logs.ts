@@ -1,17 +1,25 @@
 import * as os from "node:os";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Exec } from "../../core/execution/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
-import { resolveLogRoot } from "../../core/subagents/api.ts";
+import { repositoryPlace, resolveLogRoot } from "../../core/subagents/api.ts";
 import { gitDirectories } from "../../core/worktree/api.ts";
 
 /** Where this session's recordings go, and which of them is its own. */
 export interface SessionLogs {
   /**
-   * The log root: `<git-common-dir>/orca/logs`, shared by every worktree of
-   * the repository, or a directory under `~/.orca/logs` outside Git and
-   * when a checkout could stage the common directory.
+   * The log root: `<agent dir>/sessions/orca/<name>`, shared by every
+   * worktree of the repository, or the repository's own place when the
+   * agent directory is inside one of its checkouts.
    */
   root: string;
+  /**
+   * The repository's own place outside every checkout, which names it
+   * wherever its recordings are: `<git-common-dir>/orca/logs`, or a
+   * directory under `~/.orca/logs` outside Git and when a checkout could
+   * stage the common directory. Absent when there is none.
+   */
+  place?: string;
   /** The id of this session instance's own recording, while it has one. */
   recording?: string;
 }
@@ -25,7 +33,8 @@ export const store = defineStore<SessionLogs | undefined>(undefined);
 /**
  * The session's log root, or undefined before `session_start` filled it.
  * Git is the source of truth: the wiring resolves it there, and
- * `/worktree init` refreshes it once it has moved the common directory.
+ * `/worktree init` refreshes it once it has moved the common directory,
+ * and the repository's own place with it.
  */
 export const logs = readonly(store);
 
@@ -35,12 +44,21 @@ export function logRoot(): string | undefined {
 }
 
 /**
+ * The repository's own place outside every checkout, by which whatever is
+ * kept under the home is keyed. Undefined before `session_start` filled the
+ * read model, and when the repository has no such place.
+ */
+export function repositoryKey(): string | undefined {
+  return store.get()?.place;
+}
+
+/**
  * Resolves the log root for the repository `cwd` is in, from git, and
  * returns it. Whoever moves the Git common directory calls this afterwards:
- * a recording already open keeps its descriptor and moved with the
- * directory, and every later one is created at the new place. Throws, and
- * leaves the session without a log root, when no place outside every
- * checkout can be found.
+ * the name of the log root moved with it, so the log root is the one it
+ * was, but the repository's own place is another, and so is a log root
+ * that is that place. Throws, and leaves the session without a log root,
+ * when no place outside every checkout can be found.
  */
 export async function refreshLogRoot(exec: Exec, cwd: string): Promise<string> {
   let located: Awaited<ReturnType<typeof gitDirectories>>;
@@ -50,15 +68,27 @@ export async function refreshLogRoot(exec: Exec, cwd: string): Promise<string> {
     // No git to ask: the session records as it does outside a repository.
     located = undefined;
   }
+  const input = { cwd, home: os.homedir(), ...located };
   let root: string;
   try {
-    root = resolveLogRoot({ cwd, home: os.homedir(), ...located });
+    root = resolveLogRoot({ ...input, agentDir: getAgentDir() });
   } catch (error) {
     store.set(undefined);
     throw error;
   }
+  let place: string | undefined;
+  try {
+    place = repositoryPlace(input);
+  } catch {
+    // Every place of its own is inside a checkout: it has none.
+    place = undefined;
+  }
   const recording = store.get()?.recording;
-  store.set({ root, ...(recording === undefined ? {} : { recording }) });
+  store.set({
+    root,
+    ...(place === undefined ? {} : { place }),
+    ...(recording === undefined ? {} : { recording }),
+  });
   return root;
 }
 
@@ -76,8 +106,6 @@ export async function ensureLogRoot(exec: Exec, cwd: string): Promise<string> {
 export function setMainRecording(id: string | undefined): void {
   const current = store.get();
   if (current === undefined) return;
-  store.set({
-    root: current.root,
-    ...(id === undefined ? {} : { recording: id }),
-  });
+  const { recording: _, ...rest } = current;
+  store.set({ ...rest, ...(id === undefined ? {} : { recording: id }) });
 }

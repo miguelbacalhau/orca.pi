@@ -55,6 +55,7 @@ import {
   createConventionalRepo,
   exec,
 } from "../../core/worktree/fixture.ts";
+import { logRootOf } from "../../log-root.ts";
 import { transcriptOf } from "../../session/agents/fixture.ts";
 import { loadedObjectiveBuilding } from "../../workflows/orca/objective-fixture.ts";
 import {
@@ -1600,7 +1601,7 @@ describe("readPanel with a loaded objective", () => {
 
       // The session in the `main` worktree and one in `feature` share the logs.
       const logs = await refreshLogRoot(pi, bare.main);
-      expect(logs).toBe(path.join(bare.commonDir, "orca", "logs"));
+      expect(logs).toBe(logRootOf(bare.commonDir));
       expect(await refreshLogRoot(pi, bare.feature)).toBe(logs);
       const child = (name: string) =>
         recordChild(logs, { agent: name, cwd: bare.main });

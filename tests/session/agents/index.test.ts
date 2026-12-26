@@ -13,6 +13,7 @@ import {
   createConventionalRepo,
   exec,
 } from "../../core/worktree/fixture.ts";
+import { logRootOf } from "../../log-root.ts";
 import { liveAgent } from "./fixture.ts";
 
 vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
@@ -115,10 +116,12 @@ describe("agents session wiring", () => {
   beforeEach(() => {
     repo = createConventionalRepo();
     vi.mocked(pruneLiveAgents).mockClear();
+    vi.mocked(subscribeLiveAgents).mockClear();
   });
 
   afterEach(() => {
     store.set(undefined);
+    vi.unstubAllEnvs();
     repo.cleanup();
   });
 
@@ -179,7 +182,7 @@ describe("agents session wiring", () => {
       const { ctx } = fakeCtx(repo.root, mode, "pi-1");
       await fire("session_start", { reason: "startup" }, ctx);
 
-      const root = path.join(repo.root, ".git", "orca", "logs");
+      const root = logRootOf(path.join(repo.root, ".git"));
       expect(logs.get()?.root).toBe(root);
       const file = recordingFile();
       expect(path.dirname(file)).toBe(root);
@@ -210,7 +213,10 @@ describe("agents session wiring", () => {
         main: true,
         status: "completed",
       });
-      expect(logs.get()).toEqual({ root });
+      expect(logs.get()).toEqual({
+        root,
+        place: path.join(repo.root, ".git", "orca", "logs"),
+      });
     },
   );
 
@@ -323,15 +329,19 @@ describe("agents session wiring", () => {
   it("says so, and records nothing in the checkout, when the log root cannot be written", async () => {
     const { fire } = fakePi();
     const { ctx, notify } = fakeCtx(repo.root, "tui", "pi-1");
-    // A file where the log root's parent would be.
-    fs.writeFileSync(path.join(repo.root, ".git", "orca"), "");
+    // A file where the agent directory would be, beside the checkout.
+    const agentDir = `${repo.root}-agent`;
+    fs.writeFileSync(agentDir, "");
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
     await fire("session_start", { reason: "startup" }, ctx);
+    fs.rmSync(agentDir);
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/^This session is not recorded: /),
       "warning",
     );
     expect(logs.get()).toEqual({
-      root: path.join(repo.root, ".git", "orca", "logs"),
+      root: logRootOf(path.join(repo.root, ".git"), agentDir),
+      place: path.join(repo.root, ".git", "orca", "logs"),
     });
     // Later events and the shutdown have nothing to write to, and say nothing more.
     fire("message_end", { message: { role: "user", content: "hi" } }, ctx);
@@ -360,8 +370,11 @@ describe("agents session wiring", () => {
     it("says on stderr that the recording could not be opened", async () => {
       const { fire } = fakePi();
       const { ctx, notify } = fakeCtx(repo.root, "print", "pi-1");
-      fs.writeFileSync(path.join(repo.root, ".git", "orca"), "");
+      const agentDir = `${repo.root}-agent`;
+      fs.writeFileSync(agentDir, "");
+      vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
       await fire("session_start", { reason: "startup" }, ctx);
+      fs.rmSync(agentDir);
       expect(said()).toEqual([
         expect.stringMatching(/^orca: This session is not recorded: .+\n$/),
       ]);

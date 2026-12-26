@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readRecordings } from "../../../src/core/subagents/api.ts";
 import worktreeExtension from "../../../src/session/worktrees/index.ts";
 import { createBareRepo, exec, git } from "../../core/worktree/fixture.ts";
+import { logRootOf } from "../../log-root.ts";
 
 /**
  * The drafter is a real child `pi` and no test may spawn one, so its process
@@ -101,7 +102,7 @@ describe("the worktree demo's load graph", () => {
     );
     // The drafter was recorded where a wired session would have put it,
     // and the commit holds the edit alone.
-    const logRoot = path.join(repo.commonDir, "orca", "logs");
+    const logRoot = logRootOf(repo.commonDir);
     expect(spawns.parents).toMatchObject([{ cwd: repo.main, logRoot }]);
     expect(readRecordings(logRoot, spawns.ids)).toMatchObject([
       { name: "commit-drafter", status: "completed" },

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { Exec } from "../../core/execution/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { setupFile } from "../../core/provision/api.ts";
-import { logRoot } from "../../session/agents/api.ts";
+import { repositoryKey } from "../../session/agents/api.ts";
 import { checksFile } from "./checks.ts";
 import {
   isLiveId,
@@ -50,8 +50,8 @@ export async function healthPlace(
     repo = await repository(exec, cwd);
     dir = healthDir(repo.storage);
   } catch {
-    // No bare layout, so no `.orca/pi`: under the home, as the log root's key says.
-    dir = outsideHealthDir(home, logRoot() ?? path.resolve(cwd));
+    // No bare layout, so no `.orca/pi`: under the home, by the repository's own place.
+    dir = outsideHealthDir(home, repositoryKey() ?? path.resolve(cwd));
     if (insideCheckout(dir))
       throw new Error(`No place for health outside a checkout: ${dir}`);
   }

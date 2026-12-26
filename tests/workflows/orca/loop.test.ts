@@ -115,6 +115,7 @@ import {
   rpcSpawn,
 } from "../../core/subagents/fixtures/rpc.ts";
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
+import { logRootOf } from "../../log-root.ts";
 import { it } from "../../shard.ts";
 import {
   answer,
@@ -8274,7 +8275,7 @@ describe("a loop's agents and the shared log root", () => {
     const s = await setup(agent);
     const logs = await refreshLogRoot(exec, s.worktree);
     at.root = logs;
-    expect(logs).toBe(path.join(s.repo.commonDir, "orca", "logs"));
+    expect(logs).toBe(logRootOf(s.repo.commonDir));
     const { outcome } = await run(s);
     expect(outcome).toMatchObject({ done: ["P1", "P2"] });
 

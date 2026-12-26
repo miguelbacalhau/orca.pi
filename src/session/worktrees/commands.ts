@@ -270,9 +270,10 @@ async function convertCheckout(
   try {
     result = await convertToBare(pi, report);
   } finally {
-    // The conversion renames `.git`, and the log root with it: a child
-    // spawned from here on records at the new place, whether or not the
-    // session switches. One already running keeps its open file.
+    // The conversion renames `.git`, and with it the file that names the
+    // log root: the recordings stay where they are, those of running agents
+    // too. Only the repository's own place is another now, and with it a
+    // log root that is that place, for an agent directory inside a checkout.
     await refreshLogRoot(pi, root);
   }
   const problems = [
