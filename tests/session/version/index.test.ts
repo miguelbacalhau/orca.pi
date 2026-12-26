@@ -101,6 +101,10 @@ describe("which Orca runs", () => {
     const first = git(clone, "rev-parse", "--short=7", "HEAD");
     git(clone, "commit", "-q", "--allow-empty", "-m", "two");
     expect(await hasCommit(real, version, first)).toBe(true);
+    // The checkout was updated under the Orca that runs: what the newer one
+    // reports does not come from an older one.
+    const newer = git(clone, "rev-parse", "--short=7", "HEAD");
+    expect(await hasCommit(real, version, newer)).toBe(false);
     // One it does not know, one that is no commit, and a git that fails.
     expect(await hasCommit(real, version, "0123abc")).toBe(false);
     expect(await hasCommit(real, version, "HEAD; rm -rf /")).toBe(false);

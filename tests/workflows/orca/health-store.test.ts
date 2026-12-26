@@ -324,10 +324,31 @@ describe("health store", () => {
     expect(readMarks(dir).has("setup")).toBe(true);
   });
 
+  it("is not kept from a live issue's mark by the one an older Orca left", () => {
+    const dir = temp();
+    // As version 2 wrote it: the same id, under the name it had then.
+    const old = path.join(dir, "marks", "checks.json");
+    fs.mkdirSync(path.dirname(old), { recursive: true });
+    const left = JSON.stringify({
+      version: 2,
+      id: "checks",
+      told: { state: "absent", at: at(1).toISOString(), claim: "x" },
+    });
+    fs.writeFileSync(old, left);
+    // The warning is told, and can be dismissed and reopened.
+    expect(claimTold(dir, "checks", "absent")).toBeTypeOf("string");
+    decide(dir, "checks", { state: "dismissed", bound: "absent" });
+    expect(readMarks(dir).get("checks")?.decided?.state).toBe("dismissed");
+    expect(reopen(dir, "checks")).toBe(true);
+    // The old one is neither read nor touched, only counted.
+    expect(fs.readFileSync(old, "utf8")).toBe(left);
+    expect(readRecords(dir).unread).toEqual({ version: 1, broken: 0 });
+  });
+
   it("replaces no mark that does not read", () => {
     const dir = temp();
     decide(dir, "H-1", { state: "done" });
-    const file = path.join(dir, "marks", "H-1.json");
+    const file = path.join(dir, "marks", "H-1.v3.json");
     const other = JSON.stringify({ version: 99, id: "H-1" });
     fs.writeFileSync(file, other);
     expect(() => decide(dir, "H-1", { state: "dismissed" })).toThrow(

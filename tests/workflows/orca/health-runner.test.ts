@@ -239,9 +239,11 @@ describe("health runner", () => {
     expect(f.pills[1].text).toContain(
       "Suggested change (small): Do not count it",
     );
-    expect(f.pills[1].text).toContain(
-      path.join(f.improvements, "entries", `${entry.id}.json`),
+    // The folder, once: the file in it has the id the headline names.
+    expect(f.pills[1].text).toMatch(
+      new RegExp(`\\nSaved in ${path.join(f.improvements, "entries")}$`),
     );
+    expect(f.pills[1].text.split(entry.id)).toHaveLength(2);
     expect(runner.validating).toBeUndefined();
   });
 

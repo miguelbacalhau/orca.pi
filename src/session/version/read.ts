@@ -108,7 +108,15 @@ export async function hasCommit(
   try {
     const result = await exec.exec(
       "git",
-      ["-C", version.root, "merge-base", "--is-ancestor", commit, "HEAD"],
+      // The commit that runs, not the checkout's HEAD, which an update moved since.
+      [
+        "-C",
+        version.root,
+        "merge-base",
+        "--is-ancestor",
+        commit,
+        version.commit,
+      ],
       { timeout: TIMEOUT_MS },
     );
     return result.code === 0;

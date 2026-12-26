@@ -402,13 +402,17 @@ describe("what a notice says", () => {
           for (const word of shown.split(/\s+/).filter(Boolean))
             if (visibleWidth(word) < width - 12)
               expect(drawn, `${word} is cut`).toContain(word);
+          // One too long for a row goes over several, and none of it is
+          // lost: all that was said is drawn, in its order, with nothing
+          // put between.
+          const dense = (text: string) => text.replace(/\s+/g, "");
+          expect(dense(rows.join("\n"))).toContain(dense(shown));
           // No fact twice: no line, no path and no id is said again.
           const lines = shown.split("\n").filter((line) => line.trim());
           expect(new Set(lines).size).toBe(lines.length);
           for (const fact of shown.match(/\S*\/\S+\.\w+|[HS]-\d{14}-\w+/g) ??
             [])
-            if (!expanded)
-              expect(shown.split(fact), `${fact} twice`).toHaveLength(2);
+            expect(shown.split(fact), `${fact} twice`).toHaveLength(2);
           // The first line is the finding: no path, no version.
           expect(lines[0]).not.toMatch(/^\/|^\S+\/\S+\/|^Orca[: ]\S*\d/);
           if (!expanded)

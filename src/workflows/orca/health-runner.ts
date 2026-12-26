@@ -201,7 +201,8 @@ export function resultPill(
         improvement
           ? `Suggested change${size ? ` (${size})` : ""}: ${atWords(improvement, 400)}`
           : undefined,
-        `Saved in ${entry.file}`,
+        // The folder: the file there is named by the id above.
+        `Saved in ${path.dirname(entry.file)}`,
       ],
     );
   }

@@ -282,9 +282,14 @@ const LOCK_WAIT_MS = 300;
 const signalsDir = (dir: string) => path.join(dir, "signals");
 const entriesDir = (dir: string) => path.join(dir, "entries");
 const marksDir = (dir: string) => path.join(dir, "marks");
-/** An id of a live issue has what no file's name may: it is encoded. */
+/**
+ * An id of a live issue has what no file's name may: it is encoded. Such an
+ * id is the same in every version (`checks`, `setup`), so the version is in
+ * the name: a mark an Orca of another version left stays unread where it
+ * is, and is in the way of none of ours.
+ */
 const markFile = (dir: string, id: string) =>
-  path.join(marksDir(dir), `${encodeURIComponent(id)}.json`);
+  path.join(marksDir(dir), `${encodeURIComponent(id)}.v${HEALTH_VERSION}.json`);
 const signalFile = (dir: string, id: string) =>
   path.join(signalsDir(dir), `${id}.json`);
 const entryFile = (dir: string, id: string) =>
