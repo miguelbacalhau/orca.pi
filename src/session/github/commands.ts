@@ -22,7 +22,9 @@ import {
   type PullRequest,
   type PullRequestDetail,
   pushBranch,
+  pushDestinations,
   type RepoRef,
+  remoteHead,
   unresolvedThreads,
 } from "../../core/github/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
@@ -42,7 +44,14 @@ import {
   pullRequestContext,
 } from "./context.ts";
 import { checkGlyph, hiddenThreadCount } from "./display.ts";
-import { draftBody, postDraft, settleDraft, waitingDraft } from "./draft.ts";
+import {
+  draftBody,
+  intact,
+  postDraft,
+  settleDraft,
+  spendDraft,
+  waitingDraft,
+} from "./draft.ts";
 import { githubNotice } from "./notice.ts";
 import {
   currentPullRequest,
@@ -696,8 +705,14 @@ async function runCreate(
   if (commits < 0) commits = await countAhead(pi, ctx.cwd, base);
 
   const answers = await pullRequestContext(ctx, branch, (error) => {
+    // Ready for review needs to know that no objective owns the branch
+    // unverified: without an answer there is none to go by.
+    if (ready)
+      throw new Error(
+        `Not drafted: it could not be told whether an objective owns ${branch} (${errorMessage(error)}), and a pull request is ready for review only once that is known. /pr create without --ready drafts a draft.`,
+      );
     ctx.ui.notify(
-      `Drafting without context: ${errorMessage(error)}`,
+      `Drafting without what an objective may say of ${branch} (${errorMessage(error)}). It is asked again before anything is opened.`,
       "warning",
     );
   });
@@ -812,15 +827,22 @@ export async function answerDraft(
       "Nothing opened, and nothing changed: the draft waits in the chat, and the message this turn answers was not sent with it before the user. It came before the draft, or with another question in the chat. Do not call this again for that message. Ask the user to reply now that the draft is before them.",
       "Nothing opened: that message was sent before this draft was on screen. Reply again now that it is, and it is opened.",
     );
+  // What is public of it already, wherever the draft's end is told.
+  const { pushed } = draft;
+  const kept = `${draft.branch} stays pushed to origin`;
   if (reply === "decline") {
     settleDraft(
       pi,
       draft.id,
-      `Pull request draft for ${draft.branch} dropped. Nothing was pushed or opened; /pr create drafts a new one.`,
+      pushed
+        ? `Pull request draft for ${draft.branch} dropped. No pull request was opened, and ${kept}; /pr create drafts a new one.`
+        : `Pull request draft for ${draft.branch} dropped. Nothing was pushed or opened; /pr create drafts a new one.`,
       "quiet",
     );
     return {
-      model: "The draft was dropped. Nothing was pushed or opened.",
+      model: pushed
+        ? `The draft was dropped. No pull request was opened; ${kept}.`
+        : "The draft was dropped. Nothing was pushed or opened.",
       user: "",
       level: "info",
       told: true,
@@ -848,32 +870,67 @@ export async function answerDraft(
       told: true,
     };
   }
-  // From here on it opens: every check of a publication, right before it.
+  // From here on it opens: every check of a publication, right before it,
+  // each looked up afresh, and none taken for passed that did not answer.
   const stale = (why: string): DraftOutcome => {
     settleDraft(
       pi,
       draft.id,
-      `Pull request not opened, and nothing pushed: ${why}. /pr create drafts it again.`,
+      pushed
+        ? `Pull request not opened: ${why}. Nothing more was pushed, and ${kept}. /pr create drafts it again.`
+        : `Pull request not opened, and nothing pushed: ${why}. /pr create drafts it again.`,
       "warning",
     );
     return {
-      model: `Nothing opened and nothing pushed: ${why}. The draft is dropped; the user runs /pr create for a new one.`,
+      model: `Nothing opened${pushed ? `; ${kept} from an earlier reply` : " and nothing pushed"}: ${why}. The draft is dropped; the user runs /pr create for a new one.`,
       user: "",
       level: "warning",
       told: true,
     };
   };
+  /** A check that could not be made: nothing is published, and the draft waits. */
+  const unsure = (why: string): DraftOutcome =>
+    refused(
+      `Nothing opened${pushed ? "" : " and nothing pushed"}: ${why}. The draft still waits; do not call this again for the same message.`,
+      `Nothing opened${pushed ? "" : ", and nothing pushed"}: ${why}. The draft still waits: reply again once that is settled.`,
+    );
+  if (!intact(draft))
+    return stale("the draft is not the one that was shown any more");
   if (ctx.cwd !== draft.cwd)
     return stale(`this session is no longer in ${draft.cwd}`);
   const snapshot = await refreshWorktrees(pi, ctx.cwd);
-  if (snapshot?.commonDir !== undefined)
-    await refreshIndex(pi, snapshot.commonDir, { force: true });
-  const resolution = await currentPullRequest(pi, snapshot);
-  if (resolution.kind === "unknown")
-    return refused(
-      `Nothing opened: ${resolution.reason}. The draft still waits.`,
-      `Nothing opened: ${resolution.reason}. The draft still waits; reply again once that is settled.`,
+  if (snapshot?.commonDir === undefined)
+    return unsure("git does not say which repository this is");
+  // Where a push lands now, whatever the session remembers of origin.
+  let destinations: Awaited<ReturnType<typeof pushDestinations>>;
+  try {
+    destinations = await pushDestinations(pi, ctx.cwd);
+  } catch (error) {
+    return unsure(
+      `git does not say where origin pushes to (${errorMessage(error)})`,
     );
+  }
+  const elsewhere = destinations.find((to) => to?.slug !== draft.repo);
+  if (
+    destinations.length === 0 ||
+    elsewhere !== undefined ||
+    destinations.includes(undefined)
+  )
+    return stale(
+      `origin pushes to ${elsewhere?.slug ?? "a place that is no repository on GitHub"} now, not to ${draft.repo}`,
+    );
+  const repo = requireRepo();
+  if (repo.slug !== draft.repo)
+    return stale(`the repository is ${repo.slug} now, not ${draft.repo}`);
+  // Only a list GitHub gave just now says that the branch has no pull request.
+  if (
+    (await refreshIndex(pi, snapshot.commonDir, { force: true })) === undefined
+  )
+    return unsure(
+      `GitHub did not say whether ${draft.branch} has a pull request (${github.get().lastFailure ?? "it is out of reach"})`,
+    );
+  const resolution = await currentPullRequest(pi, snapshot);
+  if (resolution.kind === "unknown") return unsure(resolution.reason);
   if (resolution.kind === "pr")
     return stale(
       `${resolution.branch} already has #${resolution.pr.number} ${resolution.pr.title}`,
@@ -882,25 +939,53 @@ export async function answerDraft(
     return stale(
       `the checkout is on ${resolution.branch} now, not on ${draft.branch}`,
     );
-  const repo = requireRepo();
-  if (repo.slug !== draft.repo)
-    return stale(`the repository is ${repo.slug} now, not ${draft.repo}`);
   const head = await headOf(pi, ctx.cwd);
   if (head !== draft.head)
     return stale(
       `${draft.branch} moved from ${draft.head.slice(0, 7)} to ${head.slice(0, 7)} since the draft was shown`,
     );
-  if (draft.delivery) {
-    try {
-      await recheck(ctx, draft.branch, draft.delivery);
-    } catch (error) {
-      return stale(errorMessage(error).replace(/\.$/, ""));
-    }
-  }
-  ctx.ui.notify(`Pushing ${draft.branch} to origin…`, "info");
+  // Whose branch it is, and how it is verified: asked again of every
+  // workflow, also for a draft that was made when none answered.
+  let answers: Awaited<ReturnType<typeof pullRequestContext>>;
   try {
-    // With a delivery, the verified commit and no other.
-    await pushBranch(pi, ctx.cwd, draft.branch, draft.delivery?.tip);
+    answers = await pullRequestContext(ctx, draft.branch, (error) => {
+      throw error;
+    });
+  } catch (error) {
+    return unsure(
+      `it could not be told whether an objective owns ${draft.branch} (${errorMessage(error)})`,
+    );
+  }
+  const refusal = answers.find(isRefusal);
+  if (refusal) return stale(refusal.refusal.replace(/\.$/, ""));
+  const now = answers.find(
+    (a): a is PullRequestContext => !isRefusal(a) && !!a.delivery,
+  )?.delivery;
+  if (
+    now?.tip !== draft.delivery?.tip ||
+    now?.verdict !== draft.delivery?.verdict
+  )
+    return stale(
+      `the objective on ${draft.branch} is not as the draft showed it (${now ? `final acceptance: ${now.verdict}` : "none owns the branch now"}). /obj status says where it stands`,
+    );
+  // The reply is used up here, whatever comes of the publication.
+  spendDraft(draft.id);
+  ctx.ui.notify(
+    `Pushing ${draft.head.slice(0, 7)} to ${draft.branch} on origin…`,
+    "info",
+  );
+  let reached = pushed === true;
+  try {
+    // The commit that was shown and no other, whatever the branch holds by now.
+    await pushBranch(pi, ctx.cwd, draft.branch, draft.head, {
+      track: !draft.delivery,
+    });
+    reached = true;
+    const there = await remoteHead(pi, repo, draft.branch);
+    if (there !== draft.head)
+      throw new Error(
+        `GitHub has ${there.slice(0, 7)} for ${draft.branch}, not the ${draft.head.slice(0, 7)} of the draft`,
+      );
     const url = await createPullRequest(pi, repo, {
       head: draft.branch,
       base: draft.base,
@@ -908,8 +993,7 @@ export async function answerDraft(
       body: draftBody(draft),
       draft: !draft.ready,
     });
-    if (snapshot?.commonDir !== undefined)
-      await refreshIndex(pi, snapshot.commonDir, { force: true });
+    await refreshIndex(pi, snapshot.commonDir, { force: true });
     settleDraft(
       pi,
       draft.id,
@@ -923,11 +1007,24 @@ export async function answerDraft(
       told: true,
     };
   } catch (error) {
-    const why = errorMessage(error);
+    const why = errorMessage(error).replace(/\.$/, "");
+    const public_ = reached
+      ? `${draft.branch} is pushed to origin`
+      : "Nothing was pushed";
+    settleDraft(
+      pi,
+      draft.id,
+      `The pull request was not opened: ${why}. ${public_}. The draft is asked again below: a new reply tries again.`,
+      "error",
+    );
+    // A new question, which says what is public by now: the old reply opens nothing more.
+    const { id: _id, pushed: _pushed, ...rest } = draft;
+    postDraft(pi, { ...rest, ...(reached ? { pushed: true as const } : {}) });
     return {
-      model: `The pull request was not opened: ${why}. The draft still waits; the user may reply again.`,
-      user: `The pull request was not opened: ${why}\nThe draft still waits: reply again once that is settled.`,
+      model: `The pull request was not opened: ${why}. ${public_}. The draft is in the chat again as a new question; this reply is used up, so stop here and let the user reply to it.`,
+      user: "",
       level: "error",
+      told: true,
     };
   }
 }

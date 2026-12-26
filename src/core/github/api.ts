@@ -33,6 +33,8 @@ export {
   openInBrowser,
   probe,
   pushBranch,
+  pushDestinations,
+  remoteHead,
 } from "./gh.ts";
 export type {
   Capability,

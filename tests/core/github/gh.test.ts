@@ -9,6 +9,8 @@ import {
   parseRemoteUrl,
   probe,
   pushBranch,
+  pushDestinations,
+  remoteHead,
   resolveRepo,
 } from "../../../src/core/github/gh.ts";
 import type { RepoRef } from "../../../src/core/github/types.ts";
@@ -389,10 +391,54 @@ describe("the writing calls", () => {
     expect(exec.calls[0]?.args).toContain("--draft");
   });
 
-  it("names the command and its stderr when a push fails", async () => {
+  it("pushes the named commit and no other, and names the command and its stderr when that fails", async () => {
+    const ok = stubExec(() => ({}));
+    await pushBranch(ok, "/r/feature-x", "feature/x", "abc123", {
+      track: true,
+    });
+    expect(ok.calls.map((call) => call.args)).toEqual([
+      ["push", "origin", "abc123:refs/heads/feature/x"],
+      ["branch", "--set-upstream-to=origin/feature/x", "feature/x"],
+    ]);
     const exec = stubExec(() => ({ code: 1, stderr: "rejected" }));
-    await expect(pushBranch(exec, "/r/feature-x", "feature/x")).rejects.toThrow(
-      /git push -u origin feature\/x failed \(exit 1\): rejected/,
+    await expect(
+      pushBranch(exec, "/r/feature-x", "feature/x", "abc123", { track: true }),
+    ).rejects.toThrow(
+      /git push origin abc123:refs\/heads\/feature\/x failed \(exit 1\): rejected/,
     );
+    expect(exec.calls).toHaveLength(1);
+  });
+
+  it("reads where a push to origin goes from git, each time, and what GitHub has for a branch", async () => {
+    const exec = stubExec((command, args) =>
+      command === "git"
+        ? { stdout: "git@github.com:o/r.git\n/tmp/elsewhere\n" }
+        : args[0] === "api"
+          ? { stdout: "abc123\n" }
+          : undefined,
+    );
+    expect(
+      (await pushDestinations(exec, "/r/feature-x")).map((to) => to?.slug),
+    ).toEqual(["o/r", undefined]);
+    expect(exec.calls[0]?.args).toEqual([
+      "remote",
+      "get-url",
+      "--push",
+      "--all",
+      "origin",
+    ]);
+    expect(
+      await remoteHead(
+        exec,
+        { host: "github.com", owner: "o", name: "r", slug: "o/r" },
+        "feature/x",
+      ),
+    ).toBe("abc123");
+    expect(exec.calls[1]?.args).toEqual([
+      "api",
+      "repos/o/r/git/ref/heads/feature/x",
+      "--jq",
+      ".object.sha",
+    ]);
   });
 });

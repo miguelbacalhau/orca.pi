@@ -143,8 +143,16 @@ export const visitedObjective = () => {
   return room && objectives.get(room);
 };
 
-/** The entry of the last question in `conversation`, and its id; the session may be ahead of it. */
-const lastQuestion = ({ items }: Conversation) => {
+/**
+ * The entry of the last question in `conversation` that its session still
+ * asks (`asks`), and its id. The session may be ahead of the conversation,
+ * and behind it: a question that was answered or dropped stays an entry, and
+ * hides none that still waits above it.
+ */
+const lastQuestion = (
+  { items }: Conversation,
+  asks: (id: string) => boolean,
+) => {
   for (let at = items.length - 1; at >= 0; at--) {
     const item = items[at];
     if (item?.kind !== "own" || item.shown.type !== "entry") continue;
@@ -155,12 +163,10 @@ const lastQuestion = ({ items }: Conversation) => {
         : customType === GITHUB_NOTICE
           ? draftQuestion(data)
           : undefined;
-    if (id !== undefined) return { item, id };
+    if (id !== undefined && asks(id)) return { item, id };
   }
   return undefined;
 };
-const shownQuestion = (conversation: Conversation): string | undefined =>
-  lastQuestion(conversation)?.id;
 
 /** Whether a session can be talked to. */
 const usable = (session: ObjectiveSession | undefined) => session?.up === true;
@@ -358,6 +364,10 @@ export class Visits {
       return completer.by;
     };
     const visits = this;
+    /** Whether the session of this room still asks the question `id`. */
+    const asks = (id: string): boolean =>
+      visit.session !== undefined &&
+      askedOf(visit.session).some((one) => one.id === id);
     const visit: Visit = {
       at,
       repo,
@@ -378,14 +388,14 @@ export class Visits {
             complete().shouldTriggerFileCompletion(...args),
         },
         send: (text, how, question) => this.send(visit, text, how, question),
-        asking: () => shownQuestion(visit.conversation),
+        asking: () => lastQuestion(visit.conversation, asks)?.id,
         drew: () => {
-          const asked = lastQuestion(visit.conversation);
+          const asked = lastQuestion(visit.conversation, asks);
           return asked !== undefined && visit.view.drew(asked.item);
         },
         // A plan counts as asked once the session says so and the chat shows it.
         presents: objectivePresents(() => {
-          const shown = shownQuestion(visit.conversation);
+          const shown = lastQuestion(visit.conversation, asks)?.id;
           const { session } = visit;
           const asked =
             session &&
@@ -709,11 +719,12 @@ export class Visits {
       // Those choose or make an objective, or end this session: the hub does
       // them, called with what was read here.
       if (["open", "new", "close", "archive"].includes(verb ?? "")) {
-        this.deps.obj(
-          (verb === "archive" || verb === "close") && rest.length === 0
-            ? `${verb} ${slug}`
-            : args,
-        );
+        // Without a name both mean this room's objective, and so does a
+        // close that has only its flag.
+        const here =
+          (verb === "archive" && rest.length === 0) ||
+          (verb === "close" && rest.every((word) => word.startsWith("--")));
+        this.deps.obj(here ? [verb, slug, ...rest].join(" ") : args);
         return undefined;
       }
     }

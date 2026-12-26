@@ -38,6 +38,7 @@ import {
   targetOf,
 } from "../../../src/core/modal/room.ts";
 import type { OpenQuestion, RpcRecord } from "../../../src/core/rpc/api.ts";
+import { postDraft } from "../../../src/session/github/draft.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import type { Beside } from "../../../src/workflows/orca/objective-child.ts";
 import {
@@ -393,6 +394,9 @@ describe("an objective the user is in", () => {
       ["/obj new /my  idea", "new /my  idea"],
       ["/obj archive", "archive stream-export"],
       ["/obj close", "close stream-export"],
+      // A flag alone still means the objective of this room.
+      ["/obj close --stop", "close stream-export --stop"],
+      ["/obj close --stop b", "close --stop b"],
       ["/obj close b", "close b"],
       ["/obj archive --undo b", "archive --undo b"],
     ] as const) {
@@ -812,22 +816,33 @@ describe("the questions of the objectives", () => {
     // Nor is one sent with it that was sent before it came.
     expect(await to("go", "prompt", "p1")).toEqual(["steer: go"]);
     expect(await to("go")).toEqual(["steer with p2: go"]);
-    // The draft of a pull request, which /pr create put in its chat, is asked the same way.
+    // The draft of a pull request, which /pr create put in its chat, is asked
+    // the same way, beside the plan that still waits.
     const session = h.session(a);
-    const draft = {
-      id: "pr-1",
-      cwd: "/r/x",
-      repo: "o/r",
-      branch: "feature/x",
-      base: "main",
-      head: "c".repeat(40),
-      commits: 2,
-      ready: false,
-      title: "feat: x",
-      body: "why",
-    };
+    let entry: unknown;
+    const draft = postDraft(
+      {
+        appendEntry: (_type: string, data: unknown) => {
+          entry = data;
+        },
+        sendMessage: () => {},
+      } as never,
+      {
+        cwd: "/r/x",
+        repo: "o/r",
+        branch: "feature/x",
+        base: "main",
+        head: "c".repeat(40),
+        commits: 2,
+        ready: false,
+        title: "feat: x",
+        body: "why",
+      },
+    );
+    const plan = { id: "p2", title: "Build plan 1?" };
     session.asked = [
-      { id: "pr-1", title: "Open the pull request for feature/x?" },
+      plan,
+      { id: draft.id, title: "Open the pull request for feature/x?" },
     ];
     session.said.push({
       type: "custom",
@@ -835,29 +850,27 @@ describe("the questions of the objectives", () => {
       parentId: session.said.at(-1)?.id ?? null,
       timestamp: new Date().toISOString(),
       customType: "github:notice",
-      data: {
-        level: "info",
-        text: "Pull request drafted",
-        question: "pr-1",
-        draft,
-      },
+      data: entry,
     });
     h.say(a, { type: "entry_appended" });
     h.ask(a);
-    await vi.waitFor(() => expect(room().asking?.()).toBe("pr-1"));
-    expect(await to("open it")).toEqual(["steer with pr-1: open it"]);
-    // A notice that asks nothing is no question.
+    await vi.waitFor(() => expect(room().asking?.()).toBe(draft.id));
+    expect(await to("open it")).toEqual([`steer with ${draft.id}: open it`]);
+    // Dropped, it is no question any more, and hides none: the plan above it
+    // is what the room asks again.
     session.said.push({
       type: "custom",
       id: "e-pr-2",
       parentId: "e-pr-1",
       timestamp: new Date().toISOString(),
       customType: "github:notice",
-      data: { level: "success", text: "Opened draft", settles: "pr-1" },
+      data: { level: "quiet", text: "Dropped", settles: draft.id },
     });
+    session.asked = [plan];
     h.say(a, { type: "entry_appended" });
-    await settled();
-    expect(room().asking?.()).toBe("pr-1");
+    h.ask(a);
+    await vi.waitFor(() => expect(room().asking?.()).toBe("p2"));
+    expect(await to("go")).toEqual(["steer with p2: go"]);
     // Nothing waits: a message like any.
     h.session(a).asked = [];
     expect(await to("go")).toEqual(["steer: go"]);

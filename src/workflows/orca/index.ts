@@ -2225,7 +2225,7 @@ export default function orcaExtension(
       hosted === undefined,
     );
     // The draft of a pull request that this chat still shows waits again.
-    restoreDraft(ctx);
+    restoreDraft(pi, ctx);
     if (ctx.mode === "tui") {
       // The plan and the spec of the objective loaded here, beside this chat.
       presentInHub(
@@ -2471,7 +2471,7 @@ export default function orcaExtension(
   for (const event of ["session_tree", "session_compact"] as const)
     pi.on(event as "session_tree", (_event, ctx) => {
       // A pull request's draft waits only while the chat still has its entry.
-      restoreDraft(ctx);
+      restoreDraft(pi, ctx);
       if (!currentRepo) return;
       // The doctor's goes by its record: posted again where the chat lost it.
       const repo = currentRepo;

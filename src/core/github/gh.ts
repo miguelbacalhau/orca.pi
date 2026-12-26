@@ -667,18 +667,20 @@ export async function openInBrowser(
 }
 
 /**
- * `git push -u origin <branch>`: `/pr create` needs it, and it is git rather
- * than `gh`, so it lives here instead of reaching into `core/worktree`.
+ * Pushes the commit `tip` to `branch` on origin, and no other: whatever the
+ * branch came to hold since is not sent. `git push -u` sets no upstream for
+ * a commit, so with `track` the branch is pointed at what was pushed
+ * afterwards, as `-u` would have. It is git rather than `gh`, and `/pr`
+ * needs it, so it lives here instead of reaching into `core/worktree`.
  */
 export async function pushBranch(
   exec: Exec,
   cwd: string,
   branch: string,
-  tip?: string,
+  tip: string,
+  opts: { track?: boolean } = {},
 ): Promise<void> {
-  const args = tip
-    ? ["push", "origin", `${tip}:refs/heads/${branch}`]
-    : ["push", "-u", "origin", branch];
+  const args = ["push", "origin", `${tip}:refs/heads/${branch}`];
   const result = await exec.exec("git", args, {
     cwd,
     timeout: PUSH_TIMEOUT_MS,
@@ -686,6 +688,48 @@ export async function pushBranch(
   if (result.code !== 0) {
     throw new GhError("git", args, result);
   }
+  // The push went through: a branch that tracks nothing is no failure of it.
+  if (opts.track)
+    await exec.exec(
+      "git",
+      ["branch", `--set-upstream-to=origin/${branch}`, branch],
+      { cwd },
+    );
+}
+
+/**
+ * Every repository a push to origin from `cwd` goes to, as git resolves it
+ * now: `pushurl` where one is set, `insteadOf` applied. Asked afresh, since
+ * a cached remote says nothing of where the next push lands. One that does
+ * not parse is undefined.
+ */
+export async function pushDestinations(
+  exec: Exec,
+  cwd: string,
+): Promise<(RepoRef | undefined)[]> {
+  const args = ["remote", "get-url", "--push", "--all", "origin"];
+  const result = await exec.exec("git", args, { cwd });
+  if (result.code !== 0) throw new GhError("git", args, result);
+  return result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .map(parseRemoteUrl);
+}
+
+/** The commit GitHub has for `branch` of `repo`. */
+export async function remoteHead(
+  exec: Exec,
+  repo: RepoRef,
+  branch: string,
+): Promise<string> {
+  return gh(exec, [
+    "api",
+    ...(repo.host === "github.com" ? [] : ["--hostname", repo.host]),
+    `repos/${repo.owner}/${repo.name}/git/ref/heads/${branch}`,
+    "--jq",
+    ".object.sha",
+  ]);
 }
 
 /**
