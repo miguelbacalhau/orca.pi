@@ -137,6 +137,125 @@ describe("single-line footer", () => {
     expect(row()).toContain("Running job");
   });
 
+  it("says in a room what its session runs, as it says its own outside one, and never the hub's there", () => {
+    const f = fixture();
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    /** The right end as drawn, colors and all, and what was painted how. */
+    const end = (width = 120) => {
+      vi.mocked(f.theme.fg).mockClear();
+      const drawn = footer.render(width)[0] ?? "";
+      const said = stripTerminalSequences(drawn);
+      return {
+        said,
+        right: drawn.trimEnd().split(/ {2,}/).at(-1),
+        painted: vi
+          .mocked(f.theme.fg)
+          .mock.calls.filter(([, text]) =>
+            /%$|model$|^high$|^orca 0/.test(text),
+          ),
+      };
+    };
+    const hub = end();
+    expect(hub.said).toMatch(/ {2}42\.0% · test-model · high $/);
+    const room: { runs?: Room["runs"] } = {};
+    const statuses = new Map<string, string>();
+    enterRoom({
+      place: { cwd: "/repo/orca-stream", branch: "feature/stream" },
+      statuses,
+      get runs() {
+        return room.runs;
+      },
+    } as unknown as Room);
+    try {
+      // Not known yet: nothing, and not what the hub runs.
+      expect(end().said.trim()).toBe("orca-stream · feature/stream");
+      // The same values are the same columns in the same colors.
+      room.runs = {
+        context: { percent: 42 },
+        model: "test-model",
+        thinking: "high",
+      };
+      expect(end().right).toBe(hub.right);
+      expect(end().painted).toEqual(hub.painted);
+      expect(end().painted).toEqual([
+        ["muted", "42.0%"],
+        ["accent", "test-model"],
+        ["warning", "high"],
+      ]);
+      // Its own, whatever the hub's are, by Pi's thresholds.
+      const share = (percent: number | null) => {
+        room.runs = { context: { percent }, model: "room-model" };
+        const { said, painted } = end();
+        expect(said).not.toMatch(/test-model|high|42\.0%/);
+        return painted[0];
+      };
+      expect(share(70)).toEqual(["muted", "70.0%"]);
+      expect(share(70.5)).toEqual(["warning", "70.5%"]);
+      expect(share(90)).toEqual(["warning", "90.0%"]);
+      expect(share(91)).toEqual(["error", "91.0%"]);
+      expect(share(null)).toEqual(["muted", "?%"]);
+      // A model that does not reason has no level, and no share is none.
+      room.runs = { model: "room\nmodel\x07" };
+      expect(end().said).toMatch(/feature\/stream {2,}room model $/);
+      // A session with no model reads as the hub does with none.
+      room.runs = {};
+      const none = end();
+      leaveRoom();
+      (f.ctx as { model: unknown }).model = undefined;
+      f.context.usage = undefined;
+      expect(none.right).toBe(end().right);
+      expect(none.said).toMatch(/ {2}no-model $/);
+    } finally {
+      leaveRoom();
+    }
+  });
+
+  it("keeps what a room's session runs on a narrow row, after the other Orca and the statuses gave way", () => {
+    const f = fixture();
+    const full = "! 4 need you · gear-sockets: Build plan 1?";
+    f.data.getExtensionStatuses = () =>
+      new Map([[VERSION_STATUS, "orca 1a2b3c4"]]);
+    setStatusShorter("waits-test", (text) =>
+      text === full ? ["! 4 need you"] : [],
+    );
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const row = (width: number) =>
+      stripTerminalSequences(footer.render(width)[0] ?? "");
+    enterRoom({
+      place: { cwd: "/repo/orca-stream", branch: "feature/stream" },
+      statuses: new Map([
+        [VERSION_STATUS, "orca 0000000+"],
+        ["waits-test", full],
+      ]),
+      runs: { context: { percent: 7 }, model: "room-model", thinking: "low" },
+    } as unknown as Room);
+    try {
+      const left = ` orca-stream · feature/stream · ${full}`;
+      const runs = "7.0% · room-model · low";
+      const whole = `${left}  ${runs} · orca 0000000+ `;
+      // The other Orca comes after the model, and is the first to go.
+      expect(row(visibleWidth(whole))).toBe(whole);
+      expect(row(visibleWidth(whole) - 1).replace(/ {2,}/, "  ")).toBe(
+        `${left}  ${runs} `,
+      );
+      // Then the status says less, and then the left side is cut.
+      const less = ` orca-stream · feature/stream · ! 4 need you  ${runs} `;
+      expect(row(visibleWidth(less))).toBe(less);
+      expect(row(visibleWidth(less) - 8)).toContain(
+        `... · ! 4 need you  ${runs} `,
+      );
+      for (let width = 0; width <= visibleWidth(whole); width++) {
+        expect(visibleWidth(footer.render(width)[0] ?? "")).toBeLessThanOrEqual(
+          width,
+        );
+        if (width >= visibleWidth(runs) + 2) expect(row(width)).toContain(runs);
+        expect(row(width)).not.toMatch(/test-model|42\.0%|high/);
+      }
+    } finally {
+      leaveRoom();
+    }
+  });
+
   it("says which Orca runs only of a room whose session runs another, dim at the right end, and leaves it out first", () => {
     const f = fixture();
     const own = new Map([

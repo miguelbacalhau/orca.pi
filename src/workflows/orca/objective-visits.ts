@@ -459,6 +459,10 @@ export class Visits {
         id: at,
         input,
         place: { cwd: objective.worktree, branch: objective.branch },
+        // Its session's own, as last read: they stay once it ended.
+        get runs() {
+          return visit.conversation.facts;
+        },
         autocomplete: {
           getSuggestions: (...args) => complete().getSuggestions(...args),
           applyCompletion: (...args) => complete().applyCompletion(...args),

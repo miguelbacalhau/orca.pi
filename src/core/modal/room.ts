@@ -27,11 +27,30 @@ export type RoomLevel = "info" | "warning" | "error";
 /** What became of a line: taken, or refused with why. */
 export type Sent = { refused: string } | undefined;
 
+/**
+ * What a room's session runs, for the right end of the footer, where the
+ * hub's own is said outside one.
+ */
+export interface RoomRuns {
+  /** Undefined when none is selected. */
+  readonly model?: string | undefined;
+  /** Undefined for a model that does not reason. */
+  readonly thinking?: string | undefined;
+  /** The context window's share in use; `percent` is null while unknown. */
+  readonly context?: { readonly percent: number | null } | undefined;
+}
+
 export interface Room {
   readonly id: string;
   readonly input: RoomInput;
   /** Where it works, for the footer. */
   readonly place: { cwd: string; branch?: string };
+  /**
+   * What its session runs, as it is now; undefined until that is known, and
+   * then the footer says nothing of it, never the hub's. Whoever changes it
+   * asks for a frame (`renderRoom`).
+   */
+  readonly runs?: RoomRuns | undefined;
   /** What completes its input; Pi's own completes the hub's. */
   readonly autocomplete: AutocompleteProvider;
   /**

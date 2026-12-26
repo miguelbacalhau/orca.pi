@@ -838,6 +838,32 @@ describe("an objective the user is in", () => {
     expect([...room().statuses]).toEqual(said.slice(0, 1));
   });
 
+  it("gives the footer what its session runs: nothing until it said so, each change as it is read, and the last after its end", async () => {
+    const h = start();
+    h.visits.enter(f.repo, a);
+    expect(room().runs).toBeUndefined();
+    await inside(h, a);
+    const session = h.session(a);
+    const says = (runs: object) => {
+      session.says = { ...session.says, ...runs };
+    };
+    says({ model: "room-model", context: { percent: 12.5, window: 200_000 } });
+    h.say(a, { type: "session_info_changed" });
+    await settled();
+    expect(room().runs).toMatchObject({
+      model: "room-model",
+      context: { percent: 12.5 },
+    });
+    expect(room().runs?.thinking).toBeUndefined();
+    says({ thinking: "high" });
+    h.say(a, { type: "thinking_level_changed" });
+    await settled();
+    expect(room().runs?.thinking).toBe("high");
+    h.change(a, { name: "exited", reason: "Killed" });
+    await settled();
+    expect(room().runs).toMatchObject({ model: "room-model" });
+  });
+
   it("tells why its worktree could not be prepared, and launches nothing", async () => {
     const { worktree } = loadObjective(f.repo, a);
     fs.renameSync(worktree, `${worktree}.gone`);

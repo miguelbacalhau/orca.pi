@@ -5,7 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { plainText, wordsWithin } from "../layout/api.ts";
-import { currentRoom } from "../modal/api.ts";
+import { currentRoom, type RoomRuns } from "../modal/api.ts";
 import { GIT_COLOR, paint, themeColor } from "../theme/api.ts";
 import { projectName } from "./project.ts";
 import { shorterStatus, statusColor, VERSION_STATUS } from "./status.ts";
@@ -20,6 +20,34 @@ const PADDING_X = 1;
  */
 const singleLine = (text: string): string =>
   plainText(text).replace(/[\n\t]/g, " ");
+
+/**
+ * The context window's share in use, the model and the thinking level: the
+ * right end of the row, drawn alike for this session and for a room's.
+ */
+function runs(theme: Theme, divider: string, of: RoomRuns | undefined): string {
+  if (!of) return "";
+  // Pi's own thresholds: yellow above 70%, red above 90%.
+  const percent = of.context?.percent;
+  return [
+    of.context
+      ? theme.fg(
+          percent == null
+            ? "muted"
+            : percent > 90
+              ? "error"
+              : percent > 70
+                ? "warning"
+                : "muted",
+          percent == null ? "?%" : `${percent.toFixed(1)}%`,
+        )
+      : "",
+    theme.fg("accent", singleLine(of.model ?? "no-model")),
+    of.thinking ? theme.fg("warning", singleLine(of.thinking)) : "",
+  ]
+    .filter(Boolean)
+    .join(divider);
+}
 
 export function createFooter(
   ctx: ExtensionContext,
@@ -40,8 +68,8 @@ export function createFooter(
       const width = outerWidth - gutter.length * 2;
       const divider = theme.fg("dim", " · ");
       const join = (parts: string[]) => parts.filter(Boolean).join(divider);
-      // In a room it says where that one works and what its extensions say;
-      // its model is the room's to say.
+      // In a room it says where that one works, what its extensions say and
+      // what its session runs, and nothing of the hub's.
       const room = currentRoom();
       const place = room?.place;
       const cwd = place?.cwd ?? ctx.sessionManager.getCwd();
@@ -90,29 +118,18 @@ export function createFooter(
         running !== own.get(VERSION_STATUS)
           ? theme.fg("dim", singleLine(running))
           : "";
-      // Pi's own thresholds: yellow above 70%, red above 90%.
-      const context = ctx.getContextUsage();
-      const percent = context?.percent;
-      const window =
-        context === undefined
-          ? ""
-          : theme.fg(
-              percent == null
-                ? "muted"
-                : percent > 90
-                  ? "error"
-                  : percent > 70
-                    ? "warning"
-                    : "muted",
-              percent == null ? "?%" : `${percent.toFixed(1)}%`,
-            );
-      const model = place
-        ? ""
-        : join([
-            window,
-            theme.fg("accent", singleLine(ctx.model?.id ?? "no-model")),
-            ctx.model?.reasoning ? theme.fg("warning", thinkingLevel()) : "",
-          ]);
+      // What runs: this session's, or the room's, which is none until known.
+      const model = runs(
+        theme,
+        divider,
+        room
+          ? room.runs
+          : {
+              context: ctx.getContextUsage(),
+              model: ctx.model?.id,
+              thinking: ctx.model?.reasoning ? thinkingLevel() : undefined,
+            },
+      );
       let right = join([model, version]);
       const left = () => join([head, tail()]);
       // Two columns keep the sides apart, and none where the right has nothing.

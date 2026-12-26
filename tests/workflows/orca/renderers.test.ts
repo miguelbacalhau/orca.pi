@@ -124,10 +124,11 @@ describe("an objective's conversation", () => {
     expect(shown).toContain("second");
     expect(read.facts).toMatchObject({
       model: "scripted",
-      context: { window: 1000000 },
+      context: { window: 1000000, percent: expect.any(Number) },
       running: false,
     });
-    expect(shown).toMatch(/\d+\.\d% · scripted/);
+    // Which the footer says, not the chat.
+    expect(shown).not.toContain("scripted");
 
     // Stopped, and opened again.
     const [first] = followed.items;

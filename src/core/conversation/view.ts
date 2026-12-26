@@ -18,7 +18,6 @@ import {
   Text,
   type TUI,
   truncateToWidth,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { fill, shape } from "../layout/api.ts";
 import { clipRows, errorMessage } from "../notice/api.ts";
@@ -30,8 +29,8 @@ import { clean } from "./retain.ts";
 /**
  * A conversation drawn as Pi's chat draws its own: Pi's components for what
  * Pi writes, `renderers` for what extensions do, and below them, where Pi has
- * its dock, the queued messages and a row that says what the session does and
- * which model it runs. The rows of the conversation scroll; the dock stays.
+ * its dock, the queued messages and a row that says what the session does.
+ * The rows of the conversation scroll; the dock stays.
  */
 export interface ConversationView {
   /** Exactly `height` rows, none wider than `width`. */
@@ -350,26 +349,6 @@ export function createConversationView(
     return `${theme.fg(now.kind === "retrying" ? "warning" : "accent", glyph)} ${theme.fg("muted", text)}`;
   }
 
-  function facts(theme: Theme): string {
-    const { model, thinking, context } = conversation.facts ?? {};
-    const percent = context?.percent;
-    return [
-      context &&
-        theme.fg(
-          percent != null && percent > 90
-            ? "error"
-            : percent != null && percent > 70
-              ? "warning"
-              : "muted",
-          percent == null ? "?%" : `${percent.toFixed(1)}%`,
-        ),
-      model && theme.fg("accent", flat(clean(model))),
-      thinking && theme.fg("muted", flat(clean(thinking))),
-    ]
-      .filter(Boolean)
-      .join(theme.fg("dim", " · "));
-  }
-
   /** The rows below the conversation, the last of them always there. */
   function dock(width: number, theme: Theme): string[] {
     const { queue, facts: { pending = 0 } = {} } = conversation;
@@ -398,17 +377,11 @@ export function createConversationView(
           width,
         ),
       );
-    const right = facts(theme);
-    const room = width - 2 - (right ? visibleWidth(right) + 2 : 0);
-    // The narrower it is, the less it says of the model.
-    const left = truncateToWidth(
-      activity(theme),
-      Math.max(0, room >= 12 ? room : width),
-    );
-    const gap = width - 2 - visibleWidth(left) - visibleWidth(right);
+    // Two rows whatever it does, as Pi's own status has them: an empty one
+    // and what it does, a column in, so nothing above moves as a turn ends.
     lines.push(
       "",
-      right && gap >= 0 ? ` ${left}${" ".repeat(gap)}${right}` : ` ${left}`,
+      ` ${truncateToWidth(activity(theme), Math.max(0, width - 2))}`,
     );
     return clipRows(lines, width);
   }

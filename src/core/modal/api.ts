@@ -71,6 +71,7 @@ export {
   onRoomChange,
   type Room,
   type RoomInput,
+  type RoomRuns,
   reloadPi,
   renderRoom,
   type Sent,

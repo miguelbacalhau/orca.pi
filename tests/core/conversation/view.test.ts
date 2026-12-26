@@ -147,7 +147,7 @@ describe("the view of a conversation", () => {
       text(view)
         .split("\n")
         .map((row) => row.trim())
-        .filter((row) => row && row !== "scripted");
+        .filter(Boolean);
     call("one");
     expect(rows()).toEqual(["CALL", "one"]);
     call("two");
@@ -255,7 +255,6 @@ describe("the view of a conversation", () => {
       "Warning: Said red",
       "Steering: Later red",
       "Follow-up: Then",
-      "scripted",
     ])
       expect(out).toContain(part);
     expect(out).not.toContain("Not drawn");
@@ -461,12 +460,55 @@ describe("the view of a conversation", () => {
     // Hidden, it leaves nothing: no label, and no gap where it was.
     const shown = text(view).trimEnd().split("\n");
     expect(shown.join("\n")).not.toMatch(/Hmm, sixteen|Thinking/);
-    // Its reply, and the row that names the model.
-    expect(shown.filter((row) => row.trim()).slice(0, -1)).toEqual([" 16"]);
+    // Its reply alone.
+    expect(shown.filter((row) => row.trim())).toEqual([" 16"]);
     expect(shown[0]).toBe("");
     expect(shown[1]).toBe(" 16");
     view.setHideThinking(false);
     expect(text(view)).toContain("Hmm, sixteen");
+  });
+
+  it("keeps two rows under the chat, as Pi's status does: an empty one and what the session does, and nothing of its model", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    const view = viewOf(c, { hideThinking: true });
+    const rows = () => plain(view.render(80, 20, theme));
+    // More than fits, so that a row less under the chat would show one more.
+    for (let n = 1; n <= 30; n++) s.user(`Message ${n}`);
+    await settle();
+    const chat = () => rows().slice(0, -2);
+    // Idle: both empty, so that nothing above moves when a turn begins.
+    const idle = rows();
+    expect(idle).toHaveLength(20);
+    expect(idle.slice(-2).map((row) => row.trim())).toEqual(["", ""]);
+    const before = chat();
+    expect(before.some((row) => row.includes("Message 30"))).toBe(true);
+    expect(before.some((row) => /Message 1\s*$/.test(row))).toBe(false);
+    s.run(true);
+    const working = rows();
+    expect(working).toHaveLength(20);
+    expect(working.at(-2)?.trim()).toBe("");
+    expect(working.at(-1)).toMatch(/^ \S Working\s*$/);
+    expect(chat()).toEqual(before);
+    s.run(false);
+    await settle();
+    expect(
+      rows()
+        .slice(-2)
+        .map((row) => row.trim()),
+    ).toEqual(["", ""]);
+    expect(chat()).toEqual(before);
+    s.run(true);
+    // What it runs is the footer's to say.
+    expect(c.facts?.model).toBe("scripted");
+    expect(working.join("\n")).not.toContain("scripted");
+    // The row is the activity's alone, a column in from either side.
+    s.message({
+      ...s.assistant(""),
+      content: [{ type: "thinking", thinking: "long ".repeat(40) }],
+    });
+    expect(visibleWidth((rows().at(-1) ?? "").trimEnd())).toBe(79);
   });
 
   it("says the current thought on its working row while thinking is hidden", async () => {
