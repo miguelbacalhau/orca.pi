@@ -6,13 +6,20 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type ModeContext, modeByName } from "../../../src/core/modal/api.ts";
+import {
+  enterRoom,
+  keyHints,
+  leaveRoom,
+  type ModeContext,
+  modeByName,
+  type Room,
+} from "../../../src/core/modal/api.ts";
 import { selectIn } from "../../../src/core/notifications/api.ts";
 import healthModeExtension from "../../../src/modes/health/index.ts";
 import {
-  actHint,
   createHealthMode,
   type HealthSource,
+  itemKeys,
   renderDetails,
   renderList,
 } from "../../../src/modes/health/mode.ts";
@@ -25,6 +32,23 @@ const theme = {
   style: (text: string) => text,
   appearance: "dark",
 } as unknown as Theme;
+
+/** A row's words: without the sides of its box and its rules. */
+const plain = (line: string) =>
+  bare(line).replace(/[│─>]/g, "").replace(/\s+/g, " ").trim();
+/** A row without the styles the layout ends its bar with. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the styles are escapes.
+const bare = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
+/** The words of a row's columns from `from` up to `to`, the bar's mark aside. */
+const part = (line: string | undefined, from: number, to?: number) =>
+  plain(
+    bare(line ?? "")
+      .replace(">", "")
+      .slice(from, to),
+  );
+/** What the hint row offers for an item. */
+const offered = (item: HealthItem | undefined, list = true) =>
+  keyHints(itemKeys(item, undefined, list)).join(" · ");
 
 /** The list's rows alone. */
 const listLines = (...args: Parameters<typeof renderList>) =>
@@ -145,9 +169,10 @@ const all = [
   checks,
   lock,
   entry("H-1"),
-  entry("H-2", {}, "orca"),
+  entry("H-2", { title: "Orca waits a minute for nothing" }, "orca"),
   signal,
   entry("H-3", {
+    title: "The test suite leaves a server on port 4100",
     state: "done",
     open: false,
     decided: { state: "done", at, note: "objective 20261225-fix" },
@@ -159,7 +184,6 @@ function open(items: HealthItem[] = all) {
   const followers = new Set<() => void>();
   const source = {
     board: () => shown,
-    version: () => "Orca: abc1234 of 2026-12-24 (/opt/orca)",
     follow: vi.fn((listener: () => void) => {
       followers.add(listener);
       return () => followers.delete(listener);
@@ -198,85 +222,181 @@ function open(items: HealthItem[] = all) {
 const cursor = (lines: string[]) =>
   lines.find((line) => line.includes(">"))?.replace(/\s+/g, " ") ?? "";
 
+/** A blocker the user hid: it is open no more, and stops a build all the same. */
+const hidden: HealthItem = {
+  ...checks,
+  state: "dismissed",
+  open: false,
+  decided: { state: "dismissed", at, bound: "absent" },
+};
+
 describe("the health list", () => {
-  it("says which Orca runs, what is open, and a row per item with the worst first", () => {
-    const lines = listLines(
-      { board: board(all), version: "Orca: abc1234 (/opt/orca)" },
-      100,
+  it("says in its title what is open, and has a row per item with the worst first and a preview of the selected one beside it", () => {
+    const { lines, shown, room } = renderList(
+      { board: board(all) },
+      120,
+      30,
+      theme,
+    );
+    expect(lines).toHaveLength(30);
+    for (const line of lines) expect(visibleWidth(line)).toBe(120);
+    // No row says which Orca runs: that is the ? screen's.
+    expect(lines.join("\n")).not.toMatch(/Orca: |abc1234 of/);
+    const left = lines.map((line) => part(line, 0, 72));
+    expect(left.slice(0, 7)).toEqual([
+      "┌ Health · 4 open · 1 stops a build ┐",
+      "› ! stops a build No checks yet: a build cannot start",
+      "● warning An older Orca left a lock on 20261225-100000-old",
+      "● open The lint check reads a stale cache",
+      "● open Orca waits a minute for nothing",
+      "◌ being checked odd output",
+      "✓ done The test suite leaves a server on port 4100",
+    ]);
+    const right = lines
+      .slice(0, -1)
+      .map((line) => part(line, 72))
+      .filter(Boolean);
+    expect(right).toEqual([
+      "┌ No checks yet: a build cannot start ┐",
+      "! stops a build · this repository",
+      "What is wrong",
+      ".orca/checks.json is absent.",
+      "What happens when you press f",
+      "Orca works out the setup script and the",
+      "checks again and tries them in a throwaway",
+      "worktree. Nothing is installed until you",
+      "reply in the chat.",
+      "enter shows all of it",
+      "└┘",
+    ]);
+    expect(plain(lines.at(-1) ?? "")).toBe(
+      "enter details · f remake setup and checks · x hide · s set up anew ? keys · esc close",
+    );
+    expect(shown).toBe("checks");
+    expect(room).toBe(27);
+  });
+
+  it("puts the preview below the list under 120 columns, and leaves it out where both do not fit", () => {
+    const { lines } = renderList({ board: board(all) }, 80, 24, theme);
+    expect(lines).toHaveLength(24);
+    for (const line of lines) expect(visibleWidth(line)).toBe(80);
+    const text = lines.map(plain);
+    expect(text[0]).toBe("┌ Health · 4 open · 1 stops a build ┐");
+    expect(text[7]).toBe("└┘");
+    expect(text[8]).toBe("┌ No checks yet: a build cannot start ┐");
+    expect(text[9]).toBe("! stops a build · this repository");
+    expect(text.at(-1)).toBe(
+      "enter details · f remake setup and checks · x hide ? keys · esc close",
+    );
+    const low = renderList({ board: board(all) }, 80, 9, theme).lines.map(
+      plain,
+    );
+    expect(low.filter((line) => line.startsWith("┌"))).toHaveLength(1);
+    expect(low.at(-1)).toMatch(/esc close$/);
+  });
+
+  it("offers only the keys that do something for the selected item", () => {
+    expect(offered(checks)).toBe(
+      "enter details · f remake setup and checks · x hide · s set up anew",
+    );
+    expect(offered(lock)).toBe(
+      "enter details · f show what to do · x hide · s set up anew",
+    );
+    expect(offered(entry("H-1"))).toBe(
+      "enter details · f new objective (marks this done) · d mark done · x hide · s set up anew",
+    );
+    expect(offered(entry("H-2", {}, "orca"))).toBe(
+      "enter details · f show the suggestion · d mark done · x hide · s set up anew",
+    );
+    expect(offered(all[5])).toBe(
+      "enter details · u open again · s set up anew",
+    );
+    expect(offered(hidden)).toBe(
+      "enter details · u open again · s set up anew",
+    );
+    expect(offered(signal)).toBe("enter details · s set up anew");
+    expect(offered(undefined)).toBe("s set up anew");
+    // In its details the same, without the key that opened them.
+    expect(offered(entry("H-1"), false)).toBe(
+      "f new objective (marks this done) · d mark done · x hide · s set up anew",
+    );
+    expect(offered(signal, false)).toBe("s set up anew");
+    const hint = (selected: string) =>
+      plain(
+        renderList({ board: board(all), selected }, 120, 20, theme).lines.at(
+          -1,
+        ) ?? "",
+      );
+    expect(hint("H-3")).toBe(
+      "enter details · u open again · s set up anew ? keys · esc close",
+    );
+    expect(hint("S-9")).toBe(
+      "enter details · s set up anew ? keys · esc close",
+    );
+    expect(hint("gone")).toBe("s set up anew ? keys · esc close");
+  });
+
+  it("says which row the cursor was drawn on, and none where no row fits", () => {
+    const drawn = (width: number, height: number, selected?: string) =>
+      renderList({ board: board(all), selected }, width, height, theme).shown;
+    expect([
+      drawn(100, 20, "H-1"),
+      drawn(100, 20, "gone"),
+      drawn(100, 2, "H-1"),
+      drawn(100, 3, "H-1"),
+      drawn(100, 4, "H-1"),
+    ]).toEqual(["H-1", undefined, undefined, undefined, "H-1"]);
+    // Nor where a row has its mark alone, and no column for what names the item.
+    expect([6, 7, 9, 10].map((width) => drawn(width, 20, "H-1"))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      "H-1",
+    ]);
+    const narrow = renderList(
+      { board: board(all), selected: "H-1" },
+      10,
       20,
       theme,
     );
-    expect(lines).toHaveLength(20);
-    expect(lines[0]).toContain("Orca: abc1234 (/opt/orca)");
-    expect(lines[1]).toContain("4 open · 1 stops a build");
-    const rows = lines.slice(3, 9).map((line) => line.replace(/\s+/g, " "));
-    expect(rows[0]).toContain("! stops a build repository No checks yet");
-    expect(rows[1]).toContain("● warning repository An older Orca left a lock");
-    expect(rows[2]).toContain("● open project The lint check");
-    expect(rows[3]).toContain("● open Orca The lint check");
-    expect(rows[4]).toContain("· being checked unconfirmed odd output");
-    expect(rows[5]).toContain("· done project The lint check");
-    // The hints name what the selected item can do, and nothing else.
-    expect(lines.at(-1)).toContain(
-      "enter details · f remake setup and checks · x hide · s set up anew · r read again",
-    );
-    expect(actHint(entry("H-1"))).toBe(
-      "f new objective (marks this done) · d mark done · x hide",
-    );
-    expect(actHint(all[5])).toBe("u open again");
-    expect(actHint(signal)).toBe("being checked: nothing to do yet");
-    expect(actHint(undefined)).toBe("");
-    // It says which row the cursor was drawn on, and none where no row fits.
-    const drawn = (height: number, selected?: string) =>
-      renderList(
-        { board: board(all), version: "v", selected },
-        100,
-        height,
-        theme,
-      ).shown;
-    expect([drawn(20, "H-1"), drawn(20, "gone"), drawn(4, "H-1")]).toEqual([
-      "H-1",
-      undefined,
-      undefined,
-    ]);
-    // Nor where a row has no column for what names the item.
-    const narrow = (width: number) =>
-      renderList(
-        { board: board(all), version: "v", selected: "H-1" },
-        width,
-        20,
-        theme,
-      ).shown;
-    expect([narrow(3), narrow(4)]).toEqual([undefined, "H-1"]);
+    expect(plain(narrow.lines.join("\n"))).toMatch(/› . \S/);
   });
 
-  it("fits every width and height it is given, and keeps the cursor in view", () => {
+  it("fits every width and height it is given, keeps the cursor in view and escape on its last row", () => {
     const many = Array.from({ length: 40 }, (_, index) => entry(`H-${index}`));
     for (const [width, height] of [
       [200, 50],
+      [120, 30],
+      [119, 30],
       [80, 24],
+      [80, 10],
       [40, 12],
       [20, 6],
       [8, 3],
+      [3, 2],
       [1, 1],
       [0, 0],
-    ]) {
-      const lines = listLines(
-        { board: board(many), version: "Orca: abc", selected: "H-30" },
+    ] as const) {
+      const { lines, shown } = renderList(
+        { board: board(many), selected: "H-30" },
         width,
         height,
         theme,
       );
       expect(lines).toHaveLength(height);
-      for (const line of lines)
-        expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+      for (const line of lines) expect(visibleWidth(line)).toBe(width);
+      if (height > 0 && width >= 3) expect(lines.at(-1)).toContain("esc");
+      expect(shown !== undefined).toBe(
+        lines.some((line) => line.includes("›")),
+      );
       const details = renderDetails(many[0], 0, width, height, theme);
       expect(details.lines).toHaveLength(height);
-      for (const line of details.lines)
-        expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+      for (const line of details.lines) expect(visibleWidth(line)).toBe(width);
+      if (height > 0 && width >= 3)
+        expect(details.lines.at(-1)).toContain("esc");
     }
     const lines = listLines(
-      { board: board(many), version: "Orca: abc", selected: "H-30" },
+      { board: board(many), selected: "H-30" },
       80,
       12,
       theme,
@@ -285,85 +405,260 @@ describe("the health list", () => {
     expect(lines.join("\n")).toMatch(/… \d+ more/);
   });
 
-  it("says what it could not read, and that nothing is open", () => {
+  it("says once that nothing is open, and in one line each what it could not read and how many records it left out", () => {
     const lines = listLines(
       {
         board: {
           ...board([]),
-          failed: "git is gone",
+          failed: "git is\ngone",
           listing: {
             items: [],
             open: 0,
             blocking: 0,
-            unread: [{ dir: "/h", version: 3, broken: 0 }],
+            unread: [
+              { dir: "/h", version: 3, broken: 0 },
+              { dir: "/o", version: 4, broken: 1 },
+            ],
           },
         },
-        version: undefined,
+      },
+      120,
+      12,
+      theme,
+    ).map(plain);
+    expect(lines.filter(Boolean)).toEqual([
+      "┌ Health ┐",
+      "Nothing is open.",
+      "Not all of it could be read: git is gone",
+      "8 saved records left out · /health status says why",
+      "└┘",
+      "s set up anew ? keys · esc close",
+    ]);
+    const one = listLines(
+      {
+        board: {
+          ...board([]),
+          listing: {
+            items: [],
+            open: 0,
+            blocking: 0,
+            unread: [{ dir: "/h", version: 0, broken: 1 }],
+          },
+        },
       },
       120,
       12,
       theme,
     ).join("\n");
-    expect(lines).toContain("Orca: version unknown");
-    expect(lines).toContain("Nothing is open.");
-    expect(lines).toContain("Not all of it could be read: git is gone");
-    expect(lines).toContain(
-      "3 saved reports in /h were written by another version of Orca.",
+    expect(one).toContain("1 saved record left out · /health status says why");
+    const reading = listLines({ board: undefined }, 60, 5, theme).map(plain);
+    expect(reading).toEqual([
+      "┌ Health ┐",
+      "Health is being read…",
+      "",
+      "└┘",
+      "s set up anew ? keys · esc close",
+    ]);
+  });
+
+  it("says of a blocker that was hidden that it is hidden and still stops builds, never that nothing is wrong", () => {
+    const done = all[5] as HealthItem;
+    const { lines } = renderList(
+      { board: board([hidden, done]), selected: "checks" },
+      120,
+      20,
+      theme,
     );
+    const text = lines.map((line) => part(line, 0, 72));
+    expect(text[0]).toBe("┌ Health · 1 hidden stops a build · nothing open ┐");
+    // Where there is no row for that line, the title still says it: first, before what is open.
+    const small = renderList(
+      { board: board([done, hidden]), selected: done.id },
+      30,
+      4,
+      theme,
+    ).lines.map(plain);
+    expect(small[0]).toMatch(/^┌ Health · 1 hidden stops a…? ?┐$/);
+    expect(small.join("\n")).not.toContain("nothing open");
+    // And a narrow one, which cuts its lines, keeps what it means: the words come first.
+    const narrow = renderList(
+      { board: board([hidden]), selected: hidden.id },
+      24,
+      12,
+      theme,
+    ).lines.map(plain);
+    expect(narrow.join("\n")).toMatch(/Builds are stopped/);
+    expect(text[1]).toBe(
+      "› ! hidden, stops a build No checks yet: a build cannot start",
+    );
+    expect(text.at(-3)).toBe(
+      "Builds are stopped by 1 hidden item · u on it opens it again",
+    );
+    expect(lines.join("\n")).not.toContain("Nothing is open");
+    expect(plain(lines.at(-1) ?? "")).toBe(
+      "enter details · u open again · s set up anew ? keys · esc close",
+    );
+    const whole = renderDetails(hidden, 0, 120, 30, theme).lines.map(plain);
+    expect(whole[1]).toBe("! hidden, stops a build · this repository");
+    expect(whole.join("\n")).toContain(
+      "It still keeps builds from starting: hiding it changed only what is counted as open.",
+    );
+    // What is only settled says so and no more.
+    const calm = renderList({ board: board([done]) }, 120, 20, theme).lines;
+    expect(part(calm[0], 0, 72)).toBe("┌ Health · nothing open ┐");
+    expect(calm.join("\n")).not.toContain("hidden");
+    // A warning that was hidden stops nothing.
+    const quiet: HealthItem = {
+      ...lock,
+      state: "dismissed",
+      open: false,
+      decided: { state: "dismissed", at, bound: "legacy" },
+    };
+    const mild = renderList({ board: board([quiet]) }, 120, 20, theme).lines;
+    expect(part(mild[0], 0, 72)).toBe("┌ Health · nothing open ┐");
+    expect(part(mild[1], 0, 72)).toBe(
+      "› · hidden An older Orca left a lock on 20261225-100000-old",
+    );
+  });
+
+  it("keeps a cause that begins with a tilde whole", () => {
+    const home = entry("H-1");
+    const odd: HealthItem = {
+      ...home,
+      entry: {
+        ...(home.entry as NonNullable<HealthItem["entry"]>),
+        cause: "~/.cache/tool is stale",
+      },
+    };
+    const lines = listLines({ board: board([odd]) }, 120, 20, theme);
+    expect(lines.map((line) => part(line, 72))).toContain(
+      "~/.cache/tool is stale",
+    );
+    expect(renderDetails(odd, 0, 120, 30, theme).lines.map(plain)).toContain(
+      "~/.cache/tool is stale",
+    );
+  });
+
+  it("ends a preview that does not fit with how to see all of it, and counts nothing no key scrolls to", () => {
+    const lines = listLines(
+      { board: board(all), selected: "H-1" },
+      120,
+      12,
+      theme,
+    );
+    const right = lines.slice(0, -1).map((line) => part(line, 72));
+    expect(right.at(-2)).toBe("enter shows all of it");
+    expect(right.at(-1)).toBe("└┘");
+    expect(lines.join("\n")).not.toContain("more below");
+    // With room it follows the text, as before.
+    const roomy = listLines(
+      { board: board(all), selected: "H-1" },
+      120,
+      40,
+      theme,
+    ).map((line) => part(line, 72));
     expect(
-      listLines({ board: undefined, version: "v" }, 60, 5, theme).join("\n"),
-    ).toContain("being read");
+      roomy.filter((line) => line === "enter shows all of it"),
+    ).toHaveLength(1);
+    expect(roomy.at(-3)).toBe("");
+  });
+
+  it("draws a record's text as one line of plain text", () => {
+    const odd = entry("H-1", { title: "che\x1b[2Jcks\nand more" });
+    const lines = listLines({ board: board([odd]) }, 120, 12, theme);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: that none is left is the point.
+    expect(bare(lines.join(""))).not.toMatch(/[\x00-\x1f]/);
+    expect(part(lines[1], 0, 72)).toBe("› ● open checks and more");
+    expect(part(lines[0], 72)).toBe("┌ checks and more ┐");
   });
 });
 
 describe("an item's details", () => {
-  it("shows an entry whole: cause, where, suggestion, evidence, the fix, sightings with the guess as a guess, and the version", () => {
-    const { lines } = renderDetails(entry("H-1"), 0, 100, 60, theme);
-    const text = lines.map((line) => line.trimEnd()).join("\n");
-    expect(lines[0]).toContain("H-1 · project · open");
-    expect(text).toContain("The lint check reads a stale cache every time");
+  it("shows an entry whole in its box: its state, the cause, the suggested fix, what f does, the evidence, the sightings with the guess as a guess, and last what names the report", () => {
+    const { lines, shown } = renderDetails(entry("H-1"), 0, 120, 30, theme);
+    for (const line of lines) expect(visibleWidth(line)).toBe(120);
+    expect(lines.map(plain).filter(Boolean)).toEqual([
+      "┌ The lint check reads a stale cache ┐",
+      "● open · this repository · seen 3 times",
+      "Cause",
+      "The lint check reads a stale cache every time",
+      "Suggested fix · a small change in this repository",
+      "Clear the cache before the check runs",
+      "What happens when you press f",
+      "A new objective is made from this report, and the report is marked done at once, before the fix is built.",
+      "The objective researches and plans the work. You answer its plan in the chat.",
+      "Once you approve the plan, its build makes and reviews the change.",
+      "Evidence",
+      "· checks.json: lint",
+      "· journal.jsonl 10:02",
+      "Seen 3 times",
+      "· 2026-12-25 10:00 · lint failed twice, in P2",
+      "A guess of whoever noticed it: the cache. The evidence held it partly.",
+      "About this report",
+      "H-1 · confirmed 2026-12-25 10:00, last seen 2026-12-25 10:00 · Orca 0.3.0 abc1234 · in /r",
+      "└┘",
+      "f new objective (marks this done) · d mark done · x hide · s set up anew ? keys · esc back",
+    ]);
+    expect(shown).toBe(true);
     // What a record holds can retitle no window.
-    expect(text).not.toContain("\x1b]0;");
-    expect(text).toContain("Where to fix\n this repository");
-    expect(text).toContain("Suggested improvement (small)");
-    expect(text).toContain("· checks.json: lint");
-    expect(text).toContain("The fix (f)\n Proposes: ");
-    expect(text).toMatch(/You approve: .+\n Applies: /);
-    expect(text).toContain("Seen 3 times");
-    expect(text).toContain("lint failed twice (P2)");
-    expect(text).toContain(
-      "The noticer's guess, no more than that: the cache · it held: partly",
-    );
-    expect(text).toContain("Orca 0.3.0 abc1234 · in /r");
-    expect(lines.at(-1)).toContain(
-      "f new objective (marks this done) · d mark done · x hide · esc back",
-    );
+    expect(lines.join("\n")).not.toContain("\x1b]0;");
   });
 
   it("shows a live issue, a decision and a signal for what they are", () => {
-    const live = renderDetails(lock, 0, 100, 40, theme).lines.join("\n");
-    expect(live).toContain("The lock has no owner record.");
-    expect(live).toContain("Remove the directory once no older Orca runs.");
-    expect(live).toContain("takes it off the list once it is fixed");
-    expect(live).toContain("f show what to do · x hide · esc back · j/k");
+    const live = renderDetails(lock, 0, 100, 40, theme).lines.map(plain);
+    expect(live.filter(Boolean)).toEqual([
+      "┌ An older Orca left a lock on 20261225-100000-old ┐",
+      "● warning · this repository",
+      "What is wrong",
+      "The lock has no owner record.",
+      "What to do",
+      "Remove the directory once no older Orca runs.",
+      "What happens when you press f",
+      "What to do is shown in the chat, and is yours to do.",
+      "About this item",
+      "Orca reads this from the repository each time, and takes it off the list once it is fixed.",
+      "└┘",
+      "f show what to do · x hide · s set up anew ? keys · esc back",
+    ]);
     const done = renderDetails(all[5], 0, 100, 60, theme).lines.join("\n");
     expect(done).toContain("done on 2026-12-25 10:00 · objective 20261225-fix");
-    const noted = renderDetails(signal, 0, 100, 40, theme).lines.join("\n");
-    expect(noted).toContain("The noticer's guess, no more than that");
-    expect(noted).toContain("2 times");
-    expect(noted).toContain("nothing to fix or to mark");
-    expect(noted).not.toContain("The fix (f)");
-    expect(renderDetails(undefined, 0, 60, 5, theme).lines[0]).toContain(
-      "no longer in the list",
-    );
+    // What is decided has no fix to press for.
+    expect(done).not.toContain("when you press f");
+    expect(done).toMatch(/ u open again · s set up anew +\? keys · esc back/);
+    const noted = renderDetails(signal, 0, 100, 40, theme).lines.map(plain);
+    expect(noted.filter(Boolean)).toEqual([
+      "┌ odd output ┐",
+      "◌ being checked · not confirmed",
+      "Noticed",
+      "odd output",
+      "A guess of whoever noticed it: a flaky test.",
+      "What came of it",
+      "It waits to be checked, or is being checked now.",
+      "Nobody confirmed it, so there is nothing to fix or to mark.",
+      "About this note",
+      "S-9 · seen 2 times, first 2026-12-25 10:00, last 2026-12-25 10:00 · by session",
+      "└┘",
+      "s set up anew ? keys · esc back",
+    ]);
+    const gone = renderDetails(undefined, 0, 60, 5, theme);
+    expect(gone.lines.map(plain)).toEqual([
+      "┌ Health ┐",
+      "It is no longer in the list.",
+      "",
+      "└┘",
+      "s set up anew ? keys · esc back",
+    ]);
+    expect(gone.shown).toBe(false);
   });
 
-  it("scrolls no further than its end", () => {
+  it("scrolls no further than its end, and says how much is below", () => {
     const first = renderDetails(entry("H-1"), 0, 60, 8, theme);
-    expect(first).toMatchObject({ room: 6, offset: 0 });
+    expect(first).toMatchObject({ room: 5, offset: 0 });
+    expect(first.lines.at(-2)).toMatch(/\d+ more below/);
     const end = renderDetails(entry("H-1"), 9999, 100, 8, theme);
     expect(end.offset).toBeGreaterThan(0);
     expect(end.lines.join("\n")).toContain("Orca 0.3.0 abc1234");
+    expect(end.lines.join("\n")).not.toContain("more below");
     expect(end.lines).toHaveLength(8);
   });
 });
@@ -378,7 +673,6 @@ describe("the health mode", () => {
     });
     expect(f.source.refresh).toHaveBeenCalledOnce();
     expect(f.source.follow).toHaveBeenCalledOnce();
-    expect(f.render()[0]).toContain("Orca: abc1234 of 2026-12-24");
     // The session read again: a frame, and no read of the mode's own.
     f.set([checks]);
     expect(f.mode.requestRender).toHaveBeenCalled();
@@ -396,21 +690,32 @@ describe("the health mode", () => {
     expect(cursor(f.render())).toContain("No checks yet");
     f.send("j");
     f.send("j");
-    expect(cursor(f.render())).toContain("open project");
+    expect(cursor(f.render())).toContain("● open The lint check");
     f.send("G");
-    expect(cursor(f.render())).toContain("done project");
+    expect(cursor(f.render())).toContain("✓ done The test suite");
     f.send("j");
-    expect(cursor(f.render())).toContain("done project");
+    expect(cursor(f.render())).toContain("✓ done The test suite");
     f.send("g");
     expect(cursor(f.render())).toContain("No checks yet");
     // The wheel and Pi's page keys move it too: the chat beneath never scrolls.
     const scroll = f.def.scroller?.();
     scroll?.({ rows: 2 });
-    expect(cursor(f.render())).toContain("open project");
+    expect(cursor(f.render())).toContain("● open The lint check");
     scroll?.({ pages: 1 });
-    expect(cursor(f.render())).toContain("done project");
+    expect(cursor(f.render())).toContain("✓ done The test suite");
     scroll?.("start");
     expect(cursor(f.render())).toContain("No checks yet");
+    // Over the list the wheel moves it; over the preview, which scrolls nowhere, nothing.
+    f.render(120, 30);
+    scroll?.({ rows: 1 }, { x: 10, y: 3 });
+    expect(cursor(f.render(120, 30))).toContain("An older Orca");
+    scroll?.({ rows: 1 }, { x: 100, y: 3 });
+    expect(cursor(f.render(120, 30))).toContain("An older Orca");
+    f.render(80, 24);
+    scroll?.({ rows: 1 }, { x: 10, y: 15 });
+    expect(cursor(f.render(80, 24))).toContain("An older Orca");
+    scroll?.({ rows: -1 }, { x: 10, y: 2 });
+    expect(cursor(f.render(80, 24))).toContain("No checks yet");
   });
 
   it("decides nothing: each key that acts gives the doctor's line with the id to the conversation", () => {
@@ -424,6 +729,7 @@ describe("the health mode", () => {
     f.render();
     f.send("d");
     f.send("x");
+    // It is open: there is nothing to open again, and the key does nothing.
     f.send("u");
     expect(f.mode.switchTo).not.toHaveBeenCalled();
     f.send("f");
@@ -431,7 +737,6 @@ describe("the health mode", () => {
       "/health dismiss checks",
       "/health done H-1",
       "/health dismiss H-1",
-      "/health reopen H-1",
       "/health fix H-1",
     ]);
     // A fix talks in the chat: the screen makes way for it.
@@ -439,15 +744,82 @@ describe("the health mode", () => {
     expect(f.source.act.mock.calls[0][1]).toBe(f.mode);
   });
 
+  it("does for a key no more than the last row offers: nothing fixes or marks what is done, nothing marks what the repository says", () => {
+    const f = open();
+    // What Orca reads from the repository is over once it is fixed: no d.
+    f.send("d");
+    f.send("u");
+    expect(f.acted()).toEqual([]);
+    f.send("G");
+    expect(cursor(f.render())).toContain("✓ done The test suite");
+    // A second objective for a report that is done would be one too many.
+    for (const key of ["f", "d", "x"]) f.send(key);
+    expect(f.acted()).toEqual([]);
+    expect(f.mode.switchTo).not.toHaveBeenCalled();
+    f.send("u");
+    expect(f.acted()).toEqual(["/health reopen H-3"]);
+  });
+
+  it("offers and starts no fix from inside an objective, where only a mark is taken, and says where one starts", () => {
+    enterRoom({ id: "o", place: { cwd: "/r/o" } } as Room);
+    try {
+      const f = open();
+      const frame = f.render(120, 30);
+      expect(plain(frame.at(-1) ?? "")).toBe(
+        "enter details · x hide ? keys · esc close",
+      );
+      expect(frame.join("\n")).not.toContain("when you press f");
+      expect(frame.map((line) => part(line, 72)).join(" ")).toContain(
+        "A fix starts from the hub, not from inside an objective: leave the",
+      );
+      f.send("f");
+      f.send("s");
+      expect(f.acted()).toEqual([]);
+      expect(f.mode.switchTo).not.toHaveBeenCalled();
+      f.send("\r");
+      const whole = f.render(120, 30);
+      expect(plain(whole.at(-1) ?? "")).toBe("x hide ? keys · esc back");
+      expect(whole.join("\n")).toContain("To fix it");
+      f.send("f");
+      expect(f.acted()).toEqual([]);
+      f.send("x");
+      expect(f.acted()).toEqual(["/health dismiss checks"]);
+    } finally {
+      leaveRoom();
+    }
+  });
+
+  it("works the setup out anew with s, whatever is listed, and makes way for the chat", () => {
+    // Nothing is wrong, and nothing is selected.
+    const f = open([]);
+    f.send("s");
+    expect(f.acted()).toEqual(["/health setup"]);
+    expect(f.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
+    // On an item, and with it open: the same line, never the item's fix.
+    const g = open([entry("H-1")]);
+    g.send("s");
+    g.def.renderScreen?.(100, 30, theme);
+    g.send("\r");
+    g.render();
+    g.send("s");
+    expect(g.acted()).toEqual(["/health setup", "/health setup"]);
+    // Before anything was read too.
+    const h = open();
+    h.set(undefined);
+    h.render();
+    h.send("s");
+    expect(h.acted()).toEqual(["/health setup"]);
+  });
+
   it("acts on nothing for a signal, nor for a selection that is gone", () => {
     const f = open();
     for (let i = 0; i < 4; i++) f.send("j");
-    expect(cursor(f.render())).toContain("being checked unconfirmed");
+    expect(cursor(f.render())).toContain("◌ being checked odd output");
     for (const key of ["f", "d", "x", "u"]) f.send(key);
     f.send("k");
-    expect(cursor(f.render())).toContain("open Orca");
+    expect(cursor(f.render())).toContain("Orca waits");
     // A screen with no room for a row shows no cursor: no key acts.
-    f.render(100, 4);
+    f.render(100, 3);
     for (const key of ["f", "d", "\r"]) f.send(key);
     expect(f.acted()).toEqual([]);
     f.render();
@@ -459,8 +831,8 @@ describe("the health mode", () => {
     expect(f.def.screens.depth).toBe(1);
     f.send("j");
     f.render();
-    f.send("d");
-    expect(f.acted()).toEqual(["/health done checks"]);
+    f.send("x");
+    expect(f.acted()).toEqual(["/health dismiss checks"]);
   });
 
   it("opens the selected item with enter, scrolls it, acts from there, and esc goes back", () => {
@@ -470,25 +842,58 @@ describe("the health mode", () => {
     f.render();
     f.send("\r");
     expect(f.def.screens.depth).toBe(2);
-    expect(f.render(80, 10)[0]).toContain("H-1 · project · open");
+    expect(plain(f.render(80, 10)[0] ?? "")).toBe(
+      "┌ The lint check reads a stale cache ┐",
+    );
+    expect(f.render(80, 10)[1]).toContain("● open · this repository");
     expect(f.def.scroller?.()).toBeTypeOf("function");
+    f.send("j");
     f.send("j");
     f.send("j");
     expect(f.render(80, 10).join("\n")).not.toContain(" Cause");
     f.def.scroller?.()?.("start");
     expect(f.render(80, 10).join("\n")).toContain(" Cause");
     f.def.scroller?.()?.("end");
-    expect(f.render(80, 10).join("\n")).toContain("Orca 0.3.0 abc1234");
+    expect(f.render(80, 10).join("\n")).toContain("About this report");
     f.send("d");
     expect(f.acted()).toEqual(["/health done H-1"]);
     // It went from the list meanwhile: said, and no key acts on another.
     f.set([checks]);
-    expect(f.render(80, 10)[0]).toContain("no longer in the list");
+    expect(f.render(80, 10)[1]).toContain("no longer in the list");
     f.send("x");
     expect(f.acted()).toHaveLength(1);
     expect(f.def.onEscape?.(f.mode)).toBe(true);
     expect(f.def.screens.depth).toBe(1);
     expect(f.def.onEscape?.(f.mode)).toBe(false);
+  });
+
+  it("shows its keys on ?, from the list and from the details, and reads again on r in both", () => {
+    const f = open();
+    f.send("?");
+    const keys = f.render(120, 30).map(plain);
+    expect(keys[0]).toBe("┌ Health · keys ┐");
+    expect(keys.join("\n")).toMatch(/enter show all of it/);
+    expect(keys.join("\n")).toMatch(/u open again what is done or hidden/);
+    expect(keys.at(-1)).toBe("esc back");
+    // No key acts from there.
+    for (const key of ["f", "d", "x", "u"]) f.send(key);
+    expect(f.acted()).toEqual([]);
+    expect(f.def.onEscape?.(f.mode)).toBe(true);
+    // Back, and before the list is drawn again: the last frame was the keys.
+    for (const key of ["f", "x", "\r"]) f.def.handleInput(key, f.mode);
+    expect(f.acted()).toEqual([]);
+    expect(f.def.screens.depth).toBe(1);
+    f.render();
+    f.send("\r");
+    f.render();
+    f.send("r");
+    expect(f.source.refresh).toHaveBeenCalledTimes(2);
+    f.send("?");
+    const inside = f.render(120, 30).map(plain).join("\n");
+    expect(inside).not.toMatch(/enter show all of it/);
+    expect(inside).toMatch(/f fix it as its kind is fixed/);
+    expect(f.def.onEscape?.(f.mode)).toBe(true);
+    expect(f.def.screens.depth).toBe(2);
   });
 
   it("draws while nothing was read yet", () => {
@@ -502,7 +907,7 @@ describe("the health mode", () => {
   it("starts on the item a notification was opened with, once", () => {
     selectIn("health", "H-2");
     const f = open();
-    expect(cursor(f.render())).toContain("stale cache");
+    expect(cursor(f.render())).toContain("Orca waits");
     f.send("d");
     expect(f.acted()).toEqual(["/health done H-2"]);
     // The next visit begins at the top again.
@@ -513,26 +918,6 @@ describe("the health mode", () => {
     expect(cursor(g.render())).toBe("");
     g.send("d");
     expect(g.acted()).toEqual([]);
-  });
-
-  it("works the setup out anew with s, whatever is listed, and makes way for the chat", () => {
-    // Nothing is wrong, and nothing is selected.
-    const f = open([]);
-    f.send("s");
-    expect(f.acted()).toEqual(["/health setup"]);
-    expect(f.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
-    // On an item, and with it open: the same line, never the item's fix.
-    const g = open([entry("H-1")]);
-    g.send("s");
-    g.send("\r");
-    g.render();
-    g.send("s");
-    expect(g.acted()).toEqual(["/health setup", "/health setup"]);
-    // Before anything was read too.
-    const h = open();
-    h.set(undefined);
-    h.send("s");
-    expect(h.acted()).toEqual(["/health setup"]);
   });
 
   it("acts on the row a frame drew the cursor on, never on one that came since", () => {
@@ -550,10 +935,21 @@ describe("the health mode", () => {
     g.render();
     g.send("f");
     expect(g.acted()).toEqual(["/health fix checks"]);
+    // Nor does a key do for an item what the frame did not offer for it: the
+    // hidden one is open again by a read, and no frame said that f fixes it.
+    const h = open([hidden]);
+    expect(plain(h.render().at(-1) ?? "")).not.toContain("f remake");
+    h.set([checks]);
+    for (const key of ["f", "d", "x"]) h.def.handleInput(key, h.mode);
+    expect(h.acted()).toEqual([]);
+    expect(plain(h.render().at(-1) ?? "")).toContain(
+      "f remake setup and checks",
+    );
+    h.def.handleInput("f", h.mode);
+    expect(h.acted()).toEqual(["/health fix checks"]);
     // And with no frame yet, no row was under any cursor.
     const source = {
       board: () => board([checks]),
-      version: () => undefined,
       follow: () => () => {},
       refresh: async () => {},
       act: vi.fn(),

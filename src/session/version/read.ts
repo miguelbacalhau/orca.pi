@@ -89,12 +89,7 @@ export function versionSays(version: RunningVersion): string {
       `${version.release ?? "unknown version"}, commit unknown`;
 }
 
-/** The whole of it in one line, for a report. */
-export function describeVersion(version: RunningVersion): string {
-  return `Orca: ${versionSays(version)} (${version.root})`;
-}
-
-/** The same for the last row of a mode's `?` screen, which is no finding: `Orca 110263d of 2026-12-25 · /path`. */
+/** The whole of it in one line, for the last row of a mode's `?` screen: `Orca 110263d of 2026-12-25 · /path`. */
 export function versionLine(version: RunningVersion): string {
   return `Orca ${versionSays(version)} · ${version.root}`;
 }

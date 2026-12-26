@@ -780,7 +780,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - The `h` mode (`src/modes/health/`) decides nothing and reads nothing: a key gives a
   `/health` line with the selected item's id to `mode.target`, and acts on no item but
   the one selected on screen; `s` gives `/health setup`, which is about none. It has no host on `globalThis`: it needs no `pi`. A record's
-  text is a model's, so it is drawn through `plainText`.
+  text is a model's, so it is drawn through `plainText`. `itemKeys` (`panel.ts`) says which
+  key does something for an item, for the list and its details alike, and `parts` what is
+  said of one, of which the preview beside the list is the beginning: what names the record
+  (id, dates, version, path) comes last. An item the user hid that still stops a build
+  (`hiddenBlocker`) is said to do so wherever it shows: never count on `open` alone for
+  whether nothing is wrong.
 - `noteSetupFailure` (`health-provision.ts`) wraps every `provisionWorktree` of the
   workflow: a new caller goes through it too.
 - An archive looks at the objective's checkout once, in `checkout` (`objective-archive.ts`), before

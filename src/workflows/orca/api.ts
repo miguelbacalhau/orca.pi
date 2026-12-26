@@ -1,10 +1,8 @@
 /** Orca records and executors are consumed through this boundary only. */
 export { type Fix, fixOf } from "./doctor-fix.ts";
-export { unreadLines } from "./doctor-words.ts";
 export {
   followHealth,
   healthBoard,
-  healthVersion,
   refreshHealth,
 } from "./health.ts";
 export type { Board } from "./health-board.ts";

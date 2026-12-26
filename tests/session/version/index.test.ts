@@ -9,7 +9,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Exec } from "../../../src/core/execution/api.ts";
 import { VERSION_STATUS } from "../../../src/core/footer/api.ts";
 import {
-  describeVersion,
   hasCommit,
   loadedVersion,
   runningVersion,
@@ -79,9 +78,6 @@ describe("which Orca runs", () => {
       dirty: false,
     });
     expect(versionLabel(clean)).toBe(clean.commit);
-    expect(describeVersion(clean)).toBe(
-      `Orca: ${clean.commit} of ${date} (${clone})`,
-    );
     expect(versionLine(clean)).toBe(
       `Orca ${clean.commit} of ${date} · ${clone}`,
     );
@@ -96,8 +92,8 @@ describe("which Orca runs", () => {
     fs.appendFileSync(path.join(clone, "package.json"), "\n");
     const dirty = await readVersion(real, clone);
     expect(versionLabel(dirty)).toBe(`${clean.commit}+`);
-    expect(describeVersion(dirty)).toBe(
-      `Orca: ${clean.commit} of ${date}, with uncommitted changes (${clone})`,
+    expect(versionLine(dirty)).toBe(
+      `Orca ${clean.commit} of ${date}, with uncommitted changes · ${clone}`,
     );
   });
 
@@ -137,9 +133,7 @@ describe("which Orca runs", () => {
     const version = await readVersion(real, copy);
     expect(version).toEqual({ root: copy, release: "1.2.3", dirty: false });
     expect(versionLabel(version)).toBe("1.2.3");
-    expect(describeVersion(version)).toBe(
-      `Orca: 1.2.3, commit unknown (${copy})`,
-    );
+    expect(versionLine(version)).toBe(`Orca 1.2.3, commit unknown · ${copy}`);
   });
 
   it("says what it can when git fails, hangs or is missing, and never throws", async () => {
@@ -151,8 +145,8 @@ describe("which Orca runs", () => {
     );
     expect(none).toEqual({ root: bare, dirty: false });
     expect(versionLabel(none)).toBe("unknown");
-    expect(describeVersion(none)).toBe(
-      `Orca: unknown version, commit unknown (${bare})`,
+    expect(versionLine(none)).toBe(
+      `Orca unknown version, commit unknown · ${bare}`,
     );
 
     // The commit read and the status did not: the commit stands, unmarked.

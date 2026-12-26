@@ -1570,22 +1570,45 @@ Orca also files a signal when `.orca/setup` looks current and yet fails or runs 
 where a worktree is really provisioned. The validator reads the script too, and when the
 script or the checks are the cause, the entry's fix is what `/health setup` does.
 
-**The list, on `h`.** From normal mode `h` fills the screen with the list under the Orca that
-runs: what stops a build, what warns, the open entries of this repository and those about
-Orca, the signals that wait for their validator, and last, dimmed, what is done, dismissed
-or was not confirmed.
+**The list, on `h`.** From normal mode `h` fills the screen with the list: what stops a build,
+what warns, the open entries of this repository and those about Orca, the signals that wait
+for their validator, and last, dimmed, what is done, hidden or was not confirmed. Its title
+says how much is open and how much of it stops a build. A second box says what is wrong with
+the selected item and what `f` would do about it, before you press anything.
+
+```
+┌ Health · 4 open · 1 stops a build ─────────────────────┐┌ No checks yet: a build cannot start ┐
+│ › ! stops a build  No checks yet: a build cannot start ││ ! stops a build · this repository   │
+│   ● warning        An older Orca left a lock on …      ││                                     │
+│   ● open           The lint check reads a stale cache  ││ What is wrong                       │
+│   ◌ being checked  Typecheck printed nothing           ││ .orca/checks.json is absent.        │
+│   ✓ done           The test suite leaves a server …    ││                                     │
+│                                                        ││ What happens when you press f       │
+│ 8 saved records left out · /health status says why     ││ Orca works out the setup script …   │
+└────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
+ enter details · f remake setup and checks · x hide · s set up anew          ? keys · esc close
+```
 
 | Key | What it does |
 | --- | --- |
-| `j` `k` `g` `G` | move |
-| `enter` | the item whole: cause, where to fix it, the evidence, the suggested improvement and its size, how often it was seen, the noticer's guess and whether it held, and the Orca that ran |
+| `enter` | the item whole: its cause, the suggested fix and its size, what `f` does, the evidence, how often it was seen, the noticer's guess and whether it held, and last what names the report: its id, its dates, the Orca that ran |
 | `f` | fix it: `/health fix <id>` |
 | `d` | mark it done: `/health done <id>` |
-| `x` | dismiss it: `/health dismiss <id>` |
+| `x` | hide it: `/health dismiss <id>` |
 | `u` | take that back: `/health reopen <id>` |
 | `s` | work out the setup script and the checks anew: `/health setup`, whatever is listed |
 | `r` | read everything again |
-| `esc` | back |
+| `?` | the keys, and which Orca runs |
+| `esc` | back from an item, and from the list, close |
+
+The last row offers only what does something for the selected item: no `d` for what Orca
+reads from the repository, only `u` for what is done or hidden, and nothing for a signal that
+nobody confirmed, and no `f` or `s` inside an objective, where neither can start: the item says
+that a fix starts from the hub. A key that is not offered does nothing. Hiding takes an item off what
+is counted as open, and changes nothing else:
+a hidden item that stops a build still stops it, and the list says so, in its title, on the
+item's row and on its last line. Records that another version of Orca wrote, or that do not
+read, are counted on the last line of the list.
 
 The view decides nothing: each of those keys runs the command beside it, which you can type
 as well. An entry that is done shows again, as seen again, when the same cause is noticed

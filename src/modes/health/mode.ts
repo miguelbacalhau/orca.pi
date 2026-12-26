@@ -1,9 +1,12 @@
-import { matchesKey } from "@earendil-works/pi-tui";
 import {
+  type Cell,
   createScreenMode,
+  currentRoom,
   dispatch,
   type ModeContext,
   type ModeDefinition,
+  moveCursor,
+  runKey,
   type Screen,
   type ScreenStack,
   type Scroll,
@@ -11,25 +14,36 @@ import {
   scrollRows,
 } from "../../core/modal/api.ts";
 import { takeSelection } from "../../core/notifications/api.ts";
+import { loadedVersion, versionLine } from "../../session/version/api.ts";
 import {
   type Board,
   followHealth,
   type HealthItem,
   healthBoard,
-  healthVersion,
   refreshHealth,
 } from "../../workflows/orca/api.ts";
-import { ACCENT, renderDetails, renderList } from "./panel.ts";
+import {
+  ACCENT,
+  type HealthActs,
+  itemKeys,
+  renderDetails,
+  renderList,
+} from "./panel.ts";
 
-export { actHint, renderDetails, renderList } from "./panel.ts";
+export {
+  detailText,
+  hiddenBlocker,
+  itemKeys,
+  renderDetails,
+  renderList,
+} from "./panel.ts";
 
 /**
- * What the mode reads: the list the session keeps, which Orca runs, a way
- * to hear that the list was read again, and one to have it read right now.
+ * What the mode reads: the list the session keeps, a way to hear that the
+ * list was read again, and one to have it read right now.
  */
 export interface HealthSource {
   board(): Board | undefined;
-  version(): string | undefined;
   follow(listener: () => void): () => void;
   refresh(): Promise<void>;
   /** Gives a `/orca` line to the conversation the key was pressed in. */
@@ -38,7 +52,6 @@ export interface HealthSource {
 
 const session: HealthSource = {
   board: healthBoard,
-  version: healthVersion,
   follow: followHealth,
   refresh: refreshHealth,
   act: (line, mode) => dispatch("health", line, mode.target),
@@ -84,32 +97,34 @@ export function createHealthMode(
   const subject = (): HealthItem | undefined =>
     drawn !== undefined && drawn === selected ? current() : undefined;
 
+  /** Gives the `/health` line for the item a frame drew selected. */
+  const health =
+    (verb: string) =>
+    (mode: ModeContext): void => {
+      const item = subject();
+      // A signal has nothing to fix or to mark, and the verb would only say so.
+      if (item === undefined || item.kind === "signal") return;
+      source.act(`/health ${verb}${item.id}`, mode);
+      // A fix talks in the chat, and may ask there: the screen makes way.
+      if (verb === "fix ") mode.switchTo("normal");
+    };
   /** The keys that act, on the list and in an item's details alike. */
-  const acts = (data: string, mode: ModeContext): boolean => {
-    if (data === "s") {
-      // The setup and the checks anew, whatever is listed and selected.
+  const acts: HealthActs = {
+    fix: health("fix "),
+    done: health("done "),
+    hide: health("dismiss "),
+    reopen: health("reopen "),
+    // The setup and the checks anew, whatever is listed and selected.
+    setup: (mode) => {
       source.act("/health setup", mode);
       mode.switchTo("normal");
-      return true;
-    }
-    const verb =
-      data === "f"
-        ? "fix "
-        : data === "d"
-          ? "done "
-          : data === "x"
-            ? "dismiss "
-            : data === "u"
-              ? "reopen "
-              : undefined;
-    if (verb === undefined) return false;
-    const item = subject();
-    // A signal has nothing to fix or to mark, and the verb would only say so.
-    if (item === undefined || item.kind === "signal") return true;
-    source.act(`/health ${verb}${item.id}`, mode);
-    // A fix talks in the chat, and may ask there: the screen makes way.
-    if (verb === "fix ") mode.switchTo("normal");
-    return true;
+    },
+  };
+  /** Has the list read again, git included. */
+  const read = (): void => {
+    void source.refresh().catch(() => {
+      // What does not read now is as it was; the next look tries again.
+    });
   };
 
   const details = (): Screen => {
@@ -122,84 +137,103 @@ export function createHealthMode(
       else if (rows === "end") offset = Number.MAX_SAFE_INTEGER;
       else offset = Math.max(0, offset + rows);
     };
+    const keys = () =>
+      itemKeys(subject(), acts, false, currentRoom() !== undefined);
     return {
+      keys,
+      onCover() {
+        drawn = undefined;
+      },
       handleInput(data, mode) {
         const by = scrollKey(data);
         if (by) scroll(by);
-        else acts(data, mode);
+        else if (data === "r") read();
+        else runKey(keys(), data, mode, definition.screens.offered);
         mode.requestRender();
       },
       scroll,
       render(width, height, theme) {
         const item = current();
-        const frame = renderDetails(item, offset, width, height, theme);
+        const frame = renderDetails(
+          item,
+          offset,
+          width,
+          height,
+          theme,
+          currentRoom() !== undefined,
+        );
         room = frame.room;
         offset = frame.offset;
-        // Its first row names it, where there is one.
-        drawn = height > 0 && width > 0 ? item?.id : undefined;
+        drawn = frame.shown ? item?.id : undefined;
         return frame.lines;
       },
     };
   };
 
-  /** The rows the last frame gave the items. */
+  /** The items a page of the last frame had. */
   let room = 0;
   /** Moves the cursor as a scroll says: the list is its window, so that is how it scrolls. */
   const move = (by: Scroll): void => {
-    const rows = items();
     // Before a frame there is no cursor to move.
-    if (selected === undefined || !rows.length) return;
-    const step = scrollRows(by, room);
-    const cursor = rows.findIndex((item) => item.id === selected);
-    const next =
-      step === "start"
-        ? 0
-        : step === "end"
-          ? rows.length - 1
-          : cursor < 0
-            ? // The row it was on is gone: it comes back at the nearer end.
-              step > 0
-              ? 0
-              : rows.length - 1
-            : Math.min(rows.length - 1, Math.max(0, cursor + step));
-    selected = rows[next]?.id;
+    if (selected === undefined) return;
+    selected = moveCursor(
+      items().map((item) => item.id),
+      selected,
+      by,
+      room,
+    );
   };
+  const listKeys = () =>
+    itemKeys(
+      subject(),
+      {
+        ...acts,
+        open: (mode) => {
+          const item = subject();
+          if (item === undefined) return;
+          // What is shown whole stays the one that was chosen.
+          selected = item.id;
+          definition.screens.push(details(), mode);
+        },
+      },
+      true,
+      currentRoom() !== undefined,
+    );
+  /** Where the last frame drew the list: the wheel moves it only from there. */
+  let box: { width: number; height: number } | undefined;
 
   const list = (): Screen => ({
-    scroll: move,
+    scroll(by: Scroll, at?: Cell) {
+      // The preview is no list and scrolls nowhere: the wheel over it moves nothing.
+      if (at && box && (at.x >= box.width || at.y >= box.height)) return;
+      move(by);
+    },
+    keys: listKeys,
+    onCover() {
+      drawn = undefined;
+    },
     handleInput(data, mode) {
       const by = scrollKey(data);
-      if (by) {
-        move(by);
-        mode.requestRender();
-        return;
-      }
-      if (matchesKey(data, "enter")) {
-        const item = subject();
-        if (item === undefined) return;
-        // What is shown whole stays the one that was chosen.
-        selected = item.id;
-        definition.screens.push(details(), mode);
-        return;
-      }
-      if (data === "r") {
-        void source.refresh().catch(() => {
-          // What does not read now is as it was; the next look tries again.
-        });
-        return;
-      }
-      acts(data, mode);
+      if (by) move(by);
+      else if (data === "r") read();
+      else runKey(listKeys(), data, mode, definition.screens.offered);
+      mode.requestRender();
     },
     render(width, height, theme) {
       // The cursor starts on the row this frame shows first, and stays with it.
       selected ??= items()[0]?.id;
       const frame = renderList(
-        { board: source.board(), version: source.version(), selected },
+        {
+          board: source.board(),
+          selected,
+          inRoom: currentRoom() !== undefined,
+        },
         width,
         height,
         theme,
       );
       room = frame.room;
+      box = frame.list;
       drawn = frame.shown;
       return frame.lines;
     },
@@ -210,6 +244,11 @@ export function createHealthMode(
     entryKey: "h",
     inRoom: true,
     color: ACCENT,
+    title: "Health",
+    about: () => {
+      const version = loadedVersion();
+      return version && versionLine(version);
+    },
     root: list,
     onEnter: (mode) => {
       reset();
