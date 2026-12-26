@@ -847,6 +847,13 @@ export async function answerDraft(
   }
   // What is public of it already, or may be, wherever the draft's end is told.
   const left = leftPublic(draft);
+  /** A run that was stopped uses no reply up: nothing is published, changed or dropped. */
+  const stopped = (): DraftOutcome =>
+    refused(
+      "Nothing was done with the draft: the run was stopped first. The draft still waits.",
+      "Nothing was done with the draft: you stopped the run first. It still waits: reply again.",
+    );
+  if (signal?.aborted) return stopped();
   if (reply === "decline") {
     settleDraft(
       pi,
@@ -885,18 +892,26 @@ export async function answerDraft(
   }
   // From here on it opens: every check of a publication, right before it,
   // each looked up afresh, and none taken for passed that did not answer.
-  const stale = (because: string): DraftOutcome => {
+  /**
+   * The draft is over, for `because`. `seen` says that GitHub was just
+   * looked at and `because` is what it has: the earlier account of what is
+   * public (`left`) is then no longer said beside it.
+   */
+  const stale = (because: string, seen = false): DraftOutcome => {
+    // A run that was stopped drops no draft.
+    if (signal?.aborted) return stopped();
     const why = withoutCredentials(because);
+    const public_ = seen ? "" : ` ${left}.`;
     settleDraft(
       pi,
       draft.id,
       left
-        ? `Pull request not opened: ${why}. Nothing more was pushed. ${left}. /pr create drafts it again.`
+        ? `Pull request not opened: ${why}. Nothing more was pushed.${public_} /pr create drafts it again.`
         : `Pull request not opened, and nothing pushed: ${why}. /pr create drafts it again.`,
       "warning",
     );
     return {
-      model: `Nothing opened${left ? `, and nothing more pushed. ${left}` : " and nothing pushed"}: ${why}. The draft is dropped; the user runs /pr create for a new one.`,
+      model: `Nothing opened${left ? `, and nothing more pushed${seen ? "" : `. ${left}`}` : " and nothing pushed"}: ${why}. The draft is dropped; the user runs /pr create for a new one.`,
       user: "",
       level: "warning",
       told: true,
@@ -930,6 +945,7 @@ export async function answerDraft(
   if (resolution.kind === "pr")
     return stale(
       `${resolution.branch} already has #${resolution.pr.number} ${resolution.pr.title}`,
+      true,
     );
   if (resolution.branch !== draft.branch)
     return stale(
@@ -983,11 +999,7 @@ export async function answerDraft(
     return stale(
       `origin pushes to ${elsewhere?.slug ?? "a place that is no repository on GitHub"} now, not to ${draft.repo}`,
     );
-  if (signal?.aborted)
-    return refused(
-      "Nothing opened and nothing pushed: the run was stopped before anything was published. The draft still waits.",
-      "Nothing opened, and nothing pushed: you stopped the run before anything was published. The draft still waits: reply again to open it.",
-    );
+  if (signal?.aborted) return stopped();
   // The reply is used up here, whatever comes of the publication, and the
   // chat says that it began before anything leaves this machine.
   publishing.add(draft.id);
@@ -1002,6 +1014,7 @@ export async function answerDraft(
       // by now.
       await pushBranch(pi, ctx.cwd, draft.branch, draft.head, {
         track: !draft.delivery,
+        signal,
       });
       const there = await remoteHead(pi, repo, draft.branch);
       if (there !== draft.head)

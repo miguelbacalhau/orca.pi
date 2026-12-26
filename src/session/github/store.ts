@@ -228,22 +228,22 @@ export async function freshPullRequest(
     });
     // Asked for the branch by name, whatever the list holds: that is one
     // page, on which one of two pull requests of a branch may be missing.
+    // Both answers together: either may lack one that the other has.
     const mine = await pullRequestsOn(exec, repo, target.branch);
-    if (opts.number === undefined && mine.length > 1)
+    const all = [
+      ...mine,
+      ...prs.filter((pr) => !mine.some((own) => own.number === pr.number)),
+    ];
+    const several = all.filter((pr) => pr.branch === target.branch);
+    if (opts.number === undefined && several.length > 1)
       return {
         kind: "unknown",
-        reason: `${target.branch} has ${mine.length} open pull requests (${mine.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /pr ${mine[0]?.number} ready`,
+        reason: `${target.branch} has ${several.length} open pull requests (${several.map((pr) => `#${pr.number} into ${pr.base}`).join(", ")}). Name the one that is meant, as in /pr ${several[0]?.number} ready`,
       };
     const resolution = await resolvePullRequest(
       exec,
       snapshot,
-      {
-        prs: [
-          ...mine,
-          ...prs.filter((pr) => !mine.some((own) => own.number === pr.number)),
-        ],
-        repo,
-      },
+      { prs: all, repo },
       opts,
     );
     return resolution.kind === "unknown"

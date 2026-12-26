@@ -677,7 +677,8 @@ export async function openInBrowser(
  * branch came to hold since is not sent. By name, so that git resolves the
  * address once, by its own rules, and no address is in an argument or an
  * error. `git push -u` sets no upstream for a commit, so with `track` the
- * branch is pointed at what was pushed afterwards, as `-u` would have. It
+ * branch is pointed at what was pushed afterwards, as `-u` would have,
+ * unless `signal` was aborted by then. It
  * is git rather than `gh`, and `/pr` needs it, so it lives here instead of
  * reaching into `core/worktree`.
  */
@@ -686,7 +687,7 @@ export async function pushBranch(
   cwd: string,
   branch: string,
   tip: string,
-  opts: { track?: boolean } = {},
+  opts: { track?: boolean; signal?: AbortSignal } = {},
 ): Promise<void> {
   const args = ["push", "origin", `${tip}:refs/heads/${branch}`];
   const result = await exec.exec("git", args, {
@@ -696,8 +697,9 @@ export async function pushBranch(
   if (result.code !== 0) {
     throw new GhError("git", args, result);
   }
-  // The push went through: a branch that tracks nothing is no failure of it.
-  if (opts.track)
+  // The push went through: a branch that tracks nothing is no failure of
+  // it, and a run that was stopped meanwhile begins no further change.
+  if (opts.track && !opts.signal?.aborted)
     await exec.exec(
       "git",
       ["branch", `--set-upstream-to=origin/${branch}`, branch],

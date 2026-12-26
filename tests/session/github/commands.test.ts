@@ -1491,7 +1491,7 @@ describe("runPrCommand", () => {
       stopped.signal,
     );
     expect(outcome.user).toBe(
-      "Nothing opened, and nothing pushed: you stopped the run before anything was published. The draft still waits: reply again to open it.",
+      "Nothing was done with the draft: you stopped the run first. It still waits: reply again.",
     );
     expect(published(exec)).toEqual([]);
     expect(waitingDraft()).toEqual(draft);
@@ -1515,6 +1515,49 @@ describe("runPrCommand", () => {
     );
     expect(published(exec).map((call) => call.args[0])).toEqual(["push"]);
     expect(draftOf(exec).pushed).toBe(true);
+    // Nor is the branch given an upstream after the stop.
+    expect(exec.calls.some((call) => call.args[0] === "branch")).toBe(false);
+  });
+
+  it("says what GitHub has now, and no more what an earlier try left, when a pull request was opened meanwhile", async () => {
+    const exec = creatable();
+    const { ctx } = fakeCtx();
+    await runPrCommand(exec, ctx, "create");
+    const run = exec.exec.bind(exec);
+    let opened = false;
+    exec.exec = async (command, args, options) => {
+      // The opening fails; later somebody opens one on GitHub.
+      if (command === "gh" && args[1] === "create")
+        return {
+          stdout: "",
+          stderr: "HTTP 422",
+          code: 1,
+          killed: false,
+          truncated: false,
+        };
+      if (opened && command === "gh" && args[1] === "list")
+        return {
+          stdout: JSON.stringify([prRow()]),
+          stderr: "",
+          code: 0,
+          killed: false,
+          truncated: false,
+        };
+      return run(command, args, options);
+    };
+    await answerDraft(exec, ctx, "open", {}, true, {
+      question: draftOf(exec).id,
+    });
+    const second = draftOf(exec);
+    expect(second.pushed).toBe(true);
+    opened = true;
+    const outcome = await answerDraft(exec, ctx, "open", {}, true, {
+      question: second.id,
+    });
+    expect(outcome.model).toMatch(
+      /^Nothing opened, and nothing more pushed: feature\/x already has #128 [^.]*\. The draft is dropped/,
+    );
+    expect(outcome.model).not.toContain("no pull request is open");
   });
 
   it("says which question takes replies when a later one stands over the draft, and how to bring the draft back", async () => {
@@ -1597,12 +1640,14 @@ describe("runPrCommand", () => {
   });
 
   it("marks none ready where the branch has several open pull requests and none was named", async () => {
+    // Either answer may be the one that has both.
+    let both = "--head";
     const exec = pi((command, args) => {
       // The page of all of them has one; asked for the branch, GitHub has two.
       if (command === "gh" && args[1] === "list")
         return {
           stdout: JSON.stringify(
-            args.includes("--head")
+            args.includes("--head") === (both === "--head")
               ? [
                   prRow({ isDraft: true }),
                   prRow({ isDraft: true, number: 131, baseRefName: "release" }),
@@ -1620,6 +1665,9 @@ describe("runPrCommand", () => {
     expect(said(notify)).toBe(
       "/pr ready: feature/x has 2 open pull requests (#128 into main, #131 into release). Name the one that is meant, as in /pr 128 ready",
     );
+    both = "the whole list";
+    await runPrCommand(exec, ctx, "ready");
+    expect(said(notify)).toContain("feature/x has 2 open pull requests");
     expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
     await runPrCommand(exec, ctx, "131 ready");
     expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {

@@ -3955,17 +3955,21 @@ export class LoopExecutor {
             level: "error",
           };
         }
-        // A stop that arrived while the rows were being checked had no
-        // workflow to kill: nothing is created or launched after it.
-        if (!fresh)
-          return {
-            reason:
-              "Stopped before final acceptance; the next /obj start runs it",
-          };
-        chosen = choose(fresh);
-        if ("stop" in chosen) return { reason: chosen.stop, level: "warning" };
-        ({ latest, directory, manifest } = chosen);
+        if (fresh) {
+          chosen = choose(fresh);
+          if ("stop" in chosen)
+            return { reason: chosen.stop, level: "warning" };
+          ({ latest, directory, manifest } = chosen);
+        }
       }
+      // A stop that arrived while it got ready, the rows being checked or
+      // an attempt found to go on with, had no workflow to kill: nothing is
+      // created or launched after it.
+      if (stops())
+        return {
+          reason:
+            "Stopped before final acceptance; the next /obj start runs it",
+        };
       if (!manifest) throw new Error("No final attempt to run");
       const plan = latest.plan as InstalledPlan;
       const after = lastDone(plan, journalEvents(repo, key));
