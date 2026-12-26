@@ -244,21 +244,24 @@ again stay, under a line that says they are the read before.
 
 The screen fills with the live transcripts of every subagent this session is running, Orca's
 stage agents included. They sit side by side and are drawn like the chat: markdown replies,
-tool calls with their results, and tokens as they stream. A roster on the left lists them by
-name, with the work item or the directory each runs in beside it where there is room.
+tool calls with their results, and tokens as they stream. From 80 columns a list on the left
+has them by name, each with how long it runs or ran; on a narrower screen there is no list, and
+the keys work in the transcripts alone.
+
+The keys work in one box at a time, the one with the colored border: the list first, where
+they move its cursor, or a transcript, which they scroll.
 
 | Key | Action |
 |---|---|
-| `j` / `k` | Move the roster cursor; with one agent filling the screen, scroll it |
-| `space` | Hide or show an agent |
-| `tab` / `shift-tab` | Focus the next or previous pane; with one agent filling the screen, show the next or previous one |
-| `enter` | Zoom a pane |
-| `ctrl-u` / `ctrl-d`, `pgup` / `pgdn`, `g` / `G` | Scroll the focused pane by half a page or a page, to the top, or to the end, where it follows again |
-| wheel | Scroll the pane under the pointer |
-| `ctrl-o` | Expand tool output and prompts |
+| `tab` / `shift+tab` | The next or previous box: the list, then each transcript; with one agent zoomed, the next or previous agent |
+| `j` / `k`, `ctrl+u` / `ctrl+d`, `pgup` / `pgdn`, `g` / `G` | In the list, move the cursor; in a transcript, scroll it, to the end where it follows again |
+| wheel | The box under the pointer |
+| `enter` | Zoom: give the selected agent's transcript the room of them all, beside the list; `esc` is back at all of them. Not offered where it has that room already |
+| `space` | Hide or show the selected agent |
+| `x` | Take a finished agent off the list |
+| `ctrl+o` | Expand tool output and prompts |
 | `t` | Show thinking in the log; hidden, only the current thought shows, on the last row |
-| `r` | Toggle the roster |
-| `x` | Dismiss a finished agent |
+| `R` | Take the list off the screen, or put it back |
 
 A finished agent leaves the screen unless it has focus. A failed one stays, marked `✕`, until
 dismissed. A pane's title ends with the agent's tokens, `↑12.3k ↓4.5k`: fresh input (cache

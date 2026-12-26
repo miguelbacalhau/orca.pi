@@ -947,6 +947,14 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   the cursors come to be on, keeps what its own frames named, and `r` there asks GitHub for the
   threads again (`force`), since they change without a commit. A read that failed is said in the box, and the mode never
   closes by itself.
+- The `a` mode (`src/modes/agents/`) only watches: it spawns and ends nothing. Its boxes are the
+  roster and a pane per agent that is shown, and the keys work in one of them (`region`,
+  `focus`): the roster's cursor, or that pane's transcript. The roster is there from
+  `ROSTER_MIN_COLUMNS` columns, and whenever no agent has a pane; without it nothing keeps or
+  moves a cursor for it. `space`, `x` and `enter` act on the agent the last frame drew with the
+  keys, in a row or in a pane with room for more than its borders (`subject`). A pane draws its
+  own box (`box` in `panel.ts`), since a transcript draws itself and its title gives up whole
+  parts: everything else is `core/layout`'s.
 - A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
 - Nothing of ours takes the input to ask (Words on screen, rule 7). `pick`, `confirm` and `input`

@@ -1,16 +1,18 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { fill, hints } from "../../core/layout/api.ts";
+import { beside, fill, screenOf } from "../../core/layout/api.ts";
 import {
   type Cell,
   createScreenMode,
+  type KeyGroup,
   type ModeContext,
   type ModeDefinition,
-  PAGE_HINT,
-  SCROLL_HINT,
+  moveCursor,
+  runKey,
   type Screen,
   type ScreenStack,
   type Scroll,
+  screenHints,
   scrollKey,
   scrollView,
 } from "../../core/modal/api.ts";
@@ -25,17 +27,18 @@ import {
   liveSource,
   sessionIdOf,
 } from "../../session/agents/api.ts";
+import { loadedVersion, versionLine } from "../../session/version/api.ts";
 import { visitedAgents } from "../../workflows/orca/api.ts";
 import {
   ACCENT,
-  beside,
   box,
-  centred,
   PANE_MIN_HEIGHT,
+  paneInk,
   paneTitle,
   ROSTER_MIN_COLUMNS,
   ROSTER_WIDTH,
   type RosterRow,
+  renderNone,
   renderRoster,
   rosterOrder,
   split,
@@ -58,10 +61,6 @@ export {
 /** How often a running agent's spinner and clock move with nothing streaming. */
 export const TICK_MS = 200;
 
-/** The keys while one pane has the screen, and while they move the roster. */
-const PANE_HINT = `${SCROLL_HINT} · tab next · ctrl+o tools · t think · esc back`;
-const LIST_HINT = `${PAGE_HINT} · j/k list · tab pane · ctrl+o tools · t think · enter zoom · space hide · x dismiss · r roster`;
-
 /** One tiled agent's view and the lease that keeps its agent retained. */
 interface Pane {
   view: TranscriptView;
@@ -69,6 +68,9 @@ interface Pane {
   /** Where the last frame drew it, borders included. */
   area: { x: number; y: number; width: number; height: number };
 }
+
+/** The box the keys work in: the roster, or an agent's pane. */
+type Region = "roster" | "panes";
 
 /**
  * The `agents` mode: entered with `a` from normal mode, it tiles the live
@@ -81,6 +83,11 @@ interface Pane {
  * remembered across visits and dropped with the session. Nothing here
  * spawns, kills, or reads a file: it only watches the live registry
  * `core/subagents` keeps or, inside an objective, that objective's agents.
+ *
+ * The keys work in one box: the roster, where they move its cursor, or a
+ * pane, where they scroll its transcript. The roster is beside the panes
+ * from `ROSTER_MIN_COLUMNS` columns; under that there is none, and so no
+ * cursor that a key could move or act on unseen.
  */
 export function createAgentsMode(
   hub: AgentsSource = liveSource,
@@ -97,23 +104,37 @@ export function createAgentsMode(
   const revealed = new Set<string>();
   const panes = new Map<string, Pane>();
   let sessionId = "";
+  /** The agent whose pane has the keys, while a pane has them. */
   let focus: string | undefined;
+  /** The roster's row. Undefined is the first. */
   let cursor: string | undefined;
-  /** Which of the two cursors keys act on: the roster's or the panes'. */
-  let region: "roster" | "panes" | undefined;
+  /** Undefined until a frame says which boxes there are. */
+  let region: Region | undefined;
   let zoomed = false;
-  /** Undefined follows the width; `r` pins it either way. */
-  let rosterPinned: boolean | undefined;
+  /** `R` took the roster off. */
+  let rosterOff = false;
   let toolsExpanded = false;
   let hideThinking = true;
-  let lastWidth = 0;
   let tiling: Tiling | undefined;
   /**
-   * What the last frame drew: the agent its keys were for, in which region,
-   * and the agents that had a pane. A key acts on that and on nothing
-   * else: not on a roster row no frame showed the cursor on.
+   * What the last frame drew: the box its keys were for, the agent they
+   * act on there, when it had a row or a pane with room, and the boxes
+   * `tab` goes through. A key acts on that and on nothing else.
    */
-  let drawn: { region: typeof region; id: string | undefined } | undefined;
+  let drawn:
+    | {
+        region: Region;
+        id: string | undefined;
+        roster: { width: number; height: number; room: number } | undefined;
+        zoomed: boolean;
+        shown: readonly string[];
+        /** How many transcripts have a pane. */
+        tiled: number;
+        /** The agent whose transcript has all the room there is, if one has. */
+        sole?: string;
+        offered: boolean;
+      }
+    | undefined;
   let visit: ModeContext | undefined;
   let unsubscribe: (() => void) | undefined;
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -149,7 +170,7 @@ export function createAgentsMode(
     leave();
     hidden.clear();
     revealed.clear();
-    rosterPinned = undefined;
+    rosterOff = false;
     toolsExpanded = false;
     hideThinking = true;
   };
@@ -176,17 +197,6 @@ export function createAgentsMode(
   const shownOf = (agents: readonly LiveAgent[]) =>
     agents.filter(isShown).map((agent) => agent.id);
 
-  /** The pane keys act on: the focused one, or the only one. */
-  const activePane = (): string | undefined => {
-    if (focus !== undefined && panes.has(focus)) return focus;
-    const only = tiling?.tiled.length === 1 ? tiling.tiled[0] : undefined;
-    return only !== undefined && panes.has(only) ? only : undefined;
-  };
-
-  /** Whether one pane has the screen, and with it the keys that move the roster. */
-  const filled = (): boolean =>
-    zoomed || (tiling?.tiled.length === 1 && !rosterVisible(lastWidth, 1));
-
   const paneAt = ({ x, y }: Cell): Pane | undefined =>
     [...panes.values()].find(
       ({ area }) =>
@@ -196,41 +206,50 @@ export function createAgentsMode(
         y < area.y + area.height,
     );
 
-  /** Scrolls the pane at `at`; without one the active pane, else the first, which gets the focus. */
+  /** Moves the roster's cursor, which stops at the ends. */
+  const moveRoster = (by: Scroll): void => {
+    const ids = present().map((agent) => agent.id);
+    cursor = moveCursor(ids, cursor ?? ids[0], by, drawn?.roster?.room ?? 1);
+  };
+
+  /**
+   * Scrolls the box at `at`, or without one the box the keys work in: the
+   * roster's cursor moves, a pane's transcript scrolls. Only a box that the
+   * last frame drew.
+   */
   const scroll = (by: Scroll, at?: Cell): void => {
-    if (!at && focus === undefined && activePane() === undefined) {
-      focus = tiling?.tiled[0];
-      region = focus === undefined ? region : "panes";
+    if (drawn === undefined) return;
+    if (at) {
+      const roster = drawn.roster;
+      if (roster && at.x < roster.width && at.y < roster.height) moveRoster(by);
+      else {
+        const pane = paneAt(at);
+        if (pane) scrollView(pane.view, by, pane.area.height - 2);
+      }
+    } else if (drawn.region !== region) {
+      // The focus went to a box that no frame has shown focused yet.
+    } else if (drawn.region === "roster") {
+      if (drawn.roster) moveRoster(by);
+    } else if (drawn.id !== undefined && drawn.id === focus) {
+      const pane = panes.get(focus);
+      if (pane) scrollView(pane.view, by, pane.area.height - 2);
     }
-    const pane = at ? paneAt(at) : panes.get(activePane() ?? "");
-    if (pane) scrollView(pane.view, by, pane.area.height - 2);
+    visit?.requestRender();
   };
 
-  /** The agent a roster or pane key targets. */
-  const target = (): string | undefined =>
-    region === "roster" ? cursor : (focus ?? activePane());
-
-  /** That agent, if the last frame drew it as the one the keys are for. */
-  const subject = (): string | undefined => {
-    const id = target();
-    return id !== undefined && drawn?.region === region && drawn?.id === id
-      ? id
-      : undefined;
+  /** The agent the last frame drew as the one the keys are for, while it still is. */
+  const subject = (): LiveAgent | undefined => {
+    if (drawn === undefined || drawn.id === undefined) return undefined;
+    if (drawn.region !== region) return undefined;
+    const agents = present();
+    const id = region === "roster" ? (cursor ?? agents[0]?.id) : focus;
+    if (id !== drawn.id) return undefined;
+    return agents.find((agent) => agent.id === id);
   };
 
-  const step = (
-    ids: readonly string[],
-    current: string | undefined,
-    delta: 1 | -1,
-  ): string | undefined => {
-    if (ids.length === 0) return undefined;
-    const index = current === undefined ? -1 : ids.indexOf(current);
-    if (index < 0) return delta > 0 ? ids[0] : ids.at(-1);
-    return ids[(index + delta + ids.length) % ids.length];
-  };
-
-  const rosterVisible = (width: number, shown: number): boolean =>
-    shown === 0 || (rosterPinned ?? width >= ROSTER_MIN_COLUMNS);
+  /** Whether the roster is on screen: always while no agent has a pane. */
+  const rosterShown = (width: number, shown: number): boolean =>
+    shown === 0 || (width >= ROSTER_MIN_COLUMNS && !rosterOff);
 
   const openPane = (agent: LiveAgent): Pane => {
     let pane = panes.get(agent.id);
@@ -249,90 +268,174 @@ export function createAgentsMode(
     return pane;
   };
 
+  /** Moves the keys to the next or the previous box: the roster, then each agent that has a pane or would. */
+  const nextBox = (delta: 1 | -1): void => {
+    if (drawn === undefined) return;
+    const stops: (string | undefined)[] = [
+      // One agent has the room of all: tab goes through the agents alone.
+      ...(drawn.roster && !drawn.zoomed ? [undefined] : []),
+      ...drawn.shown,
+    ];
+    if (stops.length < 2) return;
+    const at = stops.indexOf(drawn.region === "roster" ? undefined : focus);
+    const next = stops[(Math.max(0, at) + delta + stops.length) % stops.length];
+    if (next === undefined) {
+      region = "roster";
+      focus = undefined;
+    } else {
+      region = "panes";
+      focus = next;
+    }
+  };
+
+  /**
+   * The keys of the screen, for what the last frame drew: each is offered
+   * only where it does something for the agent the keys are for.
+   */
+  const keys = (): KeyGroup[] => {
+    const agent = subject();
+    const inRoster = drawn?.region === "roster";
+    const stops =
+      (drawn?.shown.length ?? 0) + (drawn?.roster && !drawn.zoomed ? 1 : 0);
+    const toggle = drawn?.offered === true;
+    const anyPane = (drawn?.shown.length ?? 0) > 0;
+    return [
+      {
+        title: "An agent",
+        keys: [
+          {
+            keys: ["enter"],
+            does: "give its transcript the room of them all; esc is back at all of them",
+            hint: "zoom",
+            // Not where its transcript has that room already.
+            on:
+              agent !== undefined &&
+              (inRoster
+                ? drawn?.sole !== agent.id
+                : !drawn?.zoomed && (drawn?.tiled ?? 0) > 1),
+            run: () => {
+              if (agent === undefined) return;
+              // Only one that has no pane is given one to keep: zooming
+              // holds no other past its end.
+              if (!isShown(agent)) show(agent.id);
+              focus = agent.id;
+              region = "panes";
+              zoomed = true;
+            },
+          },
+          {
+            keys: ["space"],
+            does: "hide its transcript, or show it again",
+            hint: agent && !isShown(agent) ? "show" : "hide",
+            on: agent !== undefined,
+            run: () => {
+              if (agent === undefined) return;
+              if (!isShown(agent)) show(agent.id);
+              else {
+                hidden.add(agent.id);
+                revealed.delete(agent.id);
+                if (focus === agent.id) {
+                  focus = undefined;
+                  zoomed = false;
+                }
+              }
+            },
+          },
+          {
+            keys: ["x"],
+            does: "take one that ended off the list",
+            hint: "dismiss",
+            on: agent !== undefined && agent.status !== "running",
+            run: () => {
+              if (agent === undefined || agent.status === "running") return;
+              const ids = present().map((entry) => entry.id);
+              const at = ids.indexOf(agent.id);
+              source.dismiss(agent.id);
+              hidden.delete(agent.id);
+              revealed.delete(agent.id);
+              // The cursor stays in place: on the one that came after, or the last.
+              if ((cursor ?? ids[0]) === agent.id)
+                cursor = ids[at + 1] ?? ids[at - 1];
+              if (focus === agent.id) {
+                focus = undefined;
+                zoomed = false;
+              }
+            },
+          },
+        ],
+      },
+      {
+        title: "The screen",
+        keys: [
+          {
+            keys: ["tab"],
+            does: "the next box: the list, then each transcript; with one agent zoomed, the next agent",
+            hint: drawn?.zoomed ? "next agent" : "next box",
+            on: stops > 1,
+            everywhere: !drawn?.zoomed,
+            run: () => nextBox(1),
+          },
+          {
+            keys: ["shift+tab"],
+            does: "the previous box, or agent",
+            on: stops > 1,
+            everywhere: true,
+            run: () => nextBox(-1),
+          },
+          {
+            keys: ["t"],
+            does: "show what the agents think, or hide it",
+            hint: "thinking",
+            on: anyPane,
+            run: () => {
+              hideThinking = !hideThinking;
+              for (const pane of panes.values())
+                pane.view.setHideThinking(hideThinking);
+            },
+          },
+          {
+            keys: ["ctrl+o"],
+            does: "show what the tools printed whole, or short",
+            hint: "tools",
+            on: anyPane,
+            run: () => {
+              toolsExpanded = !toolsExpanded;
+              for (const pane of panes.values())
+                pane.view.setToolsExpanded(toolsExpanded);
+            },
+          },
+          {
+            keys: ["R"],
+            does: "take the list of agents off the screen, or put it back",
+            hint: "list on/off",
+            on: toggle,
+            run: () => {
+              rosterOff = !rosterOff;
+            },
+          },
+        ],
+      },
+    ];
+  };
+
   function handleInput(data: string, mode: ModeContext): void {
     if (matchesKey(data, "ctrl+c")) {
       // Pi's abort and exit stay reachable from inside the screen.
       mode.passthrough(data);
       return;
     }
-    const agents = present();
-    const ids = agents.map((agent) => agent.id);
-    const shown = shownOf(agents);
     const by = scrollKey(data);
-    if (typeof by === "object" && "rows" in by && !filled()) {
-      cursor = step(ids, cursor, by.rows > 0 ? 1 : -1);
-      region = cursor === undefined ? region : "roster";
-    } else if (by) {
-      scroll(by);
-    } else if (data === " ") {
-      const id = subject();
-      const agent = agents.find((entry) => entry.id === id);
-      if (agent === undefined) return;
-      if (!isShown(agent)) show(agent.id);
-      else {
-        hidden.add(agent.id);
-        revealed.delete(agent.id);
-        if (focus === agent.id) {
-          focus = undefined;
-          zoomed = false;
-        }
-      }
-    } else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
-      focus = step(
-        shown,
-        focus ?? activePane(),
-        matchesKey(data, "tab") ? 1 : -1,
-      );
-      region = focus === undefined ? region : "panes";
-    } else if (matchesKey(data, "enter")) {
-      if (region === "roster") {
-        if (cursor === undefined || subject() !== cursor) return;
-        show(cursor);
-        focus = cursor;
-        zoomed = true;
-        region = "panes";
-      } else if (focus !== undefined) {
-        if (subject() !== focus) return;
-        zoomed = !zoomed;
-      } else if (shown[0] !== undefined) {
-        // The first pane, as the last frame had it.
-        const first = activePane() ?? tiling?.tiled[0];
-        if (first === undefined || !panes.has(first)) return;
-        focus = first;
-        zoomed = true;
-        region = "panes";
-      }
-    } else if (matchesKey(data, "ctrl+o")) {
-      toolsExpanded = !toolsExpanded;
-      for (const pane of panes.values())
-        pane.view.setToolsExpanded(toolsExpanded);
-    } else if (data === "t") {
-      hideThinking = !hideThinking;
-      for (const pane of panes.values())
-        pane.view.setHideThinking(hideThinking);
-    } else if (data === "x") {
-      const id = subject();
-      const agent = agents.find((entry) => entry.id === id);
-      if (agent === undefined || agent.status === "running") return;
-      source.dismiss(agent.id);
-      hidden.delete(agent.id);
-      revealed.delete(agent.id);
-      if (cursor === agent.id) cursor = step(ids, cursor, 1);
-      if (cursor === agent.id) cursor = undefined;
-      if (focus === agent.id) {
-        focus = undefined;
-        zoomed = false;
-      }
-    } else if (data === "r") {
-      rosterPinned = !rosterVisible(lastWidth, shown.length);
-    } else {
+    if (by) scroll(by);
+    // The agents are read as they are for every frame: `r` asks for one.
+    else if (
+      data !== "r" &&
+      !runKey(keys(), data, mode, definition.screens.offered)
+    )
       return;
-    }
     mode.requestRender();
   }
 
   function render(width: number, height: number, theme: Theme): string[] {
-    lastWidth = width;
     const now = Date.now();
     let agents = present();
     // A focus whose agent was dismissed or evicted is gone; so is its zoom.
@@ -351,31 +454,52 @@ export function createAgentsMode(
     if (agents.length === 0) {
       tiling = undefined;
       drawn = undefined;
+      region = undefined;
+      zoomed = false;
       closePanes();
-      return centred(
-        source === hub
-          ? [
-              "(no subagents in this session)",
-              "(an objective's are in its details: o)",
-            ]
-          : [
-              "(no subagents since this objective was opened)",
-              "(earlier ones are in its details: o)",
-            ],
+      return screenOf(
+        renderNone(
+          source === hub
+            ? [
+                "No agents in this session.",
+                "An objective's own are in its details: o, then v on the objective.",
+              ]
+            : [
+                "No agents since this objective was opened.",
+                "Earlier ones are in its details: o, then v on the objective.",
+              ],
+          width,
+          Math.max(0, height - 1),
+          theme,
+        ),
+        screenHints(keys(), "close", width, theme),
         width,
         height,
-        theme,
       );
     }
 
     // The last row says which keys there are.
-    height = Math.max(0, height - 1);
-    const shown = shownOf(agents);
-    const rosterWidth = rosterVisible(width, shown.length)
-      ? Math.min(ROSTER_WIDTH, width)
-      : 0;
+    const depth = Math.max(0, height - 1);
+    let shown = shownOf(agents);
+    if (shown.length === 0) zoomed = false;
+    const withRoster = rosterShown(width, shown.length);
+    // The keys work in a box that is there: the roster first, as it opens.
+    if (!withRoster || zoomed) region = "panes";
+    else if (shown.length === 0 || region === undefined) region = "roster";
+    if (region === "roster") focus = undefined;
+    else if (focus === undefined || !shown.includes(focus)) {
+      focus = shown[0];
+      // Its pane is kept from now on, however it ends.
+      shown = shownOf(agents);
+    }
+    // With no pane the roster has the screen.
+    const rosterWidth = !withRoster
+      ? 0
+      : shown.length === 0
+        ? width
+        : Math.min(ROSTER_WIDTH, width);
     const area = width - rosterWidth;
-    tiling = tile(shown, focus, zoomed, area, height);
+    tiling = tile(shown, focus, zoomed, area, depth);
     const tiled = new Set(tiling.tiled);
     closePanes(tiled);
 
@@ -390,34 +514,24 @@ export function createAgentsMode(
     }));
     const roster =
       rosterWidth === 0
-        ? []
+        ? undefined
         : renderRoster(
             rows,
-            cursor,
+            cursor ?? agents[0]?.id,
             region === "roster",
             rosterWidth,
-            height,
+            depth,
             theme,
+            now,
           );
 
-    let body: string[];
-    if (shown.length === 0) {
-      const anyHidden = agents.some((agent) => hidden.has(agent.id));
-      body = centred(
-        [
-          anyHidden
-            ? "(all agents hidden · space to show)"
-            : "(no subagents running · enter on one to open it)",
-        ],
-        area,
-        height,
-        theme,
-      );
-    } else {
+    /** The agent whose pane was drawn with room for its transcript. */
+    let inPane: string | undefined;
+    const body: string[] = [];
+    if (shown.length > 0) {
       const byId = new Map(agents.map((agent) => [agent.id, agent]));
       const widths = split(area, tiling.cols);
-      const heights = split(height, tiling.rows);
-      body = [];
+      const heights = split(depth, tiling.rows);
       heights.forEach((paneHeight, row) => {
         let x = rosterWidth;
         const y = body.length;
@@ -431,65 +545,68 @@ export function createAgentsMode(
           const pane = openPane(agent);
           pane.area = area;
           const lines = pane.view.render(paneWidth - 2, paneHeight - 2, theme);
+          const roomy = paneWidth > 2 && paneHeight > 2;
           // A failure whose transcript is before the user is one they know
           // of: not one whose pane has room for its borders alone.
-          if (
-            agent.status === "failed" &&
-            !agent.acknowledged &&
-            paneWidth > 2 &&
-            paneHeight > 2
-          )
+          if (agent.status === "failed" && !agent.acknowledged && roomy)
             source.acknowledge?.(agent.id);
-          const [name, detail] = paneTitle(agent, now, pane.view.following);
+          const focused = agent.id === focus && region === "panes";
+          if (focused && roomy) inPane = agent.id;
+          const [name, parts] = paneTitle(agent, now, pane.view.following);
           return box(
             name,
             lines,
             paneWidth,
             paneHeight,
             theme,
-            agent.id === focus && region === "panes",
-            detail,
+            focused,
+            parts,
+            paneInk(agent),
           );
         });
         body.push(...beside(blocks, paneHeight));
       });
     }
-    // A roster row is on screen with the roster, since its window is around
-    // the cursor; a pane's agent when it has a pane.
-    const id = target();
     drawn = {
       region,
       id:
-        id === undefined
-          ? undefined
-          : region === "roster"
-            ? roster.length > 2 && rosterWidth > 2
-              ? id
-              : undefined
-            : tiled.has(id) && panes.has(id)
-              ? id
-              : undefined,
+        region === "roster"
+          ? roster && roster.shown >= 0
+            ? agents[roster.shown]?.id
+            : undefined
+          : inPane,
+      roster: roster
+        ? { width: rosterWidth, height: depth, room: roster.room }
+        : undefined,
+      zoomed,
+      shown,
+      tiled: tiling.tiled.length,
+      ...(tiling.tiled.length === 1 && tiling.tiled[0] !== undefined
+        ? { sole: tiling.tiled[0] }
+        : {}),
+      // Under the width that has a roster, no key brings one.
+      offered: width >= ROSTER_MIN_COLUMNS && shown.length > 0,
     };
-    return [
-      ...beside([roster, body], height),
-      hints(filled() ? PANE_HINT : LIST_HINT, width, theme),
-    ];
+    return screenOf(
+      beside([roster?.lines ?? [], body], depth),
+      screenHints(keys(), zoomed ? "back" : "close", width, theme),
+      width,
+      height,
+    );
   }
 
   const root = (): Screen => ({
+    // One step back: from one agent on the whole screen to all of them.
     onEscape(mode) {
-      if (zoomed) {
-        zoomed = false;
-      } else if (focus !== undefined || cursor !== undefined) {
-        focus = undefined;
-        cursor = undefined;
-        region = undefined;
-      } else {
-        return false;
-      }
+      if (!zoomed) return false;
+      zoomed = false;
       mode.requestRender();
       return true;
     },
+    onCover() {
+      drawn = undefined;
+    },
+    keys,
     handleInput,
     scroll,
     render,
@@ -500,6 +617,11 @@ export function createAgentsMode(
     entryKey: "a",
     inRoom: true,
     color: ACCENT,
+    title: "Agents",
+    about: () => {
+      const version = loadedVersion();
+      return version ? versionLine(version) : undefined;
+    },
     root,
     onEnter(mode) {
       leave();

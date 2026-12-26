@@ -1,7 +1,14 @@
 import * as path from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { fill, padTo, plainText, windowed } from "../../core/layout/api.ts";
+import {
+  fill,
+  type ListFrame,
+  listBox,
+  padTo,
+  plainText,
+  textBox,
+} from "../../core/layout/api.ts";
 import { formatUsage, type LiveAgent } from "../../core/subagents/api.ts";
 import { type ModeColor, paint, themeColor } from "../../core/theme/api.ts";
 import { isScratchName } from "../../core/worktree/api.ts";
@@ -14,16 +21,14 @@ import { AGENTS, elapsed } from "../../session/agents/api.ts";
  */
 export const ACCENT: ModeColor = AGENTS.color;
 
-/** The roster's width, borders included. */
-export const ROSTER_WIDTH = 24;
-/** The fewest columns a roster row's label is cut to; with less room it goes. */
-const LABEL_MIN_WIDTH = 10;
-/** Below this many columns the roster starts hidden. */
-export const ROSTER_MIN_COLUMNS = 100;
+/** The roster's width beside the panes, borders included. */
+export const ROSTER_WIDTH = 26;
+/** Below this many columns there is no roster beside the panes. */
+export const ROSTER_MIN_COLUMNS = 80;
 /** The narrowest pane worth tiling; narrower drops to one pane. */
 export const PANE_MIN_WIDTH = 50;
-/** The shortest pane worth tiling; shorter drops to one pane. */
-export const PANE_MIN_HEIGHT = 8;
+/** The shortest pane worth tiling; shorter drops to one pane. Three are above each other on 24 rows. */
+export const PANE_MIN_HEIGHT = 7;
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -140,16 +145,16 @@ export function statusGlyph(agent: LiveAgent, now: number): string {
 }
 
 /**
- * A pane's title: status and name, then what `box` draws muted after it:
- * whether it is scrolled, first so that a narrow pane still says it, label,
- * model, elapsed time, and tokens, once the agent has reported any: nothing
- * reported is not zero.
+ * A pane's title: status and name, then what `box` draws muted after it,
+ * part by part: whether it is scrolled, first so that a narrow pane still
+ * says it, label, model, elapsed time, and tokens, once the agent has
+ * reported any: nothing reported is not zero.
  */
 export function paneTitle(
   agent: LiveAgent,
   now: number,
   following: boolean,
-): [name: string, detail: string] {
+): [name: string, parts: string[]] {
   const label = agentLabel(agent);
   const model = agent.model?.split("/").at(-1);
   return [
@@ -162,14 +167,25 @@ export function paneTitle(
       ...(agent.transcript.usageReported
         ? [formatUsage(agent.transcript.usage)]
         : []),
-    ].join(" · "),
+    ],
   ];
 }
 
+/** The ink of a pane's name: what the agent does says more than the focus. */
+export function paneInk(agent: LiveAgent): "error" | "accent" | "text" {
+  return agent.status === "failed"
+    ? "error"
+    : agent.status === "running"
+      ? "accent"
+      : "text";
+}
+
 /**
- * A bordered box exactly `width`×`height`, its title in the top rule, with
- * `detail` muted after it, and `body` drawn as is inside: the caller renders
- * it `width - 2` wide.
+ * A bordered box exactly `width`×`height` for a transcript, which draws
+ * itself: its title in the top rule, with `parts` muted after it, of which
+ * those that do not fit go whole, from the end. `body` is drawn as is
+ * inside: the caller renders it `width - 2` wide. Its border has the
+ * mode's color while the keys work in it.
  */
 export function box(
   title: string,
@@ -178,7 +194,8 @@ export function box(
   height: number,
   theme: Theme,
   focused: boolean,
-  detail = "",
+  parts: readonly string[] = [],
+  ink: "error" | "accent" | "text" = "text",
 ): string[] {
   if (width < 2 || height < 2) return fill([], width, height);
   const inner = width - 2;
@@ -188,14 +205,15 @@ export function box(
   const room = Math.max(0, inner - 1);
   const name = clip(` ${title}`, room);
   // A name that was cut has said so with its own `…`.
-  const rest =
-    name === ` ${title}`
-      ? clip(detail ? ` · ${detail} ` : " ", room - visibleWidth(name))
-      : "";
+  const kept = name === ` ${title}` ? [...parts] : [];
+  const said = () => kept.map((part) => ` · ${part}`).join("");
+  while (kept.length && visibleWidth(name) + visibleWidth(said()) + 1 > room)
+    kept.pop();
+  const rest = visibleWidth(name) < room ? `${said()} ` : "";
   const rule = inner - visibleWidth(name) - visibleWidth(rest);
   const lines = [
     border("┌") +
-      paint(theme, focused ? accent : "text", theme.bold(name)) +
+      paint(theme, ink === "accent" ? accent : ink, theme.bold(name)) +
       theme.fg("muted", rest) +
       border(`${"─".repeat(Math.max(0, rule))}┐`),
   ];
@@ -215,13 +233,14 @@ export interface RosterRow {
 }
 
 /**
- * One roster row, `width` columns: mark, name, and in what the name leaves,
- * its label.
+ * One roster row, `width` columns: mark and name, how long it runs or ran
+ * at the right edge, and between them its label where both fit whole.
  */
 export function rosterLine(
   row: RosterRow,
   width: number,
   theme: Theme,
+  now: number,
 ): string {
   const { agent, mark } = row;
   const glyph =
@@ -236,77 +255,112 @@ export function rosterLine(
             : mark === "overflow"
               ? "+"
               : "●";
-  const room = Math.max(0, width - 2);
-  const name = clip(agent.name, room);
-  const left = Math.max(0, room - visibleWidth(name) - 1);
-  const whole = agentLabel(agent) ?? "";
-  const label =
-    visibleWidth(whole) <= left || left >= LABEL_MIN_WIDTH
-      ? clip(whole, left)
-      : "";
-  const lead = `${glyph} ${padTo(name, room - visibleWidth(label))}`;
   const hidden = mark === "hidden";
-  return (
-    (agent.status === "failed"
-      ? theme.fg("error", lead)
+  const quiet = hidden ? "dim" : "muted";
+  const whole = elapsed((agent.endedAt ?? now) - agent.startedAt);
+  // The name comes first: a row too narrow for both says no time.
+  const time = visibleWidth(whole) + 4 <= width ? whole : "";
+  const room = Math.max(0, width - 2 - (time ? visibleWidth(time) + 1 : 0));
+  const name = clip(agent.name, room);
+  const label = agentLabel(agent) ?? "";
+  const beside =
+    label && visibleWidth(name) + 2 + visibleWidth(label) <= room
+      ? `  ${label}`
+      : "";
+  const lead =
+    agent.status === "failed"
+      ? theme.fg("error", `${glyph} ${name}`)
       : hidden
-        ? theme.fg("dim", lead)
-        : lead) + theme.fg(hidden ? "dim" : "muted", label)
-  );
+        ? theme.fg("dim", `${glyph} ${name}`)
+        : agent.status === "completed"
+          ? `${theme.fg("success", glyph)} ${name}`
+          : `${glyph} ${name}`;
+  return `${lead}${theme.fg(quiet, beside)}${" ".repeat(
+    Math.max(
+      0,
+      width -
+        2 -
+        visibleWidth(name) -
+        visibleWidth(beside) -
+        visibleWidth(time),
+    ),
+  )}${theme.fg(quiet, time)}`;
+}
+
+/** What the roster's title says after its name: how many run. */
+export function rosterTitle(rows: readonly RosterRow[]): string {
+  const running = rows.filter((row) => row.agent.status === "running").length;
+  return `Agents · ${running === 0 ? "none" : running} running`;
 }
 
 /**
- * The roster box: the listed agents windowed around the cursor, its row
- * highlighted.
+ * The roster in its box: every agent, the cursor's row marked, and on its
+ * last rows what is true of all of them.
  */
 export function renderRoster(
   rows: readonly RosterRow[],
   cursor: string | undefined,
-  active: boolean,
+  focused: boolean,
   width: number,
   height: number,
   theme: Theme,
-): string[] {
-  const inner = Math.max(0, width - 2);
+  now: number,
+): ListFrame {
   const overflow = rows.filter((row) => row.mark === "overflow").length;
-  const body = rows.map((row) => {
-    const line = padTo(` ${rosterLine(row, inner - 1, theme)}`, inner);
-    return row.agent.id === cursor && active
-      ? theme.bg("selectedBg", line)
-      : line;
-  });
-  const shown = windowed(
-    body,
-    rows.findIndex((row) => row.agent.id === cursor),
-    height - 2 - (overflow > 0 ? 1 : 0),
-    (count) => theme.fg("dim", padTo(` … ${count} more`, inner)),
-  ).rows;
-  if (overflow > 0)
-    shown.push(theme.fg("muted", padTo(` +${overflow} not tiled`, inner)));
-  return box("agents", shown, width, height, theme, active);
+  const none = rows.every((row) => row.mark === "hidden");
+  const aside = none
+    ? [
+        theme.fg(
+          "muted",
+          rows.some((row) => row.agent.status === "running")
+            ? "All that run are hidden · space shows one"
+            : "None runs · enter opens one",
+        ),
+      ]
+    : overflow > 0
+      ? [
+          theme.fg(
+            "muted",
+            `${overflow} more ${overflow === 1 ? "has" : "have"} no room`,
+          ),
+        ]
+      : [];
+  const box = listBox(
+    rosterTitle(rows),
+    rows.map((row) => rosterLine(row, Math.max(0, width - 6), theme, now)),
+    theme,
+    {
+      width,
+      height,
+      accent: themeColor(theme, ACCENT),
+      focused,
+      cursor: rows.findIndex((row) => row.agent.id === cursor),
+      aside,
+    },
+  );
+  // A row with its mark alone says of no agent which one it is.
+  return width - 8 >= 2 ? box : { ...box, shown: -1 };
 }
 
-/** Lines centred in a `width`×`height` area, dimmed. */
-export function centred(
+/** The whole screen while there is no agent: said in a box, as everything is. */
+export function renderNone(
   lines: readonly string[],
   width: number,
   height: number,
   theme: Theme,
 ): string[] {
-  const top = Math.max(0, Math.floor((height - lines.length) / 2));
-  const body = [
-    ...Array.from({ length: top }, () => ""),
-    ...lines.map((line) => {
-      const pad = Math.max(0, Math.floor((width - visibleWidth(line)) / 2));
-      return theme.fg("dim", `${" ".repeat(pad)}${line}`);
-    }),
-  ];
-  return fill(body, width, height);
-}
-
-/** Blocks of equal height side by side, row by row. */
-export function beside(blocks: readonly string[][], height: number): string[] {
-  return Array.from({ length: height }, (_, row) =>
-    blocks.map((block) => block[row] ?? "").join(""),
-  );
+  return textBox(
+    "Agents",
+    lines.map((line) => theme.fg("dim", line)),
+    0,
+    theme,
+    // Nothing scrolls here, so no count of what is below.
+    {
+      width,
+      height,
+      accent: themeColor(theme, ACCENT),
+      focused: true,
+      counted: false,
+    },
+  ).lines;
 }

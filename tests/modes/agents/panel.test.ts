@@ -8,11 +8,14 @@ import {
   box,
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
+  paneInk,
   paneTitle,
   ROSTER_WIDTH,
   type RosterMark,
   renderRoster,
+  rosterLine,
   rosterOrder,
+  rosterTitle,
   split,
   tile,
 } from "../../../src/modes/agents/panel.ts";
@@ -92,7 +95,11 @@ describe("labels and titles", () => {
       status: "completed",
     });
     expect(agentLabel(agent)).toBeUndefined();
-    expect(paneTitle(agent, 0, true)[1]).toBe("scripted · 9s · ↑1.0k ↓500");
+    expect(paneTitle(agent, 0, true)[1]).toEqual([
+      "scripted",
+      "9s",
+      "↑1.0k ↓500",
+    ]);
   });
 
   it("gathers a run's agents where its first one started", () => {
@@ -112,8 +119,10 @@ describe("labels and titles", () => {
       workflow: { runId: "r", phase: "implement" },
       startedAt: 0,
     });
-    const title = (...args: Parameters<typeof paneTitle>) =>
-      paneTitle(...args).join(" · ");
+    const title = (...args: Parameters<typeof paneTitle>) => {
+      const [name, parts] = paneTitle(...args);
+      return [name, ...parts].join(" · ");
+    };
     expect(title(agent, 252_000, true)).toMatch(
       /^. implement · W3 · scripted · 4m12s · ↑1\.0k ↓500$/,
     );
@@ -159,35 +168,51 @@ describe("labels and titles", () => {
     expect(lines).toHaveLength(5);
     for (const line of lines) expect(visibleWidth(line)).toBe(30);
     for (const width of [2, 3, 5, 14, 15, 16, 17, 30, 60])
-      for (const line of box(
-        "✓ name",
-        ["x"],
-        width,
-        3,
-        theme,
-        false,
-        "W3 · 9s",
-      ))
+      for (const line of box("✓ name", ["x"], width, 3, theme, false, [
+        "W3",
+        "9s",
+      ]))
         expect(visibleWidth(line)).toBe(width);
     // Cut once, though a wide character leaves a column free.
-    const [top = ""] = box("✓ 計画を見直す人", [], 16, 2, theme, false, "9s");
+    const [top = ""] = box("✓ 計画を見直す人", [], 16, 2, theme, false, ["9s"]);
     expect(visibleWidth(top)).toBe(16);
     expect(top.match(/…/g)).toHaveLength(1);
   });
 
-  it("draws a pane's name bold, in the accent with focus, and the rest muted", () => {
-    const top = (focused: boolean) =>
-      box("✓ plan", [], 60, 2, inked, focused, "scrolled · W3")[0];
+  it("gives up whole parts of a title from the end where the pane is narrow, never half of one", () => {
+    const parts = ["orca-two-files", "scripted", "3m20s", "↑1.0k ↓500"];
+    const top = (width: number) =>
+      box("⠧ implement", [], width, 2, theme, false, parts)[0];
+    expect(top(70)).toMatch(
+      /^┌ ⠧ implement · orca-two-files · scripted · 3m20s · ↑1\.0k ↓500 ─+┐$/,
+    );
+    expect(top(54)).toMatch(
+      /^┌ ⠧ implement · orca-two-files · scripted · 3m20s ─+┐$/,
+    );
+    expect(top(40)).toMatch(/^┌ ⠧ implement · orca-two-files ─+┐$/);
+    expect(top(20)).toMatch(/^┌ ⠧ implement ─+┐$/);
+    for (const width of [70, 54, 40, 20, 12])
+      expect(visibleWidth(top(width) ?? "")).toBe(width);
+  });
+
+  it("draws a pane's name bold in the ink of what its agent does, the rest muted, and the border in the accent with the keys", () => {
+    const top = (focused: boolean, ink?: "error" | "accent" | "text") =>
+      box("✓ plan", [], 60, 2, inked, focused, ["scrolled", "W3"], ink)[0];
     expect(top(false)).toContain(
       "<text:<bold: ✓ plan>><muted: · scrolled · W3 >",
     );
-    expect(top(true)).toContain(
-      "<accent:<bold: ✓ plan>><muted: · scrolled · W3 >",
-    );
+    expect(top(false, "error")).toContain("<error:<bold: ✓ plan>>");
+    expect(top(false, "accent")).toContain("<accent:<bold: ✓ plan>>");
+    expect(top(false)).toMatch(/^<borderMuted:┌>/);
+    expect(top(true)).toMatch(/^<accent:┌>/);
+    expect(paneInk(liveAgent("a"))).toBe("accent");
+    expect(paneInk(liveAgent("a", { status: "failed" }))).toBe("error");
+    expect(paneInk(liveAgent("a", { status: "completed" }))).toBe("text");
   });
 });
 
 describe("the roster", () => {
+  const NOW = 200_000;
   /** The one row of a roster as wide as the mode's, without its borders. */
   const row = (
     name: string,
@@ -197,6 +222,7 @@ describe("the roster", () => {
       mark?: RosterMark;
       cursor?: boolean;
       theme?: Theme;
+      width?: number;
     } = {},
   ) => {
     const agent = liveAgent("a", {
@@ -210,80 +236,106 @@ describe("the roster", () => {
         [{ agent, mark: options.mark ?? "shown" }],
         options.cursor ? "a" : undefined,
         true,
-        ROSTER_WIDTH,
+        options.width ?? ROSTER_WIDTH,
         3,
         options.theme ?? theme,
-      )[1] ?? ""
+        NOW,
+      ).lines[1] ?? ""
     );
   };
 
-  it("gives the name its columns first, and the label what is left", () => {
-    for (const name of [
-      "orca-research",
-      "orca-planner",
-      "orca-plan-review",
-      "orca-implement",
-      "orca-code-review",
-      "orca-verify",
-      "orca-doctor",
-    ]) {
-      const only = `│ ● ${name.padEnd(19)}│`;
-      expect(row(name, "/r/orca..research-snapshot-1b2c")).toBe(only);
-      // Of a long directory, too little would be left to tell it by.
-      expect(row(name, "/r/orca-add-rate-limiting")).toBe(only);
-      expect(row(name, "/r/orca-add-rate-limiting-W3")).toBe(
-        `│ ● ${name.padEnd(17)}W3│`,
-      );
-    }
-    expect(row("scout", "/r/orca-add-rate-limiting")).toBe(
-      "│ ● scout orca-add-rat…│",
+  it("gives the name its columns first, with how long it runs at the right edge, and the label only where it fits whole", () => {
+    expect(row("implement", "/r/orca-two-files")).toBe(
+      "│   ● implement    3m20s │",
     );
-    expect(row("scout", "/r/main")).toBe("│ ● scout          main│");
+    expect(row("implement", "/r/orca-two-files", { cursor: true })).toBe(
+      "│ › ● implement    3m20s │",
+    );
+    expect(row("web-research", "/r/x", { status: "failed" })).toBe(
+      "│   ✕ web-research 3m20s │",
+    );
     expect(row("a-name-beyond-every-column", "/r/x-W3")).toBe(
-      "│ ● a-name-beyond-ever…│",
+      "│   ● a-name-beyo… 3m20s │",
+    );
+    expect(row("plan", "/r/orca-add-rate-limiting-W3")).toBe(
+      "│   ● plan  W3     3m20s │",
+    );
+    // With the screen to itself there is room for where it works.
+    expect(row("plan", "/r/orca-two-files", { width: 50 })).toBe(
+      `│   ● plan  orca-two-files${" ".repeat(17)}3m20s │`,
+    );
+    // An agent in a temporary checkout has no label.
+    expect(row("plan", `/r/${scratchName("snapshot")}`, { width: 50 })).toBe(
+      `│   ● plan${" ".repeat(33)}3m20s │`,
     );
     for (const name of ["計画を見直す人", "計画を見直す人と書く人"])
-      expect(visibleWidth(row(name, "/r/orca-x-W3"))).toBe(ROSTER_WIDTH);
+      for (const width of [ROSTER_WIDTH, 12, 9, 6, 4])
+        expect(visibleWidth(row(name, "/r/orca-x-W3", { width }))).toBe(width);
   });
 
-  it("keeps a row's colors to its end, on the cursor and with a cut name too", () => {
-    const codes: Record<string, number> = { error: 31, dim: 32, muted: 33 };
-    const colored = {
-      ...theme,
-      fg: (color: string, text: string) =>
-        `\x1b[${codes[color] ?? 34}m${text}\x1b[39m`,
-      bg: (_color: string, text: string) => `\x1b[44m${text}\x1b[49m`,
-    } as unknown as Theme;
-    const name = "a-name-beyond-every-column";
-    const cut = "a-name-beyond-ever…";
-    const drawn = (options: Parameters<typeof row>[2]) =>
-      row(name, "/r/x", { ...options, theme: colored });
-    for (const cursor of [false, true]) {
-      const [on, off] = cursor ? ["\x1b[44m", "\x1b[49m"] : ["", ""];
-      // No reset within: a cut name's `…` would bring one.
-      expect(drawn({ status: "failed", cursor })).toContain(
-        `${on} \x1b[31m✕ ${cut}\x1b[39m\x1b[33m\x1b[39m${off}`,
-      );
-      expect(drawn({ mark: "hidden", cursor })).toContain(
-        `${on} \x1b[32m○ ${cut}\x1b[39m\x1b[32m\x1b[39m${off}`,
-      );
-    }
-    // The label is muted, and as dim as its name when the agent is hidden.
-    const short = (mark: RosterMark) =>
-      row("plan", "/r/orca-x-W3", { mark, theme: colored });
-    expect(short("shown")).toContain("\x1b[33mW3\x1b[39m");
-    expect(short("hidden")).toContain("\x1b[32mW3\x1b[39m");
+  it("says in its title how many run, and on its last row what is true of all", () => {
+    const rows = (marks: RosterMark[], status: LiveAgent["status"][] = []) =>
+      marks.map((mark, index) => ({
+        agent: liveAgent(`a${index}`, {
+          status: status[index] ?? "running",
+        }),
+        mark,
+      }));
+    const draw = (list: ReturnType<typeof rows>) =>
+      renderRoster(list, "a0", true, 50, 8, theme, NOW).lines;
+    expect(draw(rows(["shown", "shown"]))[0]).toMatch(
+      /^┌ Agents · 2 running ─+┐$/,
+    );
+    expect(draw(rows(["shown", "overflow", "overflow"])).at(-2)).toMatch(
+      /^│ 2 more have no room +│$/,
+    );
+    expect(draw(rows(["shown", "overflow"])).at(-2)).toMatch(
+      /^│ 1 more has no room +│$/,
+    );
+    expect(draw(rows(["hidden", "hidden"])).at(-2)).toMatch(
+      /^│ All that run are hidden · space shows one +│$/,
+    );
+    const ended = draw(rows(["hidden"], ["completed"]));
+    expect(ended[0]).toMatch(/^┌ Agents · none running ─+┐$/);
+    expect(ended.at(-2)).toMatch(/^│ None runs · enter opens one +│$/);
+    expect(rosterTitle(rows(["shown"], ["failed"]))).toBe(
+      "Agents · none running",
+    );
   });
 
-  it("keeps the cursor's agent on screen in a long roster", () => {
+  it("draws a failure in the error ink, a hidden agent dim, and the time muted", () => {
+    const line = (status: LiveAgent["status"], mark: RosterMark) =>
+      rosterLine(
+        { agent: liveAgent("a", { status, endedAt: 1000 }), mark },
+        20,
+        inked,
+        NOW,
+      );
+    expect(line("failed", "shown")).toMatch(
+      /^<error:✕ a><muted: {2}a> +<muted:1s>$/,
+    );
+    expect(line("completed", "hidden")).toMatch(
+      /^<dim:✓ a><dim: {2}a> +<dim:1s>$/,
+    );
+    expect(line("completed", "shown")).toMatch(
+      /^<success:✓> a<muted: {2}a> +<muted:1s>$/,
+    );
+  });
+
+  it("keeps the cursor's agent on screen in a long roster, and says which row was drawn with it", () => {
     const rows = Array.from({ length: 15 }, (_, i) => ({
       agent: liveAgent(`agent-${i}`),
       mark: "shown" as const,
     }));
-    const lines = renderRoster(rows, "agent-14", true, 40, 10, theme);
-    expect(lines).toHaveLength(10);
-    expect(lines.join("\n")).toContain("agent-14");
-    expect(lines[1]).toContain("… 8 more");
+    const frame = renderRoster(rows, "agent-14", true, 40, 10, theme, NOW);
+    expect(frame.lines).toHaveLength(10);
+    expect(frame.lines.join("\n")).toContain("› ● agent-14");
+    expect(frame.lines[1]).toContain("… 8 more");
+    expect(frame.shown).toBe(14);
+    // A box of borders alone drew no row.
+    expect(renderRoster(rows, "agent-14", true, 40, 2, theme, NOW).shown).toBe(
+      -1,
+    );
   });
 
   it("marks the cursor's row with the theme's selection background", () => {
@@ -292,10 +344,18 @@ describe("the roster", () => {
       agent: liveAgent(id),
       mark: "hidden" as const,
     }));
-    renderRoster(rows, "b", true, 40, 10, {
-      ...theme,
-      bg,
-    } as unknown as Theme);
+    renderRoster(
+      rows,
+      "b",
+      true,
+      40,
+      10,
+      {
+        ...theme,
+        bg,
+      } as unknown as Theme,
+      NOW,
+    );
     expect(bg).toHaveBeenCalledOnce();
     expect(bg.mock.calls[0]?.[0]).toBe("selectedBg");
     expect(bg.mock.calls[0]?.[1]).toContain("○ b");

@@ -13,6 +13,7 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import {
   afterEach,
@@ -192,9 +193,17 @@ describe("agents mode entry and empty states", () => {
     const view = mount(new FakeSource());
     view.send("a");
     expect(view.active()).toBe("agents");
-    expect(view.text()).toContain("(no subagents in this session)");
+    expect(view.text()).toContain("No agents in this session.");
     view.send(ESC);
     expect(view.active()).toBe("other");
+  });
+
+  it("promises no rows below in a state that does not scroll, however small the screen", () => {
+    const view = mount(new FakeSource(), 40, 5);
+    view.send("a");
+    expect(view.text()).toContain("No agents in this session.");
+    expect(view.text()).not.toContain("more below");
+    expect(view.screen().at(-1)).toMatch(/esc close $/);
   });
 
   it("shows this session's running agents side by side", () => {
@@ -221,9 +230,7 @@ describe("agents mode entry and empty states", () => {
     let visited: FakeSource | undefined = objective;
     const view = mount(hub, 160, 40, () => visited);
     view.send("a");
-    expect(view.text()).toContain(
-      "(no subagents since this objective was opened)",
-    );
+    expect(view.text()).toContain("No agents since this objective was opened.");
     objective.agents = [liveAgent("theirs")];
     expect(paneNames(view.screen())).toEqual(["theirs"]);
     view.send(ESC);
@@ -265,17 +272,24 @@ describe("agents mode entry and empty states", () => {
     expect(source.agents[0]?.acknowledged).toBeUndefined();
   });
 
-  it("keeps the roster up with a notice when every agent is hidden", () => {
+  it("gives the roster the screen, and says so, when every agent is hidden", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan")];
     const view = mount(source, 80, 30);
-    view.send("a", "j", " ");
-    const text = view.text();
-    expect(text).toContain("(all agents hidden · space to show)");
-    expect(text).toMatch(/○ plan/);
+    view.send("a", " ");
+    const lines = view.screen();
+    expect(lines[0]).toMatch(/^┌ Agents · 1 running ─+┐$/);
+    expect(lines[0]).toHaveLength(80);
+    expect(lines[1]).toMatch(/^│ › ○ plan .*\d+m │$/);
+    expect(lines.at(-3)).toMatch(
+      /^│ All that run are hidden · space shows one +│$/,
+    );
+    expect(lines.at(-1)).toMatch(
+      /^ enter zoom · space show +\? keys · esc close $/,
+    );
     expect(source.leased()).toEqual([]);
-    // The roster is up now, and its cursor is where the keys go.
-    view.send("j", " ");
+    // The cursor is where the keys go.
+    view.send(" ");
     expect(paneNames(view.screen())).toEqual(["plan"]);
   });
 
@@ -297,11 +311,12 @@ describe("agents mode entry and empty states", () => {
     expect(text).toMatch(/✕ repair/);
     expect(text).toMatch(/✓ done/);
     expect(text).toMatch(/■ cancelled/);
-    view.send("j", "x");
+    // It runs no more: the last row offers to take it off, and x does.
+    expect(view.screen().at(-1)).toContain("space hide · x dismiss · tab");
+    view.send("x");
     expect(source.dismissed).toEqual(["repair"]);
-    expect(view.text()).toContain(
-      "(no subagents running · enter on one to open it)",
-    );
+    expect(view.text()).toContain("None runs · enter opens one");
+    expect(view.text()).toMatch(/› ✓ done/);
   });
 
   it("takes note of a failure once its transcript is before the user, and starts on the agent a notification opened", () => {
@@ -332,12 +347,14 @@ describe("agents mode entry and empty states", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("done", { status: "completed", endedAt: 1000 })];
     const view = mount(source);
-    view.send("a", "j", ENTER);
+    view.send("a", ENTER);
     expect(paneNames(view.screen())).toEqual(["done"]);
     expect(view.text()).toContain("done says hello");
-    view.send(ESC, ESC);
+    // One step back: all of them again, and it keeps its pane.
+    view.send(ESC);
+    expect(view.active()).toBe("agents");
     expect(paneNames(view.screen())).toEqual(["done"]);
-    view.send("j", " ");
+    view.send(" ");
     expect(paneNames(view.screen())).toEqual([]);
     expect(source.leased()).toEqual([]);
   });
@@ -365,7 +382,7 @@ describe("agents mode visibility", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan"), liveAgent("review")];
     const view = mount(source);
-    view.send("a", "j", " ", ESC, ESC);
+    view.send("a", " ", ESC);
     expect(view.active()).toBe("other");
     source.agents.push(liveAgent("implement"));
     view.send("a");
@@ -377,7 +394,7 @@ describe("agents mode visibility", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan"), liveAgent("review")];
     const view = mount(source);
-    view.send("a", "j", " ", ESC, ESC);
+    view.send("a", " ", ESC);
     view.mode.reset();
     view.send("a");
     expect(paneNames(view.screen())).toEqual(["plan", "review"]);
@@ -392,8 +409,8 @@ describe("a key acts only on what a frame drew", () => {
       liveAgent("done", { status: "failed", endedAt: 1000 }),
     ];
     const view = mount(source);
-    view.send("a", "j");
-    expect(view.text()).toMatch(/● plan/);
+    view.send("a");
+    expect(view.text()).toMatch(/› ● plan/);
     // The frame has the cursor on plan: these come before another one.
     view.fast("j", " ", "x", ENTER);
     expect(source.dismissed).toEqual([]);
@@ -402,14 +419,131 @@ describe("a key acts only on what a frame drew", () => {
     expect(source.dismissed).toEqual(["done"]);
   });
 
-  it("acts on no roster row while the roster is not on screen", () => {
+  it("offers no zoom from the list for the one transcript that has the room already, and enter makes no step of it", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan")];
+    const view = mount(source, 120, 30);
+    view.send("a");
+    expect(view.text()).toMatch(/› ● plan/);
+    expect(view.screen().at(-1)).not.toContain("zoom");
+    view.send(ENTER, ESC);
+    // One step: out.
+    expect(view.active()).toBe("other");
+  });
+
+  it("offers no zoom for the one transcript a short screen has room for, and holds no zoomed pane past its end", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan"), liveAgent("review")];
-    // Two panes above each other, and no room for the roster beside them.
-    const view = mount(source, 80, 30);
-    view.send("a", "j", " ", "x", ENTER);
+    // One tile beside the list: plan's has all the room there is.
+    const short = mount(source, 120, 12);
+    short.send("a");
+    expect(paneNames(short.screen())).toEqual(["plan"]);
+    expect(short.screen().at(-1)).not.toContain("zoom");
+    short.send(ENTER, ESC);
+    expect(short.active()).toBe("other");
+    // The other one has none: for it the key does something.
+    short.send("a", "j");
+    expect(short.screen().at(-1)).toContain("enter zoom");
+    short.send(ESC);
+    const holder = globalThis as Record<symbol, unknown>;
+    delete holder[Symbol.for("orca.pi/modal-registry")];
+    delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+
+    // Zoomed and back, then the focus on the other: when it ends, its pane goes.
+    const view = mount(source, 120, 30);
+    view.send("a", TAB, ENTER, ESC, TAB);
     expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+    source.agents = [
+      liveAgent("plan", { status: "completed", endedAt: 1000 }),
+      liveAgent("review"),
+    ];
+    expect(paneNames(view.screen())).toEqual(["review"]);
+  });
+
+  it("dismisses no agent of a list too narrow to say its name", () => {
+    const source = new FakeSource();
+    source.agents = [
+      liveAgent("one", { status: "completed", endedAt: 1000 }),
+      liveAgent("two", { status: "completed", endedAt: 1000 }),
+    ];
+    const view = mount(source, 8, 12);
+    view.send("a", "x", ENTER, " ");
     expect(source.dismissed).toEqual([]);
+    expect(view.screen().at(-1)).toMatch(/esc/);
+    const wider = (view.mode.renderScreen?.(12, 12, theme) ?? []).join("\n");
+    expect(wider).toContain("on");
+    view.fast("x");
+    expect(source.dismissed).toEqual(["one"]);
+  });
+
+  it("has no roster under 80 columns, and no cursor there that a key moves or acts on", () => {
+    const source = new FakeSource();
+    source.agents = [
+      liveAgent("plan"),
+      liveAgent("review"),
+      liveAgent("done", { status: "completed", endedAt: 1000 }),
+    ];
+    // Two panes above each other, and no roster beside them.
+    const view = mount(source, 79, 30);
+    view.send("a");
+    expect(view.text()).not.toContain("┌ Agents");
+    expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+    // No key brings one, and none is offered.
+    view.send("R");
+    expect(view.text()).not.toContain("┌ Agents");
+    expect(view.screen().at(-1)).not.toContain("R list");
+    // These go to the pane that has the keys, which is drawn so.
+    view.send("j", "j", "G", "x", ENTER);
+    expect(source.dismissed).toEqual([]);
+    expect(paneNames(view.screen())).toEqual(["plan"]);
+    view.send(ESC);
+    // On a wider screen the roster is back, its cursor where it was: on the first.
+    const wide = (view.mode.renderScreen?.(120, 30, theme) ?? []).map((line) =>
+      stripVTControlCharacters(line),
+    );
+    expect(wide[1]).toMatch(/^│ › ● plan /);
+    // Space hides the agent whose pane the frame drew with the keys.
+    view.send(" ");
+    expect(paneNames(view.screen())).toEqual(["review"]);
+  });
+
+  it("acts on no agent whose pane has room for its borders alone", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("lost", { status: "failed", endedAt: 1000 })];
+    for (const height of [2, 3]) {
+      const view = mount(source, 79, height);
+      view.send("a", "x", " ", ENTER);
+      expect(source.dismissed).toEqual([]);
+      expect(view.screen().at(-1)).not.toContain("x dismiss");
+      view.send(ESC);
+      const holder = globalThis as Record<symbol, unknown>;
+      delete holder[Symbol.for("orca.pi/modal-registry")];
+      delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+    }
+    // Nor on a roster row that has none.
+    const view = mount(source, 120, 2);
+    view.send("a", "x");
+    expect(source.dismissed).toEqual([]);
+  });
+
+  it("shows its keys on ?, where none acts, and acts on nothing before the agents are drawn again", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("lost", { status: "failed", endedAt: 1000 })];
+    const view = mount(source, 120, 30);
+    view.send("a", "?");
+    const keys = view.screen();
+    expect(keys[0]).toMatch(/^┌ Agents · keys ─+┐$/);
+    expect(view.text()).toMatch(/x +take one that ended off the list/);
+    expect(view.text()).toMatch(/R +take the list of agents off the screen/);
+    expect(keys.at(-1)?.trim()).toBe("esc back");
+    view.send("x", " ");
+    expect(source.dismissed).toEqual([]);
+    view.send(ESC);
+    // The last frame was the keys.
+    view.fast("x");
+    expect(source.dismissed).toEqual([]);
+    view.send("x");
+    expect(source.dismissed).toEqual(["lost"]);
   });
 });
 
@@ -419,16 +553,18 @@ describe("agents mode layout", () => {
     source.agents = [liveAgent("plan"), liveAgent("review")];
     for (const [width, height] of [
       [49, 40],
-      [160, 7],
+      [160, 6],
     ] as const) {
       const view = mount(source, width, height);
       view.send("a");
       expect(paneNames(view.screen())).toEqual(["plan"]);
+      // With a roster, that is the first box.
+      if (width >= 80) view.send(TAB);
       view.send(TAB);
       expect(paneNames(view.screen())).toEqual(["review"]);
       view.send(SHIFT_TAB);
       expect(paneNames(view.screen())).toEqual(["plan"]);
-      view.send(ESC, ESC);
+      view.send(ESC);
       const holder = globalThis as Record<symbol, unknown>;
       delete holder[Symbol.for("orca.pi/modal-registry")];
       delete holder[Symbol.for("orca.pi/modal-previous-factory")];
@@ -439,42 +575,101 @@ describe("agents mode layout", () => {
     const source = new FakeSource();
     source.agents = ["a1", "a2", "a3", "a4"].map((id) => liveAgent(id));
     // Room for two panes beside the roster, one row high.
-    const view = mount(source, 24 + 100, 12);
+    const view = mount(source, 26 + 100, 12);
     view.send("a");
     expect(paneNames(view.screen())).toEqual(["a1", "a2"]);
-    expect(view.text()).toContain("+2 not tiled");
+    expect(view.text()).toContain("2 more have no room");
     view.send(TAB, TAB, TAB);
     expect(paneNames(view.screen())).toEqual(["a1", "a3"]);
     expect(source.leased()).toEqual(["a1", "a3"]);
   });
 
-  it("zooms with enter and unwinds zoom, then focus, then the mode with Escape", () => {
+  it("zooms with enter, and Escape is one step back each time: all of them, then out", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan"), liveAgent("review")];
     const view = mount(source);
-    view.send("a", "j", "j", ENTER);
+    view.send("a", "j", ENTER);
     expect(paneNames(view.screen())).toEqual(["review"]);
+    expect(view.screen().at(-1)).toMatch(/esc back $/);
+    // It has the screen already: enter does nothing more, and is not offered.
+    view.send(ENTER);
+    expect(paneNames(view.screen())).toEqual(["review"]);
+    expect(view.screen().at(-1)).not.toContain("enter");
     view.send(ESC);
     expect(view.active()).toBe("agents");
     expect(paneNames(view.screen())).toEqual(["plan", "review"]);
-    view.send(ESC);
-    expect(view.active()).toBe("agents");
+    expect(view.screen().at(-1)).toMatch(/esc close $/);
     view.send(ESC);
     expect(view.active()).toBe("other");
     expect(source.leased()).toEqual([]);
     expect(source.listeners.size).toBe(0);
   });
 
-  it("toggles the roster with r", () => {
+  it("stops the roster's cursor at its ends, and moves it by the page keys too", () => {
+    const source = new FakeSource();
+    source.agents = ["a1", "a2", "a3"].map((id) => liveAgent(id));
+    const view = mount(source);
+    const at = () => /› . (\w+)/.exec(view.text())?.[1];
+    view.send("a");
+    expect(at()).toBe("a1");
+    view.send("k");
+    expect(at()).toBe("a1");
+    view.send("G");
+    expect(at()).toBe("a3");
+    view.send("j", PAGE_DOWN);
+    expect(at()).toBe("a3");
+    view.send("g");
+    expect(at()).toBe("a1");
+    view.send(CTRL_D);
+    expect(at()).not.toBe("a1");
+    expect(view.text()).not.toContain("scrolled");
+  });
+
+  it("acts on no agent that became another thing since the frame: none is dismissed that the frame showed running", () => {
+    const source = new FakeSource();
+    const plan = liveAgent("plan");
+    source.agents = [plan];
+    const view = mount(source, 160, 20);
+    view.send("a");
+    expect(view.screen().at(-1)).not.toContain("x dismiss");
+    // It fails, and the key comes before a frame says so.
+    Object.assign(plan, { status: "failed", endedAt: 1000 });
+    view.fast("x");
+    expect(source.dismissed).toEqual([]);
+    expect(view.screen().at(-1)).toContain("x dismiss");
+    view.fast("x");
+    expect(source.dismissed).toEqual([plan.id]);
+  });
+
+  it("hides no agent by the key that the frame offered to show it", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan"), liveAgent("review")];
+    const view = mount(source, 160, 20);
+    view.send("a");
+    view.send(" ");
+    expect(view.screen().at(-1)).toContain("space show");
+    expect(view.text()).toMatch(/› ◌ plan|› . plan/);
+    // Two presses before a frame: the second is not for what the row said.
+    view.fast(" ");
+    view.fast(" ");
+    expect(view.screen().at(-1)).toContain("space hide");
+  });
+
+  it("takes the roster off and puts it back with R, and r only draws again", () => {
     const source = new FakeSource();
     source.agents = [liveAgent("plan")];
     const view = mount(source, 160, 20);
     view.send("a");
-    expect(view.text()).toContain("┌ agents");
+    expect(view.text()).toContain("┌ Agents · 1 running");
     view.send("r");
-    expect(view.text()).not.toContain("┌ agents");
-    view.send("r");
-    expect(view.text()).toContain("┌ agents");
+    expect(view.text()).toContain("┌ Agents · 1 running");
+    view.send("R");
+    expect(view.text()).not.toContain("┌ Agents");
+    // The keys are in the pane then, which is drawn so.
+    view.send(" ");
+    expect(view.text()).toContain("All that run are hidden");
+    view.send(" ", "R");
+    expect(view.text()).toContain("┌ Agents · 1 running");
   });
 });
 
@@ -537,90 +732,162 @@ describe("agents mode pane keys", () => {
     expect(view.text()).not.toContain("scrolled");
   });
 
-  it("keeps j and k on the roster while tiled, and focuses the first pane for a scroll key", () => {
+  it("scrolls no transcript that tab went to since the last frame", () => {
+    const source = new FakeSource();
+    source.agents = long("plan", "review");
+    const view = mount(source, 79, 24);
+    view.send("a");
+    // The frame has plan's pane focused: tab and the keys after it come before another.
+    view.send(PAGE_UP);
+    expect(view.text()).toMatch(/plan · scrolled/);
+    view.fast(TAB, "g", PAGE_UP, "k");
+    expect(view.text()).not.toMatch(/review · scrolled/);
+    view.fast(PAGE_UP);
+    expect(view.text()).toMatch(/review · scrolled/);
+    // And from the roster to a pane on a wide screen.
+    view.send(ESC);
+    const holder = globalThis as Record<symbol, unknown>;
+    delete holder[Symbol.for("orca.pi/modal-registry")];
+    delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+    const wide = mount(source, 160, 21);
+    wide.send("a");
+    wide.fast(TAB, PAGE_UP);
+    expect(wide.text()).not.toContain("scrolled");
+  });
+
+  it("sends every scroll key to the box that has the keys: the roster, then a pane", () => {
     const source = new FakeSource();
     source.agents = long("plan", "review");
     const view = mount(source, 160, 21);
     view.send("a");
     view.screen();
-    view.send("j", "k");
+    view.send("j", "k", PAGE_UP, CTRL_U, "g");
     expect(view.text()).not.toContain("scrolled");
-    view.send(PAGE_UP);
+    view.send(TAB, PAGE_UP);
     expect(view.text()).toMatch(/plan · scrolled/);
     expect(view.text()).not.toMatch(/review · scrolled/);
-    view.send(ENTER, ENTER, "G", TAB, CTRL_U);
+    view.send("G", TAB, CTRL_U, "k");
+    expect(view.text()).not.toMatch(/plan · scrolled/);
     expect(view.text()).toMatch(/review · scrolled/);
-  });
-
-  it("lets a pinned roster take j and k where one pane is all that fits", () => {
-    const source = new FakeSource();
-    source.agents = [
-      ...long("plan"),
-      liveAgent("done", { status: "completed", endedAt: 1000 }),
-    ];
-    const view = mount(source, 60, 21);
-    view.send("a");
-    view.screen();
-    view.send("k");
-    expect(view.text()).toContain("scrolled");
-    view.send("r");
-    view.screen();
-    view.send("j", "j", ENTER);
-    expect(paneNames(view.screen())).toEqual(["done"]);
   });
 
   it("scrolls the pane under the pointer with the wheel, wherever the focus is", () => {
     const source = new FakeSource();
     source.agents = long("plan", "review", "implement");
     // Two columns of 50 beside the roster, two rows.
-    const view = mount(source, 124, 21);
+    const view = mount(source, 126, 21);
     const wheel = (x: number, y: number, rows = -4) =>
       view.mode.scroller?.()?.({ rows }, { x, y });
     const scrolled = () =>
       [...view.text().matchAll(/(\w+) · scrolled/g)].map((match) => match[1]);
     view.send("a", TAB);
     view.screen();
-    wheel(3, 3);
+    // Over the roster its cursor moves, though a pane has the keys.
+    expect(view.text()).toMatch(/› ● plan/);
+    wheel(3, 3, 1);
     expect(scrolled()).toEqual([]);
-    wheel(24 + 50, 9);
+    expect(view.text()).toMatch(/› ● review/);
+    wheel(26 + 50, 9);
     expect(scrolled()).toEqual(["review"]);
-    wheel(24, 10);
+    wheel(26, 10);
     expect(scrolled()).toEqual(["review", "implement"]);
     // Where no pane is, and on the row of the keys.
-    wheel(24 + 50, 10);
-    wheel(24, 20);
+    wheel(26 + 50, 10);
+    wheel(26, 20);
+    wheel(3, 20, 1);
     expect(scrolled()).toEqual(["review", "implement"]);
-    wheel(24, 10, 4);
+    expect(view.text()).toMatch(/› ● review/);
+    wheel(26, 10, 4);
     expect(scrolled()).toEqual(["review"]);
   });
 
-  it("says its keys on the last row, whole ones only", () => {
+  it("offers on the last row what does something now, whole keys only, and the way out at every width", () => {
     const source = new FakeSource();
     source.agents = long("plan", "review");
-    const list = "ctrl+u/d pgup/dn g/G scroll · j/k list · tab pane";
-    const pane = "j/k ctrl+u/d pgup/dn g/G scroll · tab next · ctrl+o tools";
+    const row = (left: string, right: string, width: number) =>
+      ` ${left}${" ".repeat(width - left.length - right.length - 2)}${right} `;
     for (const [width, tiledKeys, paneKeys] of [
       [
         160,
-        `${list} · ctrl+o tools · t think · enter zoom · space hide · x dismiss · r roster`,
-        `${pane} · t think · esc back`,
+        "enter zoom · space hide · tab next box · t thinking · ctrl+o tools · R list on/off",
+        "space hide · tab next agent · t thinking · ctrl+o tools · R list on/off",
       ],
-      [80, `${list} · ctrl+o tools · t think`, `${pane} · t think · esc back`],
-      [60, list, pane],
+      [
+        80,
+        "enter zoom · space hide · tab next box · t thinking",
+        "space hide · tab next agent · t thinking · ctrl+o tools",
+      ],
+      [
+        60,
+        "enter zoom · space hide · tab next box",
+        "space hide · tab next agent",
+      ],
+      // One transcript has all the room there is: nothing to zoom into.
+      [32, "space hide", undefined],
     ] as const) {
       const view = mount(source, width, 21);
       view.send("a");
       const tiled = view.screen();
       expect(tiled).toHaveLength(21);
-      expect(tiled.at(-1)).toBe(` ${tiledKeys}`);
+      expect(tiled.at(-1)).toBe(row(tiledKeys, "? keys · esc close", width));
       view.send(ENTER);
       const zoomed = view.screen();
       expect(zoomed).toHaveLength(21);
-      expect(zoomed.at(-1)).toBe(` ${paneKeys}`);
-      view.send(ESC, ESC, ESC);
+      expect(zoomed.at(-1)).toBe(
+        paneKeys === undefined
+          ? row(tiledKeys, "? keys · esc close", width)
+          : row(paneKeys, "? keys · esc back", width),
+      );
+      view.send(ESC, ESC);
       const holder = globalThis as Record<symbol, unknown>;
       delete holder[Symbol.for("orca.pi/modal-registry")];
       delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+    }
+  });
+
+  it("is exactly the screen at every size, with esc on its last row", () => {
+    const source = new FakeSource();
+    source.agents = [
+      ...long("plan", "review"),
+      liveAgent("done", { status: "completed", endedAt: 1000 }),
+    ];
+    const view = mount(source);
+    view.send("a");
+    for (const keys of [[], [TAB], [ENTER], [ESC, " ", " "]] as const) {
+      view.send(...keys);
+      for (const [width, height] of [
+        [120, 30],
+        [80, 24],
+        [79, 24],
+        [40, 10],
+        [20, 5],
+        [8, 2],
+        [3, 1],
+        [0, 0],
+      ] as const) {
+        const lines = view.mode.renderScreen?.(width, height, theme) ?? [];
+        expect(lines).toHaveLength(height);
+        for (const line of lines)
+          expect(visibleWidth(stripVTControlCharacters(line))).toBe(width);
+        if (height > 0 && width >= 3) expect(lines.at(-1)).toContain("esc");
+      }
+    }
+    view.send(ESC, ESC);
+    const holder = globalThis as Record<symbol, unknown>;
+    delete holder[Symbol.for("orca.pi/modal-registry")];
+    delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+    const none = mount(new FakeSource());
+    none.send("a");
+    for (const [width, height] of [
+      [120, 30],
+      [80, 24],
+      [20, 5],
+      [3, 1],
+    ] as const) {
+      const lines = none.mode.renderScreen?.(width, height, theme) ?? [];
+      expect(lines).toHaveLength(height);
+      for (const line of lines) expect(visibleWidth(line)).toBe(width);
+      expect(lines.at(-1)).toContain("esc");
     }
   });
 
