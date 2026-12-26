@@ -366,7 +366,7 @@ export function listBox(
     rows
       .slice(index * span, index * span + span)
       .map((row, part) => `${index === at && part === 0 ? mark : " "} ${row}`);
-  // Windowed by items; what is left out either side is one row, where an item's would be.
+  // Windowed by items; what is left out either side is counted where an item would be.
   const window = windowed(
     Array.from({ length: count }, (_, index) => String(index)),
     at,
@@ -379,7 +379,6 @@ export function listBox(
   for (const entry of window.rows) {
     if (entry.startsWith("more ")) {
       body.push(theme.fg("dim", `  … ${entry.slice(5)} more`));
-      for (let rest = 1; rest < span; rest++) body.push("");
       continue;
     }
     const index = Number(entry);

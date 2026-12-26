@@ -400,11 +400,13 @@ Whatever comes up by itself and is yours to look at is in one list, and in no ch
 says its head, and `n` in normal mode shows all of it, the newest first.
 
 ```
- NOTIFICATIONS  4
- ▸ ! objective  Gear, sockets and seals   Build plan 1?                          4m
-   ✕ agent      scout                     failed after 2m 10s                    9m
-   ✓ objective  Chi stances as cards      its build ended · Finished             1h
-   · health     checks                    The checks may be out of date
+┌ Notifications · 4 · 1 needs you ─────────────────────────────────────────────────┐
+│ › ! objective  Gear, sockets and seals   Build plan 1?                        4m │
+│   ✕ agent      scout                     failed after 2m 10s                  9m │
+│   ✓ objective  Chi stances as cards      its build ended · Finished           1h │
+│   · health     checks                    The checks may be out of date           │
+└──────────────────────────────────────────────────────────────────────────────────┘
+ enter open                                                      ? keys · esc close
 ```
 
 Each row has a mark, where it comes from, a title, what there is to say and since when. The mark
@@ -421,11 +423,14 @@ for what is only to know.
 
 - A row stays until what it says is over. Nothing is marked as seen, and nothing is kept of what
   is gone: the list is what is true now, so a `/reload` shows the same.
-- **`enter`** opens the row, and **`x`** hides it where that is yours to do. On a row that
-  cannot be hidden, one line says why. `x` is for what the row says: when it says something
-  else by the time you press, nothing is hidden and the row is drawn anew. A title or a reason
-  too long for its column ends in `…` after its last whole word.
-- `j` / `k` and the other scroll keys move, and `esc` goes back.
+- **`enter`** opens the row, and **`x`** hides it where that is yours to do: the last row of
+  the screen offers `x hide` only on such a row. On one that cannot be hidden, the last line
+  of the box says why. `x` is for what the row says: when it says something else by the time
+  you press, nothing is hidden and the row is drawn anew. A title or a reason too long for its
+  column ends in `…` after its last whole word, and under 100 columns the reason has a line of
+  its own under the title.
+- `j` / `k` and the other scroll keys move and stop at the ends, `r` asks every source again,
+  `?` shows the keys, and `esc` closes.
 - **An objective** is one row, by what it asks first, then its unread reply, then what ended
   there last. Nothing is said of what you stopped or of a build another Pi ran, and having an
   objective on screen in the `o` view ends none. `enter` opens it as `/obj open` does. What the

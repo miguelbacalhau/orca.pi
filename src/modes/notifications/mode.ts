@@ -1,12 +1,13 @@
-import { matchesKey } from "@earendil-works/pi-tui";
 import {
   createScreenMode,
+  type ModeContext,
   type ModeDefinition,
+  moveCursor,
+  runKey,
   type Screen,
   type ScreenStack,
   type Scroll,
   scrollKey,
-  scrollRows,
 } from "../../core/modal/api.ts";
 import {
   followNotifications,
@@ -14,9 +15,10 @@ import {
   notifications,
   refreshNotifications,
 } from "../../core/notifications/api.ts";
-import { ACCENT, renderList } from "./panel.ts";
+import { loadedVersion, versionLine } from "../../session/version/api.ts";
+import { ACCENT, listKeys, renderList } from "./panel.ts";
 
-export { renderList } from "./panel.ts";
+export { listKeys, renderList } from "./panel.ts";
 
 /** How often the ages are drawn again while nothing else changes. */
 export const AGE_MS = 30_000;
@@ -81,44 +83,51 @@ export function createNotificationsMode(
       ? source.list().find((item) => item.key === selected)
       : undefined;
 
-  /** The rows the last frame gave the items. */
+  /** The items a page of the last frame had. */
   let room = 0;
   /** Moves the cursor as a scroll says: the list is its window, so that is how it scrolls. */
   const move = (by: Scroll): void => {
-    const rows = source.list();
     // Before a frame there is no cursor to move.
-    if (selected === undefined || !rows.length) return;
-    const step = scrollRows(by, room);
-    const cursor = rows.findIndex((item) => item.key === selected);
-    const next =
-      step === "start"
-        ? 0
-        : step === "end"
-          ? rows.length - 1
-          : cursor < 0
-            ? // The row it was on is gone: it comes back at the nearer end.
-              step > 0
-              ? 0
-              : rows.length - 1
-            : Math.min(rows.length - 1, Math.max(0, cursor + step));
-    selected = rows[next]?.key;
+    if (selected === undefined) return;
+    const before = selected;
+    selected = moveCursor(
+      source.list().map((item) => item.key),
+      selected,
+      by,
+      room,
+    );
+    // What was said of a row is not said of the next one, by the wheel either.
+    if (selected !== before) note = undefined;
   };
-
-  const list = (): Screen => ({
-    scroll: move,
-    handleInput(data, mode) {
-      note = undefined;
-      const by = scrollKey(data);
-      if (by) move(by);
-      else if (matchesKey(data, "enter")) note = subject()?.open(mode);
-      else if (data === "x") {
+  /** The list's keys, each doing what it says for the one a frame drew selected. */
+  const keys = () =>
+    listKeys(subject(), {
+      open: (mode) => {
+        note = subject()?.open(mode);
+      },
+      hide: (mode: ModeContext) => {
         const item = subject();
         // Opening shows all there is of it; a dismissal is for what was read.
         if (item && item.revision !== revision)
           note = "It says something else by now: x hides what you see";
         else if (item?.dismiss) item.dismiss(mode);
         else if (item) note = item.stays ?? "It cannot be hidden";
-      }
+      },
+    });
+
+  const list = (): Screen => ({
+    scroll: move,
+    keys,
+    onCover() {
+      drawn = undefined;
+    },
+    handleInput(data, mode) {
+      note = undefined;
+      const by = scrollKey(data);
+      if (by) move(by);
+      // What changed without a word, as records another Pi wrote.
+      else if (data === "r") source.refresh?.();
+      else runKey(keys(), data, mode, definition.screens.offered);
       mode.requestRender();
     },
     render(width, height, theme) {
@@ -148,6 +157,11 @@ export function createNotificationsMode(
     entryKey: "n",
     inRoom: true,
     color: ACCENT,
+    title: "Notifications",
+    about: () => {
+      const version = loadedVersion();
+      return version && versionLine(version);
+    },
     root: list,
     onEnter: (mode) => {
       reset();

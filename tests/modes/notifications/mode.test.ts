@@ -33,7 +33,9 @@ const theme = {
 } as unknown as Theme;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the colors are escapes.
 const uncolored = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
-const plain = (line: string) => uncolored(line).replace(/\s+/g, " ").trim();
+/** A row's words: without its colors, the sides of its box and its rules. */
+const plain = (line: string) =>
+  uncolored(line).replace(/[│─]/g, "").replace(/\s+/g, " ").trim();
 
 const NOW = 1_800_000_000_000;
 const minutes = (ago: number) => NOW - ago * 60_000;
@@ -124,14 +126,16 @@ function open(start: Listed[] = [gear(), cards(), agent(), checks()]) {
 }
 /** The row the cursor is on. */
 const cursor = (lines: string[]) =>
-  lines.find((line) => line.startsWith("▸")) ?? "";
+  lines.find((line) => line.startsWith("›")) ?? "";
 
 afterEach(() => vi.useRealTimers());
 
 describe("the list of notifications", () => {
-  it("says how many there are, and of each its urgency as a symbol, its source, what it is about, why and since when", () => {
-    const { lines } = renderList(
-      { items: [gear(), cards(), agent(), checks()], now: NOW },
+  const all = () => [gear(), cards(), agent(), checks()];
+
+  it("says in its title how many there are and how many need you, and of each its urgency, its source, what it is about, why and since when", () => {
+    const { lines, shown } = renderList(
+      { items: all(), now: NOW },
       120,
       10,
       theme,
@@ -139,35 +143,108 @@ describe("the list of notifications", () => {
     expect(lines).toHaveLength(10);
     for (const line of lines) expect(visibleWidth(line)).toBe(120);
     expect(lines.map(plain).filter(Boolean)).toEqual([
-      "NOTIFICATIONS 4",
-      "▸ ! objective Gear: dropped gear rolls 3 to 5 filled sockets (#285) Build plan 1? 4m",
+      "┌ Notifications · 4 · 1 needs you ┐",
+      "› ! objective Gear: dropped gear rolls 3 to 5 filled sockets (#285) Build plan 1? 4m",
       "✓ objective Cards: push, pull, jump and swap (#181) its build ended · 5 of 5 phases 20m",
       "✕ agent web-research failed after 2m 31m",
       "· health checks The checks drifted from their sources",
-      "enter open · x hide · j/k ctrl+u/d pgup/dn g/G scroll · esc back",
+      "└┘",
+      // The cursor is on a question, which cannot be hidden: x is not offered.
+      "enter open ? keys · esc close",
     ]);
+    expect(shown).toBe("objective:gear");
+    // What needs the user is said in its color, the title in sentence case.
+    expect(lines[0]).toContain(inked("warning", "1 needs you"));
+    expect(lines[0]).not.toContain("NOTIFICATIONS");
     // The urgency has its color beside its symbol, the source that of its mode.
     expect(lines[1]).toContain(inked("warning", "!"));
     expect(lines[2]).toContain(inked("success", "✓"));
     expect(lines[3]).toContain(inked("error", "✕"));
     expect(lines[4]).toContain(inked("muted", "·"));
     expect(lines[3]).toContain(inked("accent", "agent    "));
+    // The age is at the right edge of the box, a column from its border.
+    expect(uncolored(lines[1] ?? "")).toMatch(/ 4m │$/);
+    expect(uncolored(lines[2] ?? "")).toMatch(/ 20m │$/);
+  });
+
+  it("offers x only for a row that can be hidden, and nothing for an empty list", () => {
+    const hint = (selected: string | undefined, items = all()) =>
+      plain(
+        renderList(
+          { items, now: NOW, ...(selected ? { selected } : {}) },
+          120,
+          10,
+          theme,
+        ).lines.at(-1) ?? "",
+      );
+    expect(hint("objective:gear")).toBe("enter open ? keys · esc close");
+    expect(hint("objective:cards")).toBe(
+      "enter open · x hide ? keys · esc close",
+    );
+    expect(hint(undefined, [])).toBe("? keys · esc close");
+    // A cursor whose row is gone has nothing to act on.
+    expect(hint("objective:gone")).toBe("? keys · esc close");
+  });
+
+  it("gives the reason a row of its own under 100 columns, with the bar on both", () => {
+    const bars: string[] = [];
+    const barred = {
+      ...theme,
+      bg: (_: string, text: string) => {
+        bars.push(plain(text));
+        return text;
+      },
+    } as unknown as Theme;
+    const { lines, room } = renderList(
+      { items: all(), now: NOW, selected: "objective:cards" },
+      80,
+      23,
+      barred,
+    );
+    expect(lines).toHaveLength(23);
+    for (const line of lines) expect(visibleWidth(line)).toBe(80);
+    expect(lines.map(plain).slice(0, 9)).toEqual([
+      "┌ Notifications · 4 · 1 needs you ┐",
+      "! objective Gear: dropped gear rolls 3 to 5 filled sockets (#285) 4m",
+      "Build plan 1?",
+      "› ✓ objective Cards: push, pull, jump and swap (#181) 20m",
+      "its build ended · 5 of 5 phases",
+      "✕ agent web-research 31m",
+      "failed after 2m",
+      "· health checks",
+      "The checks drifted from their sources",
+    ]);
+    // The reason starts under the title.
+    const at = (line: string | undefined, text: string) =>
+      uncolored(line ?? "").indexOf(text);
+    expect(at(lines[4], "its build")).toBe(at(lines[3], "Cards"));
+    expect(bars).toEqual([
+      "› ✓ objective Cards: push, pull, jump and swap (#181) 20m",
+      "its build ended · 5 of 5 phases",
+    ]);
+    // A page is as many notifications as fit, not as many rows.
+    expect(room).toBe(10);
   });
 
   it("cuts a title and a reason between two words, and says with … that it did", () => {
     const setup = item("health", "setup", {
-      title: "Gear: dropped gear rolls 3 to 5 filled sockets",
+      title: "Gear: dropped gear rolls 3 to 5 filled sockets and more of them",
       reason:
-        "No setup script yet: new worktrees get only the files git tracks",
+        "No setup script yet: new worktrees get only the files git tracks and nothing else at all",
     });
     const whole = new Set(`${setup.title} ${setup.reason}`.split(" "));
-    for (const width of [60, 70, 80, 90]) {
-      const row = plain(
-        renderList({ items: [setup], now: NOW }, width, 6, theme).lines[1] ??
-          "",
+    for (const width of [40, 60, 80, 100, 110]) {
+      const { lines } = renderList(
+        { items: [setup], now: NOW },
+        width,
+        6,
+        theme,
       );
-      expect(row).toContain("…");
-      for (const word of row.split(/\s+/).slice(3))
+      const rows = [lines[1], ...(width < 100 ? [lines[2]] : [])].map((line) =>
+        plain(line ?? ""),
+      );
+      expect(rows.join(" ")).toContain("…");
+      for (const word of rows.join(" ").split(/\s+/).slice(3))
         expect(whole, `${word} at ${width}`).toContain(
           word.endsWith("…")
             ? [...whole].find(
@@ -184,9 +261,9 @@ describe("the list of notifications", () => {
     });
     expect(
       plain(
-        renderList({ items: [wide], now: NOW }, 63, 6, theme).lines[1] ?? "",
+        renderList({ items: [wide], now: NOW }, 44, 6, theme).lines[1] ?? "",
       ),
-    ).toBe("▸ · objective Internationalization Should I translate… now");
+    ).toBe("› · objective Internationalization now");
     // Only a word wider than its room is cut inside.
     expect(
       plain(
@@ -197,28 +274,36 @@ describe("the list of notifications", () => {
           theme,
         ).lines[1] ?? "",
       ),
-    ).toMatch(/ x+… /);
+    ).toMatch(/ x+…$/);
   });
 
-  it("says that nothing waits, fits any size, and keeps the title on a narrow one", () => {
+  it("says once that nothing waits, in its box, and offers no key for it", () => {
     const empty = renderList({ items: [], now: NOW }, 60, 6, theme);
     expect(empty.lines.map(plain).filter(Boolean)).toEqual([
-      "NOTIFICATIONS",
+      "┌ Notifications ┐",
       "Nothing waits for you.",
-      // The keys that do not fit go whole, the least needed first.
-      "enter open · x hide · j/k ctrl+u/d pgup/dn g/G scroll",
+      "└┘",
+      "? keys · esc close",
     ]);
     expect(empty.shown).toBeUndefined();
+  });
+
+  it("fits every size, and its last row always says escape", () => {
     for (const [width, height] of [
       [200, 40],
+      [120, 30],
+      [119, 30],
+      [80, 24],
+      [80, 18],
       [59, 8],
       [30, 5],
       [12, 4],
       [5, 3],
+      [3, 2],
       [0, 0],
       [80, 1],
-    ]) {
-      const { lines } = renderList(
+    ] as const) {
+      const { lines, shown } = renderList(
         { items: [gear(), cards()], now: NOW, note: "It stays" },
         width,
         height,
@@ -226,12 +311,72 @@ describe("the list of notifications", () => {
       );
       expect(lines).toHaveLength(height);
       for (const line of lines) expect(visibleWidth(line)).toBe(width);
+      if (height > 0 && width >= 3)
+        expect(plain(lines.at(-1) ?? "")).toMatch(/esc/);
+      // A cursor is said to be drawn only where its row is, and on a box
+      // wide enough for a title every drawn cursor is one a key acts on.
+      const cursor = lines.some((line) => uncolored(line).includes("›"));
+      if (shown !== undefined) expect(cursor).toBe(true);
+      if (width >= 30) expect(shown !== undefined).toBe(cursor);
     }
-    const narrow = renderList({ items: [gear()], now: NOW }, 50, 6, theme);
-    expect(plain(narrow.lines[1] ?? "")).toMatch(
-      /^▸ ! objective Gear: dropped gear rolls 3.* 4m$/,
+    // A title that is an ellipsis alone names nothing: no key acts on its row.
+    const narrow = renderList(
+      { items: [gear(), cards()], now: NOW },
+      24,
+      12,
+      theme,
     );
-    expect(narrow.lines[1]).not.toContain("Build plan");
+    expect(narrow.lines.map(plain).join("\n")).not.toMatch(/Ge|Ca/);
+    expect(narrow.shown).toBeUndefined();
+    // With two letters of it, it does.
+    const wider = renderList(
+      { items: [gear(), cards()], now: NOW },
+      27,
+      12,
+      theme,
+    );
+    expect(wider.lines.map(plain)[1]).toMatch(/Ge…/);
+    expect(wider.shown).toBe(gear().key);
+    // Four rows have one for the list: the item is there on its first row alone, and can be opened.
+    const short = renderList({ items: [gear()], now: NOW }, 80, 4, theme);
+    expect(short.shown).toBe(gear().key);
+    expect(short.lines.map(plain)[1]).toMatch(/^› ! objective Gear/);
+    // Five have one for what is said of the last key, too.
+    const said = renderList(
+      { items: [gear()], now: NOW, note: "It stays" },
+      80,
+      5,
+      theme,
+    );
+    expect(said.shown).toBe(gear().key);
+    expect(said.lines.map(plain).slice(1, 3)).toEqual([
+      expect.stringMatching(/^› ! objective Gear/),
+      "It stays",
+    ]);
+    // Two rows have no room for a row of the list: no key is offered for one.
+    const two = renderList({ items: [gear()], now: NOW }, 80, 2, theme);
+    expect(plain(two.lines[1] ?? "")).toBe("? keys · esc close");
+    expect(two.shown).toBeUndefined();
+  });
+
+  it("says what the last key came to on the last row of the box", () => {
+    const { lines } = renderList(
+      {
+        items: all(),
+        now: NOW,
+        note: "It waits for your answer: enter opens it",
+      },
+      120,
+      14,
+      theme,
+    );
+    expect(plain(lines.at(-3) ?? "")).toBe(
+      "It waits for your answer: enter opens it",
+    );
+    expect(lines.at(-3)).toContain(
+      inked("warning", "It waits for your answer: enter opens it"),
+    );
+    expect(plain(lines.at(-2) ?? "")).toBe("└┘");
   });
 
   it("draws foreign text as one line of plain text", () => {
@@ -254,9 +399,9 @@ describe("the list of notifications", () => {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: that none is left is the point.
     expect(uncolored(lines.join(""))).not.toMatch(/[\x00-\x1f]/);
     expect(plain(lines[1] ?? "")).toBe(
-      "▸ · health checks and more first second",
+      "› · health checks and more first second",
     );
-    expect(plain(lines[3] ?? "")).toBe("why not");
+    expect(plain(lines.at(-3) ?? "")).toBe("why not");
   });
 
   it("scrolls to the cursor and says how many more there are", () => {
@@ -273,7 +418,17 @@ describe("the list of notifications", () => {
     expect(shown).toBe("agent:a20");
     const text = lines.map(plain);
     expect(text.filter((line) => /… \d+ more/.test(line))).toHaveLength(2);
-    expect(cursor(text)).toMatch(/^▸ · agent a20 /);
+    expect(cursor(text)).toMatch(/^› · agent a20 /);
+    // With a row for each of two it does the same, by notifications.
+    const narrow = renderList(
+      { items: many, selected: "agent:a20", now: NOW },
+      80,
+      12,
+      theme,
+    );
+    expect(narrow.room).toBe(4);
+    expect(narrow.shown).toBe("agent:a20");
+    expect(cursor(narrow.lines.map(plain))).toMatch(/^› · agent a20 /);
   });
 });
 
@@ -303,6 +458,13 @@ describe("the notifications mode", () => {
     expect(f.render()).toContain("It waits for your answer: enter opens it");
     f.send("j");
     expect(f.render()).not.toContain("It waits for your answer");
+    // Nor does it stay beside another row that the wheel went to.
+    f.send("k");
+    f.render();
+    f.send("x");
+    expect(f.render()).toContain("It waits for your answer: enter opens it");
+    f.def.scroller?.()?.({ rows: 1 });
+    expect(f.render().join("\n")).not.toContain("It waits for your answer");
     f.send("x");
     expect(goes.dismiss).toHaveBeenCalledExactlyOnceWith(f.mode);
     // One that says neither still gets a line.
@@ -345,20 +507,52 @@ describe("the notifications mode", () => {
     expect(second.open).toHaveBeenCalledExactlyOnceWith(g.mode);
   });
 
-  it("has the list asked anew as it is entered, and is labelled to fit the mode's box", () => {
+  it("has the list asked anew as it is entered and on r, and is labelled to fit the mode's box", () => {
     const f = open();
     expect(f.source.refresh).toHaveBeenCalledTimes(1);
     expect(f.def.label).toBe("notif");
+    f.send("r");
+    expect(f.source.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows its keys on ?, where no key acts, and Escape is back at the list", () => {
+    const one = cards();
+    const f = open([one]);
+    f.send("?");
+    const text = f.render(120, 30);
+    expect(text[0]).toBe("┌ Notifications · keys ┐");
+    expect(text.join("\n")).toMatch(/enter open what it is about/);
+    expect(text.join("\n")).toMatch(/x hide it, where it may be hidden/);
+    expect(text.at(-1)).toBe("esc back");
+    for (const key of ["x", "\r"]) f.send(key);
+    expect(one.dismiss).not.toHaveBeenCalled();
+    expect(one.open).not.toHaveBeenCalled();
+    expect(f.def.onEscape?.(f.mode)).toBe(true);
+    // Back, and before the list is drawn again: the last frame was the keys.
+    f.def.handleInput("x", f.mode);
+    f.def.handleInput("\r", f.mode);
+    expect(one.dismiss).not.toHaveBeenCalled();
+    expect(one.open).not.toHaveBeenCalled();
+    expect(cursor(f.render())).toMatch(/^› ✓ objective Cards/);
+    expect(f.def.onEscape?.(f.mode)).toBe(false);
+  });
+
+  it("stops at the ends of the list", () => {
+    const f = open();
+    f.send("k");
+    expect(cursor(f.render())).toMatch(/^› ! objective Gear/);
+    for (let press = 0; press < 9; press++) f.send("j");
+    expect(cursor(f.render())).toMatch(/^› · health checks/);
   });
 
   it("keeps the cursor on its notification as the list changes, and never moves to another when that one is gone", () => {
     const f = open();
     f.send("j");
-    expect(cursor(f.render())).toMatch(/^▸ ✓ objective Cards/);
+    expect(cursor(f.render())).toMatch(/^› ✓ objective Cards/);
     // Others come before it: it is still the one.
     f.set([item("agent", "new", { since: NOW }), gear(), cards(), checks()]);
     expect(f.mode.requestRender).toHaveBeenCalled();
-    expect(cursor(f.render())).toMatch(/^▸ ✓ objective Cards/);
+    expect(cursor(f.render())).toMatch(/^› ✓ objective Cards/);
     // It is resolved: no row has the cursor, and no key acts.
     const left = [gear(), agent(), checks()];
     f.set(left);
@@ -372,7 +566,7 @@ describe("the notifications mode", () => {
     expect(f.render().join("\n")).not.toContain("cannot be hidden");
     // The cursor comes back at the nearer end, by a key.
     f.send("j");
-    expect(cursor(f.render())).toMatch(/^▸ ! objective Gear/);
+    expect(cursor(f.render())).toMatch(/^› ! objective Gear/);
   });
 
   it("acts on the row a frame drew the cursor on, never on one that came since", () => {
@@ -408,11 +602,11 @@ describe("the notifications mode", () => {
   it("scrolls by the cursor, with the keys every screen has", () => {
     const f = open();
     f.def.screens.current.scroll?.(scrollKey("G") as never);
-    expect(cursor(f.render())).toMatch(/^▸ · health checks/);
+    expect(cursor(f.render())).toMatch(/^› · health checks/);
     f.def.screens.current.scroll?.({ rows: -1 });
-    expect(cursor(f.render())).toMatch(/^▸ ✕ agent/);
+    expect(cursor(f.render())).toMatch(/^› ✕ agent/);
     f.send("g");
-    expect(cursor(f.render())).toMatch(/^▸ ! objective Gear/);
+    expect(cursor(f.render())).toMatch(/^› ! objective Gear/);
   });
 
   it("follows the list only while it is open, and has the ages go on by a slow clock", () => {
@@ -428,7 +622,7 @@ describe("the notifications mode", () => {
     expect(f.mode.requestRender).toHaveBeenCalledTimes(1);
     // A visit begins at the top again.
     f.def.onEnter?.(f.mode);
-    expect(cursor(f.render())).toMatch(/^▸ ! objective Gear/);
+    expect(cursor(f.render())).toMatch(/^› ! objective Gear/);
     f.def.onExit?.(f.mode);
   });
 });

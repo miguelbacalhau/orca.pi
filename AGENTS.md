@@ -1151,7 +1151,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   that cannot be dismissed says why (`stays`), and one opens in another mode with itself
   selected through `selectIn`, which that mode takes once as it is entered (`takeSelection`).
   A title or a reason is a model's or a file's, so it is drawn through `plainText`, and cut
-  between two words (`wordsWithin`). A mode
+  between two words (`wordsWithin`). Its keys are `listKeys` (`panel.ts`): `x` is hinted only
+  for an item with a `dismiss`, and what a key came to is the `note`, the box's last row. A mode
   whose name is wider than the mode's box (`MODE_LABEL_WIDTH`) has a `label`, as this one.
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,

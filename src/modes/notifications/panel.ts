@@ -1,15 +1,18 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import {
-  fill,
-  hints,
+  listBox,
   padTo,
   plainText,
+  screenOf,
   shape,
-  windowed,
   wordsWithin,
 } from "../../core/layout/api.ts";
-import { SCROLL_HINT } from "../../core/modal/api.ts";
+import {
+  type KeyGroup,
+  type ModeContext,
+  screenHints,
+} from "../../core/modal/api.ts";
 import { age, type Listed, URGENCY } from "../../core/notifications/api.ts";
 import { type ModeColor, paint, themeColor } from "../../core/theme/api.ts";
 
@@ -30,18 +33,52 @@ export interface ListView {
 const clean = (text: string): string =>
   plainText(text).replace(/\s+/g, " ").trim();
 
-const KEYS = `enter open · x hide · ${SCROLL_HINT} · esc back`;
 /** Columns between two cells of a row. */
 const GAP = 2;
-/** Below this many columns a row keeps its title and gives up the reason. */
-const NARROW = 60;
+/** From this many columns a row has its reason beside its title; under it, on a row of its own. */
+const WIDE = 100;
 
 /**
- * The list: how many there are, and a row for each, the newest first: its
- * urgency as a symbol in its color, its source in the color of that, what
- * it is about, why it is here and since when. Exactly `height` rows, with
- * the key of the one whose row it drew the cursor on (`shown`), if it drew
- * one, and how many rows the items got (`room`).
+ * The keys of the list, for the notification `item` they would act on:
+ * `enter` opens whatever it is about, and `x` is offered only for one that
+ * its source lets the user hide; on another it says why that one stays,
+ * which is an answer and no offer. `acts` is what the mode does for each.
+ */
+export function listKeys(
+  item: Listed | undefined,
+  acts: { open?(mode: ModeContext): void; hide?(mode: ModeContext): void } = {},
+): KeyGroup[] {
+  return [
+    {
+      title: "A notification",
+      keys: [
+        {
+          keys: ["enter"],
+          does: "open what it is about, in its own mode or its chat",
+          hint: "open",
+          on: item !== undefined,
+          ...(acts.open ? { run: acts.open } : {}),
+        },
+        {
+          keys: ["x"],
+          does: "hide it, where it may be hidden; else say why it stays",
+          ...(item?.dismiss ? { hint: "hide" } : {}),
+          on: item !== undefined,
+          ...(acts.hide ? { run: acts.hide } : {}),
+        },
+      ],
+    },
+  ];
+}
+
+/**
+ * The list in its box: how many there are and how many need the user in
+ * its title, and an item for each, the newest first: its urgency as a
+ * symbol in its color, its source in the color of that, what it is about,
+ * why it is here and since when. On a narrow screen the reason has a row
+ * of its own. What the last key came to is the box's last row. Exactly
+ * `height` rows, with the key of the one whose row it drew the cursor on
+ * (`shown`), if it drew one, and how many items a page has (`room`).
  */
 export function renderList(
   view: ListView,
@@ -52,93 +89,103 @@ export function renderList(
   const [columns, rows] = shape(width, height);
   const { items } = view;
   const ink = themeColor(theme, ACCENT);
-  const top = truncateToWidth(
-    ` ${paint(theme, ink, "NOTIFICATIONS")}${items.length ? `  ${items.length}` : ""}`,
-    columns,
-  );
-  const note =
-    view.note === undefined
-      ? []
-      : [theme.fg("warning", truncateToWidth(` ${clean(view.note)}`, columns))];
-  const foot = hints(KEYS, columns, theme);
-  // The heading, a blank row under the items, the note and the keys.
-  const depth = Math.max(0, rows - 3 - note.length);
+  const needing = items.filter(({ urgency }) => urgency === "needs").length;
+  const title = [
+    "Notifications",
+    ...(items.length ? [String(items.length)] : []),
+    ...(needing
+      ? [
+          theme.fg(
+            URGENCY.needs.color,
+            `${needing} need${needing === 1 ? "s" : ""} you`,
+          ),
+        ]
+      : []),
+  ].join(" · ");
+  const wide = columns >= WIDE;
+  // Between the borders: a column either side, and the cursor's two.
+  const inner = Math.max(0, columns - 6);
   const sources = Math.max(0, ...items.map(({ source }) => source.length));
   const ages = items.map(({ since }) =>
     since === undefined ? "" : age(since, view.now),
   );
   const aged = Math.max(0, ...ages.map((text) => text.length));
-  // The cursor's mark, the symbol, the source, and the age at the end.
-  const fixed = 1 + 2 + 2 + sources + GAP + (aged ? GAP + aged : 0);
-  const free = Math.max(0, columns - fixed);
+  // The symbol, the source, and the age at the end.
+  const lead = 2 + sources + GAP;
+  const free = Math.max(0, inner - lead - (aged ? GAP + aged : 0));
   const titles = items.map(({ title }) => clean(title));
-  const widest = Math.max(0, ...titles.map((title) => visibleWidth(title)));
-  const narrow = columns < NARROW;
   const reasons = items.map(({ reason }) => clean(reason));
+  const widest = Math.max(0, ...titles.map((text) => visibleWidth(text)));
   const wordiest = Math.max(0, ...reasons.map((text) => visibleWidth(text)));
-  // The title has what it needs while the reasons have theirs, and half of
-  // what is free at the least.
-  const titled = narrow
-    ? free
-    : Math.min(
+  // Beside each other the title has what it needs while the reasons have
+  // theirs, and half of what is free at the least.
+  const titled = wide
+    ? Math.min(
         widest,
         Math.max(Math.floor((free - GAP) / 2), free - GAP - wordiest, 0),
-      );
-  const reasoned = narrow ? 0 : Math.max(0, free - titled - GAP);
+      )
+    : free;
+  const reasoned = wide
+    ? Math.max(0, free - titled - GAP)
+    : Math.max(0, inner - lead);
+  // Under each other an item has two rows, where the box has them beside
+  // what is said of the last key: on a shorter one it is its first row alone.
+  const two =
+    !wide && Math.max(0, rows - 3) - (view.note === undefined ? 0 : 1) >= 2;
+  const drawn = items.flatMap((item, index) => {
+    const { symbol, color } = URGENCY[item.urgency];
+    const head = `${theme.fg(color, symbol)} ${paint(
+      theme,
+      themeColor(theme, item.color),
+      item.source.padEnd(sources),
+    )}${" ".repeat(GAP)}`;
+    const reason = theme.fg(
+      "muted",
+      wordsWithin(reasons[index] ?? "", reasoned),
+    );
+    const said = padTo(wordsWithin(titles[index] ?? "", titled), titled);
+    const first =
+      wide && reasoned ? `${said}${" ".repeat(GAP)}${reason}` : said;
+    const when = aged
+      ? `${" ".repeat(GAP)}${theme.fg("dim", (ages[index] ?? "").padStart(aged))}`
+      : "";
+    const row = `${padTo(`${head}${first}`, inner - visibleWidth(when))}${when}`;
+    return two ? [row, `${" ".repeat(lead)}${reason}`] : [row];
+  });
   const cursor =
     view.selected === undefined
       ? Math.min(0, items.length - 1)
       : items.findIndex((item) => item.key === view.selected);
-  const drawn = items.map((item, index) => {
-    const { symbol, color } = URGENCY[item.urgency];
-    const cells = [
-      padTo(wordsWithin(titles[index] ?? "", titled), titled),
-      ...(reasoned
-        ? [
-            theme.fg(
-              "muted",
-              padTo(wordsWithin(reasons[index] ?? "", reasoned), reasoned),
-            ),
-          ]
-        : []),
-      ...(aged ? [theme.fg("dim", (ages[index] ?? "").padStart(aged))] : []),
-    ];
-    return truncateToWidth(
-      ` ${index === cursor ? paint(theme, ink, "▸") : " "} ${theme.fg(color, symbol)} ${paint(
-        theme,
-        themeColor(theme, item.color),
-        item.source.padEnd(sources),
-      )}${" ".repeat(GAP)}${cells.join(" ".repeat(GAP))}`,
-      columns,
-    );
+  const frame = listBox(title, drawn, theme, {
+    width: columns,
+    height: Math.max(0, rows - 1),
+    accent: ink,
+    focused: true,
+    cursor,
+    span: two ? 2 : 1,
+    empty: "Nothing waits for you.",
+    ...(view.note === undefined
+      ? {}
+      : { aside: [theme.fg("warning", clean(view.note))] }),
   });
-  const shown = windowed(drawn, cursor, depth, (count) =>
-    theme.fg("dim", `     … ${count} more`),
-  );
-  const body =
-    depth < 1
-      ? []
-      : shown.rows.length
-        ? shown.rows
-        : [
-            theme.fg(
-              "dim",
-              truncateToWidth("   Nothing waits for you.", columns),
-            ),
-          ];
-  const under = depth >= 1 && shown.selected >= 0 ? items[cursor] : undefined;
+  // Only a row with room for what names the item shows it: its title whole,
+  // or two letters of it at the least. An ellipsis alone names nothing.
+  const name = titles[frame.shown] ?? "";
+  const named = wordsWithin(name, titled);
+  const under =
+    frame.shown >= 0 &&
+    free > 0 &&
+    (named === name || named.replace("…", "").length >= 2)
+      ? items[frame.shown]
+      : undefined;
   return {
-    // The keys stay on the last row, whatever is above them.
-    lines: fill(
-      [
-        ...fill([top, ...body, "", ...note], columns, Math.max(0, rows - 1)),
-        foot,
-      ],
+    lines: screenOf(
+      frame.lines,
+      screenHints(listKeys(under), "close", columns, theme),
       columns,
       rows,
     ),
-    // Only a row with room for what names the item shows it.
-    ...(under && free > 0 ? { shown: under.key } : {}),
-    room: depth,
+    ...(under ? { shown: under.key } : {}),
+    room: frame.room,
   };
 }
