@@ -3890,9 +3890,12 @@ export class LoopExecutor {
       /** It judged the tip, for good or ill. */
       settled?: true;
     };
-    /** `finalAcceptance`, said to run for as long as it does (`ActiveLoop.accepting`). */
+    /**
+     * `finalAcceptance`, which says that it runs (`ActiveLoop.accepting`)
+     * once its workflow does: a stop while it gets ready, waiting for a
+     * login, ends the build with no acceptance at all.
+     */
     const accepted = async (): Promise<FinalOutcome> => {
-      accepting = true;
       try {
         return await finalAcceptance();
       } finally {
@@ -3966,6 +3969,7 @@ export class LoopExecutor {
       if (!manifest) throw new Error("No final attempt to run");
       const plan = latest.plan as InstalledPlan;
       const after = lastDone(plan, journalEvents(repo, key));
+      accepting = true;
       handle = runAttempt(
         pi,
         ctx,

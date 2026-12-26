@@ -163,7 +163,8 @@ const nine = {
     "package.json",
     "bun.lock",
     "packages/services/checkout/package.json",
-    "tools/bootstrap/install-everything.sh",
+    // No extension, as many a script: nothing in its shape says path.
+    "tools/bootstrap/install-everything",
   ],
   checks: [
     ...both,
@@ -172,6 +173,9 @@ const nine = {
     "packages/services/checkout/tsconfig.json",
   ],
 };
+
+/** Every file the fixtures name: each is a fact, whatever it looks like. */
+const SOURCES = [...new Set([...nine.setup, ...nine.checks])];
 
 const said = (pill: { level: Said["level"]; text: string; closed?: string }) =>
   pill satisfies NoticeData;
@@ -425,6 +429,22 @@ describe("what a notice says", () => {
               tokens.filter((one) => one === token),
               `${token} twice`,
             ).toHaveLength(1);
+          // Nor a file the fixtures name, whatever its shape (`Makefile`, a
+          // script without an extension): once at most in what the closed
+          // row says, where it may be the example of a count, and once in
+          // what opening it adds, the whole list.
+          const closed = new Set(shownNotice(data, false).text.split("\n"));
+          for (const part of [true, false]) {
+            const words = lines
+              .filter((line) => closed.has(line) === part)
+              .flatMap((line) => line.split(/\s+/))
+              .map((word) => word.replace(/^[("'`[]+|[)"'`\],;:.…]+$/g, ""));
+            for (const file of SOURCES)
+              expect(
+                words.filter((one) => one === file).length,
+                `${file} twice`,
+              ).toBeLessThanOrEqual(1);
+          }
           // The first line is the finding: no path, no version.
           expect(lines[0]).not.toMatch(/^\/|^\S+\/\S+\/|^Orca[: ]\S*\d/);
           if (!expanded)

@@ -9184,7 +9184,9 @@ describe("the rows an attempt freezes", () => {
     });
     const loop = await executor.start(s.ctx, s.repo, s.key);
     await reached;
-    loop.stop("now");
+    // Not said to run yet: a stop here, of either kind, ends with none.
+    expect(loop.accepting()).toBe(false);
+    loop.stop("after");
     release();
     const outcome = await loop.done;
     expect(outcome).toMatchObject({
