@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
+import { projectSkillPaths } from "./claude-project.ts";
 import { createJsonlReader } from "./jsonl.ts";
 import { piOutage } from "./outage.ts";
 import { findOnPath } from "./path.ts";
@@ -98,6 +99,18 @@ export function piArgs(
         ? ["--tools", request.tools.join(",")]
         : ["--no-tools"]),
     );
+  // Without discovered extensions no child has the one that shows pi the
+  // repository's `.claude/skills`, so each is named, by its file. Never the user's own:
+  // an answer must not depend on whose machine it came from. Only as pi
+  // offers a project's skills itself: in a worktree that is trusted, and to
+  // an agent with a tool to open one, since pi lists none without. Pi's own
+  // discovery comes first, so a skill it found keeps its name.
+  const opens =
+    request.tools === undefined ||
+    request.tools.some((tool) => tool === "read" || tool === "bash");
+  if (request.approve && opens)
+    for (const skill of projectSkillPaths(request.cwd))
+      args.push("--skill", skill);
   return args;
 }
 

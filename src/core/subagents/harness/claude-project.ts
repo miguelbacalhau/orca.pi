@@ -2,8 +2,9 @@
  * What the Claude adapter reads from the target worktree itself, so that a
  * stage gets the repository's setup whether or not the user ever trusted
  * the workspace in Claude Code: the project instructions, the project
- * skills' names and the `.mcp.json` servers. Nothing here reads the user's
- * own Claude files.
+ * skills' names and the `.mcp.json` servers. The pi adapter takes the
+ * skills' files from here. Nothing here reads the user's own Claude
+ * files.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -137,12 +138,11 @@ export function instructionExcludes(
 }
 
 /**
- * The names of the project skills visible from `cwd`: every directory with
- * a `SKILL.md` under a `.claude/skills/` between the worktree's top level
- * and `cwd`.
+ * Every directory with a `SKILL.md` under a `.claude/skills/` between the
+ * worktree's top level and `cwd`, top down.
  */
-export function projectSkills(cwd: string): string[] {
-  const names = new Set<string>();
+function skillDirectories(cwd: string): { name: string; dir: string }[] {
+  const found: { name: string; dir: string }[] = [];
   for (const dir of worktreeDirectories(cwd)) {
     const skills = path.join(dir, ".claude", "skills");
     let entries: string[];
@@ -152,9 +152,37 @@ export function projectSkills(cwd: string): string[] {
       continue;
     }
     for (const name of entries.sort())
-      if (fs.existsSync(path.join(skills, name, "SKILL.md"))) names.add(name);
+      if (fs.existsSync(path.join(skills, name, "SKILL.md")))
+        found.push({ name, dir: path.join(skills, name) });
   }
-  return [...names];
+  return found;
+}
+
+/** The names of the project skills visible from `cwd` (`skillDirectories`). */
+export function projectSkills(cwd: string): string[] {
+  return [...new Set(skillDirectories(cwd).map((skill) => skill.name))];
+}
+
+/**
+ * The `SKILL.md` of each of those skills, for a harness that is handed
+ * paths: only one that is the project's own (`projectFile`), and the file
+ * itself, since a harness handed a directory may look further in it than
+ * was checked. Any other is left out, as a harness leaves out a skill it
+ * cannot load, and so is a hidden directory, a backup say, whose name could
+ * take a live skill's.
+ */
+export function projectSkillPaths(cwd: string): string[] {
+  const top = worktreeDirectories(cwd)[0] ?? cwd;
+  return skillDirectories(cwd)
+    .filter((skill) => !skill.name.startsWith("."))
+    .map((skill) => path.join(skill.dir, "SKILL.md"))
+    .filter((file) => {
+      try {
+        return projectFile(file, top) !== undefined;
+      } catch {
+        return false;
+      }
+    });
 }
 
 /** The `.mcp.json` servers a stage passes, and the ones it had to leave out. */

@@ -294,6 +294,11 @@ model sees each one's name and description and loads it when a task matches; `/s
 it by hand. A project's skills are left out while you do not trust the project. After adding a
 skill, run `/reload`.
 
+Orca's agents on the pi harness load none of the extensions Pi would find, so Orca names them
+the project's `.claude/skills` itself, and never your own: the agents of an objective (research,
+planning, reviews, the build, spikes) and the doctor's, where they have a tool to read a file
+with. The drafters of `/commit` and `/pr create` get none.
+
 ### A status footer
 
 From left to right the footer shows:

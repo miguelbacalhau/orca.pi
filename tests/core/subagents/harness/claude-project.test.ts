@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   instructionExcludes,
+  projectSkillPaths,
   projectSkills,
   readProjectInstructions,
   readProjectMcp,
@@ -179,6 +180,29 @@ describe("projectSkills", () => {
     });
     expect(projectSkills(top)).toEqual(["audit", "release"]);
     expect(projectSkills(worktree())).toEqual([]);
+  });
+});
+
+describe("projectSkillPaths", () => {
+  it("names each skill's SKILL.md top down, and none that is hidden or not the project's own", () => {
+    const top = worktree({
+      ".claude/skills/release/SKILL.md": "",
+      ".claude/skills/.old/SKILL.md": "",
+      ".claude/skills/draft/notes.md": "",
+      "shared/audit/SKILL.md": "",
+      "packages/.claude/skills/release/SKILL.md": "",
+    });
+    const outside = worktree({ "mine/SKILL.md": "" });
+    const skills = path.join(top, ".claude", "skills");
+    // A link to another directory of the worktree is that skill.
+    fs.symlinkSync("../../shared/audit", path.join(skills, "audit"));
+    fs.symlinkSync(path.join(outside, "mine"), path.join(skills, "mine"));
+    expect(projectSkillPaths(path.join(top, "packages"))).toEqual([
+      path.join(skills, "audit", "SKILL.md"),
+      path.join(skills, "release", "SKILL.md"),
+      path.join(top, "packages", ".claude", "skills", "release", "SKILL.md"),
+    ]);
+    expect(projectSkills(top)).toEqual([".old", "audit", "mine", "release"]);
   });
 });
 

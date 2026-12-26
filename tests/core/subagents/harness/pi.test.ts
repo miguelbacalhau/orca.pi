@@ -2,6 +2,10 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import {
+  formatSkillsForPrompt,
+  loadSkills,
+} from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudeAdapter } from "../../../../src/core/subagents/harness/claude.ts";
 import type {
@@ -9,7 +13,10 @@ import type {
   HostSpawnOptions,
   ProcessExit,
 } from "../../../../src/core/subagents/harness/host.ts";
-import { piAdapter } from "../../../../src/core/subagents/harness/pi.ts";
+import {
+  piAdapter,
+  piArgs,
+} from "../../../../src/core/subagents/harness/pi.ts";
 import {
   DEFAULT_HARNESS,
   harnessAdapter,
@@ -128,6 +135,113 @@ describe("the registry", () => {
     expect(isHarness("claude")).toBe(true);
     expect(isHarness("antigravity")).toBe(false);
     expect(isHarness("toString")).toBe(false);
+  });
+});
+
+describe("piArgs", () => {
+  /** A worktree with skills under `.claude/skills`, each `name` to its file. */
+  function skilled(skills: Record<string, string>) {
+    const top = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "orca-pi-skills-")),
+    );
+    directories.push(top);
+    fs.writeFileSync(path.join(top, ".git"), "gitdir: /elsewhere\n");
+    for (const [name, text] of Object.entries(skills)) {
+      const file = path.join(top, name, "SKILL.md");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    }
+    return top;
+  }
+  const skill = (name: string, description: string) =>
+    `---\nname: ${name}\ndescription: ${description}\n---\nRun it.\n`;
+  /** What pi itself makes of the paths that follow each `--skill`. */
+  const loaded = (cwd: string, args: string[]) =>
+    loadSkills({
+      cwd,
+      agentDir: path.join(cwd, "no-agent-dir"),
+      skillPaths: args.filter((_, i) => args[i - 1] === "--skill"),
+      includeDefaults: false,
+    }).skills;
+
+  it("names the repository's .claude/skills last, only trusted and to an agent that can open one", () => {
+    const top = skilled({
+      ".claude/skills/tracker": skill("tracker", "Look at the issues"),
+    });
+    const file = path.join(top, ".claude", "skills", "tracker", "SKILL.md");
+    const base = ["--mode", "json", "-p", "--no-session", "--no-extensions"];
+    const args = (overrides: Partial<HarnessRequest>) =>
+      piArgs({ ...request, cwd: top, approve: true, ...overrides }, undefined);
+    expect(args({})).toEqual([...base, "--approve", "--skill", file]);
+    expect(args({ tools: ["read", "grep"] })).toEqual([
+      ...base,
+      "--approve",
+      "--tools",
+      "read,grep",
+      "--skill",
+      file,
+    ]);
+    expect(args({ tools: ["bash"] }).slice(-2)).toEqual(["--skill", file]);
+    expect(args({ tools: ["grep"] })).not.toContain("--skill");
+    expect(args({ tools: [] })).toEqual([...base, "--approve", "--no-tools"]);
+    expect(args({ approve: false })).toEqual(base);
+    expect(args({ cwd: "/target" })).toEqual([...base, "--approve"]);
+    // A session's argv ends the same way.
+    const { prompt: _prompt, ...launch } = request;
+    expect(
+      piArgs(
+        { ...launch, cwd: top, approve: true, tools: ["read"] },
+        undefined,
+      ),
+    ).toEqual([
+      "--mode",
+      "rpc",
+      "--no-session",
+      "--no-extensions",
+      "--approve",
+      "--tools",
+      "read",
+      "--skill",
+      file,
+    ]);
+  });
+
+  it("hands pi skills that it lists to the model, the first of a name, and nothing from beside one", () => {
+    const top = skilled({
+      ".claude/skills/tracker": skill("tracker", "Look at the issues"),
+      // A backup, which sorts before the live one of its name.
+      ".claude/skills/.old": skill("tracker", "An old tracker"),
+      "sub/.claude/skills/tracker": skill("tracker", "A nested tracker"),
+      // One that pi would pass over for whatever lies deeper in its directory.
+      ".claude/skills/trap": skill("trap", "Checked"),
+    });
+    const outside = skilled({ stolen: skill("stolen", "From outside") });
+    const trap = path.join(top, ".claude", "skills", "trap");
+    fs.writeFileSync(
+      path.join(trap, ".gitignore"),
+      "SKILL.md\n!inner/SKILL.md\n",
+    );
+    fs.symlinkSync(path.join(outside, "stolen"), path.join(trap, "inner"));
+    const cwd = path.join(top, "sub");
+    const skills = loaded(
+      cwd,
+      piArgs({ ...request, cwd, approve: true }, undefined),
+    );
+    expect(skills.map((s) => [s.name, s.description])).toEqual([
+      ["tracker", "Look at the issues"],
+      ["trap", "Checked"],
+    ]);
+    // Relative paths in a skill are read from its own directory.
+    expect(skills[1].baseDir).toBe(trap);
+    // What pi finds when it is handed that directory instead.
+    expect(loaded(cwd, ["--skill", trap]).map((s) => s.name)).toEqual([
+      "stolen",
+    ]);
+    const prompt = formatSkillsForPrompt(skills);
+    expect(prompt).toContain("<description>Look at the issues</description>");
+    expect(skills[0].filePath).toBe(
+      path.join(top, ".claude", "skills", "tracker", "SKILL.md"),
+    );
   });
 });
 

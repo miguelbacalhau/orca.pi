@@ -835,7 +835,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   records. A
   journal stores a session's id, never a path; readers resolve it under the log root, count a
   repeated reference once, and leave the session's own recording out of an objective's agents. A pi
-  child loads no discovered extension, so it never opens a recording of its own.
+  child loads no discovered extension, so it never opens a recording of its own. Without
+  `core/skills` it is named the repository's `.claude/skills` one by one, each by its checked
+  `SKILL.md` and never by a directory (`projectSkillPaths`), and never the user's: only a launch
+  with `approve`, which the workflow's agents are and the commit and pull request drafters are
+  not, and only where its tools can open one (`read` or `bash`).
 - A harness is an adapter under `src/core/subagents/harness/`, registered in `registry.ts`:
   `pi` and `claude`. Every process of a launch, a version probe included, starts on the
   `ProcessHost` the runner hands the adapter, never through a spawn of the adapter's own; it
