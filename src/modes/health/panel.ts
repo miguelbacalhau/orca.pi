@@ -26,7 +26,7 @@ import {
   unreadLines,
 } from "../../workflows/orca/api.ts";
 
-/** The color of health, as its pills in the chat have it. */
+/** The color of health, as its rows among the notifications have it. */
 export const ACCENT: ModeColor = HEALTH_COLOR;
 
 /** What the list draws: the session's list, which Orca runs, and the cursor. */

@@ -16,11 +16,16 @@ import {
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import { plainText } from "../../core/layout/api.ts";
-import { currentRoom, onRoomChange } from "../../core/modal/api.ts";
-import type { NoticeData } from "../../core/notice/api.ts";
-import { errorMessage } from "../../core/notice/api.ts";
+import { dispatch } from "../../core/modal/api.ts";
+import { errorMessage, type NoticeData } from "../../core/notice/api.ts";
+import {
+  type Notification,
+  registerSource,
+  selectIn,
+} from "../../core/notifications/api.ts";
 import { setupFile } from "../../core/provision/api.ts";
 import { recordingFile } from "../../core/subagents/api.ts";
+import { HEALTH_COLOR } from "../../core/theme/api.ts";
 import {
   defaultChoice,
   logRoot,
@@ -35,7 +40,6 @@ import {
 } from "../../session/version/api.ts";
 import { checksFile } from "./checks.ts";
 import { resolveModels } from "./config.ts";
-import { hiddenIssues, setupFinding } from "./doctor-words.ts";
 import {
   type Board,
   type HealthPlace,
@@ -49,10 +53,8 @@ import {
   removeEvidence,
   sweepEvidence,
 } from "./health-evidence.ts";
-import type { LiveFacts } from "./health-live.ts";
 import {
   HEALTH_NOTICE,
-  HEALTH_STATUS,
   HEALTH_TOOL,
   HealthRunner,
   healthAnswerSchema,
@@ -60,13 +62,8 @@ import {
   type OpenEntry,
   type Pill,
 } from "./health-runner.ts";
-import {
-  claimTold,
-  fileSignal,
-  type Signal,
-  unclaimTold,
-} from "./health-store.ts";
-import { type HealthItem, healthCount } from "./health-view.ts";
+import { fileSignal, type Signal } from "./health-store.ts";
+import type { HealthItem } from "./health-view.ts";
 import { hostedObjective } from "./objective-child.ts";
 import { conversationFile } from "./objective-conversations.ts";
 import { runningBuild } from "./objective-owner.ts";
@@ -81,9 +78,10 @@ import type { Repository } from "./store.ts";
 /**
  * Health in a session: the `health_signal` tool every session of Orca has,
  * and the validator, which one Pi per repository runs beside its
- * conversation. That Pi's chat gets the `HEALTH` pills. They are entries,
- * never messages: no model reads them, and nothing here asks anybody
- * anything or waits for an answer.
+ * conversation, and the list, which every Pi with a terminal reads. No chat
+ * gets a word of it and no model reads any: what is open in the list is a
+ * notification each, for as long as it is open, and nothing here asks
+ * anybody anything or waits for an answer.
  */
 
 const GUIDELINE =
@@ -119,18 +117,6 @@ function objectiveOf(
   } catch {
     return undefined;
   }
-}
-
-/** Whether the chat of `ctx` holds the health pill `id`. */
-function told(ctx: ExtensionContext, id: string): boolean {
-  return ctx.sessionManager
-    .getEntries()
-    .some(
-      (entry) =>
-        entry.type === "custom" &&
-        entry.customType === HEALTH_NOTICE &&
-        (entry.data as NoticeData | undefined)?.id === id,
-    );
 }
 
 /** The task of a validator: the note, what it may read, and what is logged already. */
@@ -200,74 +186,68 @@ export function refreshHealth(): Promise<void> {
   return shown?.refresh(true) ?? Promise.resolve();
 }
 
+/** The name of the health view, where a notification of health opens. */
+const HEALTH_MODE = "health";
+
 /**
- * The one notice a chat gets when live issues appear: what is wrong in a
- * line, and the command that says what to do. The setup script and the
- * checks are one finding (`setupFinding` of `facts`), as the doctor says it.
+ * What is open in the list, as notifications: one each, until it is fixed,
+ * done or dismissed, which opening it does not do. What stops a build
+ * needs the user; the rest is there to know. A live issue says nothing of
+ * when it began, so it has no age.
  */
-export function livePill(
+export function healthNotifications(
   items: readonly HealthItem[],
-  facts?: Pick<LiveFacts, "setup" | "checks">,
-  /** The live issues the user dismissed, by id: only a recorded decision says so. */
-  dismissed: ReadonlySet<string> = new Set(),
-): Pill {
-  const finding = facts
-    ? setupFinding(
-        facts.setup,
-        facts.checks,
-        dismissed,
-        // What this notice is not about is left to the one that was: told
-        // before, which is no dismissal.
-        new Set(
-          ["setup", "checks"].filter(
-            (id) => !dismissed.has(id) && !items.some((item) => item.id === id),
-          ),
-        ),
-      )
-    : undefined;
-  const others = items.filter((item) => item.live?.fix !== "setup");
-  const findings = [
-    ...(finding ? [finding.headline] : []),
-    ...others.map((item) => item.title),
-  ];
-  // Without the facts, what each item says of itself.
-  const [first = "Something needs a look", ...rest] = findings.length
-    ? findings
-    : items.map((item) => item.title);
-  const headline = `${first} · /orca doctor says what to do`;
-  return {
-    id: `live:${items.map((item) => `${item.id}=${item.live?.state}`).join(",")}`,
-    level: items.some((item) => item.state === "blocking") ? "warning" : "info",
-    closed: headline,
-    text: [headline, ...rest, ...(finding ? finding.lines : [])].join("\n"),
-  };
+): Notification[] {
+  return items
+    .filter((item) => item.open)
+    .map((item): Notification => {
+      const since = Date.parse(item.last ?? "");
+      return {
+        id: item.id,
+        title: item.subject,
+        // A cause that came back says so: the row is no news otherwise.
+        reason:
+          item.state === "seen-again" && item.seen !== undefined
+            ? `Seen again, ${item.seen} times now: ${item.title}`
+            : item.title,
+        urgency: item.state === "blocking" ? "needs" : "info",
+        ...(Number.isNaN(since) ? {} : { since }),
+        // Another thing to dismiss once it is in another state or was seen again.
+        revision: [item.state, item.live?.state, item.last]
+          .filter(Boolean)
+          .join(" "),
+        open: (mode) => {
+          selectIn(HEALTH_MODE, item.id);
+          mode.switchTo(HEALTH_MODE);
+          return undefined;
+        },
+        // The doctor's own dismissal, as the health view gives it.
+        dismiss: (mode) =>
+          dispatch("orca", `/orca doctor dismiss ${item.id}`, mode.target),
+      };
+    });
 }
 
 /**
  * Registers health with Pi. Returns what the session's other parts need of
- * it: what an objective's room says in its footer (how many are open, and
- * how many pills the hub's chat got while the user was away from it), a
- * look right now for whoever changed a record, and the ids there are.
+ * it: a look right now for whoever changed a record, and the ids there are.
  */
 export function registerHealth(
   pi: ExtensionAPI,
   deps: HealthDeps = {},
-): { footer(): string | undefined; look(): void; ids(): string[] } {
+): { look(): void; ids(): string[] } {
   const home = deps.home ?? os.homedir();
   let place: Promise<Place> | undefined;
-  let current: ExtensionContext | undefined;
   let runner: HealthRunner | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  /** Pills the chat got while a room covered it. */
-  let unseen = 0;
   /** Has this session's validator look at the signals now. */
   let look: (() => void) | undefined;
-  let unwatch: (() => void) | undefined;
+  let unsource: (() => void) | undefined;
 
   pi.registerTool({
     name: HEALTH_TOOL,
     label: "Health signal",
-    // Its receipt is for the model: a HEALTH notice says what comes of it.
+    // Its receipt is for the model: what comes of it is a notification.
     ...healthPresentation(),
     description:
       "Note a possible problem with how the work is run: Orca, a tool, a build, the checks, the environment. One call; it returns at once and nothing comes back. A validator checks it in the background and logs it if it is real, for the user to decide on later.",
@@ -358,51 +338,10 @@ export function registerHealth(
       id: pill.id,
       ...(pill.closed === undefined ? {} : { closed: plainText(pill.closed) }),
     });
-    if (currentRoom() !== undefined) unseen++;
   };
 
-  /**
-   * Tells the chat, once, of the live issues that are new: each is claimed
-   * in its mark for the state it is in, so no other Pi, start or reload
-   * says it again, and given back when the chat did not take the line.
-   */
-  const tellLive = ({ dir }: Place, board: Board, seen: Date): void => {
-    if (!current) return;
-    const mine: { item: HealthItem; claim: string }[] = [];
-    for (const item of board.listing.items) {
-      if (!item.live || !item.open) continue;
-      try {
-        const claim = claimTold(dir, item.id, item.live.state, { seen });
-        if (claim) mine.push({ item, claim });
-      } catch {
-        // The records are busy: it is said at the next look.
-      }
-    }
-    if (!mine.length) return;
-    try {
-      append(
-        livePill(
-          mine.map(({ item }) => item),
-          board.facts,
-          hiddenIssues(board.listing),
-        ),
-      );
-    } catch {
-      for (const { item, claim } of mine)
-        try {
-          unclaimTold(dir, item.id, claim);
-        } catch {
-          // Lost: this line is not worth more.
-        }
-    }
-  };
-
-  /** The list of `here`, read again and shown: in the footer, to whoever follows, and what is new in the chat. */
-  const board = (
-    ctx: ExtensionContext,
-    here: Place,
-    version: string,
-  ): Shown => {
+  /** The list of `here`, read again and shown to whoever follows. */
+  const board = (here: Place, version: string): Shown => {
     let reading: Promise<void> = Promise.resolve();
     /**
      * A look that asks git is owed: the first, and again after one that did
@@ -450,13 +389,6 @@ export function registerHealth(
           // Facts that were not asked for now are as old as the look that got them.
           const seen = fresh ? read.seen : (mine.board?.seen ?? read.seen);
           mine.board = { ...read, seen };
-          try {
-            ctx.ui.setStatus(HEALTH_STATUS, healthCount(mine.board.listing));
-          } catch {
-            // A context that ended has no footer.
-          }
-          // Facts another Pi may have settled since are told of no more.
-          if (fresh) tellLive(here, mine.board, seen);
           for (const follower of followers) follower();
         });
         reading = next.catch(() => {});
@@ -464,14 +396,6 @@ export function registerHealth(
       },
     };
     return mine;
-  };
-
-  const say = (pill: Pill): boolean => {
-    const ctx = current;
-    if (!ctx) return false;
-    if (told(ctx, pill.id)) return true;
-    append(pill);
-    return true;
   };
 
   const validate = async (
@@ -554,22 +478,20 @@ export function registerHealth(
     timer = undefined;
     const ending = runner;
     runner = undefined;
-    current = undefined;
     look = undefined;
     shown = undefined;
-    unwatch?.();
-    unwatch = undefined;
+    unsource?.();
+    unsource = undefined;
     await ending?.stop();
   };
 
   const start = async (ctx: ExtensionContext, before: Promise<void>) => {
-    unseen = 0;
     const found = healthPlace(pi, ctx.cwd, home);
     // Without a place nothing is filed here: whoever awaits it finds out.
     found.catch(() => {});
     place = found;
-    // An objective's session only signals: its hub validates and tells. So
-    // does a Pi nobody sits at, which could show no pill and ends unasked.
+    // An objective's session only signals: its hub validates and has the
+    // list. So does a Pi nobody sits at, which shows none and ends unasked.
     if (hostedObjective(pi) !== undefined || ctx.mode !== "tui") return;
     const [here, version] = await Promise.all([
       found.catch((error: unknown) => {
@@ -596,7 +518,6 @@ export function registerHealth(
     // Another session began meanwhile, or this one ended, or ends now: a
     // validator that could start nothing would count that against a signal.
     if (place !== found || quitting()) return;
-    current = ctx;
     const mine = new HealthRunner({
       dir: here.dir,
       improvements: here.improvements,
@@ -614,13 +535,31 @@ export function registerHealth(
           return false;
         }
       },
-      say,
       // What a validator that died left behind is nobody's any more.
       taken: () => sweepEvidence(here.dir),
     });
     runner = mine;
-    const list = board(ctx, here, describeVersion(version));
+    const list = board(here, describeVersion(version));
     shown = list;
+    unsource = registerSource({
+      name: "health",
+      color: HEALTH_COLOR,
+      list: () => healthNotifications(list.board?.listing.items ?? []),
+      // The list is read again for many a reason: only another one is told.
+      follow: (listener) => {
+        const said = (): string =>
+          healthNotifications(list.board?.listing.items ?? [])
+            .map((item) => [item.id, item.revision, item.title, item.reason])
+            .join("\n");
+        let last = said();
+        return followHealth(() => {
+          const next = said();
+          if (next === last) return;
+          last = next;
+          listener();
+        });
+      },
+    });
     // What the list was last read at: a few stats say whether to read again.
     let records = recordStamp(here);
     let live = liveStamp(here);
@@ -642,10 +581,6 @@ export function registerHealth(
     timer = setInterval(tick, 1000);
     timer.unref();
     look = tick;
-    // Back in the hub, its chat is before the user.
-    unwatch = onRoomChange(() => {
-      if (currentRoom() === undefined) unseen = 0;
-    });
     tick();
     // The one read at a start that asks git: the session does not wait for it.
     void list.refresh(true);
@@ -675,17 +610,6 @@ export function registerHealth(
   });
 
   return {
-    footer: () => {
-      const count = shown?.board && healthCount(shown.board.listing);
-      // Notices, not problems: several may be about one.
-      const news =
-        unseen > 0
-          ? `${unseen} new notice${unseen === 1 ? "" : "s"} in the hub`
-          : undefined;
-      return count === undefined
-        ? news && `health ${news}`
-        : [count, news].filter(Boolean).join(" · ");
-    },
     look: () => look?.(),
     ids: () =>
       (shown?.board?.listing.items ?? [])

@@ -18,7 +18,6 @@ import {
   type About,
   countFailure,
   type Entry,
-  markTold,
   mergeEntry,
   putOff,
   readEntries,
@@ -26,7 +25,6 @@ import {
   type Signal,
   setVerdict,
   takeUp,
-  timesSeen,
   validatorLock,
   waiting,
   writeEntry,
@@ -35,21 +33,19 @@ import {
 /**
  * The one validator of a health directory. Whoever holds its lock looks at
  * the signals once a second, validates those that wait, one at a time and at
- * once, records what came of each and says both in its chat. It keeps
+ * once, and records what came of each. It tells nobody: what it confirmed
+ * is in the list, and what it did not stays in the records. It keeps
  * nothing that is not on disk: stopped at any point, the signal it worked on
  * still waits, and the next holder validates it again.
  */
 
 /** The voice of health in the chat, in a color of its own. */
 export const HEALTH: NoticeSource = { name: "health", color: HEALTH_COLOR };
-/** The entry type of a health pill. */
+/** The entry type of health's one notice in a chat: a signal that could not be saved. */
 export const HEALTH_NOTICE = "health:notice";
 
 /** The tool every session has to note a possible problem. */
 export const HEALTH_TOOL = "health_signal";
-
-/** The key of health's count in the footer of an objective's room. */
-export const HEALTH_STATUS = "health";
 
 /** What a validator answers. */
 export const healthAnswerSchema = Type.Object(
@@ -111,19 +107,6 @@ export interface Pill {
   closed?: string;
 }
 
-const who = (signal: Signal): string =>
-  signal.from.kind === "orca"
-    ? "Orca"
-    : signal.from.kind === "agent"
-      ? `the ${signal.from.stage ?? "building"} agent`
-      : "the conversation";
-const place = (signal: Signal): string =>
-  [signal.objective, signal.phase].filter(Boolean).join(" ");
-/** What was noticed, as the opened notice says it: a model's words, never a headline. */
-const noticed = (signal: Signal): string => {
-  const of = place(signal);
-  return `Noticed by ${who(signal)}${of ? ` in ${of}` : ""}: ${atWords(signal.what, 400)}`;
-};
 /** A notice whose row is `headline` alone until it is opened. */
 const pill = (
   id: string,
@@ -146,80 +129,6 @@ export function titleOf(title: string): string {
   return words.length > TITLE_WORDS
     ? `${kept.replace(/[,;:.]+$/, "")}…`
     : kept.replace(/\.$/, "");
-}
-
-/** Where a confirmed problem is to be fixed, as a notice says it. */
-const FOUND_IN: Record<About, string> = {
-  orca: "Orca itself",
-  project: "this repository",
-  environment: "this machine or its network",
-  user: "how Orca is used here",
-};
-
-/** The pill of a signal whose validation began. */
-export function takenPill(signal: Signal): Pill {
-  return pill(
-    `${signal.id}:taken`,
-    "info",
-    "Checking a possible problem in the background",
-    [noticed(signal)],
-  );
-}
-/** The pill of a signal that waits for its build to end. */
-export function earlyPill(signal: Signal): Pill {
-  return pill(
-    `${signal.id}:early`,
-    "quiet",
-    "Too early to tell whether something is wrong: checked again once the build has stopped",
-    [
-      noticed(signal),
-      signal.early?.summary ? atWords(signal.early.summary, 400) : undefined,
-    ],
-  );
-}
-/** The pill of an answered signal; `entry` is what it became or joined. */
-export function resultPill(
-  signal: Signal,
-  entry?: { entry: Entry; file: string; seen: number },
-): Pill {
-  const result = signal.result;
-  if (!result) throw new Error(`Signal ${signal.id} has no result`);
-  const id = `${signal.id}:result`;
-  if (result.verdict === "confirmed" && entry) {
-    const { about, title, improvement, size } = entry.entry;
-    const shows = `/orca doctor ${entry.entry.id}`;
-    return pill(
-      id,
-      "warning",
-      result.merged
-        ? `Seen again, ${entry.seen} times now: ${title} · ${shows}`
-        : `Problem found in ${FOUND_IN[about]}: ${title} · ${shows}`,
-      [
-        noticed(signal),
-        `What goes wrong: ${atWords(result.summary, 600)}`,
-        improvement
-          ? `Suggested change${size ? ` (${size})` : ""}: ${atWords(improvement, 400)}`
-          : undefined,
-        // The folder: the file there is named by the id above.
-        `Saved in ${path.dirname(entry.file)}`,
-      ],
-    );
-  }
-  // Only a problem has a title: what was not one is in the opened row.
-  const headline =
-    result.verdict === "confirmed"
-      ? `Problem found${result.title ? `: ${result.title}` : ""}`
-      : result.verdict === "not-a-problem"
-        ? "Checked a possible problem, and nothing is wrong"
-        : result.verdict === "too-early"
-          ? "Still too early to tell whether something is wrong"
-          : "Could not tell whether something is wrong";
-  return pill(
-    id,
-    result.verdict === "not-a-problem" ? "quiet" : "info",
-    headline,
-    [noticed(signal), atWords(result.summary, 600)],
-  );
 }
 
 /** The pill of a signal that could not be saved, so that nobody will look into it. */
@@ -251,8 +160,6 @@ export interface RunnerDeps {
   ): Promise<unknown>;
   /** Whether a build of `objective` runs. */
   building(objective: string): boolean;
-  /** Puts a pill in the chat. False when no chat took it: it is said later. */
-  say(pill: Pill): boolean;
   /** Called once the lock is taken, before anything is validated. */
   taken?(): void;
   now?: () => number;
@@ -342,16 +249,14 @@ export class HealthRunner {
   }
 
   /**
-   * Looks once: says what a chat has not been told, and begins the next
-   * validation when none runs. Without the lock it does nothing, and a
-   * signal alone never takes it: a Pi with nothing to validate holds it
-   * all the same, so that the pills stay in one chat.
+   * Looks once, and begins the next validation when none runs. Without the
+   * lock it does nothing, and a signal alone never takes it: a Pi with
+   * nothing to validate holds it all the same, so that one Pi validates.
    */
   tick(): void {
     if (this.stopped || !this.takeLock()) return;
-    const signals = this.signals();
-    for (const signal of signals) this.tell(signal);
     if (this.running) return;
+    const signals = this.signals();
     const now = this.now();
     const next = waiting(signals).find(
       (signal) =>
@@ -372,50 +277,6 @@ export class HealthRunner {
     const building = this.deps.building(objective);
     this.builds.set(objective, { at: this.now(), building });
     return building;
-  }
-
-  private entryOf(
-    id: string,
-  ): { entry: Entry; file: string; seen: number } | undefined {
-    for (const dir of [this.deps.improvements, this.deps.dir]) {
-      const entry = entriesOf(dir).find((one) => one.id === id);
-      if (entry)
-        return {
-          entry,
-          file: path.join(dir, "entries", `${id}.json`),
-          seen: timesSeen(entry, this.signals()),
-        };
-    }
-    return undefined;
-  }
-
-  /** Says each pill of `signal` that is due and was not said. */
-  private tell(signal: Signal): void {
-    const due: [keyof NonNullable<Signal["told"]>, () => Pill][] = [];
-    if (signal.taken && !signal.told?.taken)
-      due.push(["taken", () => takenPill(signal)]);
-    if (signal.early && !signal.result && !signal.told?.early)
-      due.push(["early", () => earlyPill(signal)]);
-    if (signal.result && !signal.told?.result)
-      due.push([
-        "result",
-        () =>
-          resultPill(
-            signal,
-            signal.result?.entry
-              ? this.entryOf(signal.result.entry)
-              : undefined,
-          ),
-      ]);
-    for (const [pill, make] of due) {
-      try {
-        if (!this.deps.say(make())) return;
-        markTold(this.deps.dir, signal.id, pill, new Date(this.now()));
-      } catch {
-        // Said at the next look: a pill is never worth a failure.
-        return;
-      }
-    }
   }
 
   private openEntries(): OpenEntry[] {
@@ -454,25 +315,23 @@ export class HealthRunner {
   ): Promise<void> {
     const { dir } = this.deps;
     const at = () => new Date(this.now());
-    this.tell(takeUp(dir, signal.id, at()));
+    takeUp(dir, signal.id, at());
     // Logged already, by a validation that ended before it could say so:
     // that entry stands, and nobody is asked again.
     const logged = [this.deps.improvements, dir]
       .flatMap(entriesOf)
       .find((entry) => entry.seen.some((seen) => seen.signal === signal.id));
     if (logged) {
-      this.tell(
-        setVerdict(
-          dir,
-          signal.id,
-          {
-            verdict: "confirmed",
-            summary: logged.cause,
-            entry: logged.id,
-            ...(logged.seen.length > 1 ? { merged: true } : {}),
-          },
-          at(),
-        ),
+      setVerdict(
+        dir,
+        signal.id,
+        {
+          verdict: "confirmed",
+          summary: logged.cause,
+          entry: logged.id,
+          ...(logged.seen.length > 1 ? { merged: true } : {}),
+        },
+        at(),
       );
       return;
     }
@@ -500,46 +359,38 @@ export class HealthRunner {
     if (this.stopped) return;
     if (late) {
       const minutes = Math.round((this.deps.limitMs ?? LIMIT_MS) / 60_000);
-      this.tell(
-        setVerdict(
-          dir,
-          signal.id,
-          {
-            verdict: "cannot-tell",
-            summary: `The validator had no answer after ${minutes} minute${minutes === 1 ? "" : "s"} and was stopped`,
-          },
-          at(),
-        ),
+      setVerdict(
+        dir,
+        signal.id,
+        {
+          verdict: "cannot-tell",
+          summary: `The validator had no answer after ${minutes} minute${minutes === 1 ? "" : "s"} and was stopped`,
+        },
+        at(),
       );
       return;
     }
-    let recorded: Signal | undefined;
     if (failure === undefined)
       try {
-        recorded = this.record(signal, answer as HealthAnswer, at());
+        this.record(signal, answer as HealthAnswer, at());
+        return;
       } catch (error) {
         // An entry that cannot be written is a failure like any other.
         failure = `its result could not be recorded: ${errorMessage(error)}`;
       }
-    if (recorded) return this.tell(recorded);
-    if (failure !== undefined) {
-      const failed =
-        countFailure(dir, signal.id, new Date(this.now() + RETRY_MS)).failed ??
-        1;
-      if (failed < MAX_FAILURES) this.seen = undefined;
-      else
-        this.tell(
-          setVerdict(
-            dir,
-            signal.id,
-            {
-              verdict: "cannot-tell",
-              summary: `The validator failed ${failed} times: ${failure}`,
-            },
-            at(),
-          ),
-        );
-    }
+    const failed =
+      countFailure(dir, signal.id, new Date(this.now() + RETRY_MS)).failed ?? 1;
+    if (failed < MAX_FAILURES) this.seen = undefined;
+    else
+      setVerdict(
+        dir,
+        signal.id,
+        {
+          verdict: "cannot-tell",
+          summary: `The validator failed ${failed} times: ${failure}`,
+        },
+        at(),
+      );
   }
 
   /** Records what the validator answered about `signal`. */

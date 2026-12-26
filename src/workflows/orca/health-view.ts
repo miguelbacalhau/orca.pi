@@ -42,6 +42,8 @@ export interface HealthItem {
   open: boolean;
   /** One line. */
   title: string;
+  /** What it is about, in a word or two: the checks, the setup, Orca. */
+  subject: string;
   /** Where the fix belongs. */
   about: About;
   /** The directory its record and its mark are in. */
@@ -53,6 +55,8 @@ export interface HealthItem {
   decided?: Decided;
   /** How often an entry's cause was seen. */
   seen?: number;
+  /** When an entry's cause was last seen: written, merged into, or a signal of it counted again. */
+  last?: string;
 }
 
 export interface HealthListing {
@@ -77,6 +81,14 @@ export interface HealthSources {
 
 /** How many signals a validator did not confirm are listed, the newest. */
 export const ANSWERED_SHOWN = 30;
+
+/** Whose an entry is to fix, as a list names it. */
+const ABOUT: Record<About, string> = {
+  orca: "Orca itself",
+  project: "your project",
+  environment: "this machine",
+  user: "how Orca is used",
+};
 
 /** One line of what a model may have written, without what a terminal would obey. */
 const oneLine = (value: string): string =>
@@ -112,11 +124,16 @@ function entryItem(
     state,
     open: state === "open" || state === "seen-again",
     title: oneLine(entry.title),
+    subject: ABOUT[entry.about],
     about: entry.about,
     dir,
     entry,
     ...(decided ? { decided } : {}),
     seen: timesSeen(entry, signals),
+    last: entry.seen.reduce((latest, seen) => {
+      const last = signals.find((one) => one.id === seen.signal)?.last;
+      return last !== undefined && last > latest ? last : latest;
+    }, entry.updated),
   };
 }
 
@@ -130,6 +147,7 @@ function signalItem(signal: Signal, dir: string): HealthItem | undefined {
     state: verdict ?? "validating",
     open: false,
     title: oneLine(signal.what),
+    subject: "signal",
     about: "project",
     dir,
     signal,
@@ -150,6 +168,8 @@ function liveItem(
     state: dismissed ? "dismissed" : issue.level,
     open: !dismissed,
     title: issue.title,
+    // `setup`, `checks`, and for a lock the objective it holds.
+    subject: issue.id.startsWith("lock:") ? "locks" : issue.id,
     about: "project",
     dir,
     live: issue,
@@ -210,10 +230,4 @@ export function listHealth(sources: HealthSources): HealthListing {
 /** Whether an item is settled, and so drawn dim: nothing about it is open or under way. */
 export function settled(item: HealthItem): boolean {
   return !item.open && item.state !== "validating";
-}
-
-/** What the footer says of health: how many problems are open, `!` first when one stops a build. */
-export function healthCount(listing: HealthListing): string | undefined {
-  if (listing.open === 0) return undefined;
-  return `${listing.blocking > 0 ? "! " : ""}health ${listing.open} open`;
 }

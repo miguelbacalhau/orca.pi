@@ -8,15 +8,21 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  enterRoom,
+  dispatch,
   leaveRoom,
-  type Room,
+  type ModeContext,
 } from "../../../src/core/modal/api.ts";
+import {
+  followNotifications,
+  notifications,
+  takeSelection,
+} from "../../../src/core/notifications/api.ts";
 import { installSetup, setupFile } from "../../../src/core/provision/api.ts";
 import { installChecks } from "../../../src/workflows/orca/checks.ts";
 import {
   followHealth,
   healthBoard,
+  healthNotifications,
   refreshHealth,
   registerHealth,
   validatorTask,
@@ -41,6 +47,7 @@ import {
   readSignals,
   validatorLock,
 } from "../../../src/workflows/orca/health-store.ts";
+import type { HealthItem } from "../../../src/workflows/orca/health-view.ts";
 import { OBJECTIVE_FLAG } from "../../../src/workflows/orca/objective-child.ts";
 import { executorLock } from "../../../src/workflows/orca/objective-store.ts";
 import type {
@@ -48,6 +55,12 @@ import type {
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { fixture } from "./fixture.ts";
+
+// A dismissal is the doctor's line: what is given to it can be read here.
+vi.mock("../../../src/core/modal/api.ts", async (original) => ({
+  ...(await original<typeof import("../../../src/core/modal/api.ts")>()),
+  dispatch: vi.fn(),
+}));
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -119,16 +132,21 @@ async function setup(
     tools
       .get("health_signal")
       ?.execute("call", params as never, undefined, undefined, ctx as never);
-  const lines = () =>
+  /** What health has among the notifications, as a row would say it. */
+  const waits = () =>
+    notifications()
+      .filter(({ source }) => source === "health")
+      .map(({ urgency, title, reason }) => `${urgency} ${title}: ${reason}`);
+  /** Whatever was written into the chat. */
+  const chat = () => f.pi.appendEntry.mock.calls;
+  /** The health notices the chat has: only what could not be saved is one. */
+  const pills = () =>
     f.pi.appendEntry.mock.calls
       .filter(([type]) => type === HEALTH_NOTICE)
       .map(
         ([, data]) =>
           data as { id: string; text: string; level: string; closed?: string },
       );
-  /** The pills of the signals, and apart the lines about live issues. */
-  const pills = () => lines().filter((pill) => !pill.id.startsWith("live:"));
-  const live = () => lines().filter((pill) => pill.id.startsWith("live:"));
   const statuses = new Map<string, string | undefined>();
   Object.assign(ctx.ui, {
     setStatus: (key: string, text: string | undefined) =>
@@ -143,8 +161,9 @@ async function setup(
     health,
     emit,
     signal,
+    waits,
+    chat,
     pills,
-    live,
     statuses,
     sent,
     requests,
@@ -224,18 +243,21 @@ describe("health in a session", () => {
     ]);
   });
 
-  it("validates in the Pi the user sits at, and tells its chat in pills that no model reads", async () => {
+  it("validates in the Pi the user sits at, and has what it confirmed among the notifications, with no word in any chat", async () => {
     const f = await setup();
+    await ready(f);
     await f.emit("session_start");
     await f.signal({ what: "the build stopped overnight" });
-    await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(f.pills().map((pill) => pill.text.split("\n")[0])).toEqual([
-      "Checking a possible problem in the background",
-      expect.stringMatching(
-        /^Problem found in Orca itself: A sleep counts as a failed retry · \/orca doctor H-\S+$/,
-      ),
-    ]);
+    await vi.waitFor(
+      () =>
+        expect(f.waits()).toEqual([
+          "info Orca itself: A sleep counts as a failed retry",
+        ]),
+      wait,
+    );
+    expect(notifications()[0]?.since).toBeTypeOf("number");
     expect(f.sent).not.toHaveBeenCalled();
+    expect(f.chat()).toEqual([]);
     const [request] = f.requests;
     expect(request).toMatchObject({
       stage: "health",
@@ -253,103 +275,137 @@ describe("health in a session", () => {
     expect(fs.existsSync(validatorLock(f.dir))).toBe(true);
     await f.emit("session_shutdown");
     expect(fs.existsSync(validatorLock(f.dir))).toBe(false);
-    // After a reload the same conversation is told nothing twice.
+    // A session that ended has no list; after a reload it is what it was.
+    expect(f.waits()).toEqual([]);
     await f.emit("session_start");
-    await f.signal({ what: "another thing" });
-    await vi.waitFor(() => expect(f.pills()).toHaveLength(4), wait);
-    expect(new Set(f.pills().map((pill) => pill.id)).size).toBe(4);
-  });
-
-  it("counts in a room's footer the pills that wait in the hub's chat", async () => {
-    const f = await setup();
+    await vi.waitFor(() => expect(f.waits()).toHaveLength(1), wait);
+    // What a validator did not confirm is told nowhere: the records keep it.
     f.answer({ ...confirmed, verdict: "not_a_problem", owner: "none" });
-    await ready(f);
-    await f.emit("session_start");
-    expect(f.health.footer()).toBeUndefined();
-    enterRoom({} as Room);
-    await f.signal({ what: "odd" });
-    await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(f.health.footer()).toBe("health 2 new notices in the hub");
-    leaveRoom();
-    expect(f.health.footer()).toBeUndefined();
+    await f.signal({ what: "another thing" });
+    await vi.waitFor(
+      () =>
+        expect(readSignals(f.dir).map((one) => one.result?.verdict)).toEqual([
+          "confirmed",
+          "not-a-problem",
+        ]),
+      wait,
+    );
+    expect(f.waits()).toHaveLength(1);
+    expect(f.chat()).toEqual([]);
+    expect(f.statuses.size).toBe(0);
   });
 
-  it("counts what is open in the footer, in the hub and in a room, and follows a mark at once", async () => {
+  it("has a notification for each open item until it is fixed, done or dismissed, by this Pi or another, and opens and dismisses it as the health view does", async () => {
     const f = await setup();
     await f.emit("session_start");
     // A new repository opens with what it lacks: the first stops a build.
     await vi.waitFor(
-      () => expect(f.statuses.get("health")).toBe("! health 2 open"),
+      () =>
+        expect(f.waits()).toEqual([
+          "needs checks: No checks yet: a build cannot start",
+          "info setup: No setup script yet: new worktrees get only the files git tracks",
+        ]),
       wait,
     );
-    expect(f.health.footer()).toBe("! health 2 open");
     expect(f.health.ids()).toEqual(["checks", "setup"]);
     expect(healthBoard()?.listing.open).toBe(2);
+    // Nothing says when a live issue began.
+    const [checks, unset] = notifications();
+    expect([checks?.since, unset?.since]).toEqual([undefined, undefined]);
+    // Opening one goes to the health view with it selected, and resolves nothing.
+    const mode = {
+      switchTo: vi.fn(),
+      target: { deliver: vi.fn() },
+    } as unknown as ModeContext;
+    expect(unset?.open(mode)).toBeUndefined();
+    expect(mode.switchTo).toHaveBeenCalledExactlyOnceWith("health");
+    expect(takeSelection("health")).toBe("setup");
+    expect(f.waits()).toHaveLength(2);
+    // Dismissing one is the doctor's own line, to where the key was pressed.
+    unset?.dismiss?.(mode);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+      "orca",
+      "/orca doctor dismiss setup",
+      mode.target,
+    );
+    // A look that finds the list as it was tells whoever follows the board,
+    // and the notifications nothing.
+    const [again, told] = [vi.fn(), vi.fn()];
+    const stops = [followHealth(again), followNotifications(told)];
+    await refreshHealth();
+    expect(again).toHaveBeenCalled();
+    expect(told).not.toHaveBeenCalled();
+    for (const stop of stops) stop();
+    // The doctor of this Pi, or another Pi, writes the mark: it is gone here
+    // with the next look, which asks git nothing.
     const followed = vi.fn();
     const unfollow = followHealth(followed);
     decide(f.dir, "setup", { state: "dismissed", bound: "absent" });
     f.health.look();
-    await vi.waitFor(
-      () => expect(f.statuses.get("health")).toBe("! health 1 open"),
-      wait,
-    );
+    await vi.waitFor(() => expect(f.waits()).toHaveLength(1), wait);
     expect(followed).toHaveBeenCalled();
     unfollow();
-    // In a room the pills that wait in the hub's chat are counted beside it.
-    f.answer({ ...confirmed, verdict: "not_a_problem", owner: "none" });
-    enterRoom({} as Room);
-    await f.signal({ what: "odd" });
-    await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(f.health.footer()).toBe(
-      "! health 1 open · 2 new notices in the hub",
-    );
-    leaveRoom();
+    // Fixed, it is gone too; and so is the whole list with the session.
     await ready(f);
     f.health.look();
-    await vi.waitFor(
-      () => expect(f.statuses.get("health")).toBeUndefined(),
-      wait,
-    );
+    await vi.waitFor(() => expect(f.waits()).toEqual([]), wait);
+    expect(f.chat()).toEqual([]);
+    expect(f.statuses.size).toBe(0);
     await f.emit("session_shutdown");
     expect(healthBoard()).toBeUndefined();
   });
 
-  it("says a live issue in one line when it appears, and not again on a start, a reload or in another Pi", async () => {
-    const f = await setup();
-    await f.emit("session_start");
-    await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
-    expect(f.live()[0]).toMatchObject({
-      level: "warning",
-      // One line until it is opened: the finding, and the command.
-      closed:
-        "Builds cannot start: this repository has no checks yet · /orca doctor says what to do",
-      text: [
-        "Builds cannot start: this repository has no checks yet · /orca doctor says what to do",
-        "There is no setup script either: new worktrees get only the files git tracks.",
-        "/orca doctor setup works out the checks and the setup script, tests them, and asks before installing.",
-      ].join("\n"),
-    });
-    expect(f.sent).not.toHaveBeenCalled();
-    // A new start, with a chat that never had the line.
-    await f.emit("session_shutdown");
-    f.pi.appendEntry.mockClear();
-    await f.emit("session_start");
-    await vi.waitFor(() => expect(healthBoard()).toBeDefined(), wait);
-    await refreshHealth();
-    expect(f.live()).toEqual([]);
-    // One of the two is fixed and comes back: that one is news, alone.
-    await ready(f);
-    await refreshHealth();
-    expect(f.live()).toEqual([]);
-    fs.rmSync(setupFile(f.repo.root));
-    await refreshHealth();
-    expect(f.live().map((pill) => pill.text.split("\n")[0])).toEqual([
-      "No setup script yet · builds still work · /orca doctor says what to do",
+  it("says of an entry since when its cause was last seen, and is another thing to dismiss once that or its state is another", () => {
+    const entry = (last: string, state = "open") =>
+      ({
+        id: "H-1",
+        kind: "entry",
+        state,
+        open: true,
+        title: "The cache is stale",
+        subject: "your project",
+        about: "project",
+        dir: "/h",
+        entry: { updated: "2026-02-01T00:00:00.000Z" },
+        last,
+      }) as HealthItem;
+    const live = (state: string) =>
+      ({
+        id: "checks",
+        kind: "live",
+        state: "blocking",
+        open: true,
+        title: "No checks yet",
+        subject: "checks",
+        about: "project",
+        dir: "/h",
+        live: { state },
+      }) as HealthItem;
+    const [first] = healthNotifications([entry("2026-02-01T00:00:00.000Z")]);
+    const [again] = healthNotifications([
+      entry("2026-02-04T00:00:00.000Z", "seen-again"),
     ]);
-    expect(f.live()[0].level).toBe("info");
+    expect(first?.since).toBe(Date.parse("2026-02-01T00:00:00.000Z"));
+    expect(again?.since).toBe(Date.parse("2026-02-04T00:00:00.000Z"));
+    expect(again?.revision).not.toBe(first?.revision);
+    // That it came back is said, with how often it was seen.
+    expect(first?.reason).toBe("The cache is stale");
+    expect(again?.reason).toBe("The cache is stale");
+    expect(
+      healthNotifications([
+        { ...entry("2026-02-04T00:00:00.000Z", "seen-again"), seen: 3 },
+      ])[0]?.reason,
+    ).toBe("Seen again, 3 times now: The cache is stale");
+    const [absent] = healthNotifications([live("absent")]);
+    const [invalid] = healthNotifications([live("invalid:f2")]);
+    expect(absent?.since).toBeUndefined();
+    expect(invalid?.revision).not.toBe(absent?.revision);
+    expect(healthNotifications([live("absent")])[0]?.revision).toBe(
+      absent?.revision,
+    );
   });
 
-  it("says nothing again of an issue another Pi saw go, from what this one remembers of it", async () => {
+  it("goes on from what it remembers of an issue another Pi saw go, until its own look at git", async () => {
     const f = await setup();
     await ready(f);
     const key = "20260102-100000-two-files";
@@ -359,23 +415,24 @@ describe("health in a session", () => {
     // A lock an older Orca left: no record of its owner.
     fs.mkdirSync(executorLock(f.repo, key));
     await f.emit("session_start");
-    await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
-    // It is removed, and another Pi looks: the mark of what was told goes.
+    await vi.waitFor(
+      () => expect(f.waits()).toEqual([expect.stringMatching(/^info locks: /)]),
+      wait,
+    );
+    // It is removed, and another Pi looks.
     fs.rmSync(executorLock(f.repo, key), { recursive: true });
     await readBoard(f.pi, await healthPlace(f.pi, f.ctx.cwd, f.home));
-    expect(readMarks(f.dir).size).toBe(0);
     // A record changes: this Pi reads again with the lock it remembers.
     decide(f.dir, "H-none", { state: "done" });
     f.health.look();
     await vi.waitFor(() => expect(readMarks(f.dir).has("H-none")).toBe(true));
     await refreshNothing();
     await refreshNothing();
-    expect(f.live()).toHaveLength(1);
-    expect([...readMarks(f.dir).keys()]).toEqual(["H-none"]);
+    expect(f.waits()).toHaveLength(1);
     // Its own next look at git sees it gone.
     await refreshHealth();
     expect(healthBoard()?.listing.open).toBe(0);
-    expect(f.live()).toHaveLength(1);
+    expect(f.waits()).toEqual([]);
   });
 
   it("says that a look failed until one succeeds, and keeps what it knew", async () => {
@@ -384,6 +441,7 @@ describe("health in a session", () => {
     await vi.waitFor(() => expect(healthBoard()?.listing.open).toBe(2), wait);
     // The objectives' place is no directory: the look for old locks fails.
     const blocked = path.join(f.repo.storage, "objectives");
+    fs.mkdirSync(f.repo.storage, { recursive: true });
     fs.writeFileSync(blocked, "");
     await refreshHealth();
     expect(healthBoard()).toMatchObject({
@@ -405,6 +463,7 @@ describe("health in a session", () => {
     expect(healthBoard()?.failed).toBeUndefined();
     // Records that do not read: the list stays as it was, and says so.
     const entries = path.join(f.dir, "entries");
+    fs.mkdirSync(f.dir, { recursive: true });
     fs.rmSync(entries, { recursive: true, force: true });
     fs.writeFileSync(entries, "");
     await refreshHealth();
@@ -417,11 +476,14 @@ describe("health in a session", () => {
     expect(healthBoard()?.failed).toBeUndefined();
   });
 
-  it("shows what git said although the marks could not be settled, and tells nothing from before", async () => {
+  it("shows what git said although the marks could not be settled", async () => {
     const f = await setup();
     await f.emit("session_start");
-    await vi.waitFor(() => expect(f.live()).toHaveLength(1), wait);
-    // Both are fixed, and the records stop taking writes: their place is a link.
+    await vi.waitFor(() => expect(f.waits()).toHaveLength(2), wait);
+    // Both are dismissed, then fixed, so that their marks are to go, and
+    // the records stop taking writes: their place is a link.
+    for (const id of ["checks", "setup"])
+      decide(f.dir, id, { state: "dismissed", bound: "absent" });
     await ready(f);
     const moved = `${f.dir}-moved`;
     fs.renameSync(f.dir, moved);
@@ -433,8 +495,7 @@ describe("health in a session", () => {
       failed: expect.any(String),
       listing: { open: 0 },
     });
-    expect(f.statuses.get("health")).toBeUndefined();
-    expect(f.live()).toHaveLength(1);
+    expect(f.waits()).toEqual([]);
     // The look is owed until it comes through whole: any change of a record asks git again.
     fs.rmSync(f.dir);
     fs.renameSync(moved, f.dir);
@@ -450,6 +511,7 @@ describe("health in a session", () => {
     await vi.waitFor(() => expect(healthBoard()?.listing.open).toBe(2), wait);
     // The entries do not read while the setup and the checks are installed.
     const entries = path.join(f.dir, "entries");
+    fs.mkdirSync(f.dir, { recursive: true });
     fs.rmSync(entries, { recursive: true, force: true });
     fs.writeFileSync(entries, "");
     await ready(f);
@@ -469,20 +531,6 @@ describe("health in a session", () => {
     );
     expect(healthBoard()?.failed).toBeUndefined();
     expect(f.statuses.get("health")).toBeUndefined();
-  });
-
-  it("writes nothing into the chat that a terminal would obey", async () => {
-    const f = await setup();
-    await ready(f);
-    await f.emit("session_start");
-    await f.signal({ what: "odd \x1b]0;owned\x07output\x1b[2J" });
-    await vi.waitFor(() => expect(f.pills()).toHaveLength(2), wait);
-    expect(
-      f
-        .pills()
-        .map((pill) => pill.text)
-        .join(),
-    ).not.toContain("\x1b");
   });
 
   it("asks git nothing on its look every second, and reads again when a record or the setup was written", async () => {
@@ -507,12 +555,12 @@ describe("health in a session", () => {
     await vi.waitFor(() => expect(healthBoard()?.listing.open).toBe(1), wait);
   });
 
-  it("shows no list and sets no footer in an objective's own session", async () => {
+  it("shows no list and has no notification in an objective's own session", async () => {
     const hosted = "20260102-100000-two-files";
     const f = await setup({ hosted });
     await f.emit("session_start");
     await refreshNothing();
-    expect([healthBoard(), f.statuses.size, f.live()]).toEqual([
+    expect([healthBoard(), f.statuses.size, f.waits()]).toEqual([
       undefined,
       0,
       [],
@@ -532,7 +580,7 @@ describe("health in a session", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(fs.existsSync(validatorLock(f.dir))).toBe(false);
     expect(f.requests).toEqual([]);
-    expect(f.pills()).toEqual([]);
+    expect(f.chat()).toEqual([]);
   });
 
   it("validates nothing in a Pi nobody sits at", async () => {

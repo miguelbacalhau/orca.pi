@@ -484,7 +484,8 @@ export const doctorPresentation = () =>
 
 /**
  * How a `health_signal` call draws: not at all. Its receipt is written for
- * the model, and a `HEALTH` notice tells the user what comes of the signal.
+ * the model. What comes of the signal is a notification; only one that could
+ * not be saved is a `HEALTH` notice in the chat that noted it.
  */
 export const healthPresentation = () =>
   toolPresentation("Health signal", {

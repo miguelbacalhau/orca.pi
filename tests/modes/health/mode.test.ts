@@ -7,6 +7,7 @@ import type {
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ModeContext, modeByName } from "../../../src/core/modal/api.ts";
+import { selectIn } from "../../../src/core/notifications/api.ts";
 import healthModeExtension from "../../../src/modes/health/index.ts";
 import {
   actHint,
@@ -35,6 +36,7 @@ const checks: HealthItem = {
   kind: "live",
   state: "blocking",
   open: true,
+  subject: "checks",
   title: "No checks yet: a build cannot start",
   about: "project",
   dir: "/h",
@@ -50,6 +52,7 @@ const checks: HealthItem = {
 };
 const lock: HealthItem = {
   id: "lock:20261225-100000-old:executor",
+  subject: "locks",
   kind: "live",
   state: "warning",
   open: true,
@@ -77,6 +80,7 @@ const entry = (
   state: "open",
   open: true,
   title: "The lint check reads a stale cache",
+  subject: about,
   about,
   dir: "/h",
   seen: 3,
@@ -108,6 +112,7 @@ const entry = (
 });
 const signal: HealthItem = {
   id: "S-9",
+  subject: "signal",
   kind: "signal",
   state: "validating",
   open: false,
@@ -492,6 +497,22 @@ describe("the health mode", () => {
     expect(f.render(60, 6).join("\n")).toContain("being read");
     for (const key of ["j", "k", "g", "G", "\r", "f", "d"]) f.send(key);
     expect(f.acted()).toEqual([]);
+  });
+
+  it("starts on the item a notification was opened with, once", () => {
+    selectIn("health", "H-2");
+    const f = open();
+    expect(cursor(f.render())).toContain("stale cache");
+    f.send("d");
+    expect(f.acted()).toEqual(["/orca doctor done H-2"]);
+    // The next visit begins at the top again.
+    expect(cursor(open().render())).toContain("No checks yet");
+    // One that is gone by then is not replaced by another.
+    selectIn("health", "H-gone");
+    const g = open();
+    expect(cursor(g.render())).toBe("");
+    g.send("d");
+    expect(g.acted()).toEqual([]);
   });
 
   it("acts on the row a frame drew the cursor on, never on one that came since", () => {

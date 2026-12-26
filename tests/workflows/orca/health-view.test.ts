@@ -15,7 +15,6 @@ import {
 } from "../../../src/workflows/orca/health-store.ts";
 import {
   ANSWERED_SHOWN,
-  healthCount,
   listHealth,
   settled,
 } from "../../../src/workflows/orca/health-view.ts";
@@ -70,10 +69,13 @@ const rows = (listing: ReturnType<typeof list>) =>
   listing.items.map((item) => `${item.state} ${item.title}`);
 
 describe("the health list", () => {
-  it("is empty, and says nothing in the footer, where nothing is wrong", () => {
-    const listing = list(places());
-    expect(listing).toEqual({ items: [], open: 0, blocking: 0, unread: [] });
-    expect(healthCount(listing)).toBeUndefined();
+  it("is empty where nothing is wrong", () => {
+    expect(list(places())).toEqual({
+      items: [],
+      open: 0,
+      blocking: 0,
+      unread: [],
+    });
   });
 
   it("gives a title nothing a terminal would obey", () => {
@@ -164,11 +166,26 @@ describe("the health list", () => {
     ]);
     // Open is what is wrong and undecided: no signal, nothing settled.
     expect(listing).toMatchObject({ open: 4, blocking: 1 });
-    expect(healthCount(listing)).toBe("! health 4 open");
+    // What each is about, in a word or two: a list has no room for a cause.
+    expect(listing.items.map((item) => item.subject)).toEqual([
+      "checks",
+      "setup",
+      "Orca itself",
+      "your project",
+      "signal",
+      "signal",
+      "this machine",
+      "how Orca is used",
+      "signal",
+    ]);
+    expect(
+      list(p, [issue({ id: "lock:20260102-two-files:executor" })]).items[0]
+        ?.subject,
+    ).toBe("locks");
     // Each knows the directory its mark belongs in.
     expect(listing.items[2]).toMatchObject({ dir: p.improvements, seen: 1 });
     expect(listing.items[3].dir).toBe(p.dir);
-    expect(healthCount(list(p))).toBe("health 2 open");
+    expect(list(p).open).toBe(2);
   });
 
   it("shows an entry again when its cause is seen after it was marked done, and keeps a dismissed one", () => {
@@ -199,7 +216,10 @@ describe("the health list", () => {
       open: true,
       seen: 2,
       decided: { state: "done" },
+      // Since when it is open again, which the entry's own time does not say.
+      last: at(4).toISOString(),
     });
+    expect(again.items[0].entry?.updated).toBe(at(2).toISOString());
     // Marked done once more, it is done until the next time.
     decide(p.dir, entry.id, { state: "done" }, at(5));
     expect(list(p).items[0].state).toBe("done");
@@ -229,7 +249,7 @@ describe("the health list", () => {
     decide(p.dir, "setup", { state: "dismissed", bound: "absent" });
     const same = list(p, [issue()]);
     expect(same.items[0]).toMatchObject({ state: "dismissed", open: false });
-    expect(healthCount(same)).toBeUndefined();
+    expect(same.open).toBe(0);
     const moved = list(p, [issue({ state: "drifted:f2" })]);
     expect(moved.items[0]).toMatchObject({ state: "warning", open: true });
     expect(moved.items[0].decided).toBeUndefined();

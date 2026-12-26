@@ -9,17 +9,13 @@ import {
   LIMIT_MS,
   lostPill,
   type OpenEntry,
-  type Pill,
   type RunnerDeps,
-  resultPill,
-  takenPill,
   titleOf,
 } from "../../../src/workflows/orca/health-runner.ts";
 import {
   fileSignal,
   readEntries,
   readSignal,
-  readSignals,
   type Signal,
   validatorLock,
   writeEntry,
@@ -54,7 +50,6 @@ function setup(overrides: Partial<RunnerDeps> = {}, oneDirectory = false) {
   const dir = path.join(root, "health");
   // A home that is a checkout keeps Orca's entries with the project's.
   const improvements = oneDirectory ? dir : path.join(root, "improvements");
-  const pills: Pill[] = [];
   const calls: {
     signal: Signal;
     open: OpenEntry[];
@@ -76,10 +71,6 @@ function setup(overrides: Partial<RunnerDeps> = {}, oneDirectory = false) {
         );
       }),
     building: () => building,
-    say: (pill) => {
-      pills.push(pill);
-      return true;
-    },
     ...overrides,
   };
   const start = () => {
@@ -95,7 +86,6 @@ function setup(overrides: Partial<RunnerDeps> = {}, oneDirectory = false) {
   return {
     dir,
     improvements,
-    pills,
     calls,
     start,
     look,
@@ -104,7 +94,6 @@ function setup(overrides: Partial<RunnerDeps> = {}, oneDirectory = false) {
     },
     signal: (what = "the build stopped overnight", more = {}) =>
       fileSignal(dir, { from, what, ...more }),
-    headlines: () => pills.map((pill) => pill.text.split("\n")[0]),
   };
 }
 
@@ -183,7 +172,7 @@ describe("health runner", () => {
     });
   });
 
-  it("validates a signal at once, logs the confirmed problem about Orca under the home, and says both once", async () => {
+  it("validates a signal at once and logs the confirmed problem about Orca under the home, noting nothing of what anybody was told", async () => {
     vi.useFakeTimers();
     const f = setup();
     const runner = f.start();
@@ -196,14 +185,6 @@ describe("health runner", () => {
     expect(runner.validating).toBe(signal.id);
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0].open).toEqual([]);
-    expect(f.headlines()).toEqual([
-      "Checking a possible problem in the background",
-    ]);
-    // What the row says until it is opened is the headline alone.
-    expect(f.pills[0]).toMatchObject({
-      closed: "Checking a possible problem in the background",
-      text: "Checking a possible problem in the background\nNoticed by the conversation in 20260102-100000-two-files: the build stopped overnight",
-    });
     // A look while it runs begins nothing and repeats nothing.
     await f.look(runner);
     expect(f.calls).toHaveLength(1);
@@ -219,31 +200,12 @@ describe("health runner", () => {
       seen: [{ guess: "the provider was down", guessHeld: "no" }],
     });
     expect(readSignal(f.dir, signal.id)).toMatchObject({
+      taken: expect.any(String),
       result: { verdict: "confirmed", entry: entry.id },
-      told: { taken: expect.any(String), result: expect.any(String) },
     });
     await f.look(runner);
+    expect(readSignal(f.dir, signal.id)?.told).toBeUndefined();
     expect(entry.title).toBe("A sleep counts as a failed retry");
-    // The title and the command: no path, and nothing of the model's long text.
-    expect(f.headlines()).toEqual([
-      "Checking a possible problem in the background",
-      `Problem found in Orca itself: A sleep counts as a failed retry · /orca doctor ${entry.id}`,
-    ]);
-    expect(f.pills[1]).toMatchObject({
-      level: "warning",
-      closed: f.headlines()[1],
-    });
-    expect(f.pills[1].text).toContain(
-      "What goes wrong: The retry counts a sleep as a failure (runtime.ts)",
-    );
-    expect(f.pills[1].text).toContain(
-      "Suggested change (small): Do not count it",
-    );
-    // The folder, once: the file in it has the id the headline names.
-    expect(f.pills[1].text).toMatch(
-      new RegExp(`\\nSaved in ${path.join(f.improvements, "entries")}$`),
-    );
-    expect(f.pills[1].text.split(entry.id)).toHaveLength(2);
     expect(runner.validating).toBeUndefined();
   });
 
@@ -276,11 +238,6 @@ describe("health runner", () => {
       verdict: "not-a-problem",
       summary: "It is a final check, run at the end by design",
     });
-    expect(f.pills.at(-1)).toMatchObject({
-      level: "quiet",
-      closed: "Checked a possible problem, and nothing is wrong",
-      text: "Checked a possible problem, and nothing is wrong\nNoticed by the conversation: a check never ran\nIt is a final check, run at the end by design",
-    });
   });
 
   it("merges into the entry the validator names as the same cause", async () => {
@@ -306,9 +263,6 @@ describe("health runner", () => {
       merged: true,
       summary: entry.cause,
     });
-    expect(f.pills.at(-1)?.closed).toBe(
-      `Seen again, 2 times now: A sleep counts as a failed retry · /orca doctor ${entry.id}`,
-    );
     // An entry that is not there is no reason to lose the finding.
     f.signal("three");
     await f.look(runner);
@@ -327,7 +281,6 @@ describe("health runner", () => {
     await f.look(runner);
     expect(runner.holds).toBe(false);
     expect(f.calls).toEqual([]);
-    expect(f.pills).toEqual([]);
     other.release();
     // Not asked again at every look.
     await f.look(runner);
@@ -359,10 +312,6 @@ describe("health runner", () => {
     f.calls[1].resolve(answer());
     await f.look(second);
     expect(readSignal(f.dir, signal.id)?.result?.verdict).toBe("confirmed");
-    // The first pill was said before the reload, and is not said again.
-    expect(
-      f.headlines().filter((text) => text.startsWith("Checking")),
-    ).toHaveLength(1);
   });
 
   it("stops a validator at its time limit and answers that it could not tell", async () => {
@@ -382,9 +331,6 @@ describe("health runner", () => {
     });
     await f.look(runner);
     expect(f.calls).toHaveLength(1);
-    expect(f.headlines().at(-1)).toBe(
-      "Could not tell whether something is wrong",
-    );
   });
 
   it("queues a too early signal once more for when its build is over, and then lets the answer stand", async () => {
@@ -408,9 +354,6 @@ describe("health runner", () => {
     expect(readSignal(f.dir, signal.id)?.result).toBeUndefined();
     await f.look(runner);
     expect(f.calls).toHaveLength(1);
-    expect(f.headlines().at(-1)).toBe(
-      "Too early to tell whether something is wrong: checked again once the build has stopped",
-    );
     f.setBuilding(false);
     // The build is looked at only every ten seconds: the look may cost a process.
     await vi.advanceTimersByTimeAsync(10_000);
@@ -427,9 +370,6 @@ describe("health runner", () => {
     });
     await f.look(runner);
     expect(f.calls).toHaveLength(2);
-    expect(f.headlines().at(-1)).toBe(
-      "Still too early to tell whether something is wrong",
-    );
     // With no objective there is no build to wait for.
     const loose = f.signal("something odd");
     await f.look(runner);
@@ -521,65 +461,21 @@ describe("health runner", () => {
     );
   });
 
-  it("says a pill again later when no chat took it, and never marks it told before", async () => {
-    vi.useFakeTimers();
-    let chat = false;
-    const said: string[] = [];
-    const f = setup({
-      say: (pill) => {
-        if (chat) said.push(pill.id);
-        return chat;
-      },
-    });
-    const runner = f.start();
-    const signal = f.signal();
-    await f.look(runner);
-    f.calls[0].resolve(answer({ verdict: "cannot_tell", owner: "none" }));
-    await f.look(runner);
-    expect(readSignal(f.dir, signal.id)?.told).toBeUndefined();
-    chat = true;
-    await f.look(runner);
-    expect(said).toEqual([`${signal.id}:taken`, `${signal.id}:result`]);
-    await f.look(runner);
-    expect(said).toHaveLength(2);
-    expect(readSignals(f.dir)[0].told).toMatchObject({
-      taken: expect.any(String),
-      result: expect.any(String),
-    });
-  });
-
-  it("words its pills from the signal alone", () => {
-    const signal = fileSignal(
-      path.join(
-        fs.mkdtempSync(path.join(os.tmpdir(), "orca-health-pill-")),
-        "h",
-      ),
-      {
-        from: { kind: "agent", stage: "code-review" },
-        objective: "20260102-100000-two-files",
-        phase: "P2",
-        what: `a review of the same\n tree ${"again ".repeat(60)}`,
-      },
-    );
-    const pill = takenPill(signal);
-    expect(pill.id).toBe(`${signal.id}:taken`);
-    const [headline, detail] = pill.text.split("\n");
-    // A model's text is never the headline: it is under it, cut between words.
-    expect(headline).toBe("Checking a possible problem in the background");
-    expect(pill.closed).toBe(headline);
-    expect(detail).toMatch(
-      /^Noticed by the code-review agent in 20260102-100000-two-files P2: a review of the same tree again .* again$/,
-    );
-    expect(detail.length).toBeLessThanOrEqual(480);
+  it("keeps a validator's title to ten words, and words what could not be saved without a model's text in the headline", () => {
     // A title is ten words at most, whatever the validator gave.
     expect(
       titleOf("one two three four five six seven eight nine ten eleven."),
     ).toBe("one two three four five six seven eight nine ten…");
-    expect(lostPill("odd output", "disk full")).toMatchObject({
+    const pill = lostPill("odd output", "disk full");
+    expect(pill).toMatchObject({
       level: "warning",
       closed:
         "Could not save a report of a possible problem, so nobody looks into it",
     });
-    expect(() => resultPill(signal)).toThrow(/no result/);
+    expect(pill.text.split("\n")).toEqual([
+      pill.closed,
+      "Why: disk full",
+      "What was noticed: odd output",
+    ]);
   });
 });

@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  claimTold,
   countFailure,
   decide,
   fileSignal,
@@ -11,7 +10,6 @@ import {
   healthDir,
   improvementsDir,
   insideCheckout,
-  markTold,
   mergeEntry,
   noteHealth,
   outsideHealthDir,
@@ -26,7 +24,6 @@ import {
   setVerdict,
   takeUp,
   timesSeen,
-  unclaimTold,
   waiting,
   writeEntry,
 } from "../../../src/workflows/orca/health-store.ts";
@@ -143,18 +140,15 @@ describe("health store", () => {
       at(0),
     );
     takeUp(dir, id, at(1));
-    markTold(dir, id, "taken", at(1));
     expect(countFailure(dir, id).failed).toBe(1);
     expect(countFailure(dir, id).failed).toBe(2);
     putOff(dir, id, "the build runs", at(2));
     expect(waiting(readSignals(dir))).toHaveLength(1);
     setVerdict(dir, id, { verdict: "too-early", summary: "still runs" }, at(3));
-    markTold(dir, id, "result", at(3));
     expect(readSignal(dir, id)).toMatchObject({
       taken: at(1).toISOString(),
       early: { at: at(2).toISOString(), summary: "the build runs" },
       result: { at: at(3).toISOString(), verdict: "too-early" },
-      told: { taken: at(1).toISOString(), result: at(3).toISOString() },
     });
     expect(waiting(readSignals(dir))).toEqual([]);
     expect(() => takeUp(dir, "S-none")).toThrow(/No health signal/);
@@ -274,35 +268,35 @@ describe("health store", () => {
     expect(fs.readdirSync(path.join(dir, "marks"))).toHaveLength(1);
   });
 
-  it("lets one chat tell a live issue, once per state", () => {
+  it("reads what an Orca that posted lines wrote of them, and keeps it as it is", () => {
     const dir = temp();
-    expect(claimTold(dir, "setup", "absent")).toBeTypeOf("string");
-    expect(claimTold(dir, "setup", "absent")).toBeUndefined();
-    // Another state is news; a dismissal is kept beside what was told.
-    decide(dir, "setup", { state: "dismissed", bound: "absent" });
-    const claim = claimTold(dir, "setup", "drifted:abc");
-    expect(claim).toBeTruthy();
+    const { id } = fileSignal(dir, { from, what: "stuck" }, at(0));
+    const file = path.join(dir, "signals", `${id}.json`);
+    const told = { taken: at(1).toISOString(), result: at(2).toISOString() };
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), told }),
+    );
+    expect(readSignal(dir, id)?.told).toEqual(told);
+    expect(takeUp(dir, id, at(3)).told).toEqual(told);
+    // So with a mark: the line a chat got of a live issue is beside the decision.
+    decide(dir, "setup", { state: "dismissed", bound: "absent" }, at(1));
+    const mark = path.join(dir, "marks", "setup.v3.json");
+    const line = { state: "absent", at: at(1).toISOString(), claim: "c" };
+    fs.writeFileSync(
+      mark,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(mark, "utf8")),
+        told: line,
+      }),
+    );
     expect(readMarks(dir).get("setup")).toMatchObject({
-      decided: { state: "dismissed", bound: "absent" },
-      told: { state: "drifted:abc" },
+      decided: { state: "dismissed" },
+      told: line,
     });
-    // Taking the dismissal back keeps what was told.
+    expect(readRecords(dir).unread).toEqual({ version: 0, broken: 0 });
     expect(reopen(dir, "setup")).toBe(true);
-    expect(claimTold(dir, "setup", "drifted:abc")).toBeUndefined();
-    // A look older than what another Pi told since claims nothing.
-    expect(
-      claimTold(dir, "setup", "absent", { seen: new Date(0) }),
-    ).toBeUndefined();
-    expect(readMarks(dir).get("setup")?.told?.state).toBe("drifted:abc");
-    const later = claimTold(dir, "setup", "absent", {
-      seen: new Date(Date.now() + 1000),
-    });
-    expect(later).toBeTruthy();
-    // A claim that came to nothing is given back, and only that very one.
-    unclaimTold(dir, "setup", claim ?? "");
-    expect(readMarks(dir).get("setup")?.told?.state).toBe("absent");
-    unclaimTold(dir, "setup", later ?? "");
-    expect(readMarks(dir).has("setup")).toBe(false);
+    expect(readMarks(dir).get("setup")).toMatchObject({ told: line });
   });
 
   it("forgets the mark of a live issue that is gone, and no entry's", () => {
@@ -311,13 +305,15 @@ describe("health store", () => {
     // Nothing to forget makes no folder.
     settleMarks(dir, new Set(), live, at(9));
     expect(fs.existsSync(dir)).toBe(false);
-    claimTold(dir, "setup", "absent", { now: at(1) });
-    claimTold(dir, "checks", "absent", { now: at(1) });
+    const dismiss = (id: string, when: Date) =>
+      decide(dir, id, { state: "dismissed", bound: "absent" }, when);
+    dismiss("setup", at(1));
+    dismiss("checks", at(1));
     decide(dir, "H-1", { state: "done" }, at(1));
     settleMarks(dir, new Set(["checks"]), live, at(2));
     expect([...readMarks(dir).keys()].sort()).toEqual(["H-1", "checks"]);
-    // It is back: told again.
-    expect(claimTold(dir, "setup", "absent", { now: at(5) })).toBeTruthy();
+    // It is back, and dismissed again.
+    dismiss("setup", at(5));
     // Whoever looked before that, or at that very time, and saw it gone, takes nothing away.
     settleMarks(dir, new Set(["checks"]), live, at(4));
     settleMarks(dir, new Set(["checks"]), live, at(5));
@@ -335,8 +331,7 @@ describe("health store", () => {
       told: { state: "absent", at: at(1).toISOString(), claim: "x" },
     });
     fs.writeFileSync(old, left);
-    // The warning is told, and can be dismissed and reopened.
-    expect(claimTold(dir, "checks", "absent")).toBeTypeOf("string");
+    // The warning can be dismissed and reopened.
     decide(dir, "checks", { state: "dismissed", bound: "absent" });
     expect(readMarks(dir).get("checks")?.decided?.state).toBe("dismissed");
     expect(reopen(dir, "checks")).toBe(true);
@@ -354,7 +349,6 @@ describe("health store", () => {
     expect(() => decide(dir, "H-1", { state: "dismissed" })).toThrow(
       /does not read/,
     );
-    expect(() => claimTold(dir, "H-1", "absent")).toThrow(/does not read/);
     expect(() => reopen(dir, "H-1")).toThrow(/does not read/);
     expect(fs.readFileSync(file, "utf8")).toBe(other);
     // Nor does one that reads under another name stand for it.

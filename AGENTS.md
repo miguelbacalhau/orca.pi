@@ -660,7 +660,7 @@ the loaded objective and are named `obj_*`. Where things live:
   still waits; never queue it in Pi, where nothing takes it back. Final acceptance runs for a pull
   request only where it is to be ready, said before it starts; a draft says that it is unverified.
 - Health (`README.md`, Health) is `health-store.ts` (signals and entries, pure over a directory),
-  `health-runner.ts` (the one validator of a directory, and the words of its pills),
+  `health-runner.ts` (the one validator of a directory),
   `health-evidence.ts` (the throwaway folder of copies), `health.ts` (the `health_signal` tool and
   the session's validator) and `agents/health.ts`, on the `health` row, a tool row. Whoever
   notices only files a signal and is told nothing back; filing never fails or holds up its
@@ -671,9 +671,11 @@ the loaded objective and are named `obj_*`. Where things live:
   The validator holds `health/validator` for as long as its session lives, never in a hosted
   session or outside a terminal, is no part of `beside`, and keeps nothing in memory that is
   not on disk: stopped anywhere, its signal waits for the next holder. It has the read tools
-  and no shell; what it would ask the machine, Orca copies into the evidence. A pill is an
-  entry (`HEALTH_NOTICE`) written with `pi.appendEntry`, never `announce`, a message or a
-  question, and is told once: by the signal's `told` and by its id in the chat. Signals,
+  and no shell; what it would ask the machine, Orca copies into the evidence. It tells nobody
+  what it does: no chat gets a line of a signal, and what it confirmed is an open entry, which
+  the list shows. The one `HEALTH_NOTICE` is `lostPill`, for a `health_signal` that could not be
+  saved, in the chat whose model called it: nothing of it is on disk to list. `told` in a signal or a mark is what an Orca that posted such lines wrote:
+  it still reads, and nothing writes or goes by it. Signals,
   entries and evidence are never inside a checkout (`insideCheckout` for what is under the home), and nothing of them goes to a repository
   or an issue tracker. `HEALTH_VERSION` is the records' one version: a file of another is
   neither read nor touched, only counted (`Unread`), and so is a record under any name but
@@ -707,14 +709,14 @@ the loaded objective and are named `obj_*`. Where things live:
   true of the repository now, such as no usable checks, is computed on each read and never
   stored. A new kind of issue is added there, with a `state` that changes whenever it does.
   What the user decided is a mark (`marks/<id>.json`): `decide`, `reopen`, and for a live
-  issue only a dismissal, bound to the state it was made for. `claimTold` is what makes the
-  one `HEALTH` line of a live issue be said once over every start, reload and Pi; never go by
-  the chat for that. The time a mark or a merge carries is taken with the records' lock
+  issue only a dismissal, bound to the state it was made for. The time a mark or a merge carries is taken with the records' lock
   held, since a done is over once either is later. `health.ts` keeps the list the session shows (`healthBoard`, `followHealth`): it is
   read again when a stat says a record or one of the setup's files was written, and git is
   asked only for the latter, never on the tick, and again at the next read while a look at
-  git has not come through whole (`owed`). The footer count and the `h` mode read that
-  and nothing else; whoever changes a record calls the `look` that `registerHealth` returns.
+  git has not come through whole (`owed`). The `h` mode and the `health` source of the
+  notifications (`healthNotifications`: every open item, by its `subject` and its cause, until
+  it is open no more) read that and nothing else; whoever changes a record calls the `look`
+  that `registerHealth` returns. A row is dismissed by the doctor's line and no other way.
 - The doctor (`runDoctor`, a `DoctorRequest`) is the only thing that acts on a health item,
   and only by the user's command: every action is an argument of `/orca doctor`, and no
   other verb, tool or timer starts one. `fixOf` (`doctor-fix.ts`) alone says which fix an
@@ -965,6 +967,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   opened and, where the user may, dismissed), so a new source takes no edit in the list, the
   footer or the mode.
   The objectives are a source (`objective-visits.ts`).
+  Health is one (`health.ts`).
   The list stores nothing and has no seen state: an item is there
   until its source says it no more, so a source keeps what a reload must bring back where its
   facts are. It is asked of the sources once

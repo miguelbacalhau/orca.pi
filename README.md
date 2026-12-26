@@ -313,6 +313,7 @@ for what is only to know.
 | An objective asks you something, a plan above all | `!` | you answered it |
 | An objective's session finished a reply you have not seen, and nothing else of it runs | `!` | you opened the objective |
 | A build an objective's session ran ended, that session ended by itself, did not start or tells of a problem, or what the hub's model asked of it came to nothing | `✓`, `■` or `✕`, as it went | you opened or hid it, closed its session, archived it, or the same began again: a build of it runs, its session is up |
+| Something of [health](#health) is open | `·`, or `!` when it stops a build | it is fixed, marked done or dismissed |
 
 - A row stays until what it says is over. Nothing is marked as seen, and nothing is kept of what
   is gone: the list is what is true now, so a `/reload` shows the same.
@@ -329,6 +330,11 @@ for what is only to know.
   stays a row, and `enter` says it in full. A question or an unread reply cannot be hidden. Inside an objective the
   list and the footer leave that objective out. All of this is said of the sessions this Pi
   runs, not of those in another Pi.
+- **A row of health** names what it is about (the checks, the setup, Orca itself, your project)
+  and then what is wrong, and that it was seen again when it was. `enter` opens the health view
+  with that item under the cursor, which settles nothing: the keys under the list there say what
+  fixes it. `x` is the doctor's `dismiss`. Health is the repository's: every Pi in it has
+  these rows.
 
 ### A status footer
 
@@ -376,11 +382,6 @@ them, by its short name where it has one.
   Otherwise it is dim and has no `!`: `3 · checks: The checks may be out of date`.
 - **On a narrow terminal** the text it quotes is cut first, between two words, then the name goes, and the count
   stays longest. The model's side is not pushed out.
-
-When something of [health](#health) is open, the footer counts it: `health 3`, or `! health 3`
-when one of them stops a build. Inside an objective the count stays, with the lines the hub's
-chat got meanwhile beside it (`health 3 · 2 new`). Nothing is counted once it is fixed, marked
-done or dismissed.
 
 While this session runs an Orca build, the footer also shows a short indicator in its
 status color: `⠋ orca P3 of 6 review`, `! orca needs you`, or
@@ -1360,9 +1361,11 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
   is too early is looked at once more when that objective's build has stopped, and that
   answer stands. A validation that fails by itself is tried once more a minute later. One
   that a `/reload` or a quit cut off runs again in the next session.
-- **What you see.** A `HEALTH` line in the chat of the Pi that validates says when a signal
-  is taken up, and later what came of it. The model never reads these lines. The footer
-  counts what is open, and `h` shows all of it.
+- **What you see.** Nothing in any chat. What a validator confirmed is open, and whatever is
+  open is a row of the [notifications](#notifications-on-n) until it is fixed, marked done or
+  dismissed; `h` shows all of it. That a signal was taken up, was too early, could not be told
+  or is no problem is only in the list on `h`. The one `HEALTH` line there is says that a
+  signal could not be saved, so that nobody looks into it, in the chat that noted it.
 - **Where it is kept.** A signal is a file in `<root>/.orca/pi/health/signals/`. A confirmed
   problem of the project, the machine or your own choices is an entry in
   `<root>/.orca/pi/health/entries/`. One of Orca itself goes to `~/.orca/improvements/entries/`,
@@ -1387,8 +1390,8 @@ repository as it is, and stores nowhere:
 - `.orca/setup` is missing, or hand-written, so that nothing can tell when it is stale.
 - A lock of an objective that an Orca from before the owner records left behind.
 
-Such an issue goes by itself once it is fixed. When one first appears, one `HEALTH` line in
-the chat says so, once: not again at the next start, after a `/reload`, or in a second Pi.
+Such an issue goes by itself once it is fixed. While it is there it is among the
+notifications, in every Pi of the repository; one that was dismissed stays away until it changes.
 
 Orca also files a signal when `.orca/setup` looks current and yet fails or runs out of time
 where a worktree is really provisioned. The validator reads the script too, and when the

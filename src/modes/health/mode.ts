@@ -10,6 +10,7 @@ import {
   scrollKey,
   scrollRows,
 } from "../../core/modal/api.ts";
+import { takeSelection } from "../../core/notifications/api.ts";
 import {
   type Board,
   followHealth,
@@ -206,6 +207,8 @@ export function createHealthMode(
     root: list,
     onEnter: (mode) => {
       reset();
+      // A notification that was opened here is what the cursor starts on.
+      selected = takeSelection("health");
       unfollow = source.follow(() => mode.requestRender());
       // The one time the mode has the list read: as it opens, git included.
       void source.refresh().catch(() => {});

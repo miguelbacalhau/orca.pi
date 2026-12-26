@@ -52,8 +52,8 @@ export const GIT_COLOR: CustomModeColor = {
 };
 
 /**
- * Health's color: its mode's box, its view and its pills in the chat, apart
- * from Orca's own voice. Green, else pi's success color; what is wrong is
+ * Health's color: its mode's box, its view and its rows among the
+ * notifications, apart from Orca's own voice. Green, else pi's success color; what is wrong is
  * still said in the colors of its level.
  */
 export const HEALTH_COLOR: CustomModeColor = {

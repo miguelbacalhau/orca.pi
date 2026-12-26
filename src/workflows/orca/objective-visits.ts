@@ -54,7 +54,6 @@ import { logRoot } from "../../session/agents/api.ts";
 import { draftQuestion, GITHUB_NOTICE } from "../../session/github/api.ts";
 import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
 import { isDoctorMark } from "./doctor-fix.ts";
-import { HEALTH_STATUS } from "./health-runner.ts";
 import { OBJECTIVE } from "./notice.ts";
 import type { JournalPayload, Objective } from "./objective.ts";
 import { ARCHIVE_STATUS } from "./objective-child.ts";
@@ -208,8 +207,6 @@ export interface VisitDeps {
    * objectives wait here, and `/obj` would open no other's.
    */
   repo(): Repository | undefined;
-  /** What health says in a room's footer: the pills that wait in the hub's chat. */
-  health?(): string | undefined;
   /** For tests, how sessions are launched. */
   launch?: Pick<OpenObjective, "entry" | "pi" | "startMs"> & { logs?: string };
 }
@@ -656,14 +653,12 @@ export class Visits {
   /** What the footer says in the room: of its session, and who else waits. */
   private statuses({ session }: Visit): ReadonlyMap<string, string> {
     const waits = notificationStatus();
-    const health = this.deps.health?.();
     return new Map([
       // Wherever it is in the list, the footer draws it last and shortens it.
       ...(waits === undefined ? [] : [[NOTIFICATIONS_STATUS, waits] as const]),
       ...(session && !session.over
         ? [...session.statuses].filter(([key]) => key !== ARCHIVE_STATUS)
         : []),
-      ...(health === undefined ? [] : [[HEALTH_STATUS, health] as const]),
     ]);
   }
 

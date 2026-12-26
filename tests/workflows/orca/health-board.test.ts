@@ -10,7 +10,6 @@ import {
   recordStamp,
 } from "../../../src/workflows/orca/health-board.ts";
 import {
-  claimTold,
   decide,
   fileSignal,
   healthDir,
@@ -84,10 +83,11 @@ describe("the health board", () => {
 
   it("forgets the mark of a live issue that is fixed, and none when the facts cannot be read", async () => {
     const f = await setup();
-    claimTold(f.place.dir, "setup", "absent", { now: new Date(0) });
-    claimTold(f.place.dir, "lock:gone:executor", "legacy", {
-      now: new Date(0),
-    });
+    for (const [id, bound] of [
+      ["setup", "absent"],
+      ["lock:gone:executor", "legacy"],
+    ])
+      decide(f.place.dir, id, { state: "dismissed", bound }, new Date(0));
     decide(f.place.dir, "H-1", { state: "done" }, new Date(0));
     // Whatever git says is lost: nothing is known to be gone.
     const broken = {

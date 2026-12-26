@@ -838,19 +838,6 @@ describe("an objective the user is in", () => {
     expect([...room().statuses]).toEqual(said.slice(0, 1));
   });
 
-  it("adds health's count to the footer of a room, while there is one", async () => {
-    let health: string | undefined;
-    const h = start({ health: () => health });
-    await inside(h, a);
-    h.session(a).statuses.set("orca", "working");
-    expect([...room().statuses]).toEqual([["orca", "working"]]);
-    health = "health 2";
-    expect([...room().statuses]).toEqual([
-      ["orca", "working"],
-      ["health", "health 2"],
-    ]);
-  });
-
   it("tells why its worktree could not be prepared, and launches nothing", async () => {
     const { worktree } = loadObjective(f.repo, a);
     fs.renameSync(worktree, `${worktree}.gone`);

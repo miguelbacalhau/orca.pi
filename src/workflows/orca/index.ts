@@ -2425,7 +2425,6 @@ export default function orcaExtension(
           ),
         orca: (args) => void run(orca, args),
         repo: () => currentRepo,
-        health: health.footer,
         completeObj: obj.getArgumentCompletions,
         completeOrca: orca.getArgumentCompletions,
         launch: deps.sessions,

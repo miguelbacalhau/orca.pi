@@ -24,20 +24,14 @@ import {
   type ReportFacts,
   type Said,
 } from "../../../src/workflows/orca/doctor-words.ts";
-import { livePill } from "../../../src/workflows/orca/health.ts";
+import { healthNotifications } from "../../../src/workflows/orca/health.ts";
+import { liveIssues } from "../../../src/workflows/orca/health-live.ts";
+import { HEALTH, lostPill } from "../../../src/workflows/orca/health-runner.ts";
+import type { Entry } from "../../../src/workflows/orca/health-store.ts";
 import {
-  HEALTH,
-  lostPill,
-  resultPill,
-  takenPill,
-} from "../../../src/workflows/orca/health-runner.ts";
-import type {
-  Entry,
-  Signal,
-} from "../../../src/workflows/orca/health-store.ts";
-import type {
-  HealthItem,
-  HealthListing,
+  type HealthItem,
+  type HealthListing,
+  listHealth,
 } from "../../../src/workflows/orca/health-view.ts";
 import { OBJECTIVE, ORCA } from "../../../src/workflows/orca/notice.ts";
 import {
@@ -118,6 +112,7 @@ const item = (about: Entry["about"], over: Partial<Entry> = {}): HealthItem => {
     state: "open",
     open: true,
     title: of.title,
+    subject: about === "orca" ? "Orca itself" : "your project",
     about,
     dir: `${ROOT}/.orca/pi/health`,
     entry: of,
@@ -143,18 +138,6 @@ const facts = (
   },
   seenOn: () => ({ commit: "215fb4c", older: true }),
 });
-
-const signal: Signal = {
-  version: 3,
-  id: "S-20261225195700-0a1b2c3d",
-  at: "2026-12-25T19:57:00.000Z",
-  from: { kind: "agent", stage: "fix" },
-  objective: "20261225-100000-checkout-retries",
-  phase: "P3",
-  what: CAUSE,
-  count: 1,
-  last: "2026-12-25T19:57:00.000Z",
-};
 
 /** The nine files that changed: six the script was made from, five the checks, two of them both. */
 const nine = {
@@ -273,43 +256,6 @@ const notices: [string, NoticeSource, NoticeData][] = [
       secrets: ".npmrc\n.env.local",
       secretsDir: `${ROOT}/.orca/secrets`,
     }),
-  ],
-  [
-    "a live issue",
-    HEALTH,
-    said(
-      livePill(
-        [
-          { id: "setup", live: { state: "drifted", fix: "setup" } },
-          { id: "checks", live: { state: "drifted", fix: "setup" } },
-        ] as never,
-        { setup: setup(nine.setup), checks: checks(nine.checks) },
-      ),
-    ),
-  ],
-  ["a signal taken", HEALTH, said(takenPill(signal))],
-  [
-    "a problem found",
-    HEALTH,
-    said(
-      resultPill(
-        {
-          ...signal,
-          result: {
-            at: signal.at,
-            verdict: "confirmed",
-            summary: CAUSE,
-            entry: ID,
-            title: entry("orca").title,
-          },
-        } as Signal,
-        {
-          entry: entry("orca"),
-          file: `/Users/somebody/.orca/improvements/entries/${ID}.json`,
-          seen: 1,
-        },
-      ),
-    ),
   ],
   ["a signal lost", HEALTH, said(lostPill(CAUSE, "ENOSPC: no space left"))],
   ["the draft of a pull request", GIT, draft()],
@@ -451,6 +397,63 @@ describe("what a notice says", () => {
             expect(rows.length).toBeLessThanOrEqual(CLOSED_ROWS[width]);
         });
 
+  it("says what is open of health as rows of the notifications: the finding alone, with no file, id or word of the code", () => {
+    const dir = `${ROOT}/.orca/pi/health`;
+    const rows = (live: Parameters<typeof liveIssues>[0]) =>
+      healthNotifications(
+        listHealth({
+          live: liveIssues(live),
+          project: {
+            dir,
+            records: {
+              signals: [],
+              entries: [
+                entry("orca"),
+                entry("project", {
+                  id: "H-20261224101500-77aa01bc",
+                  title: "The lint check reads a stale cache",
+                }),
+              ],
+              marks: new Map(),
+              unread: { version: 0, broken: 0 },
+            },
+          },
+        } as never).items,
+      ).map(({ urgency, title, reason }) => `${urgency} ${title}: ${reason}`);
+    const drifted = rows({
+      setup: setup(nine.setup),
+      checks: checks(nine.checks),
+      locks: [
+        {
+          objective: "20261225-100000-checkout-retries",
+          name: "executor",
+          directory: `${dir}/x`,
+        },
+      ],
+    } as never);
+    expect(drifted).toEqual([
+      "info checks: The checks may be out of date",
+      "info setup: The setup script may be out of date",
+      "info locks: An older Orca left a lock on 20261225-100000-checkout-retries: its build cannot start",
+      "info Orca itself: Fix phases lost the end of long problem descriptions",
+      "info your project: The lint check reads a stale cache",
+    ]);
+    const absent = rows({
+      setup: { state: "absent" },
+      checks: { state: "absent" },
+      locks: [],
+    } as never);
+    expect(absent.slice(0, 2)).toEqual([
+      "needs checks: No checks yet: a build cannot start",
+      "info setup: No setup script yet: new worktrees get only the files git tracks",
+    ]);
+    for (const row of [...drifted, ...absent]) {
+      expect(row).not.toMatch(INTERNAL);
+      expect(row).not.toMatch(/[HS]-\d{14}|\.orca\/|\.json/);
+      for (const file of SOURCES) expect(row).not.toContain(file);
+    }
+  });
+
   it("shortens a text between its words only, whatever their length", () => {
     // Against what went in, not against what came out.
     const path = `packages/${"deep/".repeat(60)}file.ts`;
@@ -569,23 +572,6 @@ describe("what a notice says", () => {
       "A proposal of the doctor waits for your reply in the chat outside this objective.",
     ]);
     expect(report.text).not.toMatch(/No open problems|up to date\./);
-  });
-
-  it("calls no warning dismissed that the user did not dismiss, and no build possible that is not", () => {
-    // The missing checks were told before; the setup script's issue is new.
-    const about = [{ id: "setup", live: { state: "absent", fix: "setup" } }];
-    const state = { setup: { state: "absent" }, checks: { state: "absent" } };
-    const pill = livePill(about as never, state as never);
-    expect(pill.closed).toBe(
-      "No setup script yet · /orca doctor says what to do",
-    );
-    expect(pill.text).not.toMatch(/dismissed|builds still work/);
-    // Dismissed on record, it is said so.
-    expect(
-      livePill(about as never, state as never, new Set(["checks"])).closed,
-    ).toBe(
-      "Builds are still blocked: this repository has no checks yet. You dismissed this warning. · /orca doctor says what to do",
-    );
   });
 
   it("says that all is well in one line, and never beside something that is not", () => {

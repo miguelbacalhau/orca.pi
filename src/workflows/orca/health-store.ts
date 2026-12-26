@@ -131,7 +131,10 @@ export const signalSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
-    /** Which of its pills a chat got already, so none is shown twice. */
+    /**
+     * Which lines about it a chat got, when health still posted lines.
+     * Nothing writes or reads it; a record that has it reads as it is.
+     */
     told: Type.Optional(
       Type.Object(
         {
@@ -197,8 +200,7 @@ export const entrySchema = Type.Object(
 export type Entry = Static<typeof entrySchema>;
 
 /**
- * What the user decided about an entry or a live issue, by its id, and for
- * a live issue what a chat was told of it. A live issue itself is computed
+ * What the user decided about an entry or a live issue, by its id. A live issue itself is computed
  * and never stored: its mark names the `state` it was made for, and counts
  * for that state alone.
  */
@@ -219,7 +221,11 @@ export const markSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
-    /** The state of a live issue whose line a chat got, and the claim of whoever said it. */
+    /**
+     * The state of a live issue whose line a chat got, when health still
+     * posted lines. Nothing writes or reads it; a mark that has it reads as
+     * it is, and goes with its issue.
+     */
     told: Type.Optional(
       Type.Object(
         { state: Type.String(), at: text, claim: text },
@@ -576,19 +582,6 @@ export function setVerdict(
     result: defined({ ...result, at: now.toISOString() }),
   }));
 }
-/** Notes that a chat was shown the `pill` of `id`. */
-export function markTold(
-  dir: string,
-  id: string,
-  pill: keyof NonNullable<Signal["told"]>,
-  now = new Date(),
-): Signal {
-  return changeSignal(dir, id, (signal) => ({
-    ...signal,
-    told: { ...signal.told, [pill]: now.toISOString() },
-  }));
-}
-
 /** What a validator found, for an entry of its own. */
 export type Confirmed = Pick<
   Entry,
@@ -738,41 +731,10 @@ export function reopen(dir: string, id: string): boolean {
   return was;
 }
 /**
- * Whether the caller is the one to tell a chat that the live issue `id` is
- * in `state`, which it saw at `seen`: true once per state, whichever Pi
- * asks first, and never for what another Pi claimed since. The claim comes
- * back, to give it back by; undefined when it is another's.
- */
-export function claimTold(
-  dir: string,
-  id: string,
-  state: string,
-  when: { seen?: Date; now?: Date } = {},
-): string | undefined {
-  let mine: string | undefined;
-  changeMark(dir, id, (mark) => {
-    if (mark.told?.state === state) return undefined;
-    // A newer look than the caller's told another state: that one stands.
-    if (when.seen && mark.told && mark.told.at > when.seen.toISOString())
-      return undefined;
-    // The time is taken with the lock held, as that of a decision is.
-    mine = `${(when.now ?? new Date()).toISOString()} ${randomUUID().slice(0, 8)}`;
-    return { ...mark, told: { state, at: mine.slice(0, 24), claim: mine } };
-  });
-  return mine;
-}
-/** Gives back the claim `claim` that came to nothing: no chat took its line. One made since stays. */
-export function unclaimTold(dir: string, id: string, claim: string): void {
-  changeMark(dir, id, ({ told, ...mark }) =>
-    told?.claim === claim ? mark : undefined,
-  );
-}
-/**
  * Removes the marks of live issues that are gone: `live` are the ids there
  * were when the facts were read, at `asOf`, and `isLive` says which marks
- * are of a live issue at all. One that comes back is told and shown as new.
- * A mark written since `asOf` is of an issue another Pi saw come back
- * meanwhile, and stays.
+ * are of a live issue at all. A mark written since `asOf` is of an issue
+ * another Pi saw come back meanwhile, and stays.
  */
 export function settleMarks(
   dir: string,
@@ -784,11 +746,8 @@ export function settleMarks(
   const gone = () =>
     [...readMarks(dir).values()]
       .filter(
-        ({ id, decided, told }) =>
-          isLive(id) &&
-          !live.has(id) &&
-          !((decided?.at ?? "") >= seen) &&
-          !((told?.at ?? "") >= seen),
+        ({ id, decided }) =>
+          isLive(id) && !live.has(id) && !((decided?.at ?? "") >= seen),
       )
       .map(({ id }) => id);
   // Mostly there is none, and then no lock is taken and no folder made.
