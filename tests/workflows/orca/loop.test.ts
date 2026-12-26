@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -2411,6 +2412,209 @@ describe("LoopExecutor", () => {
     expect(fs.readdirSync(path.dirname(directory))).toHaveLength(2);
     expect(calls("verify")).toHaveLength(2);
     expect(contextOf(calls("verify")[1]).reports).toHaveLength(2);
+  });
+
+  describe("an inspector that changed the worktree", () => {
+    const git = async (s: Setup, ...args: string[]) =>
+      (await s.pi.exec("git", args, { cwd: s.worktree })).stdout.trim();
+    const finalDirectory = (s: Setup) => {
+      const final = path.join(loopDir(s.repo, s.key), "final");
+      return path.join(final, fs.readdirSync(final)[0]);
+    };
+    /** An inspector that leaves a changed file and a new one, its first `times` runs. */
+    const meddling = (times: number, also?: (cwd: string) => void) => {
+      let run = 0;
+      return scripted({
+        hook(request) {
+          if (request.stage !== "verify" || run++ >= times) return;
+          const cwd = String(request.options.cwd);
+          fs.writeFileSync(path.join(cwd, "a.txt"), `tried ${run}\n`);
+          fs.writeFileSync(path.join(cwd, "left.txt"), `left ${run}\n`);
+          also?.(cwd);
+        },
+      });
+    };
+
+    it("puts the checked version back, keeps what it took out in git, and inspects once more", async () => {
+      const { agent, calls } = meddling(1);
+      const s = await setup(agent);
+      const { outcome } = await run(s);
+      expect(outcome.reason).toBe(
+        "Every phase is done and final acceptance passed",
+      );
+      expect(calls("verify")).toHaveLength(2);
+      expect(calls("verify")[1].prompt).toBe(calls("verify")[0].prompt);
+      expect(await git(s, "status", "--porcelain")).toBe("");
+      const tip = await git(s, "rev-parse", "HEAD");
+      const ref = `refs/orca/${s.key}/inspection-${tip.slice(0, 12)}`;
+      expect(await git(s, "rev-parse", `${ref}^`)).toBe(tip);
+      expect(await git(s, "show", `${ref}:a.txt`)).toBe("tried 1");
+      expect(await git(s, "show", `${ref}:left.txt`)).toBe("left 1");
+      const said = s.notices().filter((text) => text.includes("inspection"));
+      expect(said).toEqual([
+        `The final inspection changed files in the worktree. The checked version is back there, and it is inspected once more.\nWhat was taken out is kept in git: git show ${ref}`,
+      ]);
+      // The verdict that counts is the second inspector's.
+      expect(
+        events(finalDirectory(s)).filter((e) => e.type === "stage-completed"),
+      ).toHaveLength(1);
+    });
+
+    it("stops the build the second time, with the files where they are, and takes no verdict of either", async () => {
+      const { agent, calls } = meddling(2);
+      const s = await setup(agent);
+      const { outcome } = await run(s);
+      expect(outcome.reason).toMatch(
+        /^Final acceptance stopped: manual recovery required: verify: candidate changed \(left\.txt\)/,
+      );
+      expect(calls("verify")).toHaveLength(2);
+      expect(fs.readFileSync(path.join(s.worktree, "left.txt"), "utf8")).toBe(
+        "left 2\n",
+      );
+      // What the first one left is in git all the same.
+      const ref = `refs/orca/${s.key}/inspection-${(await git(s, "rev-parse", "HEAD")).slice(0, 12)}`;
+      expect(await git(s, "show", `${ref}:left.txt`)).toBe("left 1");
+      // Put back by hand, it is inspected anew: what an inspector said of a
+      // worktree it had changed is no verdict.
+      await git(s, "checkout", "--", "a.txt");
+      fs.rmSync(path.join(s.worktree, "left.txt"));
+      expect((await run(s, { resume: true })).outcome.reason).toBe(
+        "Every phase is done and final acceptance passed",
+      );
+      expect(calls("verify")).toHaveLength(3);
+    });
+
+    it("takes nothing out that git would not keep byte for byte", async () => {
+      const { agent, calls } = meddling(1, (cwd) => {
+        const run = (...args: string[]) =>
+          execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+        run("config", "filter.loud.clean", "tr a-z A-Z");
+        fs.writeFileSync(
+          path.resolve(cwd, run("rev-parse", "--git-path", "info/attributes")),
+          "left.txt filter=loud\n",
+        );
+      });
+      const s = await setup(agent);
+      const { outcome } = await run(s);
+      expect(outcome.reason).toMatch(
+        /^Final acceptance stopped: .*candidate changed/,
+      );
+      expect(calls("verify")).toHaveLength(1);
+      expect(fs.readFileSync(path.join(s.worktree, "left.txt"), "utf8")).toBe(
+        "left 1\n",
+      );
+      // What git made of it is on the ref, which is why the file stays.
+      const ref = `refs/orca/${s.key}/inspection-${(await git(s, "rev-parse", "HEAD")).slice(0, 12)}`;
+      expect(await git(s, "show", `${ref}:left.txt`)).toBe("LEFT 1");
+    });
+
+    it("takes nothing out while more than files of this inspection changed", async () => {
+      const gitIn = (cwd: string, ...args: string[]) =>
+        execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+      const gitFile = (cwd: string, name: string) =>
+        path.resolve(cwd, gitIn(cwd, "rev-parse", "--git-path", name));
+      const cases: Array<{
+        before?: (cwd: string) => void;
+        during: (cwd: string) => void;
+      }> = [
+        // An ignore rule: what it hid would be taken out too.
+        {
+          during: (cwd) =>
+            fs.writeFileSync(path.join(cwd, ".gitignore"), "x\n"),
+        },
+        // A file that was there before, ignored by a rule that is gone.
+        {
+          before(cwd) {
+            fs.writeFileSync(gitFile(cwd, "info/exclude"), "local.env\n");
+            fs.writeFileSync(path.join(cwd, "local.env"), "KEY=1\n");
+            fs.utimesSync(path.join(cwd, "local.env"), 1, 1);
+          },
+          during: (cwd) => fs.writeFileSync(gitFile(cwd, "info/exclude"), ""),
+        },
+        // A merge under way: its state is not in the files.
+        {
+          during: (cwd) =>
+            fs.writeFileSync(
+              gitFile(cwd, "MERGE_HEAD"),
+              `${gitIn(cwd, "rev-parse", "HEAD")}\n`,
+            ),
+        },
+        // Something staged: which changes were chosen is in no file.
+        { during: (cwd) => void gitIn(cwd, "rm", "-q", "--cached", "b.txt") },
+        { during: (cwd) => void gitIn(cwd, "add", "left.txt") },
+        // An edit from before, hidden by a flag that is taken off.
+        {
+          before(cwd) {
+            const [file] = gitIn(cwd, "ls-files").split("\n");
+            gitIn(cwd, "update-index", "--assume-unchanged", file);
+            fs.appendFileSync(path.join(cwd, file), "mine\n");
+            fs.utimesSync(path.join(cwd, file), 1, 1);
+          },
+          during(cwd) {
+            const [file] = gitIn(cwd, "ls-files").split("\n");
+            gitIn(cwd, "update-index", "--no-assume-unchanged", file);
+          },
+        },
+        // A flag of the index, which is replaced whole.
+        {
+          during: (cwd) =>
+            void gitIn(cwd, "update-index", "--assume-unchanged", "b.txt"),
+        },
+      ];
+      for (const { before, during } of cases) {
+        const { agent, calls } = meddling(1, during);
+        const s = await setup(agent);
+        before?.(s.worktree);
+        const { outcome } = await run(s);
+        // Said once, as any other change of the candidate is.
+        expect(outcome.reason).toMatch(
+          /^Final acceptance stopped: manual recovery required: verify: candidate changed \(/,
+        );
+        expect(calls("verify")).toHaveLength(1);
+        expect(fs.existsSync(path.join(s.worktree, "left.txt"))).toBe(true);
+        expect(
+          await git(s, "for-each-ref", `refs/orca/${s.key}/inspection-*`),
+        ).toBe("");
+      }
+    });
+
+    it("stops on an inspector that left the branch, at the same commit too", async () => {
+      const { agent, calls } = scripted({
+        hook(request) {
+          if (request.stage === "verify")
+            execFileSync("git", ["switch", "-q", "--detach"], {
+              cwd: String(request.options.cwd),
+            });
+        },
+      });
+      const s = await setup(agent);
+      const { outcome } = await run(s);
+      expect(outcome.reason).toMatch(
+        /^Final acceptance stopped: .*The objective worktree is no longer on /,
+      );
+      expect(calls("verify")).toHaveLength(1);
+    });
+
+    it("resets nothing when the branch moved", async () => {
+      const { agent, calls } = meddling(1, (cwd) =>
+        execFileSync(
+          "git",
+          ["commit", "--allow-empty", "--no-verify", "-q", "-m", "moved"],
+          { cwd },
+        ),
+      );
+      const s = await setup(agent);
+      const tip = () => git(s, "rev-parse", "HEAD");
+      const { outcome } = await run(s);
+      expect(outcome.reason).toMatch(/^Final acceptance stopped: /);
+      expect(calls("verify")).toHaveLength(1);
+      expect(await git(s, "log", "-1", "--format=%s")).toBe("moved");
+      expect(fs.existsSync(path.join(s.worktree, "left.txt"))).toBe(true);
+      expect(
+        await git(s, "for-each-ref", `refs/orca/${s.key}/inspection-*`),
+      ).toBe("");
+      expect(await tip()).toMatch(/^[0-9a-f]{40}$/);
+    });
   });
 
   it("keeps how the inspector came to each verdict, and says in the report what it found by running the product", async () => {

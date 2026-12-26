@@ -640,8 +640,18 @@ the loaded objective and are named `obj_*`. Where things live:
   hands it the same. Its step is `final/inspection`, never `final/assessment`, the step of an
   Orca whose verifier only read: an attempt in which that one began is left behind
   (`finalAttempt`), with whatever was decided on what it found. Change what the step is handed,
-  or `verificationSchema`, only with a new step name or a generation. `by` in the assessment
-  says what was found by trying (`Gap.tried`, said in the report's open items).
+  or `verificationSchema`, only with a new step name or a generation. The step completes only
+  when the inspector left the worktree on the branch and as it was checked (`untouched` in
+  `Runtime.agentStep`), so no answer of one that changed it is ever replayed. A worktree it
+  left otherwise (`InspectorChanged`) is put back once per attempt (`restoreChecked`): all of
+  it goes to a ref first (`saveWork`), `inspection-restored` says so, and only then are files
+  moved (`moveWork`) and the chat told (`tellRestored`, again as an attempt goes on that was
+  cut off before). The inspection after it is a step of its own, `final/inspection/again`, with
+  its own attempts. Never when the branch or its tip moved, or what is there is more than plain
+  work in files since the inspection began (`plainWork` before anything is saved, `keptWhole`
+  before anything is moved: add a doubt there), and the second time the build ends as before. A resume with the worktree
+  changed is refused before any of this (`worktreeStop`). `by` in the assessment says what was
+  found by trying (`Gap.tried`, said in the report's open items).
 - The spec stands alone (`specAlone` in `agents/instructions.ts`, `conversation.md`): whoever
   plans, builds or judges reads it and no issue. The implementer records in its `summary` what
   it ran in the product, which is all the inspector is handed of it.

@@ -1159,7 +1159,18 @@ inspects the result against the objective, its design points and decisions:
   a product that does not start there, fails nothing by itself. Where a record is missing, it
   makes that one look itself, and a look that nobody could make fails no entry by itself.
 - It is told to change nothing in the repository or in a tracker, and to leave nothing running.
-  Orca cannot hold it to that, and ends no process it left.
+  Orca cannot hold it to that, and ends no process it left: it compares the worktree afterwards.
+  When the verifier changed it, Orca puts the checked version back and inspects once more: what
+  a verifier said of a worktree it had changed is never taken, and the assessment that counts
+  is then `final-inspection-again.json`. What is taken out, your own
+  edits of that moment included, is kept on a ref under `refs/orca/<key>/` that a line in the
+  chat names, with the `git show` that reads it. Files that git ignores are not seen and
+  stay. The build stops instead, as for any other changed candidate, the second time, when the
+  branch moved or was left, and whenever what is there is more than plain changes to files
+  made since the inspection began: git would not keep a file byte for byte (a clean filter,
+  converted line ends), a `.gitignore` changed or a changed file is older than the inspection,
+  something is staged, a merge or a rebase is under way, or a file is marked to be assumed
+  unchanged or skipped.
 - The stored assessment says of each verdict whether it came from reading or from running the
   product (`by` in `loop/final/<attempt>/verification/final-inspection.json`), and the report
   marks what is open and was found by running it.
@@ -1368,7 +1379,8 @@ first.
 
 Checks receive a separate `ORCA_OUTPUT_DIR` under the attempt's evidence directory. Keep
 reports there or use ignored caches. A changed HEAD, index, tracked file or visible untracked
-file invalidates the candidate. Inspect the named paths and preserve any work elsewhere,
+file invalidates the candidate (after the final inspection, Orca first puts the checked version
+back once, see above). Inspect the named paths and preserve any work elsewhere,
 restore the checked state, then run `/obj start`. Final acceptance also requires a clean tree:
 with every phase done, `/obj start` is refused while there are uncommitted changes.
 

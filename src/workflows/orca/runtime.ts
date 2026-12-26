@@ -148,6 +148,12 @@ export function frozenRow(manifest: Manifest, stage: Stage): StageConfig {
 export type StagePrompt<C> =
   | { brief: boolean; mutating?: boolean }
   | { compose: (context: C) => string; mutating?: boolean };
+/**
+ * The worktree was as it was checked when the final inspector got it, and is
+ * not now that it is gone: the one `ManualRecovery` that a final acceptance
+ * may answer by putting the checked version back.
+ */
+export class InspectorChanged extends ManualRecovery {}
 export interface Candidate {
   head: string;
   tree: string;
@@ -507,7 +513,11 @@ export class Runtime {
     await this.assertCandidate(cwd, candidate);
     return candidate;
   }
-  async assertCandidate(cwd: string, candidate: Candidate, command = "Check") {
+  /** What of the worktree at `cwd` is not as `candidate` has it, if anything. */
+  private async candidateChange(
+    cwd: string,
+    candidate: Candidate,
+  ): Promise<string | undefined> {
     const git = this.git;
     const extra = await git.run(
       ["ls-files", "--others", "--exclude-standard"],
@@ -517,15 +527,24 @@ export class Runtime {
       ["diff", "--name-only", candidate.tree, "--"],
       cwd,
     );
-    if (
-      extra ||
+    return extra ||
       diff ||
       (await git.run(["rev-parse", "HEAD"], cwd)) !== candidate.head ||
       (await git.run(["write-tree"], cwd)) !== candidate.tree ||
       (await git.trackedDigest(cwd)) !== candidate.bytes
-    )
-      throw new ManualRecovery(
-        `${command}: candidate changed (${extra || diff || "HEAD, index or tracked contents"}). Inspect and restore the checked state, then /obj start.`,
+      ? extra || diff || "HEAD, index or tracked contents"
+      : undefined;
+  }
+  async assertCandidate(
+    cwd: string,
+    candidate: Candidate,
+    command = "Check",
+    Changed: typeof ManualRecovery = ManualRecovery,
+  ) {
+    const changed = await this.candidateChange(cwd, candidate);
+    if (changed)
+      throw new Changed(
+        `${command}: candidate changed (${changed}). Inspect and restore the checked state, then /obj start.`,
       );
   }
 
@@ -802,6 +821,14 @@ export class Runtime {
                   ?.data as Candidate | undefined)
               : undefined;
           if (checked) await this.assertCandidate(cwd, checked, label);
+          // The inspector has a shell. Its answer counts, and its step
+          // completes, only when it left the worktree as it found it: on the
+          // branch, and as it was checked.
+          const untouched = async () => {
+            if (label !== "verify" || !checked) return;
+            await this.assertBranch(cwd);
+            await this.assertCandidate(cwd, checked, label, InspectorChanged);
+          };
           const continuing = mutating && (await this.checkPartial(cwd, key));
           event(m.directory, "stage", { key, stage: label, cwd });
           // The first stage after a failed provisioning hears about it: it
@@ -821,10 +848,13 @@ export class Runtime {
                     identity: await git.workDigest(cwd),
                   });
                 }
+                // What an inspector that failed left is its own all the same.
+                if (!this.wf.signal.aborted) await untouched();
                 throw error;
               },
             ),
           );
+          await untouched();
           const value = validate(schema, said.answer, key);
           // The turn has ended: what its agent noted is filed now.
           for (const note of said.notes)
