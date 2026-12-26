@@ -954,8 +954,10 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   else compares two Orcas.
 - The footer (`core/footer`) is one row: the project (`projectName`: the repository's name, read
   from `.git` once per directory, never the path and never by a git call), the branch, the
-  statuses, and at the right end the context share, the model and the thinking level. It shows no
-  session name, no tokens and no cost. A status is plain text under a key, also for a client over
+  statuses, and at the right end the context share, the model and the thinking level. In a room
+  all of it is the room's, the right end what its session runs (`Room.runs`, drawn by the same
+  `runs` as the hub's own, left out until known): never the hub's, and nowhere else on screen. It
+  shows no session name, no tokens and no cost. A status is plain text under a key, also for a client over
   RPC, and the footer knows nothing of what one is about: its color and what it may say instead on
   a narrow row are its extension's to register (`setStatusColor`, `setStatusShorter`), and one that
   has less to say gives way before anything else is cut.

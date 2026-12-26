@@ -368,6 +368,11 @@ a status that has less to say gives way first, as the one about what waits for y
 then the left side is cut at its end; the share, the model and the thinking level stay. The session's
 name, token totals and cost are not shown.
 
+Inside an objective the footer is that objective's: its worktree and branch, its statuses, and
+at the right end the share, the model and the thinking level of its session, in the same place
+and colors. The three are left out until that session has said them, never filled in with the
+hub's, and once it ended the last it said stay for as long as its chat is kept.
+
 Which Orca runs is not shown either, with one exception. Inside an objective whose session runs
 another Orca than the hub, the right end says that session's, dim: `orca 6db4b9f`. A session
 stays on the Orca it was started with, so this one is on older code until Pi is restarted. The
@@ -525,8 +530,10 @@ Inside, the input talks to the objective and to nothing else:
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
-- The footer says where the objective's session works and what it has to say, not the hub, and
-  which Orca that session runs when it is another than the hub's.
+- The footer says where the objective's session works, what it has to say and, at the right end
+  as in the hub, its context share, model and thinking level, never the hub's; and which Orca
+  that session runs when it is another than the hub's. The row above the input says only what
+  the session does.
 - A dialog of the objective you are in comes up in the input, as in any Pi; its plan
   [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, among the [notifications](#notifications-on-n). While one is on screen it has the keys:
