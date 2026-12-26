@@ -23,7 +23,8 @@ export function statusColor(key: string, text: string): ThemeColor {
 
 /**
  * The key of the one status that says which version runs. The footer draws
- * it apart from the others, dim at its right end, and it is the first thing
- * a narrow row leaves out.
+ * none of its own session: only in a room, dim at the right end, that of
+ * the room's session when it is another than this one's. It is the first
+ * thing a narrow row leaves out.
  */
 export const VERSION_STATUS = "version";

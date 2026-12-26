@@ -108,18 +108,26 @@ function clip(text: string, limit: number): string {
 }
 
 /**
- * The name of a log root for what is at `dir`, ending in `id`: the directory
- * that holds `.git` or `.bare`, a bare `foo.git` without its ending, and
- * else the directory itself, as far as that is a plain directory name. It
+ * What the repository whose Git directory is `dir` is called: the directory
+ * that holds `.git` or `.bare`, a bare `foo.git` without its ending, and else
+ * the directory itself.
+ */
+export function repositoryName(dir: string): string {
+  const base = path.basename(dir);
+  return base === ".git" || base === ".bare"
+    ? path.basename(path.dirname(dir))
+    : base.replace(/\.git$/, "");
+}
+
+/**
+ * The name of a log root for what is at `dir`, ending in `id`: what
+ * `repositoryName` calls it, as far as that is a plain directory name. It
  * is always one that `plain` takes, since what is given is read again.
  */
 function nameOf(dir: string, id: string): string {
-  const base = path.basename(dir);
-  const called =
-    base === ".git" || base === ".bare"
-      ? path.basename(path.dirname(dir))
-      : base.replace(/\.git$/, "");
-  const safe = called.replace(/[^\p{L}\p{N}._-]/gu, "_").replace(/^[.-]+/, "");
+  const safe = repositoryName(dir)
+    .replace(/[^\p{L}\p{N}._-]/gu, "_")
+    .replace(/^[.-]+/, "");
   const name = `${clip(safe, CALLED_BYTES)}-${id}`;
   return plain(name) ? name : `repository-${id}`;
 }

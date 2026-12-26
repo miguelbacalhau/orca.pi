@@ -61,6 +61,7 @@ export {
 } from "./live.ts";
 export {
   type LogRootInput,
+  repositoryName,
   repositoryPlace,
   resolveLogRoot,
 } from "./log-root.ts";

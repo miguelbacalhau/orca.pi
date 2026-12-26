@@ -1,26 +1,25 @@
-import { homedir } from "node:os";
-import { basename, sep } from "node:path";
 import type {
   ExtensionContext,
   ReadonlyFooterDataProvider,
   Theme,
 } from "@earendil-works/pi-coding-agent";
-import {
-  stripTerminalSequences,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { plainText } from "../layout/api.ts";
 import { currentRoom } from "../modal/api.ts";
-import { formatCount } from "../subagents/api.ts";
 import { GIT_COLOR, paint, themeColor } from "../theme/api.ts";
+import { projectName } from "./project.ts";
 import { statusColor, VERSION_STATUS } from "./status.ts";
 
 /** Columns kept clear at either end of the row. */
 const PADDING_X = 1;
 
-/** Keep paths, names, and extension statuses on one physical terminal row. */
+/**
+ * Keep names and extension statuses on one physical terminal row, and out
+ * of them whatever would move the cursor or ring: a name comes from the
+ * file system, a status from anyone.
+ */
 const singleLine = (text: string): string =>
-  stripTerminalSequences(text).replace(/[\r\n\t]/g, " ");
+  plainText(text).replace(/[\n\t]/g, " ");
 
 export function createFooter(
   ctx: ExtensionContext,
@@ -30,6 +29,8 @@ export function createFooter(
   tui: { requestRender(): void },
 ) {
   const unsubscribe = data.onBranchChange(() => tui.requestRender());
+  /** What each directory's project is called: looked up once, not per frame. */
+  const projects = new Map<string, string>();
   return {
     dispose: unsubscribe,
     invalidate() {},
@@ -44,23 +45,20 @@ export function createFooter(
       const room = currentRoom();
       const place = room?.place;
       const cwd = place?.cwd ?? ctx.sessionManager.getCwd();
-      const home = homedir();
-      const path =
-        cwd === home
-          ? "~"
-          : cwd.startsWith(home + sep)
-            ? `~${cwd.slice(home.length)}`
-            : cwd;
+      let project = projects.get(cwd);
+      if (project === undefined) {
+        project = projectName(cwd);
+        projects.set(cwd, project);
+      }
       const branch = place ? place.branch : data.getGitBranch();
-      const location = (short: boolean) =>
-        join([
-          theme.fg("accent", singleLine(short ? basename(cwd) || cwd : path)),
-          branch
-            ? paint(theme, themeColor(theme, GIT_COLOR), singleLine(branch))
-            : "",
-        ]);
-      const session = place ? undefined : ctx.sessionManager.getSessionName();
-      const said = room?.statuses ?? data.getExtensionStatuses();
+      const location = join([
+        theme.fg("accent", singleLine(project)),
+        branch
+          ? paint(theme, themeColor(theme, GIT_COLOR), singleLine(branch))
+          : "",
+      ]);
+      const own = data.getExtensionStatuses();
+      const said = room?.statuses ?? own;
       const statuses = join(
         Array.from(said, ([key, status]) => {
           if (key === VERSION_STATUS) return "";
@@ -68,41 +66,15 @@ export function createFooter(
           return theme.fg(statusColor(key, text), text);
         }),
       );
-      const running = said.get(VERSION_STATUS);
-      const version = running ? theme.fg("dim", singleLine(running)) : "";
-      const extras = join([
-        session ? theme.fg("muted", singleLine(session)) : "",
-        statuses,
-      ]);
-
-      // Match Pi's session totals, including nested tools, compaction
-      // calls, and usage recorded on its own. Tokens only: no cost is shown.
-      const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      for (const entry of ctx.sessionManager.getEntries()) {
-        const usage =
-          entry.type === "message"
-            ? entry.message.role === "assistant" ||
-              entry.message.role === "toolResult"
-              ? entry.message.usage
-              : undefined
-            : entry.type === "compaction" ||
-                entry.type === "branch_summary" ||
-                entry.type === "usage"
-              ? entry.usage
-              : undefined;
-        if (!usage) continue;
-        for (const key of Object.keys(totals) as (keyof typeof totals)[]) {
-          totals[key] += usage[key];
-        }
-      }
-      const tokens = [
-        totals.input ? `↑${formatCount(totals.input)}` : "",
-        totals.output ? `↓${formatCount(totals.output)}` : "",
-        totals.cacheRead ? `R${formatCount(totals.cacheRead)}` : "",
-        totals.cacheWrite ? `W${formatCount(totals.cacheWrite)}` : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
+      // Which Orca runs is said only of a room whose session runs another
+      // than this one, once both are known.
+      const running = room && said.get(VERSION_STATUS);
+      const version =
+        running &&
+        own.has(VERSION_STATUS) &&
+        running !== own.get(VERSION_STATUS)
+          ? theme.fg("dim", singleLine(running))
+          : "";
       // Pi's own thresholds: yellow above 70%, red above 90%.
       const context = ctx.getContextUsage();
       const percent = context?.percent;
@@ -119,25 +91,24 @@ export function createFooter(
                     : "muted",
               percent == null ? "?%" : `${percent.toFixed(1)}%`,
             );
-      const model = join([
-        window,
-        theme.fg("accent", singleLine(ctx.model?.id ?? "no-model")),
-        ctx.model?.reasoning ? theme.fg("warning", thinkingLevel()) : "",
-      ]);
-      const usage = tokens ? theme.fg("muted", tokens) : "";
-      let left = join([location(false), extras]);
-      const rest = place ? "" : join([usage, model]);
-      let right = join([rest, version]);
-      const fits = () => visibleWidth(left) + 2 + visibleWidth(right) <= width;
-      // The version goes first. Extension statuses outlast the session
-      // name and the token totals: they are the only live signal of
-      // background work. The context window's share stays with the model.
-      if (!fits()) right = rest;
-      if (!fits()) left = join([location(true), extras]);
-      if (!fits()) left = join([location(true), statuses]);
-      if (!fits() && !place) right = model;
+      const model = place
+        ? ""
+        : join([
+            window,
+            theme.fg("accent", singleLine(ctx.model?.id ?? "no-model")),
+            ctx.model?.reasoning ? theme.fg("warning", thinkingLevel()) : "",
+          ]);
+      let left = join([location, statuses]);
+      let right = join([model, version]);
+      // Two columns keep the sides apart, and none where the right has nothing.
+      const gap = () => (right ? 2 : 0);
+      const fits = () =>
+        visibleWidth(left) + gap() + visibleWidth(right) <= width;
+      // The other Orca gives way first, and then the end of the left side:
+      // the context window's share stays with the model.
+      if (!fits()) right = model;
       if (!fits()) {
-        const available = width - visibleWidth(right) - 2;
+        const available = width - visibleWidth(right) - gap();
         if (available <= 0) {
           return [gutter + truncateToWidth(right, width) + gutter];
         }
@@ -147,7 +118,7 @@ export function createFooter(
         gutter +
           left +
           " ".repeat(
-            Math.max(2, width - visibleWidth(left) - visibleWidth(right)),
+            Math.max(gap(), width - visibleWidth(left) - visibleWidth(right)),
           ) +
           right +
           gutter,

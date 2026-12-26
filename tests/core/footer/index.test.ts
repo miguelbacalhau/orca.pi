@@ -1,19 +1,22 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import type {
   ContextUsage,
   ExtensionAPI,
   ExtensionContext,
   ReadonlyFooterDataProvider,
-  SessionEntry,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   setStatusColor,
   VERSION_STATUS,
 } from "../../../src/core/footer/api.ts";
 import { createFooter } from "../../../src/core/footer/component.ts";
 import wireFooter from "../../../src/core/footer/index.ts";
+import { projectName } from "../../../src/core/footer/project.ts";
 import {
   enterRoom,
   leaveRoom,
@@ -22,21 +25,6 @@ import {
 import { styleThrough } from "../theme/stub.ts";
 
 function fixture() {
-  const usage = {
-    input: 100,
-    output: 20,
-    cacheRead: 50,
-    cacheWrite: 10,
-    cost: { total: 0.02 },
-  };
-  const entries = [
-    { type: "message", message: { role: "assistant", usage } },
-    { type: "message", message: { role: "toolResult", usage } },
-    { type: "compaction", usage },
-    { type: "branch_summary", usage },
-    { type: "usage", usage },
-    { type: "message", message: { role: "user", content: "hello" } },
-  ] as unknown as SessionEntry[];
   const context = {
     usage: { tokens: 84_000, contextWindow: 200_000, percent: 42 } as
       | ContextUsage
@@ -46,8 +34,6 @@ function fixture() {
     model: { id: "test-model", reasoning: true },
     sessionManager: {
       getCwd: () => "/projects/海/orca",
-      getSessionName: () => "Session\nname",
-      getEntries: () => entries,
     },
     getContextUsage: () => context.usage,
   } as unknown as ExtensionContext;
@@ -63,24 +49,21 @@ function fixture() {
   } as unknown as ReadonlyFooterDataProvider;
   const tui = { requestRender: vi.fn() };
   const thinking = vi.fn(() => "high");
-  return { ctx, entries, context, theme, data, unsubscribe, tui, thinking };
+  return { ctx, context, theme, data, unsubscribe, tui, thinking };
 }
 
 describe("single-line footer", () => {
-  it("keeps session details, every usage source, and the context share, and never a cost", () => {
+  it("says the project, the branch, the statuses, the context share and the model, and nothing else", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     const rows = footer.render(180);
     expect(rows).toHaveLength(1);
     const text = stripTerminalSequences(rows[0] ?? "");
-    expect(text).toContain(
-      "/projects/海/orca · main · Session name · Running job",
+    expect(text).toMatch(
+      /^ orca · main · Running job {2,}42\.0% · test-model · high $/,
     );
-    expect(text).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model · high");
-    // The fixture's entries are priced; the footer shows tokens only.
-    expect(JSON.stringify(f.entries)).toContain('"cost"');
-    expect(text).not.toContain("$");
     expect(text).not.toMatch(/[\r\n]|\(auto\)|\(sub\)/);
+    expect(f.theme.fg).toHaveBeenCalledWith("accent", "orca");
     expect(f.theme.fg).toHaveBeenCalledWith("orange", "main");
     expect(f.theme.fg).toHaveBeenCalledWith("muted", "42.0%");
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
@@ -103,13 +86,15 @@ describe("single-line footer", () => {
     expect(share(91)).toEqual(["error", "91.0%"]);
     expect(share(null)).toEqual(["muted", "?%"]);
     f.context.usage = undefined;
-    expect(stripTerminalSequences(footer.render(180)[0] ?? "")).toContain(
-      "W50 · test-model · high",
+    expect(stripTerminalSequences(footer.render(180)[0] ?? "")).toMatch(
+      / {2}test-model · high $/,
     );
   });
 
-  it("fits every terminal width with a one-column gutter, dropping the tokens before the model", () => {
+  it("fits every terminal width with a one-column gutter, cutting the left side before the model", () => {
     const f = fixture();
+    f.data.getExtensionStatuses = () =>
+      new Map([["orca", "⠋ orca implement 1/2"]]);
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     for (let width = 0; width <= 180; width++) {
       const rows = footer.render(width);
@@ -121,24 +106,13 @@ describe("single-line footer", () => {
       expect(visibleWidth(text)).toBe(width);
       expect(text).toMatch(/^ \S.*\S $/u);
     }
-    // The tokens stay while there is room, and no width shows a cost.
-    const roomy = stripTerminalSequences(footer.render(78)[0] ?? "");
-    expect(roomy).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model");
-    for (let width = 0; width <= 180; width++)
-      expect(footer.render(width)[0] ?? "").not.toContain("$");
+    const whole = stripTerminalSequences(footer.render(63)[0] ?? "");
+    expect(whole).toContain("orca · main · ⠋ orca implement 1/2");
+    expect(whole).toContain("42.0% · test-model · high");
     const narrow = stripTerminalSequences(footer.render(44)[0] ?? "");
     expect(narrow).toContain("orca · main");
+    expect(narrow).not.toContain("implement 1/2");
     expect(narrow).toContain("42.0% · test-model · high");
-    expect(narrow).not.toContain("↑");
-
-    // Extension statuses outlast the session name and usage.
-    f.data.getExtensionStatuses = () =>
-      new Map([["orca", "⠋ orca implement 1/2"]]);
-    const text = stripTerminalSequences(footer.render(63)[0] ?? "");
-    expect(text).toContain("orca · main · ⠋ orca implement 1/2");
-    expect(text).not.toContain("Session name");
-    expect(text).not.toContain("↑");
-    expect(text).toContain("42.0% · test-model · high");
     footer.dispose();
   });
 
@@ -152,7 +126,7 @@ describe("single-line footer", () => {
       statuses,
     } as unknown as Room);
     try {
-      expect(row().trim()).toBe("/repo/orca-stream · feature/stream");
+      expect(row().trim()).toBe("orca-stream · feature/stream");
       statuses.set("other", "other: something");
       expect(row()).toContain("other: something");
       expect(row()).not.toContain("Running job");
@@ -162,37 +136,45 @@ describe("single-line footer", () => {
     expect(row()).toContain("Running job");
   });
 
-  it("draws the version dim at the right end, in a room that session's, and leaves it out first", () => {
+  it("says which Orca runs only of a room whose session runs another, dim at the right end, and leaves it out first", () => {
     const f = fixture();
-    f.data.getExtensionStatuses = () =>
-      new Map([
-        [VERSION_STATUS, "orca 1a2b3c4"],
-        ["worker", "Running"],
-      ]);
+    const own = new Map([
+      [VERSION_STATUS, "orca 1a2b3c4"],
+      ["worker", "Running"],
+    ]);
+    f.data.getExtensionStatuses = () => own;
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     const row = (width: number) =>
       stripTerminalSequences(footer.render(width)[0] ?? "");
-    expect(row(180)).toMatch(
-      /Session name · Running {2,}.*high · orca 1a2b3c4 $/,
-    );
-    expect(f.theme.fg).toHaveBeenCalledWith("dim", "orca 1a2b3c4");
-    // Everything else is as without it, at the width that just holds that.
-    const whole = visibleWidth(row(180).replace(/ {2,}/, "  "));
-    expect(row(whole)).toContain("orca 1a2b3c4");
-    const without = row(whole - 1);
-    expect(without).not.toContain("1a2b3c4");
-    expect(without).toContain("Session name · Running");
-    expect(without).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model · high");
+    // Never its own.
+    expect(row(180)).toMatch(/^ orca · main · Running {2,}.*high $/);
+    expect(row(180)).not.toContain("1a2b3c4");
 
+    const statuses = new Map([[VERSION_STATUS, "orca 1a2b3c4"]]);
     enterRoom({
       place: { cwd: "/repo/orca-stream", branch: "feature/stream" },
-      statuses: new Map([[VERSION_STATUS, "orca 0000000+"]]),
+      statuses,
     } as unknown as Room);
     try {
+      // The same Orca is none to tell of.
+      expect(row(120).trim()).toBe("orca-stream · feature/stream");
+      statuses.set(VERSION_STATUS, "orca 0000000+");
       expect(row(120)).toMatch(
-        /^ \/repo\/orca-stream · feature\/stream +orca 0000000\+ $/,
+        /^ orca-stream · feature\/stream +orca 0000000\+ $/,
       );
+      expect(f.theme.fg).toHaveBeenCalledWith("dim", "orca 0000000+");
       expect(row(34).trim()).toBe("orca-stream · feature/stream");
+      // With nothing at the right end, the left side has the row to itself.
+      const width = visibleWidth(" orca-stream · feature/stream ");
+      expect(row(width)).toBe(" orca-stream · feature/stream ");
+      expect(row(width - 1)).toBe(" orca-stream · feature/st... ");
+      // Nor one that cannot be compared: the hub's own is not read yet.
+      own.delete(VERSION_STATUS);
+      expect(row(120).trim()).toBe("orca-stream · feature/stream");
+      // Nor while the session has not said its own.
+      own.set(VERSION_STATUS, "orca 1a2b3c4");
+      statuses.delete(VERSION_STATUS);
+      expect(row(120).trim()).toBe("orca-stream · feature/stream");
     } finally {
       leaveRoom();
     }
@@ -217,14 +199,10 @@ describe("single-line footer", () => {
   it("reads live session data and releases the branch subscription", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
-    f.entries.length = 0;
     f.thinking.mockReturnValue("low");
     expect(stripTerminalSequences(footer.render(180)[0] ?? "")).toMatch(
       /test-model · low/,
     );
-    const empty = stripTerminalSequences(footer.render(180)[0] ?? "");
-    expect(empty).not.toContain("↑");
-    expect(empty).not.toContain("$");
     const callback = vi.mocked(f.data.onBranchChange).mock.calls[0]?.[0];
     callback?.();
     expect(f.tui.requestRender).toHaveBeenCalledOnce();
@@ -247,5 +225,100 @@ describe("single-line footer", () => {
     start({}, { mode: "tui", ui: { setFooter: second } });
     expect(first).toHaveBeenCalledOnce();
     expect(second).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the project's name", () => {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "orca-footer-")),
+  );
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = (...parts: string[]) => {
+    const at = path.join(root, ...parts);
+    fs.mkdirSync(at, { recursive: true });
+    return at;
+  };
+  /** A worktree at `at` of the repository whose Git directory is `git`, as git links one. */
+  const worktree = (git: string, ...at: string[]) => {
+    const made = dir(...at);
+    const own = dir(git, "worktrees", path.basename(made));
+    fs.writeFileSync(path.join(made, ".git"), `gitdir: ${own}\n`);
+    fs.writeFileSync(path.join(own, "commondir"), "../..\n");
+    return made;
+  };
+
+  it("is the repository's, whichever worktree of it one is in and whatever its branch", () => {
+    // The bare layout: every checkout beside `.bare`, often named as its branch.
+    const bare = path.join("dev", "orca.pi", ".bare");
+    fs.writeFileSync(
+      path.join(dir("dev", "orca.pi"), ".git"),
+      "gitdir: ./.bare\n",
+    );
+    dir(bare);
+    expect(projectName(worktree(bare, "dev", "orca.pi", "main"), root)).toBe(
+      "orca.pi",
+    );
+    // An objective's worktree, as a room has it, and a branch with a slash.
+    expect(
+      projectName(worktree(bare, "dev", "orca.pi", "gear-sockets"), root),
+    ).toBe("orca.pi");
+    expect(
+      projectName(worktree(bare, "dev", "orca.pi", "feat", "footer"), root),
+    ).toBe("orca.pi");
+    expect(projectName(dir("dev", "orca.pi"), root)).toBe("orca.pi");
+    // A plain clone, a directory in it, and a worktree of it elsewhere.
+    dir("dev", "foo", ".git");
+    expect(projectName(dir("dev", "foo"), root)).toBe("foo");
+    expect(projectName(dir("dev", "foo", "packages", "a"), root)).toBe("foo");
+    expect(
+      projectName(
+        worktree(path.join("dev", "foo", ".git"), "trees", "x"),
+        root,
+      ),
+    ).toBe("foo");
+    // A submodule is its own, also one that lies in a directory `worktrees`:
+    // what makes a worktree is git's `commondir`, never a name on the way.
+    const lib = dir("dev", "foo", "worktrees", "lib");
+    dir("dev", "foo", ".git", "modules", "worktrees", "lib");
+    fs.writeFileSync(
+      path.join(lib, ".git"),
+      "gitdir: ../../.git/modules/worktrees/lib\n",
+    );
+    expect(projectName(lib, root)).toBe("lib");
+    // A bare `bar.git` with its worktrees anywhere.
+    dir("dev", "bar.git");
+    expect(
+      projectName(worktree(path.join("dev", "bar.git"), "trees", "y"), root),
+    ).toBe("bar");
+  });
+
+  it("is the directory's own name outside a repository, and ~ at home", () => {
+    expect(projectName(dir("notes", "2026"), root)).toBe("2026");
+    expect(projectName(root, root)).toBe("~");
+    // A repository of the home directory itself names nothing under it.
+    dir(".git");
+    expect(projectName(dir("notes", "2026"), root)).toBe("2026");
+    expect(projectName(root, root)).toBe("~");
+    expect(projectName("/", root)).toBe("/");
+    // A `.git` that says nothing is no repository.
+    fs.writeFileSync(path.join(dir("odd"), ".git"), "nothing\n");
+    expect(projectName(dir("odd"), root)).toBe("odd");
+  });
+
+  it("is drawn without what a directory's name may hold to move the cursor or ring", () => {
+    // The checkout's own path is clean; the repository's is not.
+    const cwd = worktree(
+      path.join("dev", "be\x07ll\x1b[2Jow", ".bare"),
+      "clean",
+    );
+    expect(projectName(cwd, root)).toContain("\x07");
+    const f = fixture();
+    f.ctx.sessionManager.getCwd = () => cwd;
+    f.data.getGitBranch = () => "ma\x07in\ttab";
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const row = footer.render(120)[0] ?? "";
+    expect(stripTerminalSequences(row)).toMatch(/^ bellow · main tab · /);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: that none is left is the point.
+    expect(row.replace(/\x1b\[\d+m/g, "")).not.toMatch(/[\x00-\x1f\x7f]/);
   });
 });

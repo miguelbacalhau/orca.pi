@@ -301,26 +301,32 @@ with. The drafters of `/commit` and `/pr create` get none.
 
 ### A status footer
 
-From left to right the footer shows:
+One line. From left to right the footer shows:
 
-- the directory and the branch (in git's color)
-- the session name and the extension statuses
-- the session's token totals as Pi shows them (`↑` input, `↓` output, `R`/`W` cache reads and
-  writes, as in `950`, `38.2k`, `1.2M`)
-- the context window's share in use, the model, and the thinking level
-- which Orca runs, dim: `orca 6db4b9f`
+- the project and the branch (in git's color)
+- the extension statuses
+- at the right end the context window's share in use, the model, and the thinking level
+
+The project is the repository's name, not the path: the directory that holds its `.git` or
+`.bare` (a bare `foo.git` reads `foo`), whichever worktree of it you are in and whatever its
+branch is called. So `~/dev/foo` reads `foo`, and `~/dev/orca.pi/main`, a checkout named like its
+branch `main` beside `orca.pi/.bare`, reads `orca.pi · main`, as an objective's worktree there
+does with its own branch. A directory inside a checkout reads as the checkout does. Outside a
+repository it is the directory's own name, and `~` at home. It is read from `.git` once per
+directory, and git is not asked. A submodule reads as itself.
 
 The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a narrow terminal
-the running Orca gives way first, then the session name, then the token totals. The share stays
-with the model.
+the left side is cut at its end; the share, the model and the thinking level stay. The session's
+name, token totals and cost are not shown.
 
-The running Orca is the short commit of the checkout its code was loaded from, read once as the
+Which Orca runs is not shown either, with one exception. Inside an objective whose session runs
+another Orca than the hub, the right end says that session's, dim: `orca 6db4b9f`. A session
+stays on the Orca it was started with, so this one is on older code until Pi is restarted. The
+running Orca is the short commit of the checkout its code was loaded from, read once as the
 extension loads, so again after `/reload`. A `+` follows it when tracked files there differ from
 that commit (`orca 6db4b9f+`); a copy whose commit cannot be read, as one that is no git
-checkout, shows the package's version instead. Inside an objective the footer shows the Orca that objective's session runs, which
-stays the one it was started with: when it differs from the hub's, that session is on older
-code until Pi is restarted. `/orca doctor` begins with the same, in full: the commit, its day
-and the directory.
+checkout, shows the package's version instead. `/orca doctor` begins with the running Orca in
+full: the commit, its day and the directory.
 
 When an objective you are not in needs you, the footer names it:
 `! add-rate-limiting needs you`. It does when it asks you something, and, like an unread message,
@@ -463,8 +469,8 @@ Inside, the input talks to the objective and to nothing else:
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
-- The footer says what the objective's session has to say, not the hub, and which Orca that
-  session runs.
+- The footer says where the objective's session works and what it has to say, not the hub, and
+  which Orca that session runs when it is another than the hub's.
 - A dialog of the objective you are in comes up in the input, as in any Pi; its plan
   [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:

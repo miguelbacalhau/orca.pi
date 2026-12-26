@@ -5,9 +5,10 @@ import { runningVersion } from "./store.ts";
 
 /**
  * Session module of the orca.pi extension: says which Orca runs here, as a
- * status of the session. The footer draws it at its right end; a hub hears
- * that of a session it hosts as it hears every status, and shows it in the
- * room in place of its own, so a session left on older code is seen there.
+ * status of the session. The footer draws none of its own session; a hub
+ * hears that of a session it hosts as it hears every status, and the footer
+ * shows it in the room where it is another than the hub's, so a session
+ * left on older code is seen there.
  */
 export default function versionExtension(pi: ExtensionAPI): void {
   let current: object | undefined;

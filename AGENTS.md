@@ -918,9 +918,14 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   room's agents do not list it; its rows draw there (`objectiveRenderers()`).
 - `session/version` alone says which Orca runs (`runningVersion`): the commit of the checkout the
   code was loaded from, read once per load of the extension and never again, since an update
-  changes no code that runs. It is the session's status under `VERSION_STATUS`, which the footer
-  draws at its right end and a hub hears from a hosted session like any other; ask it for whatever
-  compares two Orcas.
+  changes no code that runs. It is the session's status under `VERSION_STATUS`, which a hub hears
+  from a hosted session like any other. The footer draws none of its own session: only in a room,
+  that of the room's session when it is another than the hub's. Ask `session/version` for whatever
+  else compares two Orcas.
+- The footer (`core/footer`) is one row: the project (`projectName`: the repository's name, read
+  from `.git` once per directory, never the path and never by a git call), the branch, the
+  statuses, and at the right end the context share, the model and the thinking level. It shows no
+  session name, no tokens and no cost.
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
   re-seeding the modal registry or registering a second `g`, `a` or `h` mode.
