@@ -19,6 +19,7 @@ import wireObjMode from "./modes/obj/index.ts";
 import wireAgents from "./session/agents/index.ts";
 import wireGithub from "./session/github/index.ts";
 import wireOrigin from "./session/origin/index.ts";
+import wireSpawn from "./session/spawn/index.ts";
 import wireVersion from "./session/version/index.ts";
 import wireWeb from "./session/web/index.ts";
 import wireWorktrees from "./session/worktrees/index.ts";
@@ -62,6 +63,7 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireOrigin(pi);
   wireVersion(pi);
   wireWeb(pi);
+  wireSpawn(pi);
   wireOrca(pi);
   wireDiscuss(pi);
   wireGit(pi);

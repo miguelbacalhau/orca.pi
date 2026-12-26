@@ -193,7 +193,10 @@ export interface ResolvedRow {
 }
 
 /** The model a row on `harness` runs on when it and its parent pin none. */
-function ownModel(ctx: ExtensionContext, harness: Harness): string | null {
+export function ownModel(
+  ctx: ExtensionContext,
+  harness: Harness,
+): string | null {
   if (sessionModels(harness))
     return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null;
   return harnessAdapter(harness).defaultModel ?? null;
@@ -293,30 +296,52 @@ export function resolveRow(
   return { choice: onClaude(configured), configured, fallbacks };
 }
 
+/** A cell of a row. */
+export type Cell = keyof RowChoice;
+
 /**
- * The default row as stored for the repository `ctx.cwd` is in: what a
- * spawn that belongs to no stage runs on, such as the commit and pull
- * request drafters. Outside a bare-repository layout nothing is stored, so
- * it is pi on the session's model and thinking level.
+ * The default row as stored for the repository `ctx.cwd` is in, and which
+ * of its cells are stored as something that is not offered, so that
+ * `choice` has there what an unset cell would. Outside a bare-repository
+ * layout nothing is stored.
+ */
+export async function defaultRow(
+  exec: Exec,
+  ctx: ExtensionContext,
+): Promise<{ choice: RowChoice; ignored: Cell[] }> {
+  const location = await locateRepo(exec, ctx.cwd);
+  let stored: Readonly<Record<string, string>> = {};
+  if (location.kind !== "none") {
+    // The workflow stores under the real path of the common directory's parent.
+    let commonDir = location.commonDir;
+    try {
+      commonDir = fs.realpathSync(commonDir);
+    } catch {
+      // Gone since git named it: nothing is stored under what does not exist.
+    }
+    stored = storedSettings(ctx.cwd, {
+      file: SETTINGS_FILE,
+      directory: settingsDirectory(path.dirname(commonDir)),
+    });
+  }
+  const { choice, fallbacks } = resolveRow(ctx, stored, DEFAULT_ROW);
+  const cells: Cell[] = ["harness", "model", "thinking"];
+  return {
+    choice,
+    ignored: cells.filter((cell) => fallbacks.includes(defaultKeys[cell])),
+  };
+}
+
+/**
+ * What a spawn that belongs to no stage runs on, such as the commit and
+ * pull request drafters: the default row, which without anything stored is
+ * pi on the session's model and thinking level.
  */
 export async function defaultChoice(
   exec: Exec,
   ctx: ExtensionContext,
 ): Promise<RowChoice> {
-  const location = await locateRepo(exec, ctx.cwd);
-  if (location.kind === "none") return resolveRow(ctx, {}, DEFAULT_ROW).choice;
-  // The workflow stores under the real path of the common directory's parent.
-  let commonDir = location.commonDir;
-  try {
-    commonDir = fs.realpathSync(commonDir);
-  } catch {
-    // Gone since git named it: nothing is stored under what does not exist.
-  }
-  const stored = storedSettings(ctx.cwd, {
-    file: SETTINGS_FILE,
-    directory: settingsDirectory(path.dirname(commonDir)),
-  });
-  return resolveRow(ctx, stored, DEFAULT_ROW).choice;
+  return (await defaultRow(exec, ctx)).choice;
 }
 
 /**

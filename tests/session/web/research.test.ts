@@ -1,4 +1,6 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -106,10 +108,11 @@ function ask(
   question = "Which version of Node.js is the current LTS?",
   signal?: AbortSignal,
 ) {
-  const { tool, stop } = webResearch(exec as unknown as ExtensionAPI, {
+  const { tool, calls } = webResearch(exec as unknown as ExtensionAPI, {
     follow,
     ...deps,
   });
+  const stop = () => calls.stop();
   const updates: WebDetails[] = [];
   const result = tool.execute(
     "call-1",
@@ -309,6 +312,66 @@ describe("web_research", () => {
     // Nothing is left to stop once it settled.
     stop();
     expect(one.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides no failure to stop its agent behind a cancellation: the agent may still run", async () => {
+    const { ctx } = session();
+    const settled = Promise.withResolvers<SubagentResult>();
+    const spawned = vi.fn();
+    const controller = new AbortController();
+    const { result } = ask(
+      {
+        spawn: () => {
+          spawned();
+          return {
+            id: "a1",
+            sessionFile: "/logs/a1.jsonl",
+            wait: () => settled.promise,
+            // The runner could not end it, and says so.
+            kill: () =>
+              settled.resolve({
+                status: "failed",
+                output: "",
+                exitCode: null,
+                errorMessage: "process group 41 survived SIGKILL",
+                outage: "certain",
+              }),
+          };
+        },
+      },
+      ctx,
+      "A question",
+      controller.signal,
+    );
+    await vi.waitFor(() => expect(spawned).toHaveBeenCalled());
+    controller.abort();
+    await expect(result).rejects.toThrow(
+      "Web research failed: process group 41 survived SIGKILL",
+    );
+  });
+
+  it("starts nothing once the session ended, and leaves no directory behind", async () => {
+    const { ctx } = session();
+    const one = agent();
+    const { tool, calls } = webResearch(exec as unknown as ExtensionAPI, {
+      follow,
+      spawn: one.spawn,
+    });
+    await calls.stop();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "orca-test-"));
+    process.env.TMPDIR = tmp;
+    await expect(
+      tool.execute(
+        "call-1",
+        { question: "A question" },
+        undefined,
+        undefined,
+        ctx as Parameters<typeof tool.execute>[4],
+      ),
+    ).rejects.toThrow("Web research was cancelled.");
+    expect(one.spawned).toEqual([]);
+    expect(fs.readdirSync(tmp)).toEqual([]);
+    fs.rmSync(tmp, { recursive: true });
   });
 
   it("tells the row what the agent does, until it answered", async () => {

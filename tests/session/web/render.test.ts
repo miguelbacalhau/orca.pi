@@ -54,11 +54,12 @@ describe("a web_research row", () => {
     ]);
   });
 
-  it("cuts a long question short until the row is opened", () => {
-    const long = "why ".repeat(100).trim();
+  it("cuts a long question between two words until the row is opened", () => {
+    // A cut by characters would end inside a word.
+    const long = "which ".repeat(100).trim();
     const [, ...short] = call(long);
     expect(short.join(" ").replace(/\s+/g, " ").trim()).toBe(
-      `${long.slice(0, 159)}…`,
+      `${"which ".repeat(26).trim()}…`,
     );
     const [, ...whole] = call(long, true);
     expect(whole.join(" ").replace(/\s+/g, " ").trim()).toBe(long);

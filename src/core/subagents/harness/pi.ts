@@ -16,6 +16,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { projectSkillPaths } from "./claude-project.ts";
+import { exactModel, ranAnother, sameModel } from "./exact.ts";
 import { createJsonlReader } from "./jsonl.ts";
 import { piOutage } from "./outage.ts";
 import { findOnPath } from "./path.ts";
@@ -82,7 +83,17 @@ export function piArgs(
     "prompt" in request
       ? ["--mode", "json", "-p", "--no-session"]
       : ["--mode", "rpc", "--no-session"];
-  if (request.model !== undefined) args.push("--model", request.model);
+  // With its provider, the name is looked up among that provider's models
+  // alone, and whole: there pi takes its own id first, also where the
+  // provider has another whose id is the whole name (`openrouter/auto`
+  // beside `auto`). Alone, `provider/id` is only a hint to pi, which may take
+  // the text for an id that another provider has.
+  const { provider, model } = request;
+  if (model !== undefined) {
+    if (provider !== undefined && model.startsWith(`${provider}/`))
+      args.push("--provider", provider);
+    args.push("--model", model);
+  }
   if (request.thinking !== undefined) args.push("--thinking", request.thinking);
   if (promptFile !== undefined) args.push("--append-system-prompt", promptFile);
   // Every child, isolated or not: a discovered extension is a second copy of
@@ -93,6 +104,11 @@ export function piArgs(
   const builtin = builtinProviders[request.model?.split("/")[0] ?? ""];
   if (builtin !== undefined) args.push("-e", builtin);
   if (request.approve) args.push("--approve");
+  // Pi installs a package the project's settings name and that is missing,
+  // whatever else is turned off: an exact launch changes nothing, so it
+  // starts offline, which only keeps pi from what it does as it starts (that
+  // install, its tools' download, a look for a newer catalog or version).
+  if (request.exact) args.push("--offline");
   if (request.tools !== undefined)
     args.push(
       ...(request.tools.length
@@ -182,6 +198,52 @@ export function createPiReply(): PiReply {
   };
 }
 
+/**
+ * What an exact launch is held to, or undefined for any other. Throws
+ * where it cannot be pinned: without its provider, pi takes `provider/id`
+ * for a hint and may give the run to another provider that has such an id.
+ */
+function pinned(
+  request: HarnessLaunch,
+): { provider: string; id: string } | undefined {
+  if (request.exact !== true) return undefined;
+  const model = exactModel(request, "pi");
+  const { provider } = request;
+  if (provider === undefined || !model.startsWith(`${provider}/`))
+    throw new Error(
+      `an exact launch on pi needs the provider of ${model}: without it pi may run that id on another provider`,
+    );
+  return { provider, id: model.slice(provider.length + 1) };
+}
+
+/**
+ * Why an exact launch stops at `event`, one of pi's own: a reply of
+ * another model than `pin`. Pi matches an id loosely within a provider, so
+ * a child without the session's extensions may run another (`model`), and
+ * a provider may answer with a fallback (`responseModel`, which pi sets
+ * only when the provider named another id than the one asked for). A reply
+ * that does not say its model is not known to be the one asked for. This
+ * sees a fallback only where pi reports who answered, and some of its
+ * provider clients do not (the OpenAI Responses ones, so an Azure deployment
+ * that is pointed at another model): that is not caught.
+ */
+function another(
+  pin: { provider: string; id: string },
+  event: unknown,
+): string | undefined {
+  const message = isRecord(event) ? event.message : undefined;
+  if (!isRecord(message) || message.role !== "assistant") return undefined;
+  const { provider, model, responseModel } = message;
+  const asked = `${pin.provider}/${pin.id}`;
+  if (typeof provider !== "string" || typeof model !== "string")
+    return ranAnother(asked, "a model that pi did not name");
+  if (provider !== pin.provider || model !== pin.id)
+    return ranAnother(asked, `${provider}/${model}`);
+  return typeof responseModel === "string" && !sameModel(pin.id, responseModel)
+    ? ranAnother(asked, `${provider}/${responseModel}`)
+    : undefined;
+}
+
 /** A command pi could not be started for, as the gate's shell reports it. */
 const notFound = `failed to spawn "${PI_BINARY}": command not found (exit 127)`;
 
@@ -209,6 +271,7 @@ async function launchPi(
   request: HarnessLaunch,
   context: Parameters<NonNullable<HarnessAdapter["launch"]>>[1],
 ): Promise<HarnessSession> {
+  const pin = pinned(request);
   const promptFile = writePromptFile(
     composePromptText(request.systemPrompt, request.schema),
   );
@@ -228,7 +291,7 @@ async function launchPi(
   }
   const stdin = child.stdin;
   const reader = createJsonlReader();
-  const normalizer = createPiNormalizer();
+  const normalizer = createPiNormalizer(pin !== undefined);
   const decoder = new StringDecoder("utf8");
   let events = 0;
   let turns = 0;
@@ -236,6 +299,8 @@ async function launchPi(
   /** Set once the process is gone: how it went. */
   let exit: { code: number | null; error?: string } | undefined;
   let ended = false;
+  /** Set once an exact session ran another model: no turn is answered after. */
+  let wrong: string | undefined;
 
   function settle(outcome: HarnessOutcome): void {
     const current = turn;
@@ -296,6 +361,13 @@ async function launchPi(
       turn?.reply.event(event);
       for (const normalized of normalizer.event(event))
         context.emit(normalized);
+      if (wrong !== undefined) continue;
+      wrong = pin && another(pin, event);
+      if (wrong !== undefined) {
+        settle({ ok: false, output: "", exitCode: null, error: wrong });
+        child.terminate();
+        continue;
+      }
       if (isRecord(event) && event.type === "agent_settled" && turn)
         settle(answered(turn, event.aborted === true));
     }
@@ -368,6 +440,13 @@ async function launchPi(
     send(prompt) {
       if (turn !== undefined)
         return Promise.reject(new Error("a turn is already running"));
+      if (wrong !== undefined)
+        return Promise.resolve({
+          ok: false,
+          output: "",
+          exitCode: null,
+          error: wrong,
+        });
       if (exit !== undefined) return Promise.resolve(gone());
       if (stdin === null || ended)
         return Promise.resolve({
@@ -407,6 +486,7 @@ export const piAdapter: HarnessAdapter = {
   },
 
   async run(request, context) {
+    const pin = pinned(request);
     const promptFile = writePromptFile(
       composePromptText(request.systemPrompt, request.schema),
     );
@@ -424,17 +504,21 @@ export const piAdapter: HarnessAdapter = {
       child.stdin?.end();
       const reader = createJsonlReader();
       const reply = createPiReply();
-      const normalizer = createPiNormalizer();
+      const normalizer = createPiNormalizer(pin !== undefined);
       // A multibyte character split across two chunks is held back until
       // its last byte arrives instead of becoming U+FFFD.
       const decoder = new StringDecoder("utf8");
       let events = 0;
+      let wrong: string | undefined;
       const consume = (parsed: unknown[]): void => {
         for (const event of parsed) {
           events += 1;
           reply.event(event);
           for (const normalized of normalizer.event(event))
             context.emit(normalized);
+          if (wrong !== undefined) continue;
+          wrong = pin && another(pin, event);
+          if (wrong !== undefined) child.terminate();
         }
       };
       child.stdout?.on("data", (chunk: unknown) => {
@@ -446,6 +530,9 @@ export const piAdapter: HarnessAdapter = {
       });
       const exit = await child.closed;
       consume([...reader.feed(decoder.end()), ...reader.flush()]);
+      // Whatever it went on to say is another model's: none of it is an answer.
+      if (wrong !== undefined)
+        return { ok: false, output: "", exitCode: exit.code, error: wrong };
       if (exit.error !== undefined) throw new Error(exit.error);
       // The gate's shell reports a command it could not find as 127.
       if (exit.code === 127 && events === 0) throw new Error(notFound);

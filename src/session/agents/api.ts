@@ -4,14 +4,28 @@
  * recording of the repository goes to (`logs`, `logRoot`, `refreshLogRoot`),
  * where its live agents are read from, the agents voice in the chat and
  * their failures among the notifications, and
- * the configured harness, model and thinking level of a row (`defaults.ts`).
+ * the configured harness, model and thinking level of a row (`defaults.ts`),
+ * and what a tool that runs one agent for the session's model shares
+ * (`call.ts`).
  */
 export {
+  type AgentCall,
+  agentCalls,
+  type CallDeps,
+  CallEnded,
+  CallTitle,
+  callDeps,
+  endCallsWithSession,
+  resultText,
+} from "./call.ts";
+export {
+  type Cell,
   type CellChoices,
   canonicalModel,
   DEFAULT_ROW,
   defaultChoice,
   defaultKeys,
+  defaultRow,
   HARNESS_DEFAULT,
   harnessChoices,
   harnessModels,
@@ -19,6 +33,7 @@ export {
   INHERIT,
   isThinking,
   modelChoices,
+  ownModel,
   type ResolvedRow,
   type RowChoice,
   type RowKeys,

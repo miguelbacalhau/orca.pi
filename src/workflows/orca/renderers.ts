@@ -35,6 +35,7 @@ import {
   PR_TOOL,
   prPresentation,
 } from "../../session/github/api.ts";
+import { SPAWN_AGENT, spawnPresentation } from "../../session/spawn/api.ts";
 import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
@@ -617,6 +618,7 @@ export function objectiveRenderers(): ConversationRenderers {
         ]),
       ),
       [WEB_RESEARCH]: webPresentation(),
+      [SPAWN_AGENT]: spawnPresentation(),
       // In a room it draws nothing either, by the view's own rule.
       [HEALTH_TOOL]: { ...healthPresentation(), hidden: () => true },
       [DOCTOR_TOOL]: doctorPresentation(),

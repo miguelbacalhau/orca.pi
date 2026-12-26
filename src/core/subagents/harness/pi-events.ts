@@ -97,8 +97,19 @@ const stopReasons: readonly unknown[] = [
   "aborted",
 ] satisfies StopReason[];
 
-function modelOf(message: Record<string, unknown>): string | undefined {
-  const { provider, model } = message;
+/**
+ * The model of a reply. With `answered`, the one pi says answered where the
+ * provider named another than the one asked for (`responseModel`).
+ */
+function modelOf(
+  message: Record<string, unknown>,
+  answered = false,
+): string | undefined {
+  const { provider, responseModel } = message;
+  const model =
+    answered && typeof responseModel === "string" && responseModel !== ""
+      ? responseModel
+      : message.model;
   if (typeof model !== "string" || model === "") return undefined;
   return typeof provider === "string" && provider !== ""
     ? `${provider}/${model}`
@@ -114,7 +125,10 @@ function optional<K extends string, V>(
 }
 
 /** A complete assistant message, normalized. */
-function assistantMessage(message: Record<string, unknown>): MessageEvent {
+function assistantMessage(
+  message: Record<string, unknown>,
+  answered: boolean,
+): MessageEvent {
   const stopReason = stopReasons.includes(message.stopReason)
     ? (message.stopReason as StopReason)
     : undefined;
@@ -130,7 +144,7 @@ function assistantMessage(message: Record<string, unknown>): MessageEvent {
     content: contentOf(message.content),
     ...optional("stopReason", stopReason),
     ...optional("error", error),
-    ...optional("model", modelOf(message)),
+    ...optional("model", modelOf(message, answered)),
     ...optional("tokens", tokensOf(message.usage)),
   };
 }
@@ -187,7 +201,12 @@ function usageNotice(usage: unknown): HarnessEvent[] {
     : [{ type: "notice", level: "info", lines: [], tokens }];
 }
 
-export function createPiNormalizer(): PiNormalizer {
+/**
+ * `answered` is for a launch that is held to its model: a finished reply
+ * then names the model that pi says answered, so that a fallback's text and
+ * tokens are never recorded as the model's that was asked for.
+ */
+export function createPiNormalizer(answered = false): PiNormalizer {
   /** The streaming reply's blocks, by content index. */
   let content: (ContentBlock | undefined)[] | undefined;
   /** Raw streamed JSON per tool call, re-parsed on every delta. */
@@ -321,7 +340,7 @@ export function createPiNormalizer(): PiNormalizer {
           if (!Array.isArray(message.content)) return [];
           content = undefined;
           rawArgs.clear();
-          return [...init(message), assistantMessage(message)];
+          return [...init(message), assistantMessage(message, answered)];
         }
         case "entry_appended": {
           // Usage pi records on its own, such as warming a cache.

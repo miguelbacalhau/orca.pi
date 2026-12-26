@@ -56,7 +56,7 @@ outruns `CI_BUDGET_SECONDS` (`.github/workflows/ci.yml`). Keep it there:
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in the
-  chat, and its commands (`worktrees`, `github`, `agents`, `origin`, `web`, `version`). State that lives as
+  chat, and its commands (`worktrees`, `github`, `agents`, `origin`, `web`, `spawn`, `version`). State that lives as
   long as a session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -973,6 +973,47 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   login least of all: the failure is the harness's, with what Claude Code needs. The agent is the
   session's (`unowned`), whatever scope its turn began in, and in no objective's journal, so a
   room's agents do not list it; its rows draw there (`objectiveRenderers()`).
+- `session/spawn` gives the session's model one agent on a model the user names, in every
+  session that loads the extension: `spawn_agent` runs `agents/spawned.ts` in the session's own
+  directory. The definition's tools, those that read, are the whole grant, and a call only
+  narrows it (`granted`): give it no shell, no tool that edits, no `web`, and never `approve`,
+  since trust is the user's stored decision and no tool call's. It spawns `exact`
+  (`SpawnOptions`), which no other spawn does, and `harness/exact.ts` has its one rule: an
+  exact launch runs the model it was asked for or fails. So an adapter starts none that it
+  cannot pin (no model; on pi, no `provider`, with which pi looks the whole name up there
+  alone) and holds every reply of the main conversation to the model (`sameModel`), stopping
+  the run without an answer at another: add no second comparison, and widen that one only for
+  what a provider reports of the very model asked for. A date that was asked for is part of
+  the name. The rule reaches as far as the harness reports who answered: pi does not for every
+  provider client (the OpenAI Responses ones), which the README says and nothing works around.
+  On `claude` an answer also needs a reply of its turn that the model was seen to write. An
+  exact pi launch starts `--offline`, so that pi installs no package the project names. The
+  `claude` adapter offers an exact launch its grants and nothing beside them, no `Skill` and
+  no `Yield`, and runs none of the project's hooks (`disableAllHooks`), while the project's
+  settings still load for their deny rules. What a call names is judged by what
+  `session/agents` offers, and the rest is the default row's (`chosen` in `choice.ts`, the one
+  place for it): what is not offered is refused with some that are, a model nobody named
+  included, which is taken as the whole name it is and never looked up by its id, and none is
+  ever run in the place of the one that was named, nor on a harness that does not offer it. So
+  a name that begins with a provider of pi's is never a gateway's id, and a call takes no
+  harness or model that only stands in for a stored one that is offered no more (`defaultRow`'s
+  `ignored`). A thinking level is judged by the model on pi, by the one list that the refusal
+  names too, and the one that runs is resolved there, never left to the spawn. The schema says
+  only the shapes, since what Pi says of a breach names one choice and repeats the arguments:
+  the call refuses by itself (`Refusal`, whose `finding` is the row's line, with what the call
+  named on one line: `quoted`), and returns an error with `failed` in its `details` rather
+  than throw. The row says what really runs from those details (`runsOn`), never from the
+  arguments. Of a call that gave no answer it is `asked`, the model asked for, since nothing
+  says that it ran, and the opened row adds `more`, what the harness said, never the text
+  for the model. On a rejected reply pi's normalized message names the model that answered.
+- A tool that runs one agent and holds its turn for the answer, as `web_research` and
+  `spawn_agent` do, takes its call from `agentCalls` (`call.ts` of `session/agents`) before it
+  awaits anything, runs its setup through `during` and its agent through `run`, and wires
+  `endCallsWithSession`: so the call's signal, its time limit, the session's end and a quit
+  each end it wherever it is, and no agent is launched after. An agent that failed as it was
+  stopped is the runner's word that it may still run: `run` returns that, never the
+  cancellation. It is `unowned`, in no journal,
+  and its row, whose title is `CallTitle`, draws in a room (`objectiveRenderers()`).
 - `session/version` alone says which Orca runs (`runningVersion`): the commit of the checkout the
   code was loaded from, read once per load of the extension and never again, since an update
   changes no code that runs. It is the session's status under `VERSION_STATUS`, which a hub hears

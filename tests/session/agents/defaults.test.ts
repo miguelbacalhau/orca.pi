@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalModel,
   defaultChoice,
+  defaultRow,
   harnessChoices,
   harnessModels,
   harnessThinking,
@@ -315,6 +316,38 @@ describe("defaultChoice and spawnChoice", () => {
       harness: "scripted",
       model: "large",
       thinking: "low",
+    });
+  });
+
+  it("says which stored cells of the default row are offered no more, beside what stands in for them", async () => {
+    const bare = createBareRepo();
+    cleanups.push(bare.cleanup);
+    const directory = settingsDirectory(fs.realpathSync(bare.root));
+    fs.mkdirSync(directory, { recursive: true });
+    const store = (stored: Record<string, string>) =>
+      fs.writeFileSync(
+        path.join(directory, "orca.json"),
+        JSON.stringify(stored),
+      );
+    const session = ctx({ cwd: bare.feature });
+    // A model whose provider the session has no more: the session's stands in.
+    store({ "default.model": "gone/model", "default.thinking": "low" });
+    const row = await defaultRow(exec, session);
+    expect(row).toEqual({
+      choice: { harness: "pi", model: "fake/model", thinking: "low" },
+      ignored: ["model"],
+    });
+    // Whoever only asks what to run on gets that, as before.
+    expect(await defaultChoice(exec, session)).toEqual(row.choice);
+    store({ "default.harness": "retired", "default.thinking": "endless" });
+    expect((await defaultRow(exec, session)).ignored).toEqual([
+      "harness",
+      "thinking",
+    ]);
+    store({ "default.model": "fake/other" });
+    expect(await defaultRow(exec, session)).toEqual({
+      choice: { harness: "pi", model: "fake/other", thinking: "medium" },
+      ignored: [],
     });
   });
 

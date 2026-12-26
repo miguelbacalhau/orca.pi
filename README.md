@@ -286,6 +286,64 @@ not list it: there the call's row and its recording are what is left of it.
 In the chat a call is an `AGENTS` row with the question, what the agent does while it runs, and
 then how many pages the answer links and how long it took. `ctrl+o` shows the answer itself.
 
+### An agent on a model you name
+
+Say "have gpt-5.5 look at this" or "ask Opus for a second opinion", and the session's model
+starts one agent for it with `spawn_agent`: in the hub, in an objective's session and in a plain
+Pi alike. The agent gets a task, reads the repository the session is in, and answers once. Only
+its answer comes back; what it read stays in its own transcript, which the
+[agents view](#live-agents-on-a) of that session shows like any other. An objective's room does
+not list it, as with web research: it belongs to no objective. The model may also start one by
+itself where an independent read is worth a model run.
+
+- **It only reads.** The agent has `read`, `grep`, `find` and `ls`, and a call can only take
+  some of those away: no shell, no tool that changes a file, no web, no MCP server, no skill of
+  Claude Code's, whatever the task or a file says. On Claude Code `find` and `ls` are one
+  tool, so leaving out only one of them changes nothing there. No hook of
+  `.claude/settings.json` runs for it, and on pi no package the project names is installed.
+  Pi's own startup still does what it does in any `pi` started there: it may run the
+  `npmCommand` of the project's settings to look for a package, and renames a legacy
+  `.pi/commands` to `.pi/prompts`. What the agent may read differs. On Claude Code the
+  repository's deny rules hold. On pi nothing applies them: the agent can read any file your
+  account can, a `.env` included, and what it reads goes to that model's provider.
+- **It knows only the task.** It sees nothing of the conversation, so the model is told to give
+  it one that is complete in itself. It reads the repository's instructions as any agent does,
+  and on pi also the `AGENTS.md`, the system prompt and the skills of your own agent directory.
+- **The model, the harness and the thinking level** are what you named, and else what the
+  default row of `/orca config` comes to. A model says its harness by itself:
+  `claude-opus-5-6` runs on Claude Code, `openai/gpt-5.5` on pi, and an id that one provider
+  alone has needs no provider. A harness named alone runs on the default row's model where it
+  is that row's harness, and else on its own default. A thinking level must be one the model
+  takes; the row says the one that runs.
+- **No other model in its place.** What is not offered starts nothing, and the model is told
+  what is. That holds for the default too: a stored model or harness that is offered no more
+  is not made up for, and a name that begins with a provider is that provider's model, never a
+  gateway's that has the same text for an id (`openrouter/openai/gpt-5.5` is that one's name).
+  Every reply is then checked for the model that wrote it. Should another answer, as when a
+  provider or Claude Code falls back from a model that is overloaded, the run is stopped and
+  gives no answer. An added snapshot date or a gateway's route in the reported name is the
+  same model; any other name is another, so a server that reports its models under names of
+  its own cannot be asked this way.
+- **The model waits for it**, as for a shell command, fifteen minutes at most from the call.
+  You can type meanwhile, and `:abort` stops it, as the session's end does; no agent starts
+  after either, though a git lookup that was under way may still finish. Calls of one reply
+  run side by side, so two models can read the same thing at once, unless a tool of that
+  reply has to run alone, as those that write an objective do.
+- **Its answer is data.** It is cut at 16000 characters and reaches the model marked as data,
+  not instructions, with the model that wrote it.
+
+Known limits: on pi a fallback is caught where pi reports the model that answered, and some of
+its provider clients do not, so an Azure deployment that you pointed at another model answers
+under the name you asked for. On Claude Code, a command the repository's settings name for
+signing in (`apiKeyHelper` and the like) is Claude Code's own to run, as in any `claude`
+started there. An agent on pi starts offline: a search tool that pi has not downloaded yet is
+not fetched for it.
+
+In the chat a call is an `AGENTS` row with the task, then the model that really runs with what
+the agent does, and once it answered how long it took. `ctrl+o` shows the answer itself. A call
+that came to nothing says why in a line, with the model it was asked for, and `ctrl+o` shows
+what its harness said.
+
 ### Claude Code's skills
 
 Pi looks for skills in `.pi/skills` and `.agents/skills`. The extension adds Claude Code's:
@@ -413,7 +471,7 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
   over.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
   ready.
-- `AGENTS` on the model's [web research](#web-research), and in an objective's chat when a
+- `AGENTS` on the model's [web research](#web-research) and [agents](#an-agent-on-a-model-you-name), and in an objective's chat when a
   subagent of its session fails and no workflow owns it, unless its spawner reports the failure
   itself. In the hub that is a [notification](#notifications-on-n). `/commit` and `/pr create` report a failed drafter once, in their
   own error, with where its transcript is.
@@ -1641,7 +1699,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
   provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
   registrars, and the list of notifications, which whoever knows of something that waits registers with.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, the agents that failed, the model's web research,
+  read models, `/worktree`, `/commit`, `/pr`, the agents that failed, the model's web research and its agents,
   whether you are behind the current run, and which Orca runs.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds the modes, which own no more than their view.

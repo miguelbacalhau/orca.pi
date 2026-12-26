@@ -497,6 +497,173 @@ describe("the claude adapter's launch options", () => {
     await session?.close();
   });
 
+  it.each([
+    [[], []],
+    [READ, ["Read", "Grep", "Glob"]],
+  ])(
+    "gives an exact launch its grants %j and nothing beside them, in a repository with skills",
+    async (tools, offered) => {
+      const cwd = worktree({
+        ".claude/skills/audit/SKILL.md": "---\nname: audit\n---\n",
+        ".mcp.json": JSON.stringify({ mcpServers: { db: { command: "db" } } }),
+      });
+      const { adapter, seen } = harness();
+      const session = await adapter.launch?.(
+        launchOf(cwd, { tools, exact: true, model: "claude-haiku-5-5" }),
+        context(cwd).context,
+      );
+      const options = seen.options ?? {};
+      // No Skill, no Yield, no server: what the launch asked for is all there is.
+      expect(options.tools).toEqual(offered);
+      expect(options.allowedTools).toEqual(offered);
+      expect(options.skills).toEqual([]);
+      expect(options).not.toHaveProperty("mcpServers");
+      // No hook of the project's runs, and its settings still load: its deny
+      // rules are among them.
+      expect(options.settingSources).toEqual(["project"]);
+      expect(options.settings).toMatchObject({
+        disableAllHooks: true,
+        fallbackModel: [],
+      });
+      await session?.close();
+      // Without it, the same launch is offered the skill.
+      const plain = harness();
+      const other = await plain.adapter.launch?.(
+        launchOf(cwd, { tools }),
+        context(cwd).context,
+      );
+      expect(plain.seen.options?.tools).toEqual([...offered, "Yield", "Skill"]);
+      expect(plain.seen.options?.settings).not.toHaveProperty(
+        "disableAllHooks",
+      );
+      await other?.close();
+    },
+  );
+
+  const assistant = (model: unknown, extra: object = {}) => ({
+    type: "assistant",
+    parent_tool_use_id: null,
+    message: { id: "msg_1", model, content: [{ type: "text", text: "hi" }] },
+    ...extra,
+  });
+  const exactRun = (replies: unknown[], model = "claude-haiku-5-5") => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      turn: () => [init(["Read", "Grep", "Glob"]), ...replies, success()],
+    });
+    return adapter.run(
+      { ...launchOf(cwd, { exact: true, model }), prompt: "go" },
+      context(cwd).context,
+    );
+  };
+
+  it.each([
+    // A fallback after a first reply of the model itself.
+    [[assistant("claude-haiku-5-5"), assistant("claude-sonnet-5-6")]],
+    [[assistant("claude-sonnet-5-6")]],
+  ])(
+    "fails an exact run at a reply of another model than the one asked for, and answers nothing",
+    async (replies) => {
+      await expect(exactRun(replies)).resolves.toMatchObject({
+        ok: false,
+        output: "",
+        error:
+          "claude-sonnet-5-6 answered where claude-haiku-5-5 was asked for, so the run was stopped and its answer dropped",
+      });
+    },
+  );
+
+  it("fails an exact run whose reply names no model", async () => {
+    await expect(exactRun([assistant(undefined)])).resolves.toMatchObject({
+      ok: false,
+      output: "",
+      error: expect.stringContaining("a model that Claude Code did not name"),
+    });
+  });
+
+  it.each([
+    ["claude-haiku-5-5", "claude-haiku-5-5-20261001"],
+    ["claude-haiku-5-5", "claude-haiku-5-5[1m]"],
+  ])(
+    "answers an exact run on %s that %s replied to, whatever Claude Code said itself and whichever model a subagent ran on",
+    async (model, reported) => {
+      await expect(
+        exactRun(
+          [
+            assistant("<synthetic>"),
+            assistant(reported),
+            assistant("claude-sonnet-5-6", { parent_tool_use_id: "toolu_1" }),
+          ],
+          model,
+        ),
+      ).resolves.toMatchObject({ ok: true, output: "done" });
+    },
+  );
+
+  it.each([
+    ["no reply at all", []],
+    ["only Claude Code's own words", [assistant("<synthetic>")]],
+    [
+      "only a subagent's reply",
+      [assistant("claude-haiku-5-5", { parent_tool_use_id: "toolu_1" })],
+    ],
+  ])(
+    "takes no answer of an exact run for the model's after %s",
+    async (_what, replies) => {
+      await expect(exactRun(replies)).resolves.toEqual({
+        ok: false,
+        output: "",
+        exitCode: null,
+        error:
+          "no reply of claude-haiku-5-5 came before the answer, so it was dropped",
+      });
+    },
+  );
+
+  it("keeps the failure of an exact run that Claude Code answered itself", async () => {
+    // A failure is said in Claude Code's own words, and its result is an error.
+    const cwd = worktree();
+    const { adapter } = harness({
+      turn: () => [
+        init(["Read", "Grep", "Glob"]),
+        assistant("<synthetic>"),
+        { ...success(), is_error: true, result: "Credit balance is too low" },
+      ],
+    });
+    await expect(
+      adapter.run(
+        {
+          ...launchOf(cwd, { exact: true, model: "claude-haiku-5-5" }),
+          prompt: "go",
+        },
+        context(cwd).context,
+      ),
+    ).resolves.toMatchObject({ ok: false, error: "Credit balance is too low" });
+  });
+
+  it("holds no other launch to its model, and starts no exact one without a model", async () => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      turn: () => [
+        init(["Read", "Grep", "Glob", "Yield"]),
+        assistant("claude-sonnet-5-6"),
+        success(),
+      ],
+    });
+    await expect(
+      adapter.run(
+        { ...launchOf(cwd, { model: "claude-haiku-5-5" }), prompt: "go" },
+        context(cwd).context,
+      ),
+    ).resolves.toMatchObject({ ok: true, output: "done" });
+    await expect(
+      adapter.run(
+        { ...launchOf(cwd, { exact: true }), prompt: "go" },
+        context(cwd).context,
+      ),
+    ).rejects.toThrow("an exact launch on claude needs a model");
+  });
+
   it("gives a write stage the .mcp.json servers, allowed by name, and the project's skills", async () => {
     const cwd = worktree({
       ".mcp.json": JSON.stringify({

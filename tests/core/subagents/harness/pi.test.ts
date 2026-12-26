@@ -87,11 +87,14 @@ async function runPi(
   const out = new EventEmitter();
   const stdin = new PromptPipe();
   let close: (exit: ProcessExit) => void = () => {};
+  let terminated = 0;
   const child: HostedProcess = {
     pid: 1,
     stdin,
     stdout: out,
-    terminate: () => {},
+    terminate: () => {
+      terminated += 1;
+    },
     closed: new Promise((resolve) => {
       close = resolve;
     }),
@@ -111,8 +114,9 @@ async function runPi(
     },
   );
   out.emit("data", Buffer.from(stdout, "utf8"));
+  const terminatedBeforeExit = terminated;
   close(exit);
-  return { pending, spawns, events, stdin };
+  return { pending, spawns, events, stdin, terminatedBeforeExit };
 }
 
 const reply = (text: string, extra: object = {}) =>
@@ -275,6 +279,227 @@ describe("the pi adapter", () => {
     ]);
   });
 
+  it("looks a model up among its provider's alone when the spawn names the provider, by its whole name", () => {
+    const args = (overrides: Partial<HarnessRequest>) =>
+      piArgs({ ...request, ...overrides }, undefined).slice(4, -1);
+    expect(args({ model: "openai/gpt-5.5" })).toEqual([
+      "--model",
+      "openai/gpt-5.5",
+    ]);
+    expect(args({ model: "openai/gpt-5.5", provider: "openai" })).toEqual([
+      "--provider",
+      "openai",
+      "--model",
+      "openai/gpt-5.5",
+    ]);
+    // Two ids of one provider, of which one is the other's whole name: the
+    // id alone would be read as that name, and run `auto`.
+    expect(
+      args({ model: "openrouter/openrouter/auto", provider: "openrouter" }),
+    ).toEqual([
+      "--provider",
+      "openrouter",
+      "--model",
+      "openrouter/openrouter/auto",
+    ]);
+    expect(args({ model: "openrouter/auto", provider: "openrouter" })).toEqual([
+      "--provider",
+      "openrouter",
+      "--model",
+      "openrouter/auto",
+    ]);
+    // A provider's id may hold a slash, and so may a model's.
+    expect(
+      args({ model: "https://x/v1/moonshotai/kimi", provider: "https://x/v1" }),
+    ).toEqual([
+      "--provider",
+      "https://x/v1",
+      "--model",
+      "https://x/v1/moonshotai/kimi",
+    ]);
+    // A provider that the model is not of says nothing.
+    expect(args({ model: "openai/gpt-5.5", provider: "azure" })).toEqual([
+      "--model",
+      "openai/gpt-5.5",
+    ]);
+  });
+
+  it.each([[[]], [["read", "grep"]]])(
+    "starts an exact launch offline, so that pi installs no package the project names, with the grant %j",
+    (tools) => {
+      const exact = {
+        ...request,
+        tools,
+        model: "openai/gpt-4",
+        provider: "openai",
+      };
+      expect(piArgs({ ...exact, exact: true }, undefined)).toContain(
+        "--offline",
+      );
+      const { prompt: _prompt, ...launch } = exact;
+      expect(piArgs({ ...launch, exact: true }, undefined)).toContain(
+        "--offline",
+      );
+      // Any other launch starts as it did.
+      expect(piArgs(exact, undefined)).not.toContain("--offline");
+      expect(piArgs(launch, undefined)).not.toContain("--offline");
+    },
+  );
+
+  const EXACT = { model: "openai/gpt-4", provider: "openai", exact: true };
+  const stopped = (reported: string) =>
+    `${reported} answered where openai/gpt-4 was asked for, so the run was stopped and its answer dropped`;
+
+  it.each([
+    // What pi made of the id, in a child without the session's extensions.
+    [{ provider: "openai", model: "gpt-4o-mini" }, "openai/gpt-4o-mini"],
+    [{ provider: "openrouter", model: "gpt-4" }, "openrouter/gpt-4"],
+    // The provider's own fallback, which pi reports beside the model it asked.
+    [
+      { provider: "openai", model: "gpt-4", responseModel: "gpt-3.5" },
+      "openai/gpt-3.5",
+    ],
+    // A reply that does not say is not known to be the model's.
+    [{}, "a model that pi did not name"],
+  ])(
+    "stops an exact run at a reply of another model, and answers nothing: %j",
+    async (said, reported) => {
+      const { pending, terminatedBeforeExit } = await runPi(
+        `${reply("An answer.", said)}\n`,
+        { code: 0 },
+        EXACT,
+      );
+      await expect(pending).resolves.toEqual({
+        ok: false,
+        output: "",
+        exitCode: 0,
+        error: stopped(reported),
+      });
+      expect(terminatedBeforeExit).toBe(1);
+    },
+  );
+
+  it("stops an exact run on a snapshot at a reply of another snapshot", async () => {
+    // Both are models of the gateway's catalog, each to be asked for.
+    const { pending, terminatedBeforeExit } = await runPi(
+      `${reply("An answer.", { provider: "openrouter", model: "openai/gpt-4o-2024-08-06", responseModel: "openai/gpt-4o-2024-11-20" })}\n`,
+      { code: 0 },
+      {
+        model: "openrouter/openai/gpt-4o-2024-08-06",
+        provider: "openrouter",
+        exact: true,
+      },
+    );
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      output: "",
+      error: expect.stringContaining(
+        "openrouter/openai/gpt-4o-2024-11-20 answered where openrouter/openai/gpt-4o-2024-08-06 was asked for",
+      ),
+    });
+    expect(terminatedBeforeExit).toBe(1);
+  });
+
+  it("records a reply that a fallback wrote under the model that pi says answered, with its tokens", async () => {
+    const said = {
+      provider: "openai",
+      model: "gpt-4",
+      responseModel: "gpt-3.5",
+      usage: { input: 5, output: 7, cacheRead: 0, cacheWrite: 0 },
+    };
+    const exact = await runPi(
+      `${reply("An answer.", said)}\n`,
+      { code: 0 },
+      EXACT,
+    );
+    await expect(exact.pending).resolves.toMatchObject({
+      ok: false,
+      output: "",
+    });
+    expect(
+      exact.events.find((event) => event.type === "message"),
+    ).toMatchObject({
+      model: "openai/gpt-3.5",
+      tokens: { input: 5, output: 7 },
+    });
+    // Any other launch records as it did.
+    const row = await runPi(
+      `${reply("An answer.", said)}\n`,
+      { code: 0 },
+      { model: "openai/gpt-4" },
+    );
+    await row.pending;
+    expect(row.events.find((event) => event.type === "message")).toMatchObject({
+      model: "openai/gpt-4",
+    });
+  });
+
+  it("holds every reply of an exact run to its model, a later one as the first", async () => {
+    const own = { provider: "openai", model: "gpt-4" };
+    const { pending, terminatedBeforeExit } = await runPi(
+      `${reply("A first.", own)}\n${reply("A second.", { ...own, responseModel: "gpt-3.5" })}\n`,
+      { code: 0 },
+      EXACT,
+    );
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      output: "",
+      error: stopped("openai/gpt-3.5"),
+    });
+    expect(terminatedBeforeExit).toBe(1);
+  });
+
+  it("answers an exact run on the model that was asked for, a dated snapshot of it too, and holds no other run to its model", async () => {
+    for (const said of [
+      { provider: "openai", model: "gpt-4" },
+      { provider: "openai", model: "gpt-4", responseModel: "gpt-4-20240613" },
+    ]) {
+      const same = await runPi(
+        `${reply("An answer.", said)}\n`,
+        { code: 0 },
+        EXACT,
+      );
+      await expect(same.pending).resolves.toMatchObject({
+        ok: true,
+        output: "An answer.",
+      });
+      expect(same.terminatedBeforeExit).toBe(0);
+    }
+    // A row's run is as it was: whatever pi made of the name answers.
+    const row = await runPi(
+      `${reply("An answer.", { provider: "openai", model: "gpt-4o-mini" })}\n`,
+      { code: 0 },
+      { model: "openai/gpt-4" },
+    );
+    await expect(row.pending).resolves.toMatchObject({
+      ok: true,
+      output: "An answer.",
+    });
+    expect(row.terminatedBeforeExit).toBe(0);
+  });
+
+  it.each([
+    [{ model: "openai/gpt-4" }, "needs the provider of openai/gpt-4"],
+    // A provider that the model is not of pins nothing.
+    [{ model: "openai/gpt-4", provider: "azure" }, "needs the provider"],
+    [{}, "an exact launch on pi needs a model"],
+  ])(
+    "starts no exact run that cannot be pinned: %j",
+    async (overrides, why) => {
+      const spawn = vi.fn();
+      const context = {
+        host: { cwd: "/target", spawn },
+        signal: new AbortController().signal,
+        emit: () => {},
+      };
+      const exact = { ...request, ...overrides, exact: true };
+      await expect(piAdapter.run(exact, context)).rejects.toThrow(why);
+      const { prompt: _prompt, ...launch } = exact;
+      await expect(piAdapter.launch?.(launch, context)).rejects.toThrow(why);
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["-p", "--help", "@notes.txt look", "/skill:x go", "a\nb é"])(
     "hands over a prompt that argv would read its own way as it is: %j",
     async (prompt) => {
@@ -401,11 +626,14 @@ async function launchPi(overrides: Partial<HarnessLaunch> = {}) {
   const stdin = new Stdin();
   const abort = new AbortController();
   let exit: (exit: ProcessExit) => void = () => {};
+  const terminated = { count: 0 };
   const child: HostedProcess = {
     pid: 1,
     stdin,
     stdout: out,
-    terminate: () => {},
+    terminate: () => {
+      terminated.count += 1;
+    },
     closed: new Promise((resolve) => {
       exit = resolve;
     }),
@@ -448,6 +676,7 @@ async function launchPi(overrides: Partial<HarnessLaunch> = {}) {
   });
   const settled = { type: "agent_settled", aborted: false };
   return {
+    terminated,
     session,
     spawns,
     events,
@@ -491,6 +720,39 @@ describe("a pi session", () => {
         duplex: true,
       },
     ]);
+  });
+
+  it("ends an exact session at a reply of another model, in a later turn too, and answers no turn after", async () => {
+    const { session, say, accepted, settled, terminated } = await launchPi({
+      model: "openai/gpt-4",
+      provider: "openai",
+      exact: true,
+    });
+    const own = { provider: "openai", model: "gpt-4" };
+    const first = session.send("read it");
+    say(accepted("turn-1"), JSON.parse(reply("An answer.", own)), settled);
+    await expect(first).resolves.toMatchObject({
+      ok: true,
+      output: "An answer.",
+    });
+    expect(terminated.count).toBe(0);
+    // The provider fell back for the second.
+    const second = session.send("and this");
+    say(
+      accepted("turn-2"),
+      JSON.parse(reply("Another.", { ...own, responseModel: "gpt-3.5" })),
+      settled,
+    );
+    const wrong = {
+      ok: false,
+      output: "",
+      exitCode: null,
+      error:
+        "openai/gpt-3.5 answered where openai/gpt-4 was asked for, so the run was stopped and its answer dropped",
+    };
+    await expect(second).resolves.toEqual(wrong);
+    expect(terminated.count).toBe(1);
+    await expect(session.send("again")).resolves.toEqual(wrong);
   });
 
   it("sends each turn as a prompt command with its own id, and answers it from that turn's reply", async () => {

@@ -68,6 +68,10 @@ describe("cutting at a word", () => {
     expect(wordsCapped("one two three", 12)).toBe("one two…");
     expect(wordsCapped("one two, three", 9)).toBe("one two…");
     expect(wordsCapped("x".repeat(40), 10)).toBe(`${"x".repeat(9)}…`);
+    // Inside a word wider than all of it, but never inside a character.
+    const wide = wordsCapped("😀".repeat(40), 10);
+    expect(wide).toBe(`${"😀".repeat(4)}…`);
+    expect(wide.isWellFormed()).toBe(true);
     expect(wordsCapped(`${"x".repeat(10)} more`, 10)).toBe("x".repeat(10));
     expect(wordsCapped(`${"x".repeat(11)} more`, 10)).toBe(`${"x".repeat(9)}…`);
     expect(wordsCapped(`${"word ".repeat(1_000_000)}`, 10)).toBe("word word…");

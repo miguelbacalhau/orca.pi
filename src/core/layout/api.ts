@@ -62,10 +62,13 @@ export function wordsCapped(text: string, limit: number): string {
   if (text.length <= limit) return text;
   // One more than fits: the word that is cut there is left out.
   const head = text.slice(0, limit + 1);
-  return (
-    cutAtWord(head, limit, (part) => part.length) ||
-    `${head.slice(0, Math.max(0, limit - 1))}…`
-  );
+  const cut = cutAtWord(head, limit, (part) => part.length);
+  if (cut) return cut;
+  // Inside a word that is wider than all of it, but never inside a character.
+  let end = Math.max(0, limit - 1);
+  const last = head.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${head.slice(0, end)}…`;
 }
 
 /**

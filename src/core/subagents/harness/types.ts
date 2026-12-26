@@ -20,7 +20,14 @@ export interface HarnessRequest {
   cwd: string;
   /** Omitted when no source names one: the harness uses its own default. */
   model?: string;
+  /** The provider `model` is one of, when the spawn said it: pi looks the id up there alone. */
+  provider?: string;
   thinking?: ThinkingLevel;
+  /**
+   * Exactly what was asked for, or a failure: no tool beside the grants,
+   * no skill, and no other model than `model`.
+   */
+  exact?: boolean;
   /** Built-in tool grants; an empty list means none, absent means unrestricted. */
   tools?: readonly string[];
   /**

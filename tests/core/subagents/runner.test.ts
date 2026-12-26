@@ -1462,6 +1462,42 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     return { adapter, release, seen };
   }
 
+  it("hands a launch that is to be exact on to its harness, with its model's provider", async () => {
+    const requests: HarnessRequest[] = [];
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      thinking: [],
+      async run(request) {
+        requests.push(request);
+        return { ok: true, output: "", exitCode: 0 };
+      },
+    };
+    const spawn = (opts: Partial<SpawnOptions>) =>
+      runSubagent(
+        {
+          definition: definition(),
+          opts: { prompt: "go", ...opts },
+          parentCwd: makeTempDir(),
+          logRoot: makeTempDir(),
+          parentModel: "fake/model",
+        },
+        { adapter },
+      ).wait();
+    await spawn({ model: "openai/gpt", provider: "openai", exact: true });
+    await spawn({});
+    // A provider says nothing of a model that the spawn did not name.
+    await spawn({ provider: "openai" });
+    expect(requests[0]).toMatchObject({
+      model: "openai/gpt",
+      provider: "openai",
+      exact: true,
+    });
+    for (const request of requests.slice(1)) {
+      expect(request).not.toHaveProperty("exact");
+      expect(request).not.toHaveProperty("provider");
+    }
+  });
+
   it("inherits the session's thinking level only when the harness accepts it, and its model only on pi", async () => {
     const requests: HarnessRequest[] = [];
     const adapter: HarnessAdapter = {

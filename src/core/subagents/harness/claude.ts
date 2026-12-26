@@ -31,6 +31,7 @@ import {
   readProjectMcp,
   worktreeDirectories,
 } from "./claude-project.ts";
+import { exactModel, ranAnother, sameModel } from "./exact.ts";
 import {
   type HostedProcess,
   LaunchCancelled,
@@ -347,6 +348,41 @@ export function optionalTools(
   ];
 }
 
+/** What Claude Code names as the model of a reply that it wrote itself, as of a failure. */
+const SYNTHETIC = "<synthetic>";
+
+/**
+ * Why an exact launch held to `asked` stops at `message`, an assistant
+ * reply: another model wrote it, as after a fallback from one that is
+ * overloaded or refused. Only the main conversation's replies count: a
+ * subagent's has a parent, and a helper model's is no reply of the stream.
+ * `asked` is an id, as the adapter offers its models: an alias (`opus`) is
+ * no name a reply has, and fails.
+ */
+export function anotherModel(
+  asked: string,
+  message: Record<string, unknown>,
+): string | undefined {
+  const reported = replyModel(message);
+  if (reported === undefined || reported === SYNTHETIC) return undefined;
+  if (reported === null)
+    return ranAnother(asked, "a model that Claude Code did not name");
+  return sameModel(asked, reported) ? undefined : ranAnother(asked, reported);
+}
+
+/**
+ * Who wrote `message`, an assistant reply of the main conversation: null
+ * where it names nobody, `<synthetic>` for Claude Code's own words, and
+ * undefined for a subagent's reply, which is none of that conversation.
+ */
+function replyModel(
+  message: Record<string, unknown>,
+): string | null | undefined {
+  if (message.parent_tool_use_id != null) return undefined;
+  const reply = isObject(message.message) ? message.message : {};
+  return typeof reply.model === "string" ? reply.model : null;
+}
+
 /** The name Claude Code gives a server inside its tools' names. */
 function serverKey(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -642,8 +678,13 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       throw new Error(
         "the claude harness runs only with an explicit list of tool grants",
       );
+    const held = request.exact ? exactModel(request, "claude") : undefined;
     const granted = claudeTools(request.tools);
-    const optional = optionalTools(granted, request.web === true);
+    // An exact launch has its grants and nothing beside them: Yield only
+    // waits for background work, which an agent without a shell has none of.
+    const optional = request.exact
+      ? []
+      : optionalTools(granted, request.web === true);
     const offered = [...granted, ...optional];
     const schema = request.schema;
     if (
@@ -673,7 +714,13 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     const servers = serverNames.map(serverKey);
     // Isolated, only the project's own skills are listed to the model. The
     // Skill tool exists only when `tools` names it.
-    const skills = request.isolated ? projectSkills(request.cwd) : undefined;
+    // An exact launch is listed none and has no Skill tool: a skill is the
+    // repository's way to have an agent do more than it was asked.
+    const skills = request.exact
+      ? []
+      : request.isolated
+        ? projectSkills(request.cwd)
+        : undefined;
     const skill = skills === undefined || skills.length > 0;
     const append = [request.systemPrompt.trim(), instructions.text]
       .filter((part) => part !== "")
@@ -719,6 +766,11 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       ...(serverNames.length > 0 ? { mcpServers: mcp.servers } : {}),
       ...(skills === undefined ? {} : { skills }),
       settings: {
+        // An exact launch only reads, and a project's hook is a command:
+        // none runs, nor its status line. The project's settings still
+        // load, since its deny rules are among them. No fallback either,
+        // as far as a setting says it: each reply is held to the model.
+        ...(request.exact ? { disableAllHooks: true, fallbackModel: [] } : {}),
         ...(request.isolated
           ? {
               syncClaudeAiSkills: false,
@@ -826,6 +878,8 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     let failedResult = false;
     /** Set once the query's stream ended: how the process went. */
     let gone: HarnessExit | undefined;
+    /** An exact launch's turn had a reply that the model it is held to wrote. */
+    let replied = false;
 
     function settle(outcome: HarnessOutcome): void {
       const resolve = settleTurn;
@@ -904,7 +958,31 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           expected,
         );
         if (mismatch !== undefined) fail(mismatch);
-      } else if (message.type === "result") settle(answer(message));
+      } else if (message.type === "assistant") {
+        if (held === undefined) return;
+        const wrong = anotherModel(held, message);
+        if (wrong) fail(wrong);
+        else {
+          const by = replyModel(message);
+          replied ||= by !== undefined && by !== SYNTHETIC;
+        }
+      } else if (message.type === "result") {
+        const outcome = answer(message);
+        // An answer is the model's only where a reply of the turn was seen
+        // to be: a result alone, or after Claude Code's own words, names
+        // nobody. What failed says so as it is.
+        settle(
+          held !== undefined && outcome.ok && !replied
+            ? {
+                ok: false,
+                output: "",
+                exitCode: null,
+                error: `no reply of ${held} came before the answer, so it was dropped`,
+              }
+            : outcome,
+        );
+        replied = false;
+      }
     }
 
     let streamFailure: { error: unknown } | undefined;

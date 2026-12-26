@@ -417,7 +417,12 @@ function createLaunch(
     systemPrompt: definition.systemPrompt,
     cwd: childCwd,
     ...(model === undefined ? {} : { model }),
+    // Only beside the spawn's own model: a provider says nothing of another's.
+    ...(opts.provider === undefined || opts.model === undefined
+      ? {}
+      : { provider: opts.provider }),
     ...(thinking === undefined ? {} : { thinking }),
+    ...(opts.exact === true ? { exact: true } : {}),
     ...(tools === undefined ? {} : { tools }),
     ...(opts.web === true ? { web: true } : {}),
     isolated: opts.noExtensions || definition.noExtensions === true,

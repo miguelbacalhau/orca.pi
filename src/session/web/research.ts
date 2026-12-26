@@ -13,15 +13,18 @@ import {
 } from "../../agents/web-research.ts";
 import {
   capText,
-  liveActivity,
-  liveAgent,
-  type SubagentHandle,
   type SubagentResult,
-  spawnAgent,
-  subscribeLiveAgents,
   worktreeDirectories,
 } from "../../core/subagents/api.ts";
-import { elapsed, ensureLogRoot, spawnOptions } from "../agents/api.ts";
+import {
+  type AgentCall,
+  agentCalls,
+  type CallDeps,
+  callDeps,
+  elapsed,
+  ensureLogRoot,
+  spawnOptions,
+} from "../agents/api.ts";
 import { WEB_RESEARCH, webPresentation } from "./render.ts";
 
 /** The harness with web tools: the agent runs there whatever the session's model is. */
@@ -51,38 +54,7 @@ export interface WebDetails {
 }
 
 /** What a test stands in for; each defaults to the real thing. */
-export interface WebDeps {
-  spawn(
-    ...args: [
-      Parameters<typeof spawnAgent>[0],
-      Parameters<typeof spawnAgent>[1],
-      Parameters<typeof spawnAgent>[2] & { outputSchema?: undefined },
-    ]
-  ): SubagentHandle;
-  /** Tells what agent `id` of `sessionId` does as it changes; returns the end of that. */
-  follow(
-    sessionId: string,
-    id: string,
-    tell: (activity: string) => void,
-  ): () => void;
-  timeLimitMs: number;
-}
-
-const realDeps: WebDeps = {
-  spawn: (parent, definition, opts) => spawnAgent(parent, definition, opts),
-  follow(sessionId, id, tell) {
-    let last: string | undefined;
-    return subscribeLiveAgents(sessionId, (changed) => {
-      if (!changed.has(id)) return;
-      const agent = liveAgent(id);
-      const now = agent && liveActivity(agent);
-      if (now === undefined || now === last) return;
-      last = now;
-      tell(now);
-    });
-  },
-  timeLimitMs: TIME_LIMIT_MS,
-};
+export type WebDeps = CallDeps;
 
 /**
  * What Claude Code needs, after any failure of its own: one that is not on
@@ -91,12 +63,8 @@ const realDeps: WebDeps = {
 const NEEDS =
   "Web research runs on Claude Code: `claude` must be installed and signed in. To sign in, run `claude` in a terminal, then ask again: Pi's /login is another login.";
 
-/** Why no answer came, for the model to tell the user. */
-function failure(result: SubagentResult, late: boolean, limitMs: number) {
-  if (result.status === "aborted")
-    return late
-      ? `Web research was stopped after ${elapsed(limitMs)} without an answer. Ask a narrower question.`
-      : "Web research was cancelled.";
+/** Why an agent that failed by itself gave no answer, for the model to tell the user. */
+function failure(result: SubagentResult) {
   const said = capText(
     result.errorMessage ?? "Claude Code gave no reason",
     FAILURE_LIMIT,
@@ -142,8 +110,8 @@ const parameters = Type.Object(
 );
 
 /**
- * The `web_research` tool, and `stop`, which ends what still runs as the
- * session does. A call starts one agent on the `claude` harness with web
+ * The `web_research` tool, and its `calls`, which the session's end stops:
+ * what runs is ended, and nothing is launched after it. A call starts one agent on the `claude` harness with web
  * search and fetch and no other tool, in an empty directory of its own, so
  * it loads nothing of the repository; the call holds the turn until the
  * answer is there, and only the answer comes back: the pages stay with the
@@ -154,27 +122,27 @@ const parameters = Type.Object(
 export function webResearch(
   pi: ExtensionAPI,
   overrides: Partial<WebDeps> = {},
-): { tool: ToolDefinition<typeof parameters, WebDetails>; stop(): void } {
-  const deps = { ...realDeps, ...overrides };
-  const running = new Set<SubagentHandle>();
+): {
+  tool: ToolDefinition<typeof parameters, WebDetails>;
+  calls: Pick<ReturnType<typeof agentCalls>, "stop" | "open">;
+} {
+  const deps = { ...callDeps(TIME_LIMIT_MS), ...overrides };
+  const calls = agentCalls();
 
   async function ask(
+    call: AgentCall,
     question: string,
-    signal: AbortSignal | undefined,
     tell: (activity: string) => void,
     ctx: ExtensionContext,
   ): Promise<string> {
-    signal?.throwIfAborted();
     if (question.trim() === "")
       throw new Error("Web research needs a question.");
     // Filled by the agents wiring's `session_start`, or here on first use.
-    await ensureLogRoot(pi, ctx.cwd);
-    signal?.throwIfAborted();
+    await call.during(() => ensureLogRoot(pi, ctx.cwd));
     // Nothing of the repository is there to load, and nothing is left behind.
     const cwd = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "orca-web-")),
     );
-    let late = false;
     let result: SubagentResult;
     try {
       // Empty is not enough: inside a checkout, the harness would hand the
@@ -185,38 +153,24 @@ export function webResearch(
           `Web research needs a temporary directory outside every Git checkout, and ${os.tmpdir()} is inside ${top}. Set TMPDIR to one that is, then start Pi again.`,
         );
       const parent = spawnOptions(ctx);
-      const handle = deps.spawn(parent, webResearchAgent, {
-        prompt: webResearchPrompt(question),
-        cwd,
-        harness: HARNESS,
-        web: true,
-        // The call's own error says it, to the model and in its row.
-        reportsFailure: true,
-        // A build's question can begin the turn that asks: its step owns none of this.
-        unowned: true,
-      });
-      running.add(handle);
-      const stop = () => handle.kill();
-      const timer = setTimeout(() => {
-        late = true;
-        stop();
-      }, deps.timeLimitMs);
-      const unfollow = deps.follow(parent.sessionId ?? "", handle.id, tell);
-      signal?.addEventListener("abort", stop, { once: true });
-      if (signal?.aborted) stop();
-      try {
-        result = await handle.wait();
-      } finally {
-        clearTimeout(timer);
-        unfollow();
-        signal?.removeEventListener("abort", stop);
-        running.delete(handle);
-      }
+      result = await call.run(
+        () =>
+          deps.spawn(parent, webResearchAgent, {
+            prompt: webResearchPrompt(question),
+            cwd,
+            harness: HARNESS,
+            web: true,
+            // The call's own error says it, to the model and in its row.
+            reportsFailure: true,
+            // A build's question can begin the turn that asks: its step owns none of this.
+            unowned: true,
+          }),
+        { sessionId: parent.sessionId, follow: deps.follow, tell },
+      );
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });
     }
-    if (result.status !== "completed")
-      throw new Error(failure(result, late, deps.timeLimitMs));
+    if (result.status !== "completed") throw new Error(failure(result));
     const answer = result.output.trim();
     if (answer === "") throw new Error("Web research ended without an answer.");
     return capText(answer, ANSWER_LIMIT, "head");
@@ -231,20 +185,31 @@ export function webResearch(
       parameters,
       ...webPresentation(),
       execute: async (_id, { question }, signal, update, ctx) => {
-        const answer = await ask(
-          question,
+        // Before anything is awaited: whatever ends the call finds it.
+        const call = calls.begin({
           signal,
-          (activity) => update?.({ content: [], details: { activity } }),
-          ctx,
-        );
-        return {
-          content: [{ type: "text", text: `${DATA_NOTE}\n\n${answer}` }],
-          details: { links: countLinks(answer) },
-        };
+          timeLimitMs: deps.timeLimitMs,
+          ended: (late) =>
+            late
+              ? `Web research was stopped after ${elapsed(deps.timeLimitMs)} without an answer. Ask a narrower question.`
+              : "Web research was cancelled.",
+        });
+        try {
+          const answer = await ask(
+            call,
+            question,
+            (activity) => update?.({ content: [], details: { activity } }),
+            ctx,
+          );
+          return {
+            content: [{ type: "text", text: `${DATA_NOTE}\n\n${answer}` }],
+            details: { links: countLinks(answer) },
+          };
+        } finally {
+          call.close();
+        }
       },
     },
-    stop() {
-      for (const handle of [...running]) handle.kill();
-    },
+    calls,
   };
 }

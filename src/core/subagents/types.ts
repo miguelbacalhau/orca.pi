@@ -43,7 +43,22 @@ export interface SpawnOptions {
   /** The harness the child runs on; pi when unset. */
   harness?: Harness;
   model?: string;
+  /**
+   * The provider `model` is one of, where `model` is pi's `provider/id`: the
+   * child looks the id up among that provider's models alone, so no other
+   * provider gets the run, whatever else offers a model of that id.
+   */
+  provider?: string;
   thinking?: ThinkingLevel;
+  /**
+   * The child is exactly what was asked for, or fails: its tools are the
+   * grants and no other, so the harness adds none of its own, offers no
+   * skill and runs no hook of the project's, and it runs `model` alone
+   * (`harness/exact.ts`): a launch that names none, or on pi no `provider`,
+   * fails before it starts, and one whose reply another model wrote is
+   * stopped without an answer. For an agent a user named a model for.
+   */
+  exact?: boolean;
   /**
    * The spawner tells the user itself when the child fails, so a session's
    * failure watch leaves this one to it.

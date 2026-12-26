@@ -1,55 +1,15 @@
-import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { type Component, Text } from "@earendil-works/pi-tui";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { webResearchAgent } from "../../agents/web-research.ts";
 import { plainText } from "../../core/layout/api.ts";
-import { ChipLines, chip } from "../../core/notice/api.ts";
-import { AGENTS, elapsed } from "../agents/api.ts";
+import { CallTitle, elapsed, resultText } from "../agents/api.ts";
 
 /** The tool's name, as the model calls it. */
 export const WEB_RESEARCH = "web_research";
 
-/** The most characters of a question that a row shows before it is opened. */
-const QUESTION_SHOWN = 160;
-
-/** A question in short: the start of its first line, and how many lines follow. */
-function inShort(question: string): string {
-  const [first = "", ...rest] = question.trim().split("\n");
-  const characters = [...first];
-  const shown =
-    characters.length > QUESTION_SHOWN
-      ? `${characters.slice(0, QUESTION_SHOWN - 1).join("")}…`
-      : first;
-  return rest.length ? `${shown} +${rest.length}` : shown;
-}
-
 function questionOf(args: unknown): string {
   const question = (args as { question?: unknown } | undefined)?.question;
   return typeof question === "string" ? question : "";
-}
-
-/** The title: the chip of the mode that holds the agent's transcript, and the question. */
-class Title implements Component {
-  constructor(
-    private readonly theme: Theme,
-    private readonly question: string,
-    private readonly expanded: boolean,
-  ) {}
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    const theme = this.theme;
-    const question = plainText(this.question).replace(/\t/g, "  ");
-    const lines = this.expanded
-      ? question.trim().split("\n")
-      : [inShort(question)];
-    return new ChipLines(
-      `${chip(theme, AGENTS)} `,
-      theme.fg("toolTitle", theme.bold("Web research")) +
-        theme.fg("dim", ` · ${webResearchAgent.model}`),
-      lines.map((line) => theme.fg("muted", line)),
-    ).render(width);
-  }
 }
 
 /**
@@ -64,17 +24,18 @@ export function webPresentation(): Pick<
 > {
   return {
     renderCall: (args, theme, context) =>
-      new Title(theme, questionOf(args), context?.expanded === true),
+      new CallTitle(
+        theme,
+        "Web research",
+        webResearchAgent.model ?? "",
+        questionOf(args),
+        context?.expanded === true,
+      ),
     renderResult: (output, { isPartial, expanded }, theme, context) => {
       const details = output.details as
         | { activity?: unknown; links?: unknown }
         | undefined;
-      const content = plainText(
-        output.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n"),
-      ).trim();
+      const content = resultText(output);
       const row = (text: string, color: "muted" | "error" = "muted") =>
         new Text(text && `\n${theme.fg(color, text)}`, 0, 0);
       if (context?.isError) return row(content, "error");
