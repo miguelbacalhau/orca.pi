@@ -172,10 +172,10 @@ describe("archiving an objective", () => {
     git(dir, "init", "-q", "-b", "feature/ship-it");
     fs.writeFileSync(path.join(dir, "theirs.txt"), "theirs\n");
     for (const refused of [
-      inspectArchive(exec, f.repo, f.key, f.bare.main),
-      archiveObjectiveWorktree(exec, f.repo, inspection),
+      () => inspectArchive(exec, f.repo, f.key, f.bare.main),
+      () => archiveObjectiveWorktree(exec, f.repo, inspection),
     ])
-      await expect(refused).rejects.toThrow(elsewhere);
+      await expect(refused()).rejects.toThrow(elsewhere);
     git(f.bare.main, "worktree", "remove", moved);
     await expect(
       inspectArchive(exec, f.repo, f.key, f.bare.main),
