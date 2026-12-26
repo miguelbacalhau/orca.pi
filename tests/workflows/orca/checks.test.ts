@@ -108,6 +108,16 @@ describe(".orca/checks.json", () => {
       state: "invalid",
       reason: "duplicate check id typecheck",
     });
+    // One that is there and cannot be opened is not absent: a directory in
+    // its place reads like a file without permission.
+    fs.rmSync(checksFile(bare.root));
+    fs.mkdirSync(checksFile(bare.root));
+    expect(readChecks(bare.root)).toEqual({
+      state: "invalid",
+      reason: "it cannot be opened (EISDIR): fix its permissions, or delete it",
+    });
+    fs.rmdirSync(checksFile(bare.root));
+    expect(readChecks(bare.root)).toEqual({ state: "absent" });
   });
 });
 

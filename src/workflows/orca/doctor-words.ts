@@ -124,18 +124,25 @@ const SETUP_COMMAND = "/orca doctor setup";
  * The one finding about `.orca/setup` and `.orca/checks.json`, which the same
  * pass makes again: undefined when both are up to date, or what is left was
  * dismissed (`hidden`, by the id of the live issue). What blocks a build is
- * said whether it was dismissed or not.
+ * said whether it was dismissed or not. `told` names what the reader has
+ * been told already and this finding is not about: it is left out, and
+ * never called dismissed.
  */
 export function setupFinding(
   setup: SetupStatus,
   checks: ChecksStatus,
   hidden: ReadonlySet<string> = new Set(),
+  told: ReadonlySet<string> = new Set(),
 ): SetupFinding | undefined {
   const block = blocks(checks);
-  const setupOpen = setup.state !== "current" && !hidden.has("setup");
+  const setupOpen =
+    setup.state !== "current" && !hidden.has("setup") && !told.has("setup");
   const stale =
-    block === undefined && checks.state === "drifted" && !hidden.has("checks");
-  if (block !== undefined) {
+    block === undefined &&
+    checks.state === "drifted" &&
+    !hidden.has("checks") &&
+    !told.has("checks");
+  if (block !== undefined && !told.has("checks")) {
     const also =
       setup.state === "absent"
         ? "There is no setup script either: new worktrees get only the files git tracks."
@@ -157,7 +164,8 @@ export function setupFinding(
     };
   }
   if (!setupOpen && !stale) return undefined;
-  const works = " · builds still work";
+  // Said only while it is true: checks that block were told of elsewhere.
+  const works = block === undefined ? " · builds still work" : "";
   if (
     setupOpen &&
     setup.state === "drifted" &&
@@ -318,10 +326,14 @@ function reports(
   }
   if (items.length <= LISTED)
     return [
-      `${count}, each shown by /orca doctor and its id:`,
-      ...items.map((item) => {
+      `${count}:`,
+      // Each with what its command does: for some that is more than showing it.
+      ...items.flatMap((item) => {
         const note = other(item);
-        return `${title(item)} · ${item.id}${note ? ` · ${note}` : ""}`;
+        return [
+          `${sentence(title(item))}${note ? ` (${note})` : ""}`,
+          `  ${shows(item)}`,
+        ];
       }),
     ];
   if (!first) return [];
@@ -365,8 +377,12 @@ export interface ReportFacts {
   /** Which Orca runs: what it is, and where it lies. */
   orca: { version: string; root: string };
   seenOn(item: HealthItem): SeenOn;
-  /** A proposal or a question of the doctor waits in this chat for a reply. */
-  waits?: boolean;
+  /**
+   * A proposal or a question of the doctor waits for a reply: in this chat,
+   * where it is asked, or in the chat outside the objective, which alone
+   * can answer it.
+   */
+  waits?: "here" | "outside";
 }
 
 /** The live items of `listing` that the user dismissed, by id. */
@@ -391,7 +407,8 @@ export function doctorReport(facts: ReportFacts): Said {
     ? setupFinding(repository.setup, repository.checks, hidden)
     : undefined;
   const open = listing.items.filter((item) => item.open);
-  const locks = open.filter(
+  // What keeps something from starting is said whether it was dismissed or not.
+  const locks = listing.items.filter(
     (item) => item.live !== undefined && item.live.fix !== "setup",
   );
   const entries = open.filter((item) => item.kind === "entry");
@@ -412,7 +429,7 @@ export function doctorReport(facts: ReportFacts): Said {
     paragraphs.push([finding.headline, ...finding.lines]);
   for (const item of locks)
     paragraphs.push([
-      unstopped(flat(item.title)),
+      `${unstopped(flat(item.title))}${item.open ? "" : ". You dismissed this warning"}`,
       ...(item.live?.advice ? [sentence(flat(item.live.advice))] : []),
     ]);
   const mine = reports(
@@ -441,15 +458,34 @@ export function doctorReport(facts: ReportFacts): Said {
         ]
       : []),
     ...(facts.waits
-      ? ["A proposal of the doctor waits in this chat for your reply."]
+      ? [
+          facts.waits === "here"
+            ? "A proposal of the doctor waits in this chat for your reply."
+            : "A proposal of the doctor waits for your reply in the chat outside this objective.",
+        ]
       : []),
   ];
+  // What a dismissal hides is still so: it is no "up to date".
+  const dismissedFinding =
+    repository && !finding
+      ? setupFinding(repository.setup, repository.checks)
+      : undefined;
   if (well)
-    paragraphs.push([
-      repository
-        ? "Setup and checks are up to date. No open problems."
-        : "No open problems.",
-    ]);
+    paragraphs.push(
+      dismissedFinding
+        ? [
+            "No open problems, apart from a warning you dismissed:",
+            sentence(
+              dismissedFinding.headline.replace(/ · builds still work$/, ""),
+            ),
+            `/orca doctor reopen ${[...hidden].find((id) => id === "setup" || id === "checks")} shows it again.`,
+          ]
+        : [
+            repository
+              ? "Setup and checks are up to date. No open problems."
+              : "No open problems.",
+          ],
+    );
   if (notes.length) paragraphs.push(notes);
   const closed = paragraphs.map((lines) => lines.join("\n")).join("\n\n");
   const dismissed = [...hidden].filter(

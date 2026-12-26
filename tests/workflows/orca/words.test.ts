@@ -454,6 +454,87 @@ describe("what a notice says", () => {
     ]);
   });
 
+  it("says of each report what its command does, which for some is more than showing it", () => {
+    const current: ReportFacts["repository"] = {
+      setup: { ...setup([]), state: "current" } as SetupStatus,
+      checks: { ...checks([]), state: "current" } as ChecksStatus,
+      secrets: 0,
+    };
+    const report = doctorReport(
+      facts(
+        [
+          item("project", { id: "H-20261224101500-77aa01bc" }),
+          item("project", {
+            id: "H-20261224101600-77aa01bd",
+            title: "The lint check reads a stale cache",
+          }),
+        ],
+        current,
+      ),
+    );
+    expect(report.closed?.split("\n")).toEqual([
+      "2 saved reports about your project:",
+      "Fix phases lost the end of long problem descriptions.",
+      "  /orca doctor H-20261224101500-77aa01bc starts an objective that fixes it, and marks the report done.",
+      "The lint check reads a stale cache.",
+      "  /orca doctor H-20261224101600-77aa01bd starts an objective that fixes it, and marks the report done.",
+    ]);
+  });
+
+  it("goes on saying what keeps something from starting once it was dismissed, and where a question waits", () => {
+    const current: ReportFacts["repository"] = {
+      setup: { ...setup([]), state: "current" } as SetupStatus,
+      checks: { ...checks([]), state: "current" } as ChecksStatus,
+      secrets: 0,
+    };
+    const lock: HealthItem = {
+      id: "lock:20261225-100000-checkout-retries:executor",
+      kind: "live",
+      state: "dismissed",
+      open: false,
+      title:
+        "An older Orca left a lock on 20261225-100000-checkout-retries: its build cannot start",
+      about: "project",
+      dir: `${ROOT}/.orca/pi/health`,
+      seen: 1,
+      live: {
+        state: "legacy",
+        fix: "manual",
+        advice:
+          "Once no Pi with an older Orca runs on this repository, delete the folder /x/executor",
+      },
+    } as never;
+    const report = doctorReport({
+      ...facts([lock], current),
+      waits: "outside",
+    });
+    expect(report.level).toBe("warning");
+    expect(report.closed?.split("\n")).toEqual([
+      "An older Orca left a lock on 20261225-100000-checkout-retries: its build cannot start. You dismissed this warning",
+      "Once no Pi with an older Orca runs on this repository, delete the folder /x/executor.",
+      "",
+      "A proposal of the doctor waits for your reply in the chat outside this objective.",
+    ]);
+    expect(report.text).not.toMatch(/No open problems|up to date\./);
+  });
+
+  it("calls no warning dismissed that the user did not dismiss, and no build possible that is not", () => {
+    // The missing checks were told before; the setup script's issue is new.
+    const about = [{ id: "setup", live: { state: "absent", fix: "setup" } }];
+    const state = { setup: { state: "absent" }, checks: { state: "absent" } };
+    const pill = livePill(about as never, state as never);
+    expect(pill.closed).toBe(
+      "No setup script yet · /orca doctor says what to do",
+    );
+    expect(pill.text).not.toMatch(/dismissed|builds still work/);
+    // Dismissed on record, it is said so.
+    expect(
+      livePill(about as never, state as never, new Set(["checks"])).closed,
+    ).toBe(
+      "Builds are still blocked: this repository has no checks yet. You dismissed this warning. · /orca doctor says what to do",
+    );
+  });
+
   it("says that all is well in one line, and never beside something that is not", () => {
     const current: ReportFacts["repository"] = {
       setup: { ...setup([]), state: "current" } as SetupStatus,

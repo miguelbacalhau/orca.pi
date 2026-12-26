@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -51,6 +50,7 @@ import {
   checksStatus,
   countChecks,
   installChecks,
+  lacksPhaseCheck,
   pathsRefusal,
   type RepoCheck,
   readChecks,
@@ -60,8 +60,11 @@ import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
 import { fixOf, isDoctorMark, objectiveOf } from "./doctor-fix.ts";
 import {
+  assertDestination,
   DOCTOR_QUESTION_VERSION,
   type DoctorQuestion,
+  identified,
+  type NewDoctorQuestion,
   proposalOutdated,
   proposedAgainst,
   readDoctorQuestion,
@@ -240,11 +243,22 @@ export function sortChecks(
   return result;
 }
 
+/**
+ * What the user replied to, for a reply that only makes sense beside it
+ * ("the second option", "without the last command"): the questions the pass
+ * before asked, or the script and the checks it proposed.
+ */
+export type Answered =
+  | { questions: string }
+  | { setup: string; checks: readonly RepoCheck[] };
+
 export interface DeriveOptions {
   agent: StageRunner;
   exec: Exec;
   /** The user's answer to a previous pass's open questions. */
   answer?: string;
+  /** What that answer was given to: the pass's questions, or what it proposed. */
+  answers?: Answered;
   /** What a health validator confirmed to be wrong with what is installed. */
   problem?: KnownProblem;
   /** Live scopes the session stops and drains on switch or shutdown. */
@@ -317,6 +331,10 @@ export async function deriveSetup(
             : null,
       secrets: describeSecrets(countSecrets(repo.root)),
       ...(options.answer ? { userAnswer: options.answer } : {}),
+      // What the pass before wrote: data, which the answer speaks of.
+      ...(options.answer && options.answers
+        ? { userAnswered: options.answers }
+        : {}),
       // A model wrote it: data for the agent to check, like every source.
       ...(options.problem ? { knownProblem: options.problem } : {}),
     };
@@ -491,7 +509,10 @@ export function readinessLine(
   setup: SetupStatus,
   checks: ChecksStatus,
 ): string {
-  const warn = setup.state !== "current" || checks.state !== "current";
+  const warn =
+    setup.state !== "current" ||
+    checks.state !== "current" ||
+    lacksPhaseCheck(checks);
   const line = `${setupReadiness(setup)} · ${checksReadiness(checks)}`;
   return warn ? `! ${line}. /orca doctor says what to do.` : line;
 }
@@ -758,6 +779,8 @@ export type DoctorReply = (typeof DOCTOR_ANSWERS)[number];
 type PassInput = Pick<DoctorQuestion, "problem" | "item"> & {
   /** What the user replied to the pass before: an answer, or what to change. */
   answer?: string;
+  /** What that pass asked or proposed, which the reply speaks of. */
+  answers?: Answered;
 };
 
 /** The commit `rev` names in `root`. */
@@ -814,10 +837,11 @@ function questionNote(question: DoctorQuestion): string {
 function putQuestion(
   deps: DoctorCommandDeps,
   repo: Repository,
-  question: DoctorQuestion,
+  asked: NewDoctorQuestion,
 ): void {
-  const before = readDoctorQuestion(repo);
-  writeDoctorQuestion(repo, question);
+  // Its id is given here, for exactly what it shows and would install.
+  const question = identified(asked);
+  const before = writeDoctorQuestion(repo, question);
   if (before) withdraw(before.id);
   // A session that ended, or one whose chat is another's, shows nothing: the
   // record waits, and the next session of this repository asks from it.
@@ -854,9 +878,9 @@ export async function askDoctorAgain(
   ctx: ExtensionContext,
   deps: Pick<DoctorCommandDeps, "pi" | "note" | "live">,
   repo: Repository,
-): Promise<void> {
+): Promise<boolean> {
   const question = readDoctorQuestion(repo);
-  if (!question) return;
+  if (!question) return false;
   if (question.kind === "proposal") {
     const outdated = await proposalOutdated(deps.pi, repo.root, question);
     deps.live?.();
@@ -866,16 +890,18 @@ export async function askDoctorAgain(
           level: "quiet",
           text: `The doctor's proposal of ${question.at.slice(0, 10)} was dropped: ${outdated} since. /orca doctor setup makes a new one.`,
         });
-      return;
+      return false;
     }
   }
   // Another pass, here or elsewhere, may have replaced it meanwhile.
-  if (readDoctorQuestion(repo)?.id !== question.id) return;
+  if (readDoctorQuestion(repo)?.id !== question.id) return false;
   const entry = askedBy(ctx, question.id);
   if (!entry) postDocument(deps.pi, questionEntry(question));
   // By when it was put there: beside another question the later one is asked.
   ask(question.id, (entry && Date.parse(entry.timestamp)) || undefined);
+  // Told again: what the model heard before went with the session that ended.
   deps.note?.(questionNote(question));
+  return true;
 }
 
 /**
@@ -904,6 +930,7 @@ async function deepPass(
     agent: deps.agent,
     exec: deps.pi,
     ...(input.answer ? { answer: input.answer } : {}),
+    ...(input.answers ? { answers: input.answers } : {}),
     ...(input.problem ? { problem: input.problem } : {}),
     scopes: deps.scopes,
   });
@@ -926,7 +953,6 @@ async function deepPass(
     ...(input.problem ? { problem: input.problem } : {}),
     ...(input.item ? { item: input.item } : {}),
   };
-  const id = `doctor-${randomUUID()}`;
   const at = new Date().toISOString();
   if (answer.outcome === "undetermined") {
     const questions = visibleText(
@@ -935,7 +961,6 @@ async function deepPass(
     );
     putQuestion(deps, repo, {
       version: DOCTOR_QUESTION_VERSION,
-      id,
       at,
       kind: "open",
       document: {
@@ -959,7 +984,6 @@ async function deepPass(
     list.map(({ check, why }) => ({ id: check.id, why }));
   putQuestion(deps, repo, {
     version: DOCTOR_QUESTION_VERSION,
-    id,
     at,
     kind: "proposal",
     document: {
@@ -1031,6 +1055,13 @@ export async function answerDoctor(
     // Beside the conversation: it posts what comes of it, and holds no turn.
     void deepPass(ctx, deps, repo, {
       answer: saw.words,
+      answers:
+        question.kind === "open"
+          ? { questions: question.document.summary }
+          : {
+              setup: question.setup.candidate,
+              checks: question.checks.proven,
+            },
       ...(question.problem ? { problem: question.problem } : {}),
       ...(question.item ? { item: question.item } : {}),
     }).catch((error) => {
@@ -1072,7 +1103,15 @@ export async function answerDoctor(
   }
   const wrote: ("setup" | "checks")[] = [];
   try {
-    const outdated = await proposalOutdated(deps.pi, repo.root, question);
+    // One commit of the main branch, taken once: its files are compared
+    // with those the proposal was proved on, and both installed files are
+    // stamped from it, wherever the branch goes while they are written.
+    const rev = await commitOf(
+      deps.pi,
+      repo.root,
+      await resolveTrunk(deps.pi, repo.root, question.trunk),
+    );
+    const outdated = await proposalOutdated(deps.pi, repo.root, question, rev);
     deps.live?.();
     if (outdated !== undefined) {
       settle();
@@ -1086,14 +1125,17 @@ export async function answerDoctor(
         await installSetup(deps.pi, repo.root, question.setup.candidate, {
           sources: question.setup.sources,
           verified: question.setup.verified,
-          trunk: question.trunk,
+          trunk: rev,
+          // What is there is looked at again as it is replaced.
+          before: () => assertDestination(repo.root, question, "setup"),
         });
         wrote.push("setup");
       }
       if (reply !== "install-setup" && proven.length > 0) {
         await installChecks(deps.pi, repo.root, proven, {
           sources: question.checks.sources,
-          trunk: question.trunk,
+          trunk: rev,
+          before: () => assertDestination(repo.root, question, "checks"),
         });
         wrote.push("checks");
       }
@@ -1222,6 +1264,16 @@ export async function runDoctor(
     if (commit && commit !== version.commit && !older.has(commit))
       older.set(commit, await hasCommit(deps.pi, version, commit));
   }
+  // A question that waits is said to wait here only once this chat asks it:
+  // one that another Pi's pass left is put here first, so a reply answers it.
+  let waits: "here" | "outside" | undefined;
+  if (repo && readDoctorQuestion(repo) !== undefined)
+    waits =
+      deps.asks?.() === false
+        ? "outside"
+        : (await askDoctorAgain(ctx, deps, repo).catch(() => false))
+          ? "here"
+          : undefined;
   const report = (): Said =>
     doctorReport({
       listing,
@@ -1250,7 +1302,7 @@ export async function runDoctor(
           ? "running"
           : { commit, older: older.get(commit) === true };
       },
-      waits: repo !== undefined && readDoctorQuestion(repo) !== undefined,
+      ...(waits ? { waits } : {}),
     });
 
   if (request.verb === "init" || request.verb === "list") {

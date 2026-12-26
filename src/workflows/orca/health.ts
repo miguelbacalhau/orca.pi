@@ -35,7 +35,7 @@ import {
 } from "../../session/version/api.ts";
 import { checksFile } from "./checks.ts";
 import { resolveModels } from "./config.ts";
-import { setupFinding } from "./doctor-words.ts";
+import { hiddenIssues, setupFinding } from "./doctor-words.ts";
 import {
   type Board,
   type HealthPlace,
@@ -208,15 +208,19 @@ export function refreshHealth(): Promise<void> {
 export function livePill(
   items: readonly HealthItem[],
   facts?: Pick<LiveFacts, "setup" | "checks">,
+  /** The live issues the user dismissed, by id: only a recorded decision says so. */
+  dismissed: ReadonlySet<string> = new Set(),
 ): Pill {
   const finding = facts
     ? setupFinding(
         facts.setup,
         facts.checks,
-        // What this notice is not about is left to the one that was.
+        dismissed,
+        // What this notice is not about is left to the one that was: told
+        // before, which is no dismissal.
         new Set(
           ["setup", "checks"].filter(
-            (id) => !items.some((item) => item.id === id),
+            (id) => !dismissed.has(id) && !items.some((item) => item.id === id),
           ),
         ),
       )
@@ -380,6 +384,7 @@ export function registerHealth(
         livePill(
           mine.map(({ item }) => item),
           board.facts,
+          hiddenIssues(board.listing),
         ),
       );
     } catch {

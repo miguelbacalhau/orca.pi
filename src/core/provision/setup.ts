@@ -666,6 +666,11 @@ export interface InstallOptions {
   trunk?: string;
   /** The date written into `verified:`; today when omitted. */
   date?: Date;
+  /**
+   * Called right before the script is put in its place, with nothing
+   * awaited between the two: it throws to keep what is installed.
+   */
+  before?: () => void;
 }
 
 /**
@@ -730,6 +735,7 @@ export async function installSetup(
       temporary,
       `${header}\n${body.endsWith("\n") ? body : `${body}\n`}`,
     );
+    options.before?.();
     fs.renameSync(temporary, setupFile(root));
     return print;
   } finally {

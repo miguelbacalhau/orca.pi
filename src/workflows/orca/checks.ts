@@ -91,8 +91,16 @@ export function readChecks(root: string): ChecksRead {
   let text: string;
   try {
     text = fs.readFileSync(checksFile(root), "utf8");
-  } catch {
-    return { state: "absent" };
+  } catch (error) {
+    // Only a file that is not there is absent: one that cannot be opened is
+    // there, and whoever would write a new one has to know.
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT"
+      ? { state: "absent" }
+      : {
+          state: "invalid",
+          reason: `it cannot be opened (${code ?? "unknown error"}): fix its permissions, or delete it`,
+        };
   }
   let value: unknown;
   try {
@@ -187,6 +195,11 @@ export interface InstallChecksOptions {
   sources: readonly string[];
   trunk?: string;
   date?: Date;
+  /**
+   * Called right before the file is put in its place, with nothing awaited
+   * between the two: it throws to keep what is installed.
+   */
+  before?: () => void;
 }
 
 /**
@@ -211,6 +224,7 @@ export async function installChecks(
     throw new Error("the checks do not match the checks.json schema");
   const refusal = checks.map(pathsRefusal).find(Boolean);
   if (refusal !== undefined) throw new Error(refusal);
+  options.before?.();
   atomicText(checksFile(root), `${JSON.stringify(file, null, 2)}\n`);
   return file;
 }
@@ -240,8 +254,15 @@ export function countChecks(checks: readonly RepoCheck[]): string {
   return `${checks.length} check${checks.length === 1 ? "" : "s"}${final ? ` (${final} only at the end of a build)` : ""}`;
 }
 
-/** The checks half of the readiness line; anything but `current` warns. */
+/** Whether the installed checks have none that runs after each phase, without which no build starts. */
+export const lacksPhaseCheck = (status: ChecksStatus): boolean =>
+  (status.state === "current" || status.state === "drifted") &&
+  !status.file.checks.some((check) => check.gate === "phase");
+
+/** The checks half of the readiness line; anything but `current` with a phase check warns. */
 export function checksReadiness(status: ChecksStatus): string {
+  if (lacksPhaseCheck(status))
+    return "Checks: none runs after each phase, so no build can start";
   switch (status.state) {
     case "current":
       return `Checks: up to date (${countChecks(status.file.checks)})`;

@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
-import type { Exec } from "../../core/execution/api.ts";
+import { type Exec, withLock } from "../../core/execution/api.ts";
 import {
   fingerprint,
   probeManifest,
@@ -119,12 +119,78 @@ export const doctorQuestionSchema = Type.Union([
 export type DoctorQuestion = Static<typeof doctorQuestionSchema>;
 export type DoctorProposal = Extract<DoctorQuestion, { kind: "proposal" }>;
 
+/** A question before it has its id. */
+export type NewDoctorQuestion =
+  | Omit<Extract<DoctorQuestion, { kind: "open" }>, "id">
+  | Omit<DoctorProposal, "id">;
+
+/** `value` with the keys of every object in one order, so that equal content writes equally. */
+function ordered(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, one]) => one !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, one]) => [key, ordered(one)]),
+  );
+}
+
+/** The digest of all that `question` shows and would install: everything but its id. */
+function contentDigest(question: NewDoctorQuestion & { id?: string }): string {
+  const { id: _id, ...content } = question;
+  return createHash("sha256")
+    .update(JSON.stringify(ordered(content)))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/**
+ * Gives `question` its id, which binds the question to its content: it ends
+ * with a digest of the document that is shown and of the script and the
+ * checks an install would take. A record whose content is not what its id
+ * was given for is no question (`readDoctorQuestion`), so a reply to a
+ * document installs what that document showed or nothing. That is against
+ * drift and mix-ups, not against whoever can write to `.orca`.
+ */
+export function identified(question: NewDoctorQuestion): DoctorQuestion {
+  return {
+    ...question,
+    id: `doctor-${randomUUID()}-${contentDigest(question)}`,
+  } as DoctorQuestion;
+}
+
+/** Whether `question` is what its id was given for. */
+const bound = (question: DoctorQuestion): boolean =>
+  question.id.endsWith(`-${contentDigest(question)}`);
+
 /** Where the question of the repository stored at `repo` is kept. */
 export function doctorQuestionFile(repo: Repository): string {
   return path.join(repo.storage, "doctor", "question.json");
 }
 
-/** The question that waits; undefined when none does, or the record is not one this Orca reads. */
+/**
+ * Runs `body` with the question's lock held: whoever replaces the question
+ * and whoever takes it away only if it is still a certain one do so in
+ * turn, in this Pi and in every other.
+ */
+function locked<T>(
+  repo: Repository,
+  body: () => T extends Promise<unknown> ? never : T,
+): T {
+  const directory = path.dirname(doctorQuestionFile(repo));
+  fs.mkdirSync(directory, { recursive: true });
+  return withLock(
+    path.join(directory, "question.lock"),
+    "The doctor's question is being written by another Pi: try again",
+    body,
+  );
+}
+
+/**
+ * The question that waits; undefined when none does, the record is not one
+ * this Orca reads, or its content is not what its id was given for.
+ */
 export function readDoctorQuestion(
   repo: Repository,
 ): DoctorQuestion | undefined {
@@ -134,30 +200,37 @@ export function readDoctorQuestion(
   } catch {
     return undefined;
   }
-  return Check(doctorQuestionSchema, value) ? value : undefined;
+  return Check(doctorQuestionSchema, value) && bound(value) ? value : undefined;
 }
 
-/** Has `question` wait, in the place of whatever did. */
+/** Has `question` wait, in the place of whatever did, which is returned. */
 export function writeDoctorQuestion(
   repo: Repository,
   question: DoctorQuestion,
-): void {
-  if (!Check(doctorQuestionSchema, question))
+): DoctorQuestion | undefined {
+  if (!Check(doctorQuestionSchema, question) || !bound(question))
     throw new Error("Invalid doctor question");
-  atomicText(
-    doctorQuestionFile(repo),
-    `${JSON.stringify(question, null, 2)}\n`,
-  );
+  return locked(repo, () => {
+    const before = readDoctorQuestion(repo);
+    atomicText(
+      doctorQuestionFile(repo),
+      `${JSON.stringify(question, null, 2)}\n`,
+    );
+    return before;
+  });
 }
 
 /**
  * Question `id` waits no more. False when it is not the one that waits: a
- * newer pass, here or in another Pi, replaced it, and that one stays.
+ * newer pass, here or in another Pi, replaced it, and that one stays. The
+ * look and the removal are one step under the question's lock.
  */
 export function withdrawDoctorQuestion(repo: Repository, id: string): boolean {
-  if (readDoctorQuestion(repo)?.id !== id) return false;
-  fs.rmSync(doctorQuestionFile(repo), { force: true });
-  return true;
+  return locked(repo, () => {
+    if (readDoctorQuestion(repo)?.id !== id) return false;
+    fs.rmSync(doctorQuestionFile(repo), { force: true });
+    return true;
+  });
 }
 
 const sha = (file: string): string | null => {
@@ -197,6 +270,23 @@ export async function proposedAgainst(
 }
 
 /**
+ * Throws when the installed file `which` is not the one `proposal` was shown
+ * against: for right before it is replaced, with nothing awaited after.
+ */
+export function assertDestination(
+  root: string,
+  proposal: DoctorProposal,
+  which: "setup" | "checks",
+): void {
+  const [file, name] =
+    which === "setup"
+      ? [setupFile(root), "the installed setup script (.orca/setup)"]
+      : [checksFile(root), "the installed checks (.orca/checks.json)"];
+  if (sha(file) !== proposal.against[which])
+    throw new Error(`${name} changed while the proposal was installed`);
+}
+
+/**
  * What changed since `proposal` was shown, in words for the user: undefined
  * when the files it was made from and the installed files are as they were.
  */
@@ -204,8 +294,10 @@ export async function proposalOutdated(
   exec: Exec,
   root: string,
   proposal: DoctorProposal,
+  /** The commit to compare at, for whoever goes on from that very one; else the main branch now. */
+  at?: string,
 ): Promise<string | undefined> {
-  const rev = await resolveTrunk(exec, root, proposal.trunk);
+  const rev = at ?? (await resolveTrunk(exec, root, proposal.trunk));
   const now = await proposedAgainst(exec, root, rev, {
     setup: proposal.setup.sources,
     checks: proposal.checks.sources,
