@@ -120,6 +120,22 @@ export const { announce: announceBeside, read: readBeside } =
 export const { announce: announceAsked, read: readAsked } =
   kept<ChatQuestion>("orca.pi/waits");
 
+/**
+ * The status under which a session asks its hub to archive its objective. It
+ * stays until the hub takes it from what the host keeps of the session
+ * (`statuses`), so that one that reloads just then still finds it.
+ */
+export const ARCHIVE_STATUS = "orca.pi/archive";
+/**
+ * Has the hub archive this session's objective, as the user asked here, or, not
+ * `wanted` any more, takes that back. It ends the session, so it is asked for
+ * only once the turn is over. It names nothing: a session's hub archives that
+ * session's objective and no other.
+ */
+export function askArchive(ctx: ExtensionContext, wanted = true): void {
+  ctx.ui.setStatus(ARCHIVE_STATUS, wanted ? "asked" : undefined);
+}
+
 /** The announcement in a record of the session's output, if it is one. */
 export function readAnnouncement(
   record: Record<string, unknown>,

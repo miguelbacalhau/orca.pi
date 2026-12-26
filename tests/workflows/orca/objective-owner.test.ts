@@ -378,6 +378,7 @@ describe("a session that does not own it", () => {
       obj_start: {},
       obj_settle: { id: "x", option: "x", reason: "x", behavior: false },
       obj_stop: { mode: "now" },
+      obj_archive: {},
     }))
       expect(await use(name, args), name).toContain(refusal);
     for (const line of [

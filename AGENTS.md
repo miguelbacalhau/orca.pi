@@ -393,12 +393,12 @@ the loaded objective and are named `obj_*`. Where things live:
 - The hub's model has the `hub_*` tools (`hub-tools.ts`), `hub.md` as a section of the system prompt
   and the limits of its `edit` and `write` (`editRefusal`). `registerHub`
   registers all three as a session starts, only where it is a hub: a terminal that can host sessions,
-  outside every objective's worktree. The tools read the records and, but for `hub_new`, never write
+  outside every objective's worktree. The tools read the records and, but for `hub_new` and `hub_archive`, never write
   them: a start and a stop are asked of the session (`HubRequest`), a kind of their own that no
   message can become; it makes every check, and says whether it plans or builds. It cannot know who
   is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
   lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
-  publishing, archiving. A tool that passes the user's reply on (`obj_start`, `orca_doctor`,
+  publishing. A tool that passes the user's reply on (`obj_start`, `orca_doctor`,
   `pr_open`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
   `newsOf` adds to it, and `lose` what failed after a tool returned. The user is told up to `told`,
@@ -530,6 +530,12 @@ the loaded objective and are named `obj_*`. Where things live:
 - An investigation (`InvestigationRunner`) and a spike run beside the conversation too, and tell it
   what they found, as the planning does: a result that begins a turn goes through `HeldResults`, never
   Pi's queue, which the user may clear. The one research pass of a new objective does not: nothing comes before it.
+- An archive and its undo are `ObjActions` of `commands.ts`, which `/obj archive`, `hub_archive` and
+  `obj_archive` share, so what refuses one refuses all. Both tools act only while `userBehind`.
+  `obj_archive` only checks, and archives at `agent_settled`, since that ends its session: a hosted
+  one asks its hub then (`askArchive`), by a status that the host keeps over a reload of the hub, which
+  archives that session's objective, in its own repository, and no other. A message of the user's or
+  an abort before that takes it back (`toArchive`).
 - `obj_stop` cancels at once only while the user is behind the run, and stops nothing that
   started since the model was asked for its reply (`known`). It opens no picker: a call that does not
   say when to stop a build is refused, and the model asks in the chat.

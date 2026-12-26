@@ -63,6 +63,7 @@ export const TOOL_LABELS = {
   obj_start: "Start",
   obj_settle: "Settle",
   obj_stop: "Stop",
+  obj_archive: "Archive",
 } as const;
 /** The hub's own tools (`hub-tools.ts`). */
 export const HUB_TOOL_LABELS = {
@@ -71,6 +72,7 @@ export const HUB_TOOL_LABELS = {
   hub_send: "Message",
   hub_start: "Start",
   hub_stop: "Stop",
+  hub_archive: "Archive",
 } as const;
 export type HubTool = keyof typeof HUB_TOOL_LABELS;
 export type ObjectiveTool = keyof typeof TOOL_LABELS;

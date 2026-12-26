@@ -554,9 +554,11 @@ You can also stay in the hub and tell its model what you want:
   hub. An approved plan is built. Without one the objective is planned, and the plan waits in its
   session's chat for your approval, which nothing the hub sends can give. Asked only for a plan, the hub passes that on and builds nothing.
 - **Have a build stop** after its current phase.
+- **Have an objective archived**, or an archived one restored, without being asked back, and only
+  when you asked for it: it does what `/obj archive` and its `--undo` do, and refuses what they refuse.
 
-What is yours stays yours: approving a plan, answering an objective's questions, cancelling,
-publishing and archiving. The hub says what waits and how to go in. It hears of what it asked for
+What is yours stays yours: approving a plan, answering an objective's questions, cancelling and
+publishing. The hub says what waits and how to go in. It hears of what it asked for
 (a question, a reply you have not read, the end of a build) with your next message, and never starts to talk by itself.
 
 For small work that needs no objective the hub has Pi's normal tools. Its `edit` and `write` are
@@ -681,6 +683,7 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 - `/obj archive [<slug>]` lands or sets aside the objective you are in, or the
   one you name, and ends its session, but never a build: stop that first. It asks nothing:
   it says what was removed, what is kept and where, and the `--undo` that brings it back.
+  You can also just ask for it, in the hub or in the objective's chat.
   - An objective that landed loses its worktree and branch. Landed means every phase is done,
     `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
@@ -871,11 +874,12 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_settle` | decides for a running build how a phase goes on, only among what the build offers, or answers the agent that builds; with a reason |
 | `obj_start` | starts or resumes the build of the installed plan |
 | `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`) |
+| `obj_archive` | archives the objective when you ask for it (`/obj archive`), once the reply is over; what you write or stop before that takes it back |
 
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
 one a spike's findings began, it cannot start one: it says what it would build and waits. It
-never approves a plan, and never runs `/pr create` or `/obj archive`.
+never approves a plan, never runs `/pr create`, and archives only when you ask it to.
 
 The discussion is a hub. For a question it cannot settle by talking, it proposes a route, and
 you can always choose another:

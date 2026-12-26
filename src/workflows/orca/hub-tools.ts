@@ -7,9 +7,11 @@ import type {
 import { type TSchema, Type } from "typebox";
 import { errorMessage } from "../../core/notice/api.ts";
 import { userAsked, userBehind } from "../../session/origin/api.ts";
+import type { ObjActions } from "./commands.ts";
 import { type LastWords, lastWords } from "./last-words.ts";
 import { buildOf } from "./loop.ts";
 import { type Objective, phaseId } from "./objective.ts";
+import { namedArchive } from "./objective-archive.ts";
 import { newObjective } from "./objective-checkout.ts";
 import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
 import {
@@ -38,6 +40,7 @@ import {
   objectiveStanding,
 } from "./objective-view.ts";
 import { newsOf } from "./objective-visits.ts";
+import { refusal, refusals } from "./refusals.ts";
 import {
   HUB_TOOL_LABELS,
   type HubTool,
@@ -49,11 +52,12 @@ import type { Repository } from "./store.ts";
 
 /**
  * What the hub's model may do with the objectives: read them all, create one,
- * message a session, have it plan or build, and ask a build to stop after its
- * phase. Whatever is the user's alone has no tool here: approving,
- * answering, cancelling, publishing, archiving. The records are read as every
- * surface reads them, and written only while an objective is created; the rest
- * is asked of its session, which decides.
+ * message a session, have it plan or build, ask a build to stop after its
+ * phase, and archive or restore one when the user asks for that. Whatever is
+ * the user's alone has no tool here: approving, answering, cancelling,
+ * publishing. The records are read as every surface reads them, and written
+ * only while an objective is created, archived or restored; the rest is asked
+ * of its session, which decides.
  */
 export interface HubDeps {
   /** The leases this session holds. */
@@ -62,6 +66,8 @@ export interface HubDeps {
   created(repo: Repository, key: string): void;
   /** The session of an objective, launched when none runs. The user stays where they are. */
   run(repo: Repository, key: string): ObjectiveSession;
+  /** What `/obj archive` and its `--undo` do, with their notice in the chat. */
+  archives: Pick<ObjActions, "archive" | "restore">;
 }
 
 /**
@@ -79,9 +85,6 @@ export const patience = {
 const DIGEST = 8000;
 /** The most of one section. */
 const SECTION = 30_000;
-
-const NOT_ASKED =
-  "Not done: only the user has this done, and this turn did not come from them. Do not try again now: say in a line what you would do, and wait. Once they tell you to, do it without asking again.";
 
 const text = Type.String({ minLength: 1 });
 const objective = Type.String({
@@ -206,7 +209,7 @@ export function hubTools(
   ): Promise<ObjectiveSession> => {
     if (archive)
       throw new Error(
-        `${key} is archived. Only the user restores it: /obj archive --undo ${slug}`,
+        `${key} is archived. When the user asks for it back, hub_archive restores it with \`undo\`; ${goIn({ slug })} then adds its worktree back`,
       );
     let session = hostedSession(repo, key);
     if (!session) {
@@ -382,7 +385,7 @@ export function hubTools(
       strict,
     ),
     execute: async ({ idea, base, decisions = [], ...spec }, ctx, signal) => {
-      if (!userBehind()) throw new Error(NOT_ASKED);
+      if (!userBehind()) throw refusal(refusals.hubNotAsked);
       const made = await newObjective(
         { pi, created: deps.created },
         ctx,
@@ -482,14 +485,14 @@ export function hubTools(
       strict,
     ),
     execute: async ({ objective: ref, until }, _ctx, signal) => {
-      if (!userBehind()) throw new Error(NOT_ASKED);
+      if (!userBehind()) throw refusal(refusals.hubNotAsked);
       const when = userAsked();
       const found = find(repo, ref);
       const { key, title } = found;
       assertStarts(loadRecords(repo, key), until);
       const session = await reach(found, signal);
       // The launch took its time, and a call may outlive the run that made it.
-      if (!userBehind()) throw new Error(NOT_ASKED);
+      if (!userBehind()) throw refusal(refusals.hubNotAsked);
       const plans = Promise.withResolvers<{ because?: string }>();
       const asked = session
         .start(when, until, (because) => plans.resolve({ because }))
@@ -595,5 +598,40 @@ export function hubTools(
     },
   });
 
-  return [look, create, send, start, stop];
+  const archive = tool({
+    name: "hub_archive",
+    description:
+      "Archive an objective when the user asks for that, without confirming, as `/obj archive` does: it ends the objective's session and removes its worktree and branch. One that has not landed is set aside, its commits kept and its uncommitted changes committed first. Refused in a turn that did not come from the user, and while it is built or planned or a spike of it waits for their judgement: never stop or end any of that only to archive. With `undo` it restores an archived one instead, its branch as it was; `/obj open` then adds the worktree back.",
+    parameters: Type.Object(
+      { objective, undo: Type.Optional(Type.Boolean()) },
+      strict,
+    ),
+    execute: async ({ objective: ref, undo = false }, ctx, signal) => {
+      if (!userBehind()) throw refusal(refusals.hubNotAsked);
+      let found: Objective | undefined;
+      let says: string;
+      if (undo) {
+        found = namedArchive(repo, ref);
+        if (!found) throw new Error(`No archived objective ${ref}`);
+        says = await deps.archives.restore(repo, found);
+      } else {
+        found = find(repo, ref);
+        says = await deps.archives.archive(ctx, repo, found.key, signal);
+      }
+      const status = undo ? "restored" : "archived";
+      const result = toolResult(
+        {
+          objective: found.key,
+          status,
+          says,
+          next: "The user has read this in the chat: do not repeat it",
+        },
+        `${line(found.title, 60)} ${status}`,
+      );
+      // The notice says it.
+      return { ...result, details: { ...result.details, told: true } };
+    },
+  });
+
+  return [look, create, send, start, stop, archive];
 }

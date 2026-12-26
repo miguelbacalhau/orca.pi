@@ -21,6 +21,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { currentRoom } from "../../../src/core/modal/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { prepareSession } from "../../../src/session/worktrees/session.ts";
@@ -39,6 +40,7 @@ import {
 import { runningBuild } from "../../../src/workflows/orca/objective-owner.ts";
 import {
   archiveObjective,
+  executorLock,
   journal,
   loadDecisions,
   loadObjective,
@@ -51,6 +53,7 @@ import {
 } from "../../../src/workflows/orca/objective-store.ts";
 import { objectiveStanding } from "../../../src/workflows/orca/objective-view.ts";
 import { newsOf } from "../../../src/workflows/orca/objective-visits.ts";
+import { refusals, shownError } from "../../../src/workflows/orca/refusals.ts";
 import { standingText } from "../../../src/workflows/orca/status.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
@@ -71,7 +74,14 @@ let pi: PiSession;
 /** Two objectives: one with an approved plan, one without. */
 let planned: string;
 let bare: string;
-const TOOLS = ["hub_look", "hub_new", "hub_send", "hub_start", "hub_stop"];
+const TOOLS = [
+  "hub_archive",
+  "hub_look",
+  "hub_new",
+  "hub_send",
+  "hub_start",
+  "hub_stop",
+];
 const wait = { interval: 20 };
 
 const start = (
@@ -621,6 +631,101 @@ describe("the hub's tools", () => {
     );
     expect(runningBuild(f.repo, planned)).toBeDefined();
     await session(planned).stop();
+  });
+
+  it("archive an objective and restore it when the user asks, and never otherwise", async () => {
+    const key = await f.objective("Park this");
+    const { worktree, branch } = loadObjective(f.repo, key);
+    fs.writeFileSync(path.join(worktree, "draft.txt"), "draft\n");
+    const call: Call = ["hub_archive", { objective: "park-this" }];
+    const refused = await unasked(...call);
+    expect(refused).toContain("Not done");
+    // The user's row has other words than the model's.
+    expect(shownError(refused.slice("hub_archive: ".length))).toBe(
+      refusals.hubNotAsked.user,
+    );
+    const lock = acquireOwnership(executorLock(f.repo, key));
+    expect(await one(...call)).toContain(
+      "Not archived: A build of Park this runs",
+    );
+    lock.release();
+    expect(loadObjective(f.repo, key).archive).toBeUndefined();
+    // Its session runs, and ends with it.
+    await data("hub_send", { objective: key, message: "Hello" });
+    expect(await data(...call)).toMatchObject({
+      objective: key,
+      status: "archived",
+      says: expect.stringContaining("/obj archive --undo park-this"),
+    });
+    expect(session(key).over).toBe(true);
+    expect(fs.existsSync(worktree)).toBe(false);
+    expect(loadObjective(f.repo, key).archive?.outcome).toBe("set-aside");
+    expect(lines()).toContain("Set Park this aside");
+    expect(pi.ui.confirm).not.toHaveBeenCalled();
+    expect(await one("hub_send", { objective: key, message: "Hi" })).toContain(
+      "hub_archive restores it",
+    );
+    const undo: Call = ["hub_archive", { objective: "park-this", undo: true }];
+    expect(await unasked(...undo)).toContain("Not done");
+    expect(await data(...undo)).toMatchObject({ status: "restored" });
+    expect(loadObjective(f.repo, key).archive).toBeUndefined();
+    expect(git(f.bare.main, "show", `${branch}:draft.txt`)).toBe("draft");
+    expect(await one(...undo)).toContain("No archived objective park-this");
+  });
+
+  it("archive an objective whose own session the user asked, and not one that the hub's message asked", async () => {
+    const key = await f.objective("Drop this");
+    const { worktree } = loadObjective(f.repo, key);
+    const words = JSON.stringify([["obj_archive", { objective: key }]]);
+    await data("hub_send", { objective: key, message: words });
+    await vi.waitFor(async () => {
+      const { entries } = await session(key).entries();
+      expect(JSON.stringify(entries)).toContain(
+        "only the user has an objective archived",
+      );
+    }, wait);
+    await vi.waitFor(() => expect(session(key).busy).toBe(false), wait);
+    expect(loadObjective(f.repo, key).archive).toBeUndefined();
+    await session(key).fromUser(words);
+    await vi.waitFor(
+      () => expect(loadObjective(f.repo, key).archive).toBeDefined(),
+      wait,
+    );
+    await vi.waitFor(() => expect(lines()).toContain("Set Drop this"), wait);
+    expect(session(key).over).toBe(true);
+    expect(fs.existsSync(worktree)).toBe(false);
+  });
+
+  it("archive what a session asked for while nobody listened, once they are back", async () => {
+    const key = await f.objective("Asked in between");
+    const other = await f.objective("Taken back");
+    for (const one of [key, other])
+      await data("hub_send", { objective: one, message: "Hello" });
+    // As while the hub reloads.
+    objectiveHost().listen(undefined);
+    const waits = (of: string) => session(of).statuses.has("orca.pi/archive");
+    for (const one of [key, other]) {
+      await session(one).fromUser(
+        JSON.stringify([["obj_archive", { objective: one }]]),
+      );
+      await vi.waitFor(() => expect(waits(one)).toBe(true), wait);
+    }
+    // What the user says next takes it back.
+    await session(other).fromUser("No, keep it");
+    await vi.waitFor(() => expect(waits(other)).toBe(false), wait);
+    expect(loadObjective(f.repo, key).archive).toBeUndefined();
+    await pi.session.reload();
+    await vi.waitFor(
+      () => expect(loadObjective(f.repo, key).archive).toBeDefined(),
+      wait,
+    );
+    await vi.waitFor(
+      () => expect(lines()).toContain("Set Asked in between"),
+      wait,
+    );
+    expect(session(other).over).toBe(false);
+    expect(loadObjective(f.repo, other).archive).toBeUndefined();
+    await session(other).stop();
   });
 
   it("tell of no failed start when the session that plans is stopped", async () => {

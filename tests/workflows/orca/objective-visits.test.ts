@@ -315,6 +315,7 @@ function start(deps: Partial<VisitDeps> = {}) {
     notice: t.notice,
     host: fake.host,
     obj,
+    archive: async () => true,
     orca,
     ...deps,
   });
@@ -327,6 +328,74 @@ async function inside(h: ReturnType<typeof start>, key: string) {
   h.change(key, { name: "ready" });
   await settled();
 }
+
+describe("an archive that a session asks for", () => {
+  const status = (statusText?: string) => ({
+    type: "extension_ui_request",
+    method: "setStatus",
+    statusKey: "orca.pi/archive",
+    ...(statusText === undefined ? {} : { statusText }),
+  });
+
+  it("is done once, given up when it is taken back, and left to the next hub where this one ended", async () => {
+    const calls: { signal: AbortSignal; end(archived: boolean): void }[] = [];
+    const archive = vi.fn(
+      (_repo: unknown, _key: string, signal: AbortSignal) =>
+        new Promise<boolean>((end) => {
+          calls.push({ signal, end });
+        }),
+    );
+    const h = start({ archive });
+    await inside(h, a);
+    const { statuses } = h.session(a);
+    /** As the host does: it keeps the status, then passes the record on. */
+    const say = (text?: string) => {
+      if (text === undefined) statuses.delete("orca.pi/archive");
+      else statuses.set("orca.pi/archive", text);
+      h.say(a, status(text));
+    };
+    say("asked");
+    h.say(a, { type: "agent_settled" });
+    expect(archive).toHaveBeenCalledOnce();
+    expect(archive.mock.calls[0]?.slice(0, 2)).toEqual([f.repo, a]);
+    // It is no word for the footer.
+    expect([...(room().statuses ?? [])].join()).not.toContain("asked");
+    say();
+    expect(calls[0]?.signal.aborted).toBe(true);
+    // What the user sends stops it at the key, and one asked for meanwhile.
+    calls[0]?.end(false);
+    await settled();
+    say("asked");
+    const session = h.session(a);
+    const sent = Promise.withResolvers<string>();
+    const { fromUser } = session;
+    session.fromUser = () => sent.promise;
+    void room().send("keep it, see @shot.png", "prompt");
+    expect(calls[1]?.signal.aborted).toBe(true);
+    calls[1]?.end(false);
+    await settled();
+    say("asked");
+    expect(statuses.has("orca.pi/archive")).toBe(false);
+    sent.resolve("handled");
+    await settled();
+    session.fromUser = fromUser;
+    expect(archive).toHaveBeenCalledTimes(2);
+    say("asked");
+    say();
+    // Asked for again before that was given up, then cut off by a reload.
+    say("asked");
+    expect(archive).toHaveBeenCalledTimes(3);
+    calls[2]?.end(false);
+    await settled();
+    expect(archive).toHaveBeenCalledTimes(4);
+    h.visits.close();
+    // Nobody here would hear of it being taken back any more.
+    expect(calls[3]?.signal.aborted).toBe(true);
+    calls[3]?.end(false);
+    await settled();
+    expect(statuses.has("orca.pi/archive")).toBe(true);
+  });
+});
 
 describe("an objective the user is in", () => {
   it("launches it, says how it stands, and sends nothing of its own", async () => {
@@ -741,6 +810,7 @@ describe("an objective the user is in", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      archive: async () => true,
       orca: h.orca,
     });
     visits.resume();
@@ -1012,6 +1082,7 @@ describe("a reply the user has not read", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      archive: async () => true,
       orca: h.orca,
     });
     visits.resume();
@@ -1148,6 +1219,7 @@ describe("what the user is told of an objective they are not in", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      archive: async () => true,
       orca: h.orca,
     });
     visits.resume();
@@ -1214,6 +1286,7 @@ describe("what the user is told of an objective they are not in", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      archive: async () => true,
       orca: h.orca,
     });
     visits.resume();
@@ -1340,6 +1413,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
     notice: t.notice,
     host: h.host,
     obj: h.obj,
+    archive: async () => true,
     orca: () => {},
   });
   visits.resume();
@@ -1357,6 +1431,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
     notice: t.notice,
     host: h.host,
     obj: h.obj,
+    archive: async () => true,
     orca: () => {},
   });
   visits.resume();
@@ -1373,6 +1448,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
     host,
     launch,
     obj: async () => {},
+    archive: async () => true,
     orca: () => {},
   });
   host.created(f.repo, a);

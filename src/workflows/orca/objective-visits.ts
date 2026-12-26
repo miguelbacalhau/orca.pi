@@ -48,6 +48,7 @@ import { isDoctorMark } from "./doctor-fix.ts";
 import { HEALTH_STATUS } from "./health-runner.ts";
 import { OBJECTIVE } from "./notice.ts";
 import type { JournalPayload, Objective } from "./objective.ts";
+import { ARCHIVE_STATUS } from "./objective-child.ts";
 import {
   askedOf,
   type HostEvent,
@@ -185,6 +186,11 @@ export interface VisitDeps {
    * is told there when it fails.
    */
   obj(args: string): void;
+  /**
+   * Archives objective `key` of `repo`, and tells whom `obj` tells, unless
+   * `signal` aborts before anything of it ended. Resolves with whether it did.
+   */
+  archive(repo: Repository, key: string, signal: AbortSignal): Promise<boolean>;
   /** Completes the arguments of `/obj`. */
   completeObj?(prefix: string): Promise<AutocompleteItem[]>;
   /** Runs `/orca` with these arguments in the hub, as `obj` does `/obj`. */
@@ -204,6 +210,10 @@ const CONVERSATION_ROWS = 4;
 
 export class Visits {
   private readonly visits = new Map<string, Visit>();
+  /** The sessions whose objective is being archived, as their chat asked. */
+  private readonly archiving = new Map<ObjectiveSession, AbortController>();
+  /** How many messages of the user's are on their way into a session. */
+  private readonly sending = new Map<ObjectiveSession, number>();
   private readonly unlisten: () => void;
   private readonly settings: { hideThinking: boolean; outputPad: number };
   private hideThinking: boolean;
@@ -263,7 +273,10 @@ export class Visits {
       enterRoom(visit.room);
     }
     // What nobody heard while the hub was reloading.
-    for (const session of host.all()) this.tellNews(session);
+    for (const session of host.all()) {
+      this.tellNews(session);
+      this.archive(session);
+    }
   }
 
   /**
@@ -456,6 +469,7 @@ export class Visits {
     const visit = this.visits.get(objectiveDir(session.repo, session.key));
     const mine = visit?.session === session ? visit : undefined;
     if (event.type === "record") {
+      this.archive(session);
       mine?.conversation.read(event.record);
       if (event.record.type === "message_end") this.read();
       // The footer draws it.
@@ -479,6 +493,33 @@ export class Visits {
     viewerChanged();
     renderRoom();
     refreshObjectives(session.repo);
+  }
+
+  /**
+   * Archives the objective of `session` once, if its chat asks for that, and
+   * stops when it takes that back in time. The status goes only once that is
+   * over: where this hub ended before it, the next one finds it still asked.
+   */
+  private archive(session: ObjectiveSession): void {
+    const { statuses, repo, key } = session;
+    // They wrote before they could know of it.
+    if (this.sending.get(session)) statuses.delete(ARCHIVE_STATUS);
+    const running = this.archiving.get(session);
+    if (!statuses.has(ARCHIVE_STATUS)) running?.abort();
+    if (this.closed || running || !statuses.has(ARCHIVE_STATUS)) return;
+    const controller = new AbortController();
+    this.archiving.set(session, controller);
+    const { here } = this;
+    const archive = () => this.deps.archive(repo, key, controller.signal);
+    // As `/obj archive` typed in its room: what it says is shown there.
+    const done =
+      here && here.at === objectiveDir(repo, key) ? inRoom(archive) : archive();
+    void done.then((archived) => {
+      this.archiving.delete(session);
+      // Taken back, and maybe asked for again since.
+      if (controller.signal.aborted) this.archive(session);
+      else if (archived || !this.closed) statuses.delete(ARCHIVE_STATUS);
+    });
   }
 
   /**
@@ -545,7 +586,9 @@ export class Visits {
     return new Map([
       // Who waits comes first: a narrow footer cuts the end.
       ...(this.others === undefined ? [] : [[WAITING, this.others] as const]),
-      ...(session && !session.over ? session.statuses : []),
+      ...(session && !session.over
+        ? [...session.statuses].filter(([key]) => key !== ARCHIVE_STATUS)
+        : []),
       ...(health === undefined ? [] : [[HEALTH_STATUS, health] as const]),
     ]);
   }
@@ -778,9 +821,16 @@ export class Visits {
       session.fromUser(text, how, asked?.id);
     if (name !== undefined)
       return this.command(visit, session, send, name, args);
-    return send(how === "followUp" ? "followUp" : "steer").then(
-      () => undefined,
-    );
+    // It takes an archive back, which the session itself says only once the
+    // message reached its model: a mention or an image may take a while.
+    session.statuses.delete(ARCHIVE_STATUS);
+    this.archive(session);
+    this.sending.set(session, (this.sending.get(session) ?? 0) + 1);
+    return send(how === "followUp" ? "followUp" : "steer")
+      .finally(() =>
+        this.sending.set(session, (this.sending.get(session) ?? 1) - 1),
+      )
+      .then(() => undefined);
   }
 
   /**
@@ -1116,6 +1166,8 @@ export class Visits {
   close(): void {
     const { host } = this.deps;
     this.closed = true;
+    // The next hub begins them anew, unless they are taken back meanwhile.
+    for (const archiving of this.archiving.values()) archiving.abort();
     this.unlisten();
     clearTimeout(this.timer);
     host.listen(undefined);

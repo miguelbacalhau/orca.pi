@@ -197,6 +197,30 @@ export type CreateObjective = (
   title?: string,
 ) => Promise<Objective | undefined>;
 
+/** What `/obj` does that a tool does too, when the user asks a model for it. */
+export interface ObjActions {
+  create: CreateObjective;
+  /** What archiving objective `key` would do, for a session in `cwd`; throws why it cannot be. */
+  inspect(
+    repo: Repository,
+    key: string,
+    cwd: string,
+  ): Promise<ArchiveInspection>;
+  /**
+   * Archives objective `key`, from a turn of this session, which so waits for
+   * no idle. Returns what the notice in the chat says; throws why not. `signal`
+   * stops it until the objective's session is ended, and not after.
+   */
+  archive(
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<string>;
+  /** Restores the archived `objective`, as `archive` archives one. */
+  restore(repo: Repository, objective: Objective): Promise<string>;
+}
+
 export const NO_OBJECTIVE =
   "No objective in this conversation. Go into one with /obj open, or start one with /obj new <idea>.";
 
@@ -241,7 +265,7 @@ function configRows(target: ConfigTarget): Array<{
 
 export function createObjCommand(
   deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices" | "healthIds">,
-): DefinedCommand<ObjContext> & { create: CreateObjective } {
+): DefinedCommand<ObjContext> & ObjActions {
   const {
     pi,
     getRepo,
@@ -290,43 +314,49 @@ export function createObjCommand(
   };
 
   /**
-   * `/obj archive` on the loaded objective or the one named: refused while an
-   * executor runs it here or holds its lock, or a spike of it waits for the
-   * user's judgement. It asks nothing: once no build can start any more, it
-   * ends the session this Pi hosts for it, which owns it, archives it, clears
-   * the session pointer, and says what went, what is kept and how to undo it.
-   * One that started meanwhile refuses the archive, and goes on.
+   * What archiving objective `key` would do, for a session in `cwd`; throws why
+   * it cannot be archived now: an executor runs it here or holds its lock, it is
+   * planned, or a spike of it waits for the user's judgement. Changes nothing.
    */
-  const archive = async (
-    ctx: ObjContext,
-    repo: Repository,
-    key: string,
-  ): Promise<void> => {
-    const from = whenGiven();
-    if (loops.active.has(key)) {
-      ctx.ui.notify(
+  const inspect: ObjActions["inspect"] = async (repo, key, cwd) => {
+    if (loops.active.has(key))
+      throw new Error(
         // In a room, `/obj stop` is that room's objective's.
         visits()?.current === undefined
           ? "Not archived: a build of this objective is running here. /obj stop stops it."
           : "Not archived: a build of that objective is running in the chat outside this room. /obj stop stops it from there.",
-        "warning",
       );
-      return;
-    }
-    let inspection: ArchiveInspection;
     try {
-      inspection = await inspectArchive(pi, repo, key, ctx.cwd);
+      return await inspectArchive(pi, repo, key, cwd);
     } catch (error) {
-      ctx.ui.notify(`Not archived: ${errorMessage(error)}`, "warning");
-      return;
+      throw new Error(`Not archived: ${errorMessage(error)}`);
     }
+  };
+
+  /**
+   * Archives what `inspection` found. It asks nothing: once no build can start
+   * any more, it ends the session this Pi hosts for the objective, which owns
+   * it, or waits until this one is `idle`, archives it, clears the session
+   * pointer, and says what went, what is kept and how to undo it, which it
+   * returns. A build that started meanwhile refuses the archive, and goes on.
+   */
+  const carryOut = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    inspection: ArchiveInspection,
+    from: ReturnType<typeof now>,
+    idle: () => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<string> => {
+    const { key } = inspection.objective;
     let archived: Archived;
     try {
       archived = await archiveObjectiveWorktree(pi, repo, inspection, {
         within: async (archive) => {
+          signal?.throwIfAborted();
           const hosting = session(repo, key);
           if (hosting) await hosting.stop();
-          else await ctx.waitForIdle();
+          else await idle();
           return owner.during(repo, key, "/obj archive", async () => {
             await spikes.stop(key, "The objective was archived");
             const investigating = investigations.of(key);
@@ -337,11 +367,7 @@ export function createObjCommand(
         },
       });
     } catch (error) {
-      ctx.ui.notify(
-        `Orca could not archive it: ${errorMessage(error)}`,
-        "error",
-      );
-      return;
+      throw new Error(`Orca could not archive it: ${errorMessage(error)}`);
     }
     if (loadedObjective(repo) === key) load(repo, null);
     const { objective } = inspection;
@@ -354,7 +380,47 @@ export function createObjCommand(
         );
     }
     await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-    objNotice(pi, archivedSays(inspection, archived), "success");
+    const says = archivedSays(inspection, archived);
+    objNotice(pi, says, "success");
+    return says;
+  };
+
+  /** `/obj archive` on the loaded objective or the one named. */
+  const archive = async (
+    ctx: ObjContext,
+    repo: Repository,
+    key: string,
+  ): Promise<void> => {
+    const from = whenGiven();
+    let inspection: ArchiveInspection;
+    try {
+      inspection = await inspect(repo, key, ctx.cwd);
+    } catch (error) {
+      ctx.ui.notify(errorMessage(error), "warning");
+      return;
+    }
+    try {
+      await carryOut(ctx, repo, inspection, from, () => ctx.waitForIdle());
+    } catch (error) {
+      ctx.ui.notify(errorMessage(error), "error");
+    }
+  };
+
+  /** Restores the archived `objective`: its branch. Returns what it says of it. */
+  const restore: ObjActions["restore"] = async (
+    repo,
+    { key, title, branch, slug },
+  ) => {
+    try {
+      await owner.during(repo, key, "/obj archive", () =>
+        restoreArchived(pi, repo, key),
+      );
+    } catch (error) {
+      throw new Error(`Orca could not restore it: ${errorMessage(error)}`);
+    }
+    const says = `Restored ${title} · ${branch}\n/obj open ${slug} adds its worktree back`;
+    objNotice(pi, says, "success");
+    return says;
   };
   /**
    * `/obj archive --undo [slug]`: the archived objective named (or picked),
@@ -404,22 +470,10 @@ export function createObjCommand(
       if (!objective) return;
     }
     try {
-      const { key } = objective;
-      await owner.during(repo, key, "/obj archive", () =>
-        restoreArchived(pi, repo, key),
-      );
+      await restore(repo, objective);
     } catch (error) {
-      ctx.ui.notify(
-        `Orca could not restore it: ${errorMessage(error)}`,
-        "warning",
-      );
-      return;
+      ctx.ui.notify(errorMessage(error), "warning");
     }
-    objNotice(
-      pi,
-      `Restored ${objective.title} · ${objective.branch}\n/obj open ${objective.slug} adds its worktree back`,
-      "success",
-    );
   };
 
   /** The objective `ref` names, unless it is archived; else says why not. */
@@ -1135,7 +1189,22 @@ export function createObjCommand(
       },
     },
   });
-  return Object.assign(command, { create });
+  return Object.assign(command, {
+    create,
+    inspect,
+    archive: async (
+      ctx: ExtensionContext,
+      repo: Repository,
+      key: string,
+      signal?: AbortSignal,
+    ) => {
+      const from = whenGiven();
+      const inspection = await inspect(repo, key, ctx.cwd);
+      signal?.throwIfAborted();
+      return carryOut(ctx, repo, inspection, from, async () => {}, signal);
+    },
+    restore,
+  });
 }
 
 /**

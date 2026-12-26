@@ -148,6 +148,10 @@ session has ended, the next change made here takes it over: read the records aga
   it is in, by its id (`after: P<n>`), or now. Without a build it stops the planning or
   the investigations at once, for the user only, and never with `after`. Whatever started
   after you decided to stop something is not stopped.
+- `obj_archive {objective}`: archives the objective, only when the user asks for that. It
+  checks at once and archives once your reply is over, which ends this conversation. It is
+  refused in a turn that did not come from them, and while a build or the planning runs or a
+  spike waits for their judgement: say what holds it, and never stop or end that to archive.
 
 ## A new objective
 
@@ -307,11 +311,11 @@ The context's `state`, derived from the records:
   says that only this resolves it, or `obj_start`, which verifies it again as it is and may
   add fix phases. Whether to publish it unverified is the user's decision. Offer `/pr create`, which drafts the pull
   request from the outcome, the decided decisions and the report (it refuses while a
-  phase is pending, active or blocked). Offer `/obj archive` only if the user wants
+  phase is pending, active or blocked). Offer to archive it only if the user wants
   to drop or park the work: an objective that has not landed is set aside, its tip
   kept (uncommitted changes as one `wip:` commit) and restorable.
 - `landed`: every phase is done and the branch is merged into the trunk. Say so in a
-  line and offer `/obj archive`, which removes its worktree and branch.
+  line and offer to archive it, which removes its worktree and branch.
 - `archived`, `abandoned`: read-only. Writing tools refuse it. `/obj archive --undo
   <slug>` restores the branch; `/obj open` then adds the worktree back.
 
@@ -324,7 +328,10 @@ example `obj_decide` with question "Handle F2: …?"); a decision that cites `F<
 takes it off the list. Building it is then a replanning (`obj_plan` when the user
 says go) or an ad-hoc phase (`/obj start <instructions>`).
 
-You never run `/pr create` or `/obj archive` yourself: they are the user's commands. The draft
+When the user asks to archive the objective, or says yes to your offer to, call `obj_archive` at
+once without asking again. Never archive on your own: that the work landed or is over is no request.
+
+You never run `/pr create` yourself: it is the user's command. The draft
 that `/pr create` puts in the chat is the user's to answer: pass on only a reply of theirs that
 clearly answers it.
 

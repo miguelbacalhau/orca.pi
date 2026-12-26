@@ -18,6 +18,18 @@ export const refusals = {
       "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_start without asking again.",
     user: "No build started: a build starts only when you ask for one, and this did not come from a message of yours.",
   },
+  /** Anything of the hub's that only the user has done, and nobody asked for. */
+  hubNotAsked: {
+    model:
+      "Not done: only the user has this done, and this turn did not come from them. Do not try again now: say in a line what you would do, and wait. Once they tell you to, do it without asking again.",
+    user: "Nothing was done: this is done only when you ask for it, and this did not come from a message of yours.",
+  },
+  /** An archive that nobody asked for. */
+  archiveNotAsked: {
+    model:
+      "Not archived: only the user has an objective archived, and this turn did not come from them. Do not try again now. Say in a line why it could be, and wait: once they tell you to, call obj_archive without asking again.",
+    user: "Nothing was archived: an objective is archived only when you ask for it, and this did not come from a message of yours.",
+  },
   /** A spike the user did not judge in this turn. */
   notJudged: {
     model:

@@ -107,6 +107,7 @@ import {
   announce,
   announceAsked,
   announceBeside,
+  askArchive,
   BEGIN_FLAG,
   beginsObjective,
   HOSTED_REFUSAL,
@@ -1284,10 +1285,33 @@ export default function orcaExtension(
    * in between.
    */
   const sayBesideSoon = (ctx: ExtensionContext) => setImmediate(sayBeside, ctx);
+  /**
+   * The objective that is archived once the model is done, as the user `asked`
+   * it to: that ends the session, or waits for its turn. Whatever they send or
+   * stop before then takes it back, and the model asks for it again if they
+   * still want it. Once `sent`, a hub that has not taken it yet hears that too.
+   */
+  let toArchive: { key: string; asked: number; sent?: true } | undefined;
+  // `session/origin` has read the message already: what counts as theirs is its.
+  pi.on("message_start", (_event, ctx) => {
+    if (!toArchive || !userBehind() || userAsked() === toArchive.asked) return;
+    if (toArchive.sent) askArchive(ctx, false);
+    toArchive = undefined;
+  });
   // Before the hub hears that the turn is over: what it started goes on.
-  pi.on("agent_settled", (_event, ctx) => {
+  pi.on("agent_settled", ({ aborted }, ctx) => {
     decisions.settled();
     sayBeside(ctx);
+    if (!toArchive || toArchive.sent) return;
+    const { key } = toArchive;
+    if (aborted) toArchive = undefined;
+    else if (hostedObjective(pi) !== undefined) {
+      askArchive(ctx);
+      toArchive.sent = true;
+    } else {
+      toArchive = undefined;
+      void run(obj, `archive ${key}`);
+    }
   });
   const goOn = async (
     ctx: ExtensionContext,
@@ -2220,6 +2244,45 @@ export default function orcaExtension(
       },
     }),
   );
+  pi.registerTool(
+    objTool({
+      name: "obj_archive",
+      executionMode: "sequential",
+      description:
+        "Archive the loaded objective when the user asks for that, without confirming, as `/obj archive` does: its worktree and branch are removed, and one that has not landed is set aside, its commits kept and its uncommitted changes committed first. It checks now whether that can be done, and is done once your reply is over, which ends this conversation. Refused in a turn that did not come from the user, and while a build or the planning runs or a spike waits for their judgement: never stop or end any of that only to archive. Pass `objective`, the loaded objective's key.",
+      parameters: Type.Object(
+        { objective: objectiveKeySchema },
+        { additionalProperties: false },
+      ),
+      execute: async (_id, params, signal, _update, ctx, repo) => {
+        if (!userBehind()) throw refusal(refusals.archiveNotAsked);
+        const key = requireObjective(repo, params.objective);
+        // A hosted session is in the worktree, and its hub, which archives, is not.
+        const { landed, objective, tip } = await obj.inspect(
+          repo,
+          key,
+          hostedObjective(pi) === undefined ? ctx.cwd : repo.root,
+        );
+        signal?.throwIfAborted();
+        // They may have gone on while git was asked.
+        if (!userBehind()) throw refusal(refusals.archiveNotAsked);
+        toArchive = { key, asked: userAsked() };
+        return toolResult(
+          {
+            objective: key,
+            status: "archived once your reply is over",
+            as: landed ? "landed" : "set aside: it has not landed",
+            next: `Nothing is archived yet, and a notice says it once it is. Say in one line that it is archived as soon as this reply ends, ${
+              tip === undefined
+                ? "and that it has no branch, so no commit is kept"
+                : `and that /obj archive --undo ${objective.slug} brings it back`
+            }, and end your turn: start nothing more. If the user writes before that, it is not archived; call this again only if they still want it`,
+          },
+          "Archived once this reply is over",
+        );
+      },
+    }),
+  );
   /**
    * The rest of an objective session's start, once it owns its objective: a
    * worktree whose setup never ended is set up, while the session can already
@@ -2318,6 +2381,15 @@ export default function orcaExtension(
         ctx,
         host: objectiveHost(),
         obj: (args) => void run(obj, args),
+        archive: (repo, key, signal) =>
+          obj.archive(ctx, repo, key, signal).then(
+            () => true,
+            (error) => {
+              // Taken back: nobody waits for it any more.
+              if (!signal.aborted) tell(ctx, errorMessage(error), "error");
+              return false;
+            },
+          ),
         orca: (args) => void run(orca, args),
         notice: (text, level) => objNotice(pi, text, level),
         health: health.footer,
@@ -2430,6 +2502,7 @@ export default function orcaExtension(
             if (!visits) throw new Error("This session has ended");
             return visits.run(repo, key);
           },
+          archives: obj,
         });
     } catch (error) {
       failed(errorMessage(error));

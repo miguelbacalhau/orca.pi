@@ -1,18 +1,21 @@
 import * as path from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
   type ActiveLoop,
   LoopExecutor,
 } from "../../../src/workflows/orca/loop.ts";
+import { inspectArchive } from "../../../src/workflows/orca/objective-archive.ts";
 import {
   BEGIN_FLAG,
   OBJECTIVE_FLAG,
 } from "../../../src/workflows/orca/objective-child.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
+  executorLock,
   installPlan,
   loadObjective,
   saveDecision,
@@ -30,6 +33,17 @@ import { type PiSession, startPi } from "../../session/fixture.ts";
 import { fixture, scriptRunner } from "./fixture.ts";
 import { decision, draft, objective } from "./objective-fixture.ts";
 
+vi.mock(
+  "../../../src/workflows/orca/objective-archive.ts",
+  async (original) => {
+    const real =
+      await original<
+        typeof import("../../../src/workflows/orca/objective-archive.ts")
+      >();
+    return { ...real, inspectArchive: vi.fn(real.inspectArchive) };
+  },
+);
+
 /**
  * Who may start a build with `obj_start`, in a real pi session with a real
  * objective: only the loop itself is a stub, which records its starts.
@@ -46,6 +60,13 @@ const say = (text = "ok") => fauxAssistantMessage(text);
 const call = (name: string, args: object = {}) =>
   fauxAssistantMessage([fauxToolCall(name, { objective: key, ...args })]);
 const build = () => call("obj_start");
+/** Gives the objective a plan, which `/obj start <instructions>` needs. */
+const withPlan = () => {
+  const { outcome, requirements, constraints, design } = objective();
+  updateObjective(repo, key, { outcome, requirements, constraints, design });
+  saveDecision(repo, key, { ...decision(), id: undefined });
+  installPlan(repo, key, saveProposal(repo, key, draft()).number);
+};
 const refusals = () =>
   pi.results().filter((r) => r.startsWith("obj_start: Not started"));
 const settled = () => pi.session.waitForIdle();
@@ -63,6 +84,7 @@ beforeEach(async () => {
   repo = f.repo;
   cleanup = f.bare.cleanup;
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(f.bare.root, "agent"));
+  vi.mocked(inspectArchive).mockClear();
   start.mockReset().mockResolvedValue({ phases: ["P1"] });
   vi.spyOn(LoopExecutor.prototype, "start").mockImplementation(start);
   pi = await startPi({
@@ -166,14 +188,110 @@ describe("starting a build with obj_start", () => {
   });
 
   it("starts for /obj start <instructions>", async () => {
-    const { outcome, requirements, constraints, design } = objective();
-    updateObjective(repo, key, { outcome, requirements, constraints, design });
-    saveDecision(repo, key, { ...decision(), id: undefined });
-    installPlan(repo, key, saveProposal(repo, key, draft()).number);
+    withPlan();
     pi.script(build(), say());
     await pi.say("/obj start add a notes file");
     await settled();
     expect(start).toHaveBeenCalledOnce();
+  });
+});
+
+describe("archiving with obj_archive", () => {
+  const archived = () => loadObjective(repo, key).archive;
+  const last = () => pi.results().at(-1) ?? "";
+
+  it("archives when the user asked, once the reply is over, and asks nothing", async () => {
+    let early: unknown = "not looked at";
+    pi.script(call("obj_archive"), () => {
+      early = archived();
+      return say("It is archived as this ends.");
+    });
+    await pi.say("archive this");
+    expect(early).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(archived()).toMatchObject({ outcome: "set-aside" }),
+    );
+    expect(last()).toContain("set aside: it has not landed");
+    expect(pi.ui.confirm).not.toHaveBeenCalled();
+  });
+
+  it("refuses a turn that no user began, and what holds the objective, and archives nothing later", async () => {
+    pi.script(call("obj_archive"), say());
+    await trigger();
+    expect(last()).toContain(words.archiveNotAsked.model);
+    expect(shownError(words.archiveNotAsked.model)).toBe(
+      words.archiveNotAsked.user,
+    );
+    const lock = acquireOwnership(executorLock(repo, key));
+    pi.script(call("obj_archive"), say());
+    await pi.say("archive this");
+    expect(last()).toContain("Not archived: A build of Stream the export runs");
+    lock.release();
+    pi.script(say());
+    await pi.say("fine");
+    expect(archived()).toBeUndefined();
+  });
+
+  /** That nothing was looked at to be archived, after the `asked` calls were. */
+  const untouched = async (asked: number) => {
+    await settled();
+    // Whatever was begun looks the repository up before this does.
+    await pi.say("/obj status");
+    expect(inspectArchive).toHaveBeenCalledTimes(asked);
+    expect(archived()).toBeUndefined();
+  };
+
+  it("archives nothing when the user writes before the reply is over, a command that sends the model something included", async () => {
+    pi.script(
+      call("obj_archive"),
+      async () => {
+        await pi.session.steer("no, keep it");
+        return say("Archiving.");
+      },
+      say("Kept."),
+    );
+    await pi.say("archive this");
+    expect(last()).toContain("archived once your reply is over");
+    await untouched(1);
+    withPlan();
+    pi.script(
+      call("obj_archive"),
+      async () => {
+        await pi.say("/obj start add a notes file");
+        return say("Archiving.");
+      },
+      say("Not started."),
+    );
+    await pi.say("archive this");
+    expect(pi.requests.at(-1)).toContain("add a notes file");
+    await untouched(2);
+  });
+
+  it("archives nothing when the user stops the reply, also while it is asked for again", async () => {
+    pi.script(call("obj_archive"), () => {
+      void pi.session.abort();
+      return say("Archiving.");
+    });
+    await pi.say("archive this");
+    await untouched(1);
+    const retries = Promise.withResolvers<void>();
+    const unlisten = pi.session.subscribe(({ type }) => {
+      if (type === "auto_retry_start") retries.resolve();
+    });
+    pi.script(
+      call("obj_archive"),
+      fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "overloaded",
+      }),
+      say("Archiving."),
+    );
+    const said = pi.say("archive this");
+    await retries.promise;
+    unlisten();
+    await pi.session.abort();
+    await said;
+    await untouched(2);
   });
 });
 
