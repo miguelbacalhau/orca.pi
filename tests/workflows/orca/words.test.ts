@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { atWords } from "../../../src/core/layout/api.ts";
 import {
   type NoticeData,
   type NoticeSource,
@@ -16,7 +17,6 @@ import { postDraft } from "../../../src/session/github/draft.ts";
 import { GIT } from "../../../src/session/worktrees/api.ts";
 import type { ChecksStatus } from "../../../src/workflows/orca/checks.ts";
 import {
-  atWords,
   describeItem,
   doctorReport,
   failedPass,

@@ -5,8 +5,8 @@ import type { RpcRecord } from "../../../src/core/rpc/api.ts";
 import { isHubPrompt } from "../../../src/workflows/orca/objective-child.ts";
 import { conversationsOf } from "../../../src/workflows/orca/objective-conversations.ts";
 import {
-  lastLine,
   type ObjectiveSession,
+  replyExcerpt,
 } from "../../../src/workflows/orca/objective-host.ts";
 import {
   ObjectiveOwner,
@@ -411,25 +411,25 @@ describe("an objective's session", () => {
   });
 
   it.each([
-    [
-      "Two ways:\n\n1. a\n2.  \x1b[31mb\x1b[0m\tor\x07 c?\n```\n\n",
-      "2. b or c?",
-    ],
-    ["x".repeat(400), `${"x".repeat(300)}…`],
+    ["Done.", "Done."],
+    ["x".repeat(400), `${"x".repeat(299)}…`],
     ["", ""],
-  ])("takes the last line of %j", (text, says) => {
-    const content = [{ type: "text" as const, text }];
-    expect(lastLine({ content, stopReason: "stop" })).toBe(says);
-    for (const stopReason of ["error", "aborted", "toolUse"] as const)
-      expect(lastLine({ content, stopReason })).toBeUndefined();
-  });
+  ])(
+    "shows a reply by a line of %j, and none that did not end well",
+    (text, says) => {
+      const content = [{ type: "text" as const, text }];
+      expect(replyExcerpt({ content, stopReason: "stop" })).toBe(says);
+      for (const stopReason of ["error", "aborted", "toolUse"] as const)
+        expect(replyExcerpt({ content, stopReason })).toBeUndefined();
+    },
+  );
 
-  it("takes the last line of a reply in parts", () => {
-    const content = ["Done.", "Which one?"].map((text) => ({
+  it("takes the excerpt of a reply in parts", () => {
+    const content = ["Which one?", "Tell me."].map((text) => ({
       type: "text" as const,
       text,
     }));
-    expect(lastLine({ content, stopReason: "stop" })).toBe("Which one?");
+    expect(replyExcerpt({ content, stopReason: "stop" })).toBe("Which one?");
   });
 
   it("holds the hub's message until the user's run has settled, one cut short included", async () => {

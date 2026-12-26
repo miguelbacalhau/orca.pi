@@ -300,7 +300,9 @@ the loaded objective and are named `obj_*`. Where things live:
   runs meanwhile (`asked` in `objective-view.ts`, the one place for a new kind of such a question),
   and a finished reply they have not read, once nothing else of the objective runs. The host hears a
   turn's end by itself (`ObjectiveSession.reply`): the model signals nothing, and no text is
-  searched for a question. Being in the room reads it (`Visits.read`), and after that it is "your
+  searched for a question. The line a reply is shown by (`excerptOf` in `reply-excerpt.ts`: its last
+  line that asks, without Markdown's marks, else its last) is chosen for the eye alone: decide
+  nothing by it. Being in the room reads it (`Visits.read`), and after that it is "your
   turn". A turn that failed or was aborted is no reply. The session says what runs beside it before
   its turn is heard to end, and a result counts as running until the turn that tells it began
   (`HeldResults.pending`): otherwise the user is called for a moment, and told, for nothing.
@@ -738,7 +740,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
 2. Plain words. No name of a state or an enum of the code, no `key=value`, no fingerprint, no
    `[rule]` tag. Commands are spelled as typed: `/orca …`, `/obj …`, `/worktree …`, `/pr …`.
 3. A fact is said once per message. A list of more than three is a count with an example, and the
-   whole list is in the opened text (`closed` beside `text`). Nothing is cut in the middle of a word.
+   whole list is in the opened text (`closed` beside `text`). Nothing is cut in the middle of a word
+   (`atWords` and `wordsCapped` of `core/layout`).
 4. A model's long text is never a headline: it goes under a line of ours, through `plainText`.
 5. What is said to a model is never shown to the user as such. A failure has a text for each
    (`refusals.ts`, a tool's `details`).

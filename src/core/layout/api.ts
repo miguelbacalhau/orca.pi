@@ -25,6 +25,58 @@ export function plainText(text: string): string {
 }
 
 /**
+ * `text` as one line in at most `limit` characters, cut between two words
+ * and never inside one, with `…` where something was left out.
+ */
+export function atWords(text: string, limit: number): string {
+  const whole = plainText(text).replace(/\s+/g, " ").trim();
+  if (whole.length <= limit) return whole;
+  const cut = whole.slice(0, limit);
+  const end = cut.lastIndexOf(" ");
+  // A first word longer than the limit stays whole: nothing is cut inside one.
+  const next = whole.indexOf(" ", limit);
+  const kept =
+    end > 0 ? cut.slice(0, end) : next < 0 ? whole : whole.slice(0, next);
+  if (kept === whole) return whole;
+  return `${kept.replace(/[,;:.\s]+$/, "")}…`;
+}
+
+/**
+ * `text`, one plain line of any length, in at most `limit` characters, the
+ * `…` included: its words up to the last that fits whole, and only a first
+ * word longer than that is cut inside. Only its beginning is looked at.
+ */
+export function wordsCapped(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  // One more than fits: the word that is cut there is left out.
+  const head = text.slice(0, limit + 1);
+  return (
+    cutAtWord(head, limit, (part) => part.length) ||
+    `${head.slice(0, Math.max(0, limit - 1))}…`
+  );
+}
+
+/**
+ * The words of `text` that leave room for `…` within `room`, with it. A first
+ * word that fits whole only without it is kept so; empty when it is wider.
+ */
+function cutAtWord(
+  text: string,
+  room: number,
+  measure: (part: string) => number,
+): string {
+  let kept = "";
+  for (const word of text.split(" ")) {
+    const next = kept ? `${kept} ${word}` : word;
+    if (measure(next) + 1 > room) break;
+    kept = next;
+  }
+  if (kept.trim()) return `${kept.replace(/[,;:.\s]+$/, "")}…`;
+  const [first = ""] = text.split(" ");
+  return first && measure(first) <= room ? first : "";
+}
+
+/**
  * Text that is shown for what it is, a script to approve or what a command
  * printed, made safe to draw without leaving anything out: each control
  * character but the newline and the tab becomes its picture (`␛` for

@@ -17,6 +17,7 @@ import {
   shape,
   visibleText,
   windowed,
+  wordsCapped,
 } from "../../../src/core/layout/api.ts";
 
 const red = (text: string) => `\x1b[31m${text}\x1b[39m`;
@@ -39,6 +40,18 @@ describe("padding", () => {
     const link = hyperlink("#12", "https://example.com/12");
     expect(padCell(link, 5)).toBe(`${link}  `);
     expect(padCell(link, 1)).toBe(link);
+  });
+});
+
+describe("cutting at a word", () => {
+  it("caps a text of any length by characters, the … included", () => {
+    expect(wordsCapped("one two three", 13)).toBe("one two three");
+    expect(wordsCapped("one two three", 12)).toBe("one two…");
+    expect(wordsCapped("one two, three", 9)).toBe("one two…");
+    expect(wordsCapped("x".repeat(40), 10)).toBe(`${"x".repeat(9)}…`);
+    expect(wordsCapped(`${"x".repeat(10)} more`, 10)).toBe("x".repeat(10));
+    expect(wordsCapped(`${"x".repeat(11)} more`, 10)).toBe(`${"x".repeat(9)}…`);
+    expect(wordsCapped(`${"word ".repeat(1_000_000)}`, 10)).toBe("word word…");
   });
 });
 

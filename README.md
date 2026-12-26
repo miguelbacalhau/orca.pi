@@ -1157,13 +1157,13 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 | The row says | Meaning |
 |---|---|
 | `! needs you: <question>` | it asked something and waits for the answer. A plan that waits shows here in any Pi, also when no session of the objective runs in it |
-| `! needs you: <last line>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs |
+| `! needs you: <a line of its reply>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs. The line is the last one of the reply that asks something, and of that the sentence that does, else its last line, without Markdown's marks |
 | `● building P2 of 5 review round 2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2 of 5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
 | `● building P2 of 5 review round 2, waits for the connection to the provider since <time>, tries again at <time>` | the model's provider is [out of reach or refuses to serve](#stopping-and-recovery). Nothing is asked of you |
 | `● working` | the model has the turn, or a command of yours runs, which is named |
 | `● starting`, `■ stopping` | its session comes up or goes down |
-| `○ your turn: <last line>` | the same reply once you have been in and left, until its next turn |
+| `○ your turn: <a line of its reply>` | the same reply once you have been in and left, until its next turn |
 | `○ waits for a prompt` | its session runs and does nothing: it has said nothing since it was opened, its last turn failed or was interrupted, or you are in it |
 | `◇ in another Pi: …` | another Pi owns it; the row says which |
 | `○ this conversation` | this Pi was started in its worktree |

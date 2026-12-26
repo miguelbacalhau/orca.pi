@@ -7,14 +7,13 @@ import {
   type Ownership,
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
-import { plainText } from "../../core/layout/api.ts";
+import { atWords, plainText } from "../../core/layout/api.ts";
 import {
   errorMessage,
   type NoticeLevel,
   type NoticeSource,
 } from "../../core/notice/api.ts";
 import { HEALTH_COLOR } from "../../core/theme/api.ts";
-import { atWords } from "./doctor-words.ts";
 import {
   type About,
   countFailure,

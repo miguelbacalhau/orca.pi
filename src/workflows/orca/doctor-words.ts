@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { plainText } from "../../core/layout/api.ts";
+import { atWords, plainText } from "../../core/layout/api.ts";
 import type { NoticeLevel } from "../../core/notice/api.ts";
 import {
   type SetupStatus,
@@ -47,23 +47,6 @@ const unstopped = (text: string): string => text.replace(/[.\s]+$/, "");
 /** `text` as a sentence of its own. */
 const sentence = (text: string): string =>
   /[.!?…]$/.test(text) ? text : `${text}.`;
-
-/**
- * `text` in at most `limit` characters, cut between two words and never
- * inside one, with `…` where something was left out.
- */
-export function atWords(text: string, limit: number): string {
-  const whole = flat(text);
-  if (whole.length <= limit) return whole;
-  const cut = whole.slice(0, limit);
-  const end = cut.lastIndexOf(" ");
-  // A first word longer than the limit stays whole: nothing is cut inside one.
-  const next = whole.indexOf(" ", limit);
-  const kept =
-    end > 0 ? cut.slice(0, end) : next < 0 ? whole : whole.slice(0, next);
-  if (kept === whole) return whole;
-  return `${kept.replace(/[,;:.\s]+$/, "")}…`;
-}
 
 /** Those of `files` that say the most in a line: the ones nearest the root first. */
 function examples(files: readonly string[], first: readonly string[]) {

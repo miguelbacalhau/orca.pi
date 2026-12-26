@@ -17,7 +17,7 @@ export {
 export { OBJECTIVE, ORCA } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
 export { visitedAgents } from "./objective-agents.ts";
-export { lastLine } from "./objective-host.ts";
+export { replyExcerpt } from "./objective-host.ts";
 export {
   type ExecutorView,
   followObjectives,

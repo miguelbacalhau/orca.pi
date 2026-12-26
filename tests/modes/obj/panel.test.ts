@@ -8,7 +8,7 @@ import {
   renderTranscript,
   runningAgents,
 } from "../../../src/modes/obj/panel.ts";
-import { standingOf } from "../../../src/workflows/orca/api.ts";
+import { replyExcerpt, standingOf } from "../../../src/workflows/orca/api.ts";
 import { styleThrough } from "../../core/theme/stub.ts";
 import {
   agent,
@@ -587,6 +587,27 @@ describe("the status of the selected objective", () => {
     expect(cut).toMatch(
       /Last reply · just now[\s\S]*… \d+ more[\s\S]*Shall I land it/,
     );
+  });
+
+  it("knows the line the row shows in a reply that marks it with Markdown", () => {
+    const text = "Both work.\n\n**2. Shall I _land_ it?** It is small.";
+    const says = replyExcerpt({
+      stopReason: "stop",
+      content: [{ type: "text", text }],
+    });
+    expect(says).toBe("Shall I land it?");
+    const read = objectiveStatus({
+      standing: standingOf({
+        session: { ...up, busy: false },
+        reply: { says: says as string, read: false },
+      }),
+      says,
+      lastReply: { at: "2026-09-01T10:03:00.000Z", text },
+    });
+    // The reply has all of it: it is not said a second time above.
+    const tall = drawn({ read }, [100, 40]).text.split("Two files ─")[1];
+    expect(tall).toContain("**2. Shall I _land_ it?** It is small.");
+    expect(tall).not.toContain("Shall I land it?");
   });
 
   it("is beside the list from 120 columns, below it when narrower, and gone when short", () => {

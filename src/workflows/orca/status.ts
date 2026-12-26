@@ -214,8 +214,8 @@ export interface StandingFacts {
   /** The title of the first question of that session the user can answer. */
   question?: string;
   /**
-   * The last line of that session's last reply, while the user is not in its
-   * room and nothing runs beside its conversation.
+   * What that session's last reply is shown by, a line of it, while the user
+   * is not in its room and nothing runs beside its conversation.
    */
   reply?: { says: string; read: boolean };
   build?: Build;

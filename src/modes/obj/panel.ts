@@ -36,7 +36,6 @@ import {
 } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
-  lastLine,
   OBJECTIVE,
   type ObjectiveRow,
   type ObjectiveState,
@@ -44,6 +43,7 @@ import {
   type PhaseRow,
   phaseName,
   recordingRuns,
+  replyExcerpt,
   type Standing,
   standingOf,
   standingText,
@@ -729,14 +729,16 @@ function ago(at: string, now: number): string {
   return hours < 24 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
 }
 
-/** `says` as a session's reply has it: its last line, which the row shows too. */
+/** `says` as a session's reply has it: the line of it that the row shows too. */
 const repliedWith = (reply: string, says: string): boolean =>
-  lastLine({ stopReason: "stop", content: [{ type: "text", text: reply }] }) ===
-  says;
-/** Whether `rows` have all of `text`, wherever it is wrapped. */
+  replyExcerpt({
+    stopReason: "stop",
+    content: [{ type: "text", text: reply }],
+  }) === says;
+/** Whether `rows` have all of `text`, wherever it is wrapped and whatever Markdown marks its words there. */
 const holds = (rows: readonly string[], text: string): boolean => {
-  const flat = (from: string) => from.replace(/\s+/g, "");
-  // A long last line ends with an ellipsis, which the reply has not.
+  const flat = (from: string) => from.replace(/[\s*_`~]/g, "");
+  // A long excerpt ends with an ellipsis, which the reply has not.
   return flat(rows.join("")).includes(flat(text.replace(/…$/, "")));
 };
 

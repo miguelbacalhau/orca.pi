@@ -8,7 +8,6 @@ import {
   type Ownership,
   probeOwnership,
 } from "../../core/execution/api.ts";
-import { plainText } from "../../core/layout/api.ts";
 import type { RoomInput } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { QUESTION_STATUS } from "../../core/questions/api.ts";
@@ -36,6 +35,7 @@ import { ORCA_ENTRY, sessionArgs } from "./objective-launch.ts";
 import { holdLaunch, ownedElsewhere, sessionLock } from "./objective-owner.ts";
 import type { ChatQuestion } from "./objective-questions.ts";
 import { loadObjective, objectiveDir } from "./objective-store.ts";
+import { excerptOf } from "./reply-excerpt.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -162,32 +162,26 @@ export interface Notes {
 /** The last reply of a session, once the turn it ended was over. */
 export interface Reply {
   id: string;
-  /** Its last line, cleaned and bounded; empty when it has no words. */
+  /** What it is shown by, a line of it (`excerptOf`); empty when it has no words. */
   says: string;
   /** Whether the user was in the session's room since. */
   read: boolean;
 }
 
-/** How much of a reply's last line is kept. */
-const LINE_CAP = 300;
-
 /**
- * The last line with words in it, so not the end of a block, of an assistant's
- * `message`; undefined when it failed, was aborted, or only called tools.
+ * What an assistant's `message` is shown by (`excerptOf`); undefined when it
+ * failed, was aborted, or only called tools.
  */
-export function lastLine({
+export function replyExcerpt({
   stopReason,
   content,
 }: Partial<AssistantMessage>): string | undefined {
   if (stopReason !== "stop" && stopReason !== "length") return undefined;
-  const said = (content ?? [])
-    .map((part) => (part.type === "text" ? part.text : ""))
-    .join("\n");
-  const line = plainText(said)
-    .split("\n")
-    .findLast((text) => /[\p{L}\p{N}]/u.test(text));
-  const flat = (line ?? "").replace(/\s+/g, " ").trim();
-  return flat.length > LINE_CAP ? `${flat.slice(0, LINE_CAP)}…` : flat;
+  return excerptOf(
+    (content ?? [])
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n"),
+  );
 }
 
 /**
@@ -514,7 +508,7 @@ export class ObjectiveSession {
     } else if (type === "message_end") {
       const said = message as Partial<AssistantMessage> | undefined;
       if (said?.role === "assistant") {
-        const says = lastLine(said);
+        const says = replyExcerpt(said);
         this.ending =
           says === undefined
             ? undefined
