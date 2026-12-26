@@ -42,10 +42,12 @@ session has ended, the next change made here takes it over: read the records aga
   the question came from (`discussion`, `research`, a requirement id); `why` the
   reason for the choice; `evidence` the ids of the spikes (`S<n>`) it rests on
   (`[]` clears them). Evidence must name spikes the objective has.
-- `obj_investigate {objective, kind, question}`: an agent that changes nothing, in an
-  isolated snapshot of the objective branch's tip. `research` answers a codebase question,
-  and can run commands to look things up: git history, the issue tracker, the repository's skills;
-  `audit` checks a plan against the objective and its decisions. It returns at launch; a
+- `obj_investigate {objective, kind, question}`: an agent that changes nothing, at the
+  objective branch's tip: what is not committed is no part of it. `research` answers a codebase
+  question in an isolated snapshot, and can run commands to look things up: git history, the
+  issue tracker, the repository's skills; `audit` checks a plan against the objective and its
+  decisions, and only reads: in the objective's worktree where that is the tip with nothing
+  uncommitted, so the files git ignores there can be seen, and in a snapshot otherwise. It returns at launch; a
   message brings the findings when it ends, and they are saved with the objective. Say
   in a line what is looked into, and go on with what does not rest on it, or end your
   turn: do not poll, guess at the findings, or look for them yourself meanwhile. The
@@ -98,7 +100,7 @@ session has ended, the next change made here takes it over: read the records aga
   and the configured models.
 - `obj_plan {objective, feedback?}`: the planning gate. The planner writes the phases (with
   dependencies, files, the requirements and decisions each realizes, and acceptance
-  commands) in a read-only snapshot of the objective branch; validation refusals go
+  commands) from the objective branch's tip, which it only reads; validation refusals go
   back to it once; the plan review's critical or high findings get one final
   revision; then the whole plan is posted in this chat, and waits for as long as the
   user takes (see When a plan waits). It returns as soon as it plans; when no plan comes

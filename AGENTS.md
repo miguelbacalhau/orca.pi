@@ -413,10 +413,11 @@ the loaded objective and are named `obj_*`. Where things live:
   `index.ts` registers. `objective-interview.ts` and `interview.md` are the spec interview
   (`obj_interview`, a tool only), refused while a phase is active or a loop runs. Both ask in
   prose, which ends the turn: the user's next message is the answer, and no tool asks for them.
-  The research agent alone of a snapshot's has a shell beside the read tools (`inspectionTools`),
-  to look things up, and so an MCP server's tools on the `claude` harness: that it changes
-  nothing, in the repository or in a tracker, is its prompt's rule (`agents/research.ts`), not
-  the tool list's. Give it no `edit` or `write`, and no other kind a shell.
+  The research agent alone of those that `ask` runs has a shell beside the read tools
+  (`inspectionTools`), to look things up, and so an MCP server's tools on the `claude` harness:
+  that it changes nothing, in the repository or in a tracker, is its prompt's rule
+  (`agents/research.ts`), not the tool list's. Give it no `edit` or `write`, and no other kind a
+  shell.
 - Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `doctor`
   that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own lock taken under the
   records lock. Its scratch worktree is created exclusively under a random name with its identity
@@ -449,6 +450,18 @@ the loaded objective and are named `obj_*`. Where things live:
 - Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
   `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
   `entries`, so nothing that lists worktrees offers one; add no other marker.
+- A planning pass and an audit read in the objective's own worktree (`withCheckout`), and only
+  while `ownAt` says it is exactly the commit in question: registered here, this repository's
+  from the inside, on the objective's branch at that commit, nothing uncommitted, no executor
+  lock. Whatever is no sure yes is a snapshot, as before. Nothing is asked of the worktree but
+  to be read: no lock, no setup, no record, no sweep, no signal, and nothing refused to whoever
+  works there. That is said of Orca and the agents' tools, not of the project's own hooks on the
+  `claude` harness, which run there as for an implementer: what they leave uncommitted means a
+  snapshot. So it is looked at again once the agents are gone, and a pass whose tree moved
+  runs over in a snapshot (`moved` says what needs none): a body may run twice. Its agents have
+  `readTools` and nothing else, since the worktree has the secrets: research, with its shell and
+  the web, and a baseline comparison stay in a snapshot. Add a condition to `ownAt`, never
+  beside a caller.
 - `withSnapshot` removes its worktree however its body ends, so leave no evidence only there. Its record
   (`.orca/pi/snapshots/<name>.json`, beside its lock) stays until it is verified gone, and
   `sweepSnapshots` tries again before each new one. Spikes and snapshots end in `scratch.ts`: only the

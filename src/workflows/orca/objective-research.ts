@@ -33,6 +33,7 @@ import {
 import { noteSetupFailure } from "./health-provision.ts";
 import type { ObjectiveInvestigation, Research } from "./objective.ts";
 import {
+  executorLock,
   loadDecisions,
   loadObjective,
   loadPlan,
@@ -40,6 +41,7 @@ import {
   loadResearch,
   objectiveDir,
   pendingProposal,
+  provisioningOutcome,
   readableRecords,
   saveInvestigation,
   saveResearch,
@@ -52,15 +54,23 @@ import {
 } from "./scratch.ts";
 import { objectiveSpawns } from "./sessions.ts";
 import { type AgentKind, readTools, type StageRunner } from "./stage-runner.ts";
-import { id, type Repository, readJson, writeJson } from "./store.ts";
+import {
+  id,
+  lockPresent,
+  type Repository,
+  readJson,
+  writeJson,
+} from "./store.ts";
 
 /**
  * The agents the discussion uses, which change nothing: research once, at
- * `/obj new`, and investigations on demand. Each runs in an isolated detached
- * snapshot of one commit, provisioned without secrets (least privilege), with
- * the stage's model from `/orca config`, and records what it found under the
- * objective. Research has a shell to look things up with, and is held to
- * reading by its prompt alone (`agents/research.ts`); an audit has no shell.
+ * `/obj new`, and investigations on demand, each with the stage's model from
+ * `/orca config`, recording what it found under the objective. Research runs
+ * in an isolated detached snapshot of one commit, provisioned without secrets
+ * (least privilege): it has a shell to look things up with, and is held to
+ * reading by its prompt alone (`agents/research.ts`). An audit has the read
+ * tools and no shell, and so reads in the objective's own worktree while that
+ * is the commit in question (`withCheckout`), and in a snapshot otherwise.
  */
 
 export const researchOutputSchema = Type.Object({
@@ -98,10 +108,13 @@ export interface SnapshotAgent {
   rows?: Partial<Record<Stage, StageChoice>>;
 }
 
-/** A detached checkout of one commit, and the agents run in it. */
+/**
+ * A checkout of one commit, and the agents run in it: a detached one made for
+ * them, or the objective's own worktree (`withCheckout`).
+ */
 export interface Snapshot {
   cwd: string;
-  /** The snapshot's provisioning warning; undefined when it provisioned cleanly. */
+  /** The checkout's provisioning warning; undefined when it provisioned cleanly. */
   provisioning: string | undefined;
   /**
    * Runs `kind`'s agent here, on `row`'s harness, model and thinking level,
@@ -188,6 +201,56 @@ async function sweepSnapshots(repo: Repository): Promise<void> {
 }
 
 /**
+ * The `ask` of the checkout at `cwd`, a snapshot or the objective's own
+ * worktree alike: its agents are `scope`'s, on `rows`.
+ */
+function asker(
+  run: SnapshotAgent,
+  key: string,
+  rows: Partial<Record<Stage, StageChoice>>,
+  scope: ExecutionScope,
+  cwd: string,
+): Snapshot["ask"] {
+  const { repo, agent } = run;
+  return (kind, row, prompt, schema) => {
+    const choice = rows[row];
+    if (!choice)
+      throw new Error(`No ${row} row was frozen for this snapshot's agents`);
+    const spawn = () =>
+      agent({
+        stage: kind,
+        schema,
+        prompt,
+        options: {
+          prompt,
+          cwd,
+          subject: {
+            objective: key,
+            ...(run.attempt === undefined
+              ? {}
+              : { attempt: run.attempt.id, phase: run.attempt.phase }),
+          },
+          ...spawnChoice(choice),
+          // Research looks things up, in the shell and on the web. Never an
+          // audit, a plan or a review: those judge what is here.
+          ...(kind === "research"
+            ? { tools: inspectionTools, web: true }
+            : { tools: readTools }),
+          noExtensions: true,
+          approve: true,
+        },
+      });
+    // Inside a workflow its journal already names the session; outside
+    // one the objective's journal does.
+    return withExecutionScope(scope, () =>
+      run.attempt !== undefined
+        ? spawn()
+        : withSpawnScope(objectiveSpawns(repo, key, kind), spawn),
+    );
+  };
+}
+
+/**
  * Runs `body` against a fresh detached worktree at `commit`, provisioned
  * without secrets, and removes the worktree however `body` ends: its agents
  * are there to read, and what a check said is in its evidence, so nothing
@@ -201,7 +264,7 @@ export async function withSnapshot<R>(
   name: string,
   body: (snapshot: Snapshot) => Promise<R>,
 ): Promise<R> {
-  const { ctx, repo, agent, scopes, signal } = run;
+  const { ctx, repo, scopes, signal } = run;
   // One resolution serves every agent of the operation.
   const rows = run.rows ?? resolveModels(ctx, repo).models;
   const directory = scratchName(`${name}-${id("snapshot")}`);
@@ -252,48 +315,11 @@ export async function withSnapshot<R>(
         { cwd },
       ),
     );
-    const ask = <T extends TSchema>(
-      kind: AgentKind,
-      row: Stage,
-      prompt: string,
-      schema: T,
-    ): Promise<Static<T>> => {
-      const choice = rows[row];
-      if (!choice)
-        throw new Error(`No ${row} row was frozen for this snapshot's agents`);
-      const spawn = () =>
-        agent({
-          stage: kind,
-          schema,
-          prompt,
-          options: {
-            prompt,
-            cwd,
-            subject: {
-              objective: key,
-              ...(run.attempt === undefined
-                ? {}
-                : { attempt: run.attempt.id, phase: run.attempt.phase }),
-            },
-            ...spawnChoice(choice),
-            // Research looks things up, in the shell and on the web. Never an
-            // audit, a plan or a review: those judge what is here.
-            ...(kind === "research"
-              ? { tools: inspectionTools, web: true }
-              : { tools: readTools }),
-            noExtensions: true,
-            approve: true,
-          },
-        });
-      // Inside a workflow its journal already names the session; outside
-      // one the objective's journal does.
-      return withExecutionScope(scope, () =>
-        run.attempt !== undefined
-          ? spawn()
-          : withSpawnScope(objectiveSpawns(repo, key, kind), spawn),
-      );
-    };
-    const output = await body({ cwd, provisioning, ask });
+    const output = await body({
+      cwd,
+      provisioning,
+      ask: asker(run, key, rows, scope, cwd),
+    });
     scope.signal.throwIfAborted();
     return output;
   } catch (error) {
@@ -317,7 +343,159 @@ export async function withSnapshot<R>(
   }
 }
 
-/** One `stage` agent in a snapshot at `commit`, on its own row's model. */
+/** `target` as the disk names it. */
+const real = (target: string): string => {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+};
+
+/**
+ * Whether the worktree of objective `key` is `commit` and nothing else, so
+ * that reading it is reading that commit: its directory is the worktree this
+ * repository registered there, from the inside too, on the objective's
+ * branch, at `commit`, with nothing uncommitted (a file git does not ignore
+ * counts) and no file whose changes its index hides, and no build works in
+ * it. Whatever is no sure yes is a no, but an abort is an abort. It only
+ * reads: git takes no lock there, and refreshes no index.
+ */
+async function ownAt(
+  { repo, scopes, signal }: Pick<SnapshotAgent, "repo" | "scopes" | "signal">,
+  key: string,
+  commit: string,
+): Promise<boolean> {
+  const scope = new ExecutionScope(signal);
+  scopes.add(scope);
+  const exec = { exec: scopedExec(scope) };
+  const building = () => lockPresent(executorLock(repo, key));
+  const sure = async (): Promise<boolean> => {
+    const { worktree, branch } = loadObjective(repo, key);
+    if (building() || !fs.existsSync(worktree)) return false;
+    const here = (await integrationGit(exec, repo.commonDir).worktrees()).find(
+      (entry) => real(entry.path) === real(worktree),
+    );
+    if (here?.branch !== branch || here.head !== commit) return false;
+    const inside = async (args: string[]) => {
+      const result = await exec.exec("git", ["--no-optional-locks", ...args], {
+        cwd: worktree,
+      });
+      return result.code === 0 ? result.stdout.split("\n") : undefined;
+    };
+    // A file marked assume-unchanged or skip-worktree may be edited or gone,
+    // and no status says so: only an index without such a mark is believed.
+    const marks = await inside(["ls-files", "-v"]);
+    if (!marks?.every((line) => line === "" || line.startsWith("H ")))
+      return false;
+    const status = await inside([
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+      "--ignore-submodules=none",
+    ]);
+    if (status?.join("") !== "") return false;
+    // Last, since a status names no commit it is sure of: an edit committed
+    // meanwhile leaves it clean, and the branch at another commit.
+    const [top, common, head, ref] =
+      (await inside([
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-common-dir",
+        "HEAD",
+        "--symbolic-full-name",
+        "HEAD",
+      ])) ?? [];
+    return (
+      top !== undefined &&
+      common !== undefined &&
+      real(top) === real(worktree) &&
+      real(common) === real(repo.commonDir) &&
+      head === commit &&
+      ref === `refs/heads/${branch}`
+    );
+  };
+  let own = false;
+  try {
+    own = await sure();
+  } catch {
+    // No sure yes.
+  } finally {
+    scope.close();
+    await scope.drain();
+    scopes.delete(scope);
+  }
+  // With nothing left to wait for: a stop, or a build that began meanwhile
+  // and writes there by now.
+  scope.signal.throwIfAborted();
+  return own && !building();
+}
+
+/**
+ * Runs `body` where `commit` of objective `key` can be read: in the
+ * objective's own worktree while that is exactly `commit` (`ownAt`), and in a
+ * snapshot named `name` otherwise. Only for agents with the read tools, a
+ * plan's and an audit's: the worktree has the provisioned secrets, and a
+ * snapshot has none.
+ *
+ * Nothing of the worktree is provisioned, locked, removed, swept or
+ * signalled, and whoever works there is refused nothing. So it may change
+ * under the agents, and it is looked at again once they have answered and
+ * are gone: where it is no longer `commit`, what they said is about no
+ * commit, and `body` runs over in a snapshot. It may thus run twice, and
+ * whatever it records has to stand being recorded again. `moved` is asked
+ * first what an answer from such a tree is still good for, when its caller
+ * knows one that needs no second pass; none without it.
+ */
+export async function withCheckout<R>(
+  run: SnapshotAgent,
+  key: string,
+  commit: string,
+  name: string,
+  body: (snapshot: Snapshot) => Promise<R>,
+  moved: (output: R) => R | undefined | Promise<R | undefined> = () =>
+    undefined,
+): Promise<R> {
+  const { ctx, repo, scopes, signal } = run;
+  // One resolution serves every agent of the operation, wherever it reads.
+  const rows = run.rows ?? resolveModels(ctx, repo).models;
+  const elsewhere = () =>
+    withSnapshot({ ...run, rows }, key, commit, name, body);
+  if (!(await ownAt(run, key, commit))) return elsewhere();
+  const cwd = loadObjective(repo, key).worktree;
+  // Its setup ran when it was made, with whatever came of it. One that has
+  // not ended may still write what the agents look for.
+  const outcome = provisioningOutcome(repo, key);
+  const provisioning =
+    outcome === undefined
+      ? "Provisioning: has not ended (it still runs, or was cut off); the checkout may lack dependencies and generated files"
+      : (outcome ?? undefined);
+  const scope = new ExecutionScope(signal);
+  scopes.add(scope);
+  let output: R;
+  try {
+    output = await body({
+      cwd,
+      provisioning,
+      ask: asker(run, key, rows, scope, cwd),
+    });
+    scope.signal.throwIfAborted();
+  } finally {
+    scope.close();
+    await scope.drain();
+    scopes.delete(scope);
+  }
+  if (await ownAt(run, key, commit)) return output;
+  const kept = await moved(output);
+  signal?.throwIfAborted();
+  return kept ?? elsewhere();
+}
+
+/**
+ * One `stage` agent reading `commit`, on its own row's model: research in a
+ * snapshot, an audit where `withCheckout` has it.
+ */
 function inSnapshot<T extends TSchema>(
   run: SnapshotAgent,
   key: string,
@@ -326,8 +504,13 @@ function inSnapshot<T extends TSchema>(
   schema: T,
   prompt: (provisioning: string | undefined) => string,
 ) {
-  return withSnapshot(run, key, commit, stage, (snapshot) =>
-    snapshot.ask(stage, stage, prompt(snapshot.provisioning), schema),
+  return (stage === "research" ? withSnapshot : withCheckout)(
+    run,
+    key,
+    commit,
+    stage,
+    (snapshot) =>
+      snapshot.ask(stage, stage, prompt(snapshot.provisioning), schema),
   );
 }
 

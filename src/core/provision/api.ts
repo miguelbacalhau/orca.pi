@@ -73,7 +73,10 @@ export interface Provisioning {
 }
 
 export interface ProvisionOptions extends RunSetupOptions {
-  /** Place `.orca/secrets/` first. Off for read-only agents: least privilege. */
+  /**
+   * Place `.orca/secrets/` first. Off for a checkout made for agents that
+   * need none (a snapshot, a spike's scratch worktree): least privilege.
+   */
   secrets: boolean;
 }
 

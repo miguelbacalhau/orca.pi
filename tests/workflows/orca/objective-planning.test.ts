@@ -638,7 +638,7 @@ describe("planObjective", () => {
     });
     expect(waitingPlan(s.repo, s.key)).toBeUndefined();
   });
-  it("plans in a snapshot of the branch, reviews, and installs the approved plan", async () => {
+  it("plans in the objective's own worktree, reviews, and installs the approved plan", async () => {
     const { agent, calls } = scripted({
       plans: [draft()],
       findings: [finding("low")],
@@ -653,9 +653,12 @@ describe("planObjective", () => {
       revision: { status: "none" },
       findings: [{ id: "F1", severity: "low", disposition: "open" }],
     });
-    // The snapshot is gone before the plan waits, which shows the proposal
-    // and what is left of the review.
+    // No snapshot was made for it: the worktree is the branch's tip, and
+    // stays as it was. The plan that waits shows the proposal and what is
+    // left of the review.
     expect(s.snapshots()).toEqual([]);
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
+    expect(git(s.objective.worktree, "status", "--porcelain")).toBe("");
     expect(s.gate.scopes.size).toBe(0);
     const document = s.shown();
     expect(document?.title).toBe("Plan for Two files");
@@ -680,9 +683,7 @@ describe("planObjective", () => {
       tools: ["read", "grep", "find", "ls"],
       noExtensions: true,
     });
-    expect(path.basename(planner.options.cwd as string)).toMatch(
-      /^orca\.\.plan-snapshot-/,
-    );
+    expect(planner.options.cwd).toBe(s.objective.worktree);
     const asked = JSON.parse(planner.prompt);
     expect(asked).toMatchObject({
       installed: null,
@@ -698,6 +699,73 @@ describe("planObjective", () => {
       instructions: expect.stringMatching(/^Plan review:/),
       proposal: { number: 1, plan: { phases: [{ id: "P1" }, { id: "P2" }] } },
     });
+  });
+  it("plans over in a snapshot when the worktree changed under its agents", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    const note = path.join(s.objective.worktree, "note.txt");
+    // The user writes a file there while the review reads.
+    const written = ((request) => {
+      if (request.stage === "plan-review" && !fs.existsSync(note))
+        fs.writeFileSync(note, "mine\n");
+      return agent(request);
+    }) as StageRunner;
+    const outcome = await planObjective({ ...s.gate, agent: written }, s.key);
+    // What was planned beside the file is no plan for the commit: the one
+    // that waits was made and reviewed where nothing changes.
+    expect(outcome).toEqual({ status: "presented", proposal: 2 });
+    for (const stage of ["planner", "plan-review"])
+      expect(
+        calls(stage).map(({ options }) => path.basename(options.cwd as string)),
+      ).toEqual([
+        path.basename(s.objective.worktree),
+        expect.stringMatching(/^orca\.\.plan-snapshot-/),
+      ]);
+    expect(lastReview(s)).toMatchObject({ number: 2 });
+    // Nothing of the worktree went with the snapshot.
+    expect(s.snapshots()).toEqual([]);
+    expect(fs.readFileSync(note, "utf8")).toBe("mine\n");
+  });
+  it("plans nothing over for a branch that moved on under its agents", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    let committed = false;
+    const commits = ((request) => {
+      if (request.stage === "plan-review" && !committed) {
+        committed = true;
+        fs.writeFileSync(path.join(s.objective.worktree, "c.txt"), "c\n");
+        git(s.objective.worktree, "add", "-A");
+        git(s.objective.worktree, "commit", "-q", "-m", "add c.txt");
+      }
+      return agent(request);
+    }) as StageRunner;
+    expect(await planObjective({ ...s.gate, agent: commits }, s.key)).toEqual({
+      status: "outdated",
+      proposal: 1,
+    });
+    expect(calls("planner")).toHaveLength(1);
+    expect(s.shown()).toBeUndefined();
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
+  });
+  it("plans nothing over for an objective that changed under its agents too", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    const note = path.join(s.objective.worktree, "note.txt");
+    const changes = ((request) => {
+      if (request.stage === "plan-review" && !fs.existsSync(note)) {
+        fs.writeFileSync(note, "mine\n");
+        updateObjective(s.repo, s.key, { outcome: "Deliver three files" });
+      }
+      return agent(request);
+    }) as StageRunner;
+    // The branch is where it was: a second pass would plan for the outcome
+    // the first was given.
+    expect(await planObjective({ ...s.gate, agent: changes }, s.key)).toEqual({
+      status: "outdated",
+      proposal: 1,
+    });
+    expect(calls("planner")).toHaveLength(1);
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
   });
   it("sends validation refusals back to the planner once", async () => {
     const { agent, calls } = scripted({ plans: [uncited(), draft()] });

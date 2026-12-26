@@ -1614,7 +1614,7 @@ export default function orcaExtension(
     objTool({
       name: "obj_investigate",
       description:
-        "Run a research agent for codebase questions, which can run commands to look things up and changes nothing, or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Returns at launch; a message brings the findings when it ends, and they are saved with the objective.",
+        "Run a research agent for codebase questions, which can run commands to look things up and changes nothing, in an isolated snapshot of the objective branch's tip, or an independent audit agent for the loaded objective (pass `objective`, its key), which only reads that tip. Returns at launch; a message brings the findings when it ends, and they are saved with the objective.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1913,7 +1913,7 @@ export default function orcaExtension(
       name: "obj_plan",
       executionMode: "sequential",
       description:
-        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the plan is posted in the chat, where it waits for the user's approval: once they clearly say to build it, obj_start is the route, not this tool. Returns at launch. The conversation goes on meanwhile, but a change to the objective or its decisions puts the plan out of date. Call it when the user says go while no plan is installed and none waits, no decision is open and no spike is theirs to judge yet (it is refused while one waits for them or its turn runs), or wants the plan that waits, or the installed one, changed: then `feedback` is what they want changed, in their words. Without `feedback` a plan that waits and still holds is shown again as it is. Pass `objective`, the loaded objective's key.",
+        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance from the objective branch's tip, which it only reads, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the plan is posted in the chat, where it waits for the user's approval: once they clearly say to build it, obj_start is the route, not this tool. Returns at launch. The conversation goes on meanwhile, but a change to the objective or its decisions puts the plan out of date. Call it when the user says go while no plan is installed and none waits, no decision is open and no spike is theirs to judge yet (it is refused while one waits for them or its turn runs), or wants the plan that waits, or the installed one, changed: then `feedback` is what they want changed, in their words. Without `feedback` a plan that waits and still holds is shown again as it is. Pass `objective`, the loaded objective's key.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,

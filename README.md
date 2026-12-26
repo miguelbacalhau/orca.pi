@@ -617,8 +617,11 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     you like `/obj start` alone, and builds it up to that phase. `/obj start <instructions>`
     approves nothing: it only ever builds the installed plan, and is refused when there is none, or
     with `--until` while a newer one waits for your approval.
-  - **The plan.** The planner explores a read-only snapshot of the objective branch and writes the
-    whole plan. Each phase is one reviewable commit, with its dependencies, files, acceptance
+  - **The plan.** The planner reads the objective branch as it is committed and writes the
+    whole plan. It and the plan review read in the objective's own worktree while that is on
+    its branch with nothing uncommitted, and in a temporary snapshot of the branch otherwise.
+    When the worktree changes while they read, the plan is made again in a snapshot, unless
+    the branch or the objective changed too, which puts it out of date. Each phase is one reviewable commit, with its dependencies, files, acceptance
     commands, and the requirements, decisions and design points it realizes. A design point binds
     only the phases that cite it, and the whole plan lists those that none does.
   - A plan that fails validation goes back to the planner once. The plan review checks it against the
@@ -860,7 +863,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_research` | the one research pass |
 | `obj_update` | reads the digest or a section; writes the outcome, requirements, non-goals, constraints and design |
 | `obj_decide` | adds or updates a decision |
-| `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, and research can run commands to look things up |
+| `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, research can run commands to look things up, in a snapshot, and an audit only reads, in the objective's worktree where that is the tip |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, and ends it with your judgement |
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
@@ -1401,11 +1404,17 @@ approved script and one secrets tree serve both tools:
   - It must be idempotent and cheap when warm, and safe with several copies running at once.
   - It must be free of servers, watchers, fixed ports, shared-database migrations, and prompts.
 
-After worktree creation, provisioning places secrets and runs the script. Snapshots used
-for planning and research, and a spike's scratch worktree, get setup without secrets. Provisioning warnings appear in the
-next agent's prompt.
+After worktree creation, provisioning places secrets and runs the script. Snapshots, used for
+research and for a comparison with the base, and a spike's scratch worktree get setup without
+secrets. Planning and audits read in the objective's own worktree, secrets included, whenever
+that is exactly the commit they are about: their agents have tools that read files and nothing
+else, no shell and no web, and are told to put no credential in what they answer. Only where
+it is not (uncommitted work, another branch or commit, no worktree, or for an audit a build at
+work: planning is refused beside one) do they get a snapshot too. Provisioning warnings appear
+in the next agent's prompt.
 
-A snapshot, for research, planning or a comparison with the base, is removed however its work ends.
+A snapshot, for research, a comparison with the base, or a plan or an audit that could not read
+in the objective's worktree, is removed however its work ends.
 One that could not be removed, or whose session died, is tried again before each later snapshot. It
 stays while something works in it, a shell of yours too.
 

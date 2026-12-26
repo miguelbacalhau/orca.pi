@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  acquireOwnership,
   type ExecutionScope,
   ManualRecovery,
   STALE_MS,
@@ -14,11 +15,14 @@ import {
   investigateObjective,
   researchObjective,
   type SnapshotAgent,
+  withCheckout,
   withSnapshot,
 } from "../../../src/workflows/orca/objective-research.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
+  executorLock,
+  journal,
   journalEvents,
   loadInvestigations,
   loadResearch,
@@ -77,6 +81,30 @@ async function setup(agent: StageRunner) {
     (await exec.exec("git", ["worktree", "list"], { cwd: f.bare.main })).stdout;
   return { ...f, objective, run, snapshots, records, registered };
 }
+
+const appears = (file: string) =>
+  vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
+/** Puts `script` before the real `name` on the PATH, until `unstubAllEnvs`. */
+function shim(name: string, script: string): void {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "orca-shim-"));
+  cleanups.push(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const was = process.env.PATH;
+  fs.writeFileSync(
+    path.join(bin, name),
+    `#!/bin/sh\nPATH='${was}'\n${script}\n`,
+    { mode: 0o755 },
+  );
+  vi.stubEnv("PATH", `${bin}:${was}`);
+}
+/**
+ * Has the next `git status` first leave `mark`, and then run `script`:
+ * what happens to a worktree while it is looked at.
+ */
+const atStatus = (mark: string, script: string) =>
+  shim(
+    "git",
+    `case " $* " in *" status "*) if [ ! -e '${mark}' ]; then : > '${mark}'; ${script}; fi;; esac\nexec git "$@"`,
+  );
 
 describe("researchObjective", () => {
   it("researches the idea once, at the base commit, in a snapshot it removes", async () => {
@@ -205,20 +233,6 @@ describe("withSnapshot", () => {
       }
     });
     return pid;
-  }
-  const appears = (file: string) =>
-    vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
-  /** Puts `script` before the real `name` on the PATH, until `unstubAllEnvs`. */
-  function shim(name: string, script: string): void {
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "orca-shim-"));
-    cleanups.push(() => fs.rmSync(bin, { recursive: true, force: true }));
-    const was = process.env.PATH;
-    fs.writeFileSync(
-      path.join(bin, name),
-      `#!/bin/sh\nPATH='${was}'\n${script}\n`,
-      { mode: 0o755 },
-    );
-    vi.stubEnv("PATH", `${bin}:${was}`);
   }
 
   it("ends what its body left running there, and what that starts as it ends", async () => {
@@ -540,6 +554,209 @@ describe("an objective's agents outside a workflow", () => {
   });
 });
 
+describe("withCheckout", () => {
+  it("reads in a snapshot whenever the worktree is not surely the commit", async () => {
+    const s = await setup(async () => answer as never);
+    const { key, worktree, branch } = s.objective;
+    const tip = commitFile(worktree, "later.txt", "later\n");
+    let runs = 0;
+    const where = (
+      commit = tip,
+      body: () => void = () => {},
+      moved?: (cwd: string) => string | undefined,
+    ) =>
+      withCheckout(
+        s.run,
+        key,
+        commit,
+        "plan",
+        async ({ cwd }) => {
+          runs++;
+          body();
+          return path.basename(cwd);
+        },
+        moved,
+      );
+    const own = path.basename(worktree);
+    const snapshot = expect.stringMatching(/^orca\.\.plan-snapshot-/);
+    expect(await where()).toBe(own);
+    // Another commit than the one it has checked out.
+    expect(await where(s.objective.base.commit)).toEqual(snapshot);
+    // A file that is not committed, tracked or not.
+    fs.writeFileSync(path.join(worktree, "new.txt"), "");
+    expect(await where()).toEqual(snapshot);
+    fs.rmSync(path.join(worktree, "new.txt"));
+    fs.writeFileSync(path.join(worktree, "later.txt"), "edited\n");
+    expect(await where()).toEqual(snapshot);
+    git(worktree, "checkout", "-q", "--", "later.txt");
+    // An edit, and a file that is gone, which the index hides from a status.
+    git(worktree, "update-index", "--assume-unchanged", "later.txt");
+    fs.writeFileSync(path.join(worktree, "later.txt"), "hidden\n");
+    expect(git(worktree, "status", "--porcelain")).toBe("");
+    expect(await where()).toEqual(snapshot);
+    git(worktree, "update-index", "--no-assume-unchanged", "later.txt");
+    git(worktree, "checkout", "-q", "--", "later.txt");
+    git(worktree, "update-index", "--skip-worktree", "later.txt");
+    fs.rmSync(path.join(worktree, "later.txt"));
+    expect(git(worktree, "status", "--porcelain")).toBe("");
+    expect(await where()).toEqual(snapshot);
+    git(worktree, "update-index", "--no-skip-worktree", "later.txt");
+    git(worktree, "checkout", "-q", "--", "later.txt");
+    expect(await where()).toBe(own);
+    // Another branch, or none, at the very commit.
+    git(worktree, "checkout", "-q", "-b", "other");
+    expect(await where()).toEqual(snapshot);
+    git(worktree, "checkout", "-q", "--detach", branch);
+    expect(await where()).toEqual(snapshot);
+    git(worktree, "checkout", "-q", branch);
+    git(worktree, "branch", "-q", "-D", "other");
+    // A build, which writes there.
+    const build = acquireOwnership(executorLock(s.repo, key));
+    expect(await where()).toEqual(snapshot);
+    build.release();
+    expect(await where()).toBe(own);
+
+    // One that starts while it is read: the pass is made again.
+    runs = 0;
+    const started: ReturnType<typeof acquireOwnership>[] = [];
+    const starts = () => {
+      if (!started.length)
+        started.push(acquireOwnership(executorLock(s.repo, key)));
+    };
+    expect(await where(tip, starts)).toEqual(snapshot);
+    expect(runs).toBe(2);
+    started.pop()?.release();
+    // Unless its caller has a use for what was read meanwhile.
+    runs = 0;
+    expect(await where(tip, starts, (cwd) => `moved in ${cwd}`)).toBe(
+      `moved in ${own}`,
+    );
+    expect(runs).toBe(1);
+    started.pop()?.release();
+
+    // Removed by hand.
+    fs.rmSync(worktree, { recursive: true });
+    expect(await where()).toEqual(snapshot);
+    expect(s.snapshots()).toEqual([]);
+  });
+});
+
+describe("a worktree that is looked at", () => {
+  const ready = async () => {
+    const s = await setup(async () => findings as never);
+    const { key, worktree } = s.objective;
+    const tip = commitFile(worktree, "later.txt", "later\n");
+    const mark = path.join(s.repo.root, "looked");
+    let runs = 0;
+    const read = (during: () => void = () => {}, signal?: AbortSignal) =>
+      withCheckout({ ...s.run, signal }, key, tip, "plan", async ({ cwd }) => {
+        runs++;
+        during();
+        return path.basename(cwd);
+      });
+    return { ...s, key, worktree, tip, mark, read, runs: () => runs };
+  };
+  const snapshot = expect.stringMatching(/^orca\.\.plan-snapshot-/);
+
+  it("is not taken for the commit before the one it is clean at", async () => {
+    const s = await ready();
+    // What was read is an edit, committed while the worktree is looked at
+    // again: clean, at a commit the pass is not about.
+    expect(
+      await s.read(() => {
+        fs.writeFileSync(path.join(s.worktree, "later.txt"), "edited\n");
+        atStatus(
+          s.mark,
+          `git -C '${s.worktree}' -c user.name=t -c user.email=t@example.com commit -qam edit`,
+        );
+      }),
+    ).toEqual(snapshot);
+    expect(s.runs()).toBe(2);
+    expect(git(s.worktree, "status", "--porcelain")).toBe("");
+  });
+
+  it("is not taken for the commit a status was clean at, once the branch moved on", async () => {
+    const s = await ready();
+    // The commit lands within the status, which says nothing of it.
+    expect(
+      await s.read(() => {
+        fs.writeFileSync(path.join(s.worktree, "later.txt"), "edited\n");
+        atStatus(
+          s.mark,
+          `git -C '${s.worktree}' -c user.name=t -c user.email=t@example.com commit -qam edit; exit 0`,
+        );
+      }),
+    ).toEqual(snapshot);
+    expect(s.runs()).toBe(2);
+  });
+
+  it("begins no second pass once it is stopped while its answer is judged", async () => {
+    const s = await ready();
+    const stop = new AbortController();
+    const reading = withCheckout(
+      { ...s.run, signal: stop.signal },
+      s.key,
+      s.tip,
+      "plan",
+      async () => fs.writeFileSync(path.join(s.worktree, "new.txt"), ""),
+      () => {
+        stop.abort(new Error("stopped"));
+        return undefined;
+      },
+    );
+    await expect(reading).rejects.toThrow("stopped");
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
+  });
+
+  it("is not taken for free of a build that began during the look", async () => {
+    const s = await ready();
+    const go = path.join(s.repo.root, "go");
+    atStatus(s.mark, `while [ ! -e '${go}' ]; do sleep 0.05; done`);
+    const reading = s.read();
+    await appears(s.mark);
+    const build = acquireOwnership(executorLock(s.repo, s.key));
+    fs.writeFileSync(go, "");
+    expect(await reading).toEqual(snapshot);
+    build.release();
+    expect(s.runs()).toBe(1);
+  });
+
+  it("hears a stop during its first look, and begins nothing", async () => {
+    const s = await ready();
+    const stop = new AbortController();
+    atStatus(s.mark, "exec sleep 600");
+    const reading = s.read(undefined, stop.signal);
+    reading.catch(() => {});
+    await appears(s.mark);
+    stop.abort(new Error("stopped"));
+    await expect(reading).rejects.toThrow();
+    expect(s.runs()).toBe(0);
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
+    expect(s.run.scopes.size).toBe(0);
+  });
+
+  it("hears a stop during its last look, and keeps no answer", async () => {
+    const s = await ready();
+    const stop = new AbortController();
+    const agent: StageRunner = async () => {
+      atStatus(s.mark, "exec sleep 600");
+      return findings as never;
+    };
+    const audit = investigateObjective(
+      { ...s.run, agent, signal: stop.signal },
+      s.key,
+      { kind: "audit", question: "R1?" },
+    );
+    audit.catch(() => {});
+    await appears(s.mark);
+    stop.abort(new Error("stopped"));
+    await expect(audit).rejects.toThrow();
+    expect(loadInvestigations(s.repo, s.key)).toEqual([]);
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
+    expect(s.run.scopes.size).toBe(0);
+  });
+});
+
 describe("investigateObjective", () => {
   it("investigates at the objective branch's tip and saves the findings", async () => {
     const agent = vi.fn<StageRunner>(async () => findings as never);
@@ -566,7 +783,9 @@ describe("investigateObjective", () => {
       "ls",
       "bash",
     ]);
+    // It has a shell and the web: never in the worktree, which has the secrets.
     const cwd = request.options.cwd as string;
+    expect(path.basename(cwd)).toMatch(/^orca\.\.research-snapshot-/);
     expect(JSON.parse(request.prompt)).toMatchObject({
       question: "Where are retries handled?",
       context: { objective: { key: s.objective.key }, plan: null },
@@ -589,6 +808,74 @@ describe("investigateObjective", () => {
     expect(
       loadInvestigations(s.repo, s.objective.key).map((i) => i.number),
     ).toEqual([1, 2]);
+  });
+  it("audits in the objective's own worktree, which it leaves as it is", async () => {
+    const agent = vi.fn<StageRunner>(async () => findings as never);
+    const s = await setup(agent as StageRunner);
+    const { key, worktree } = s.objective;
+    const tip = commitFile(worktree, "later.txt", "later\n");
+    // What works there is nothing of the audit's to end, as it would be in a
+    // snapshot.
+    const child = spawn("sh", ["-c", "exec sleep 600"], {
+      cwd: worktree,
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref();
+    cleanups.unshift(() => child.kill("SIGKILL"));
+    const audit = () =>
+      investigateObjective(s.run, key, { kind: "audit", question: "R1?" });
+    expect(await audit()).toMatchObject({ commit: tip, status: "completed" });
+    const [[request]] = agent.mock.calls;
+    expect(request.options).toMatchObject({
+      cwd: worktree,
+      tools: ["read", "grep", "find", "ls"],
+    });
+    // Its setup never said how it ended, which the agent is told.
+    expect(JSON.parse(request.prompt).provisioning).toMatch(
+      /^Provisioning: has not ended/,
+    );
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
+    expect(s.run.scopes.size).toBe(0);
+    expect(child.exitCode ?? child.signalCode).toBeNull();
+    expect(git(worktree, "status", "--porcelain")).toBe("");
+    expect(await s.registered()).toContain(path.basename(worktree));
+    journal(s.repo, key, "provisioned", { warning: null });
+    await audit();
+    expect(agent.mock.calls[1][0].options.cwd).toBe(worktree);
+    expect(JSON.parse(agent.mock.calls[1][0].prompt)).not.toHaveProperty(
+      "provisioning",
+    );
+  });
+  it("audits over in a snapshot when the worktree changed under its agent", async () => {
+    const s = await setup(async () => findings as never);
+    const { key, worktree } = s.objective;
+    const note = path.join(worktree, "note.txt");
+    const answers = [{ ...findings, explanation: "Beside a file" }, findings];
+    const agent = vi.fn<StageRunner>(async () => {
+      if (!fs.existsSync(note)) fs.writeFileSync(note, "mine\n");
+      return answers.shift() as never;
+    });
+    const record = await investigateObjective(
+      { ...s.run, agent: agent as StageRunner },
+      key,
+      {
+        kind: "audit",
+        question: "R1?",
+      },
+    );
+    // One record, of what was read where nothing changes.
+    expect(record).toMatchObject({ number: 1, status: "completed", findings });
+    expect(
+      agent.mock.calls.map(([{ options }]) =>
+        path.basename(options.cwd as string),
+      ),
+    ).toEqual([
+      path.basename(worktree),
+      expect.stringMatching(/^orca\.\.plan-review-snapshot-/),
+    ]);
+    expect(s.snapshots()).toEqual([]);
+    expect(fs.readFileSync(note, "utf8")).toBe("mine\n");
   });
   it("saves a failure, and refuses an empty question or an archived objective", async () => {
     const s = await setup(async () => ({ wrong: true }) as never);

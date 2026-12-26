@@ -35,7 +35,7 @@ import type { ChatQuestion } from "./objective-questions.ts";
 import {
   type Snapshot,
   type SnapshotAgent,
-  withSnapshot,
+  withCheckout,
 } from "./objective-research.ts";
 import {
   executorLock,
@@ -69,7 +69,8 @@ import { digest, lockPresent, type Repository } from "./store.ts";
 /**
  * The planning gate: the run's spec stage and spec review moved up to the
  * objective and made repeatable. The planner (the `spec` row) writes the
- * whole next plan in a read-only snapshot of the objective branch's HEAD;
+ * whole next plan from the objective branch's HEAD, read in the objective's
+ * own worktree while that is this very commit and in a snapshot otherwise;
  * `validatePlan` refusals go back to it once; the plan review (the
  * `plan-review` row) reads the saved proposal, and critical or high findings
  * get exactly one revision, final and validated like the first. Then it
@@ -500,16 +501,33 @@ export async function planObjective(
           findings: prior.findings,
           revision: prior.revision,
         }
-      : await withSnapshot(gate, key, commit, "plan", (snapshot) =>
-          draftAndReview(
-            snapshot,
-            repo,
-            key,
-            context,
-            declined,
-            async (number) => changed(await tipNow(), number),
-            feedback,
-          ),
+      : await withCheckout(
+          gate,
+          key,
+          commit,
+          "plan",
+          (snapshot) =>
+            draftAndReview(
+              snapshot,
+              repo,
+              key,
+              context,
+              declined,
+              async (number) => changed(await tipNow(), number),
+              feedback,
+            ),
+          // Read in a worktree that changed meanwhile: a plan nobody is
+          // asked about needs no second pass, and neither does one made
+          // for what the branch or the objective no longer is. What a pass
+          // that is made again saved stays the pending proposal until the
+          // second saves its own, as an outdated one's does.
+          async (drafted) =>
+            "outdated" in drafted
+              ? drafted
+              : "proposal" in drafted &&
+                  (await changed(await tipNow(), drafted.proposal.number))
+                ? { outdated: drafted.proposal.number }
+                : undefined,
         );
     const ended = (status: JournalPayload<"planning-ended">["status"]) =>
       journal(repo, key, "planning-ended", { status });
