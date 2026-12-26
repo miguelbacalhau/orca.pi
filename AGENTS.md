@@ -646,8 +646,9 @@ the loaded objective and are named `obj_*`. Where things live:
   resolves the main branch to a commit once, as it begins (`Diagnosis.commit`): the paths are
   validated, the script and the checks proven and the proposal bound there (`proposedAgainst`,
   with the mode and type of each file it was made from), wherever the branch moves meanwhile.
-  Its agent reads the branch's checkout, though, so a pass during which the branch moved
-  proposes nothing and says so (`movedPass`). A reply whose run was stopped before it is used up
+  Its agent reads the branch's checkout, though, as its files lie there: where one the proposal
+  was made from is not as that commit has it, the proposal names it in a line (`unlikeTested`,
+  `unlikeSays`) and is refused for nothing of it. A reply whose run was stopped before it is used up
   leaves the question waiting, and one stopped later writes no further file (`signal`). This chat asks one question of the doctor's at most, the record's
   (`asksOnly`): whoever reads the record withdraws what the chat asked before when the record is
   gone, another or out of date. A refusal that a tool throws for the model has other words for the user's

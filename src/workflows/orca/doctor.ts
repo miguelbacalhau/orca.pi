@@ -76,9 +76,9 @@ import {
   doctorReport,
   failedPass,
   installedSays,
-  movedPass,
   NOTHING_TO_SET_UP,
   type Said,
+  unlikeSays,
   verificationSays,
 } from "./doctor-words.ts";
 import { type Board, healthPlace, readBoard } from "./health-board.ts";
@@ -157,6 +157,56 @@ export interface Diagnosis {
    * `proven` without them, so it runs in every final acceptance.
    */
   alwaysRun: LeftOut[];
+  /**
+   * The files the proposal was made from that the checkout the agent read
+   * has otherwise than `commit`, where it was tested; absent when none.
+   */
+  unlike?: Unlike;
+}
+
+/** How the checkout the doctor's agent read differs from the commit that was tested. */
+export interface Unlike {
+  /** The checkout, by its directory's name. */
+  checkout: string;
+  files: string[];
+  /** It is at the tested commit, and these are changes nobody committed. */
+  uncommitted: boolean;
+}
+
+/**
+ * `Unlike` of the checkout at `cwd` against `commit`, over `sources`: the
+ * agent reads files as they lie there, changed or of another branch, and
+ * the test runs on the commit. Undefined when they are the same there.
+ */
+async function unlikeTested(
+  exec: Exec,
+  cwd: string,
+  commit: string | undefined,
+  sources: readonly string[],
+): Promise<Unlike | undefined> {
+  if (commit === undefined || sources.length === 0) return undefined;
+  const lines = async (args: string[]) => {
+    const result = await exec.exec(
+      "git",
+      ["--literal-pathspecs", ...args, "--", ...sources],
+      { cwd },
+    );
+    return result.code === 0
+      ? result.stdout.split("\n").filter((line) => line !== "")
+      : [];
+  };
+  const files = [
+    ...new Set([
+      ...(await lines(["diff", "--name-only", commit])),
+      ...(await lines(["ls-files", "--others", "--exclude-standard"])),
+    ]),
+  ].sort();
+  if (files.length === 0) return undefined;
+  return {
+    checkout: path.basename(cwd),
+    files,
+    uncommitted: (await commitOf(exec, cwd, "HEAD")) === commit,
+  };
 }
 
 /** Why a proof does not prove its check; undefined when it does. */
@@ -420,7 +470,10 @@ export async function deriveSetup(
           sorted.leftOut.length === 0 &&
           sorted.alwaysRun.length === 0) ||
         repairs === REPAIR_ROUNDS
-      )
+      ) {
+        const unlike = await unlikeTested(options.exec, cwd, commit, [
+          ...new Set([...answer.sources, ...answer.checkSources]),
+        ]);
         return {
           answer,
           verification,
@@ -428,7 +481,9 @@ export async function deriveSetup(
           trunk,
           commit,
           ...sorted,
+          ...(unlike ? { unlike } : {}),
         };
+      }
       const failed = !verified(verification) || sorted.leftOut.length > 0;
       revision = {
         instruction: [
@@ -679,6 +734,9 @@ export function renderDiagnosis(
       : "## Setup script",
     evidence,
     `**Made from:** ${answer.sources.join(", ") || "no file in particular"}`,
+    ...(diagnosis.unlike
+      ? [`**Read otherwise than tested:** ${unlikeSays(diagnosis.unlike)}`]
+      : []),
     `### What it leaves out, and why\n\n${answer.report.excluded.trim() || "Nothing."}`,
     `### The script${current === null ? "" : " (changes against the installed .orca/setup)"}\n\n${candidate}`,
     ...(answer.outcome === "undetermined"
@@ -960,14 +1018,6 @@ async function deepPass(
     scopes: deps.scopes,
   });
   const { answer, verification } = diagnosis;
-  // The agent read the main branch's checkout, which goes where the branch
-  // goes: what it read is the commit that was tested only while that stood.
-  if (
-    (await commitOf(deps.pi, repo.root, diagnosis.trunk)) !== diagnosis.commit
-  ) {
-    say(deps.pi, movedPass(diagnosis.trunk));
-    return;
-  }
   // Bound to the very commit that was read and verified.
   const against = await proposedAgainst(deps.pi, repo.root, diagnosis.commit, {
     setup: answer.sources,

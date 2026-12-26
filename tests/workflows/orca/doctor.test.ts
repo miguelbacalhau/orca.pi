@@ -1231,13 +1231,14 @@ describe("/orca doctor", () => {
     });
   });
 
-  it("goes by the commit the pass began at, wherever the main branch moves meanwhile", async () => {
+  it("goes by the commit the pass began at, and says which files the agent read otherwise than they were tested", async () => {
     const f = await setup();
     const began = git(f.bare.main, "rev-parse", "HEAD");
     const { agent } = doctorAgent(
       answer({ check: "test ! -f late.txt", checks: [good] }),
     );
-    // The main branch gets a commit while the agent reads.
+    // While the agent reads, the main branch gets a commit, and a file the
+    // script is made from is edited there and left uncommitted.
     const moving: typeof agent = async (request) => {
       commitFile(f.bare.main, "late.txt", "late\n");
       return agent(request);
@@ -1247,14 +1248,22 @@ describe("/orca doctor", () => {
       { pi: f.pi, agent: moving, home: f.home },
       { verb: "fix", id: "setup" },
     );
-    // Verified at the commit it began at, which the later one would fail.
-    // But the agent read a checkout that moved: nothing is proposed of it.
+    // Verified at the commit it was made from: the later one would fail it.
     expect(git(f.bare.main, "rev-parse", "HEAD")).not.toBe(began);
-    expect(readDoctorQuestion(f.repo)).toBeUndefined();
-    expect(f.said().at(-1)).toEqual({
-      level: "warning",
-      text: "Nothing proposed: main moved while the doctor worked, so what it read is not what it tested\n/orca doctor setup runs it again.",
-    });
+    const first = readDoctorQuestion(f.repo);
+    expect(first).toMatchObject({ kind: "proposal" });
+    // Nothing it was made from differs there: nothing is said of it.
+    expect(first?.document.summary).not.toContain("Read otherwise");
+    const [source] = answer().sources;
+    fs.appendFileSync(path.join(f.bare.main, source), "edited\n");
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent: doctorAgent(answer()).agent, home: f.home },
+      { verb: "fix", id: "setup" },
+    );
+    expect(readDoctorQuestion(f.repo)?.document.summary).toContain(
+      `**Read otherwise than tested:** ${source} has changes in main that are not committed; the script and the checks were tested without them.`,
+    );
   });
 
   it("binds a proposal to the mode of what it was made from, and writes nothing once the run is stopped", async () => {

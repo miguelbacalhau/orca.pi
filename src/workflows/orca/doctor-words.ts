@@ -570,13 +570,20 @@ export function failedPass(
   };
 }
 
-/** A pass during which the main branch moved: what was read is not known to be what was tested. */
-export function movedPass(trunk: string | undefined): Said {
-  const headline = `Nothing proposed: ${trunk ?? "the main branch"} moved while the doctor worked, so what it read is not what it tested`;
-  return {
-    level: "warning",
-    text: `${headline}\n${SETUP_COMMAND} runs it again.`,
-  };
+/**
+ * That the doctor's agent read files otherwise than they were tested: which
+ * (all of them, since this is read before an approval), where, and why.
+ */
+export function unlikeSays(unlike: {
+  checkout: string;
+  files: readonly string[];
+  uncommitted: boolean;
+}): string {
+  const { files, checkout } = unlike;
+  const one = files.length === 1;
+  return unlike.uncommitted
+    ? `${listed(files)} ${one ? "has" : "have"} changes in ${checkout} that are not committed; the script and the checks were tested without them.`
+    : `${listed(files)} ${one ? "is" : "are"} not in ${checkout} as on the main branch, where the script and the checks were tested.`;
 }
 
 /** What was installed, by file. */
