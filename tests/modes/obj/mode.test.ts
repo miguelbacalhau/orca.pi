@@ -320,58 +320,81 @@ afterEach(() => {
 });
 
 describe("obj mode cursor and screens", () => {
-  it("opens on the objective of this Pi without a cursor, following it", async () => {
+  it("opens on the objective of this Pi with the cursor on the phase that is built, following it", async () => {
     const t = setup();
     expect([t.def.entryKey, t.def.inRoom]).toEqual(["o", true]);
     await t.enter();
     const drawn = t.render();
-    expect(drawn).toContain("Two files");
-    expect(drawn).toContain("Phases");
-    expect(drawn).toContain("Agents");
-    expect(drawn).toContain("running    3m12s");
-    expect(drawn).not.toContain("›");
+    expect(drawn).toContain("┌ Two files · phases · 1 of 4 done ─");
+    expect(drawn).toContain("┌ Agents · 1 running ─");
+    expect(drawn).toContain("● running    3m12s");
+    // The keys work in the phases, and the agents keep their place.
+    expect(drawn).toMatch(/│ › P2 {2}Create b/);
+    expect(drawn).toMatch(/│ › implement/);
+    expect(drawn.match(/›/g)).toHaveLength(2);
     expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx, undefined);
     expect(t.subscribe).toHaveBeenCalledOnce();
-    for (const key of ["q", "z", "d", "l"]) t.send(key);
+    // Retired keys and ones that never were do nothing.
+    for (const key of ["q", "z", "d", "l", "i", "x", "w"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
+    expect(t.def.screens.depth).toBe(1);
   });
 
-  it("moves the agent cursor with j/k and arrows, i focuses items, Escape clears", async () => {
+  it("moves the cursor of the list the keys work in, which stops at its ends, and tab goes to the other", async () => {
     const t = setup();
     await t.enter();
+    const at = () => [...t.render().matchAll(/│ › (\S+)/g)].map((m) => m[1]);
+    expect(at()).toEqual(["P2", "implement"]);
     t.send("j");
-    expect(t.render()).toContain("› implement");
+    expect(at()).toEqual(["P3", "implement"]);
+    t.send("G");
     t.send("j");
-    expect(t.render()).toContain("› plan");
-    t.send("j");
-    expect(t.render()).toContain("› implement");
-    t.send("\x1b[A");
-    expect(t.render()).toContain("› plan");
     t.send("\x1b[B");
-    expect(t.render()).toContain("› implement");
-    t.send("i");
-    expect(t.render()).toContain("› P1");
-    expect(t.render()).not.toContain("› implement");
-    t.send("j");
-    expect(t.render()).toContain("› P2");
+    expect(at()).toEqual(["P4", "implement"]);
+    t.send("g");
     t.send("k");
-    expect(t.render()).toContain("› P1");
+    t.send("\x1b[A");
+    expect(at()).toEqual(["P1", "implement"]);
+    // A page is the rows the box has.
+    t.def.scroller?.()?.({ pages: 1 });
+    expect(at()).toEqual(["P4", "implement"]);
+    t.send("\x15");
+    expect(at()).toEqual(["P2", "implement"]);
+    t.send("G");
+    t.send("\t");
+    expect(t.render().split("\n").at(-1)).toContain(
+      "enter open the transcript · tab phases",
+    );
+    t.send("j");
+    expect(at()).toEqual(["P4", "plan"]);
+    t.send("j");
+    expect(at()).toEqual(["P4", "plan"]);
+    t.send("\x1b[Z");
+    t.send("k");
+    expect(at()).toEqual(["P3", "plan"]);
+    // The wheel moves the list under the pointer, whichever has the keys.
+    const wheel = t.def.scroller?.();
+    wheel?.({ rows: -1 }, { x: 5, y: 8 });
+    expect(at()).toEqual(["P3", "implement"]);
+    wheel?.({ rows: -1 }, { x: 5, y: 2 });
+    expect(at()).toEqual(["P2", "implement"]);
+    // Pi's own keys, which come without a place, the one that has them.
+    wheel?.({ rows: 1 });
+    expect(at()).toEqual(["P3", "implement"]);
+    // Escape is one step back, and clears nothing on the way: there is no list here to go to.
     expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).not.toContain("›");
-    // The agent selection was kept behind the items focus; i returns to W1.
-    t.send("i");
-    expect(t.render()).toContain("› P1");
+    await flush();
   });
 
   it("opens the transcript on Enter and pops it on Escape", async () => {
     const t = setup();
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     expect(t.def.screens.depth).toBe(2);
     expect(t.render()).toContain("Transcript · implement");
-    expect(t.render()).toContain("loading…");
+    expect(t.render()).toContain("Reading its recording…");
     expect(t.render()).not.toContain("Phases");
     await flush();
     expect(t.render()).toContain("line one");
@@ -380,11 +403,11 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).not.toContain("· live");
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.def.screens.depth).toBe(1);
-    expect(t.render()).toContain("Agents");
+    expect(t.render()).toContain("┌ Agents");
     expect(t.render()).toContain("› implement");
-    // The next Escape clears the cursor on the overview.
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).not.toContain("›");
+    expect(t.render().split("\n").at(-1)).toContain(
+      "enter open the transcript · tab phases",
+    );
   });
 
   it("streams a live agent's transcript on its own events, with no publish", async () => {
@@ -392,7 +415,7 @@ describe("obj mode cursor and screens", () => {
     const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
     t.live.agents.set(agent.id, agent);
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     expect(t.render()).toContain("Transcript · implement · live");
     expect(t.render()).toContain("Reading");
@@ -419,7 +442,7 @@ describe("obj mode cursor and screens", () => {
     const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
     t.live.agents.set(agent.id, agent);
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     expect(t.render()).toContain("· live");
     t.send("\t");
@@ -439,7 +462,7 @@ describe("obj mode cursor and screens", () => {
     const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
     t.live.agents.set(agent.id, agent);
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     expect(t.render()).toContain("· live");
     t.live.dismiss(agent.id);
@@ -457,7 +480,7 @@ describe("obj mode cursor and screens", () => {
     // The agents mode's pane holds its own lease on the same agent.
     const releaseAgentsMode = t.live.retainLive(agent.id);
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     t.live.evict(agent.id);
     expect(t.render()).toContain("· live");
@@ -487,8 +510,7 @@ describe("obj mode cursor and screens", () => {
     t.live.agents.set(live.id, live);
     t.replay.mockImplementation(async (file) => replayed(file, long("old")));
     await t.enter();
-    expect(t.def.scroller?.()).toBeUndefined();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     for (const [title, word] of [
       ["Transcript · implement · live", "live"],
@@ -518,11 +540,36 @@ describe("obj mode cursor and screens", () => {
     }
   });
 
+  it("scrolls no transcript that tab went to since the last frame", async () => {
+    const t = setup();
+    for (const [id, word] of [
+      ["20260901-100000-implement-abc123", "one"],
+      ["20260901-095000-plan-def456", "two"],
+    ] as const)
+      t.live.agents.set(id, {
+        ...liveAgent(id, ""),
+        transcript: transcriptOf(long(word)),
+      });
+    await t.enter();
+    t.send("\t");
+    t.send("\r");
+    expect(t.render()).toContain("one 59.");
+    // The frame shows the first: tab and the keys after it come before another.
+    t.fast("\t");
+    t.fast("g");
+    t.fast("\x1b[5~");
+    t.def.scroller?.()?.({ rows: -4 });
+    expect(t.render()).toContain("two 59.");
+    expect(t.render()).not.toContain("scrolled");
+    t.fast("g");
+    expect(t.render()).toContain("two 0.");
+  });
+
   it("keeps the place of a scrolled transcript that is read again, and catches up once it follows", async () => {
     const t = setup();
     t.replay.mockImplementation(async (file) => replayed(file, long("old")));
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     await flush();
     t.render();
@@ -553,7 +600,7 @@ describe("obj mode cursor and screens", () => {
     const t = setup();
     t.replay.mockImplementation(async (file) => replayed(file, long("old")));
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     await flush();
     t.render();
@@ -590,7 +637,7 @@ describe("obj mode cursor and screens", () => {
       const t = setup();
       t.replay.mockImplementation(async (file) => replayed(file, long("old")));
       await t.enter();
-      t.send("j");
+      t.send("\t");
       t.send("\r");
       await flush();
       expect(t.render()).toContain("old 59.");
@@ -621,7 +668,7 @@ describe("obj mode cursor and screens", () => {
       createTranscriptView: made as typeof createTranscriptView,
     });
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     await flush();
     const drawn = () => {
@@ -644,42 +691,110 @@ describe("obj mode cursor and screens", () => {
     expect(drawn()).toEqual([true, false]);
   });
 
-  it("scrolls the details of a phase by lines, pages and the wheel", async () => {
+  it("opens the phase under the cursor in a box that scrolls by lines, pages and the wheel, and reads it again on r", async () => {
     const t = setup(objectivePanel());
-    t.replaceHost({ readPhase: async () => long("detail", 100) });
+    const readPhase = vi.fn(async () => long("detail", 100));
+    t.replaceHost({ readPhase });
     await t.enter();
-    t.send("i");
     t.send("\r");
+    expect(readPhase).toHaveBeenCalledExactlyOnceWith(
+      t.mode.ctx,
+      OBJECTIVE_KEY,
+      "P2",
+    );
+    expect(t.render()).toContain("Reading the phase…");
     await flush();
+    const lines = () => t.render().split("\n");
+    expect(lines()[0]).toMatch(
+      /^┌ P2 · Create b · ● implement · code-review round 2 · loop ─+┐$/,
+    );
+    expect(lines().at(-1)).toMatch(/^ +\? keys · esc back$/);
+    expect(lines().at(-2)).toMatch(/ 63 more below ─┘$/);
     expect(t.render()).toContain("detail 0.");
     t.send("j");
     expect(t.render()).not.toContain("detail 0.");
     t.def.scroller?.()?.({ rows: -3 }, { x: 0, y: 0 });
     expect(t.render()).toContain("detail 0.");
     t.def.scroller?.()?.({ pages: 1 });
-    expect(t.render()).toContain("detail 36.");
-    expect(t.render()).not.toContain("detail 35.");
+    expect(t.render()).toContain("detail 37.");
+    expect(t.render()).not.toContain("detail 36.");
     t.send("G");
     expect(t.render()).toContain("detail 99.");
+    expect(lines().at(-2)).toMatch(/^└─+┘$/);
     t.send("g");
     expect(t.render()).toContain("detail 0.");
+    // No key of the objective acts from here.
+    for (const key of ["a", "X", "o", "\r"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // Read again, its title is what the phase does by now, and an older read never lands over a newer.
+    const slow = deferred<string[]>();
+    const fast = deferred<string[]>();
+    readPhase
+      .mockReturnValueOnce(slow.promise)
+      .mockReturnValueOnce(fast.promise);
+    t.send("r");
+    t.send("r");
+    expect(readPhase).toHaveBeenCalledTimes(3);
+    const done = objectivePanel();
+    const phase = done.objective?.view.phases[1];
+    if (phase) Object.assign(phase, { state: "done", mark: "✓ done ccccccc" });
+    t.readPanel.mockResolvedValue(done);
+    t.signal();
+    fast.resolve(["the newer one"]);
+    await flush();
+    slow.resolve(["the older one"]);
+    await flush();
+    readPhase.mockResolvedValueOnce(["as it stands now"]);
+    expect(t.render()).toContain("│ the newer one");
+    expect(t.render()).not.toContain("the older one");
+    expect(t.render().split("\n")[0]).toMatch(
+      /^┌ P2 · Create b · ✓ done ccccccc ─/,
+    );
+    // The title and what is under it are of one moment: it stands otherwise, so it is read again, once.
+    await flush();
+    expect(readPhase).toHaveBeenCalledTimes(4);
+    expect(t.render()).toContain("│ as it stands now");
+    expect(t.render()).not.toContain("the newer one");
+    expect(readPhase).toHaveBeenCalledTimes(4);
+    // A phase that was rewritten under its id and mark is read again too.
+    const rewritten = objectivePanel();
+    const again = rewritten.objective?.view.phases[1];
+    if (again)
+      Object.assign(again, {
+        state: "done",
+        mark: "✓ done ccccccc",
+        title: "Create b otherwise",
+      });
+    t.readPanel.mockResolvedValue(rewritten);
+    t.signal();
+    await flush();
+    readPhase.mockResolvedValueOnce(["its new goal"]);
+    expect(t.render().split("\n")[0]).toContain("Create b otherwise");
+    await flush();
+    expect(t.render()).toContain("│ its new goal");
+    expect(readPhase).toHaveBeenCalledTimes(5);
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toMatch(/│ › P2/);
   });
 
   it("starts every visit on the overview, whatever was open", async () => {
     const t = setup();
     await t.enter();
-    t.send("e");
+    t.send("\r");
+    expect(t.def.screens.depth).toBe(2);
     t.def.onExit?.(t.mode);
     await t.enter();
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     expect(t.render()).toContain("Transcript");
     t.def.onExit?.(t.mode);
     await t.enter();
     expect(t.render()).toContain("Agents");
-    expect(t.render()).not.toContain("›");
+    // And with the cursors where a visit begins.
+    expect(t.render()).toMatch(/│ › P2/);
+    expect(t.render().split("\n").at(-1)).toContain("enter open the phase");
   });
 
   it("drops a tail that lands for an agent the cursor has left and reads the new one", async () => {
@@ -692,7 +807,7 @@ describe("obj mode cursor and screens", () => {
           release.push(resolve);
         }),
     );
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     t.send("\t");
     expect(t.replay).toHaveBeenCalledTimes(1);
@@ -711,9 +826,9 @@ describe("actions", () => {
   it("never moves the session on Enter over an item", async () => {
     const t = setup();
     await t.enter();
-    t.send("i");
     t.send("\r");
-    t.send("j");
+    t.def.onEscape?.(t.mode);
+    t.send("\t");
     t.send("\r");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
@@ -739,23 +854,39 @@ describe("actions", () => {
       `/obj archive ${OBJECTIVE_KEY}`,
     );
     await detail.enter();
-    detail.send("\r");
+    detail.send("c");
+    expect(detail.dispatch).toHaveBeenLastCalledWith("/orca config");
+    await detail.enter();
+    detail.send("o");
     expect(detail.dispatch).toHaveBeenLastCalledWith(
       `/obj open ${OBJECTIVE_KEY}`,
     );
     // This Pi's own is no session to go into: the view just closes.
     const own = setup(objectivePanel());
     await own.enter();
-    own.send("\r");
+    own.send("o");
     expect(own.dispatch).not.toHaveBeenCalled();
     expect(own.mode.switchTo).toHaveBeenLastCalledWith("normal");
   });
 
-  it("closes a session with x from the list, and leaves the view for what the command says", async () => {
+  it("closes a session with X, only one that runs here, and leaves the view for what the command says", async () => {
     const t = setup(objectiveList());
     await t.enter();
-    t.send("j");
+    const hint = () => t.render().split("\n").at(-1) ?? "";
+    // The one that does not run has no session to close: the key is not offered, and does nothing.
+    t.send("G");
+    expect(titles(t.render())[2]).toBe("› Idle");
+    expect(hint()).toMatch(
+      /^ enter go in · v details · a archive · c config +\? keys · esc close$/,
+    );
+    t.send("X");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("k");
+    expect(hint()).toContain("v details · X close session · a archive");
+    // A small x only ever takes a row off a list, and here there is none to take.
     t.send("x");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("X");
     expect(t.dispatch).toHaveBeenLastCalledWith(`/obj close ${OBJECTIVE_KEY}`);
     // It asks nothing: what it did, or why not, is said in the chat.
     expect(t.mode.switchTo).toHaveBeenLastCalledWith("normal");
@@ -777,7 +908,7 @@ describe("actions", () => {
       Object.assign(t.mode, {
         target: targetOf(undefined, () => ran.push("Pi's queue")),
       });
-      for (const key of ["\r", "a", "x"]) {
+      for (const key of ["\r", "a", "X"]) {
         await t.enter();
         inRoom(() => {
           t.send(key);
@@ -807,22 +938,23 @@ describe("actions", () => {
     await flush();
     expect(titles(t.render())).toEqual(["  Retry", "  Idle"]);
     const reads = t.readPanel.mock.calls.length;
-    for (const key of ["x", "a", "\r", "d"]) t.send(key);
+    for (const key of ["X", "a", "\r", "v"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.readPanel).toHaveBeenCalledTimes(reads);
+    expect(t.render().split("\n").at(-1)).toMatch(/^ c config +\? keys/);
     // Nor does reading the list anew choose one.
     t.send("r");
     await flush();
     expect(titles(t.render())).toEqual(["  Retry", "  Idle"]);
     t.send("j");
-    t.send("x");
+    t.send("X");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
       `/obj close ${RETRY_KEY}`,
     );
   });
 
   it("acts on no objective the cursor moved to since the last frame", async () => {
-    for (const key of ["x", "a", "\r", "d"]) {
+    for (const key of ["X", "a", "\r", "v"]) {
       const t = setup(objectiveList());
       await t.enter();
       expect(titles(t.render())[0]).toBe("› Retry");
@@ -833,39 +965,51 @@ describe("actions", () => {
       expect(t.dispatch).not.toHaveBeenCalled();
       expect(t.readPanel).toHaveBeenCalledTimes(reads);
       expect(titles(t.render())[1]).toBe("› Two files");
-      if (key === "d") continue;
+      if (key === "v") continue;
       t.fast(key);
       expect(t.dispatch.mock.calls[0]?.[0]).toContain(OBJECTIVE_KEY);
     }
   });
 
   it("opens no phase or agent the cursor moved to since the last frame, and acts on nothing before the first", async () => {
-    const t = setup(objectivePanel({ loaded: false }));
+    const two = panel();
+    if (two.objective) two.objective.view.loaded = false;
+    const t = setup(two);
     await t.enter();
-    for (const key of ["x", "a", "\r"]) t.fast(key);
+    for (const key of ["X", "a", "o", "\r", "\t"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
-    t.send("i");
+    expect(t.def.screens.depth).toBe(1);
+    t.render();
+    t.fast("j");
+    t.fast("\r");
+    expect(t.def.screens.depth).toBe(1);
+    // Nor an agent, right after the keys went to their list.
+    t.send("\t");
     t.render();
     t.fast("j");
     t.fast("\r");
     expect(t.def.screens.depth).toBe(1);
     t.send("\r");
     expect(t.def.screens.depth).toBe(2);
+    expect(t.render()).toContain("Transcript · plan");
   });
 
   it("does not go into the objective by an Enter meant for an agent that is gone", async () => {
     const t = setup(objectivePanel({ loaded: false }));
     await t.enter();
-    t.send("j");
+    t.send("\t");
     const gone = objectivePanel({ loaded: false });
     if (gone.objective) gone.objective.agents = [];
     t.readPanel.mockResolvedValue(gone);
     t.signal();
     await flush();
+    // The keys stay with the agents, of which there is none: it opens no phase either.
+    expect(t.render()).toContain("No agents yet.");
+    expect(t.render().split("\n").at(-1)).toMatch(/^ tab phases · o go in/);
     t.send("\r");
     expect(t.dispatch).not.toHaveBeenCalled();
-    t.def.onEscape?.(t.mode);
-    t.send("\r");
+    expect(t.def.screens.depth).toBe(1);
+    t.send("o");
     expect(t.dispatch).toHaveBeenCalledWith(`/obj open ${OBJECTIVE_KEY}`);
   });
 
@@ -874,24 +1018,136 @@ describe("actions", () => {
     const opened = deferred();
     await t.enter();
     t.readPanel.mockReturnValueOnce(opened.promise);
-    t.send("d");
-    for (const key of ["j", "\r", "x", "a", "c", "r"]) t.send(key);
+    t.send("v");
+    for (const key of ["j", "\r", "X", "a", "c", "r"]) t.send(key);
     expect(titles(t.render())[0]).toBe("› Retry");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
     opened.resolve(objectivePanel({ key: RETRY_KEY, title: "Retry" }));
     await flush();
-    expect(t.render()).toContain("┌ Phases");
-    expect(t.render()).not.toContain("›");
+    expect(t.render()).toContain("┌ Retry · phases");
     // On the way back too.
     const back = deferred();
     t.readPanel.mockReturnValueOnce(back.promise);
     expect(t.def.onEscape?.(t.mode)).toBe(true);
-    for (const key of ["x", "\r", "i"]) t.send(key);
+    for (const key of ["X", "\r", "o", "a"]) t.send(key);
     back.resolve(objectiveList());
     await flush();
     expect(titles(t.render())[0]).toBe("› Retry");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
+  });
+
+  it("acts on nothing where the screen has room for the borders alone", async () => {
+    for (const over of [objectiveList(), panel()]) {
+      const t = setup(over);
+      await t.enter();
+      const draw = (height: number) =>
+        t.def.renderScreen?.(80, height, theme) ?? [];
+      // Three rows are a box of two borders and the hint row.
+      expect(draw(3).join("\n")).not.toContain("›");
+      for (const key of ["\r", "X", "a", "o", "v", "\t"]) t.fast(key);
+      expect(t.dispatch).not.toHaveBeenCalled();
+      expect(t.def.screens.depth).toBe(1);
+      expect(t.readPanel).toHaveBeenCalledTimes(1);
+      // With one row more the row is there, and its keys with it.
+      expect(draw(4).join("\n")).toContain("›");
+      t.fast("a");
+      expect(t.dispatch).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("shows the keys on ?, from which no key acts, nor the first one after it before a frame", async () => {
+    const t = setup(objectiveList());
+    await t.enter();
+    t.send("?");
+    expect(t.def.screens.depth).toBe(2);
+    const keys = t.render();
+    expect(keys).toContain("┌ Objectives · keys");
+    for (const says of [
+      "go into its conversation",
+      "its details",
+      "close its session",
+      "archive it",
+      "the settings",
+    ])
+      expect(keys).toContain(says);
+    for (const key of ["a", "X", "\r", "v"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    // The list is not on screen again yet: the key is for nothing the user sees.
+    t.fast("a");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.send("a");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      `/obj archive ${RETRY_KEY}`,
+    );
+  });
+
+  it("acts on nothing by a key that comes right after a phase or a transcript, before the details are drawn again", async () => {
+    const t = setup(objectivePanel({ loaded: false }));
+    await t.enter();
+    for (const into of ["\r", "\t"]) {
+      t.send(into);
+      if (into === "\t") t.send("\r");
+      expect(t.def.screens.depth).toBe(2);
+      t.render();
+      expect(t.def.onEscape?.(t.mode)).toBe(true);
+      for (const key of ["a", "X", "o", "\r"]) t.fast(key);
+      expect(t.dispatch).not.toHaveBeenCalled();
+      expect(t.def.screens.depth).toBe(1);
+    }
+    t.send("a");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      `/obj archive ${OBJECTIVE_KEY}`,
+    );
+  });
+
+  it("keeps the keys up when the agent of the transcript under them is gone, and says so there", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("\t");
+    t.send("\r");
+    await flush();
+    t.send("?");
+    expect(t.def.screens.depth).toBe(3);
+    t.readPanel.mockResolvedValue(panel({ agents: [] }));
+    t.signal();
+    await flush();
+    expect(t.def.screens.depth).toBe(3);
+    expect(t.render()).toContain("┌ Objectives · keys");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toContain("┌ Transcript ─");
+    expect(t.render()).toContain("│ This agent is no longer listed.");
+    // The next read finds it on top, and takes it away.
+    t.signal();
+    await flush();
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.render()).toContain("No agents yet.");
+  });
+
+  it("says that a recording could not be read, not that the agent said nothing", async () => {
+    const t = setup();
+    t.replay.mockResolvedValue(undefined as never);
+    await t.enter();
+    t.send("\t");
+    t.send("j");
+    t.send("\r");
+    await flush();
+    expect(t.render()).toContain("┌ Transcript · plan");
+    expect(t.render()).toContain("│ Its recording could not be read.");
+    expect(t.render()).not.toContain("said nothing");
+  });
+
+  it("offers tab only to a list that has rows, and the key goes nowhere else", async () => {
+    const lone = panel({ agents: [] });
+    const t = setup(lone);
+    await t.enter();
+    const hint = () => t.render().split("\n").at(-1) ?? "";
+    expect(hint()).toMatch(/^ enter open the phase · o go in/);
+    expect(hint()).not.toContain("tab");
+    t.send("\t");
+    t.send("\r");
+    expect(t.render()).toContain("┌ P2 · Create b");
   });
 
   it("ignores Enter while loading", async () => {
@@ -900,9 +1156,10 @@ describe("actions", () => {
     t.readPanel.mockReturnValueOnce(pending.promise);
     t.def.onEnter?.(t.mode);
     t.send("\r");
-    t.send("i");
-    t.send("\r");
+    t.send("o");
+    t.send("v");
     expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.render()).toContain("Reading the objectives…");
     pending.resolve(panel());
     await flush();
     expect(t.render()).toContain("Two files");
@@ -961,7 +1218,7 @@ describe("usage", () => {
     };
     const unreported = await draw(false);
     // The total alone says zero; the agent's own row says nothing.
-    expect(unreported).toContain("tokens ↑0 ↓0 · 1 unreported");
+    expect(unreported).toContain("tokens ↑0 ↓0 · 1 agent has not said");
     expect(unreported.split("↑0 ↓0")).toHaveLength(2);
     const zero = await draw(true);
     expect(zero.split("↑0 ↓0")).toHaveLength(3);
@@ -973,7 +1230,7 @@ describe("live updates", () => {
   it("clears a vanished agent selection and pops its transcript", async () => {
     const t = setup();
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     await flush();
     expect(t.render()).toContain("Transcript");
@@ -982,14 +1239,14 @@ describe("live updates", () => {
     await flush();
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
-    expect(t.render()).toContain("(no agents yet)");
-    expect(t.render()).not.toContain("›");
+    expect(t.render()).toContain("No agents yet.");
+    expect(t.render()).not.toMatch(/│ › (?!P2)/);
   });
 
   it("re-reads the tail on a publish while the transcript is up, one read at a time", async () => {
     const t = setup();
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     await flush();
     expect(t.replay).toHaveBeenCalledTimes(1);
@@ -1013,7 +1270,7 @@ describe("live updates", () => {
           release.push(resolve);
         }),
     );
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     expect(t.replay).toHaveBeenCalledTimes(1);
     // The child, run by another session, settles; the refresh that says so
@@ -1042,8 +1299,6 @@ describe("live updates", () => {
   it("clears a vanished item selection without moving it", async () => {
     const t = setup();
     await t.enter();
-    t.send("i");
-    t.send("j");
     expect(t.render()).toContain("› P2");
     t.readPanel.mockResolvedValue(
       objectivePanel({
@@ -1052,16 +1307,29 @@ describe("live updates", () => {
     );
     t.signal();
     await flush();
-    expect(t.render()).not.toContain("›");
-    t.send("i");
+    // No row has the cursor, and so no key opens one.
+    expect(t.render()).not.toMatch(/│ › P/);
+    expect(t.render().split("\n").at(-1)).not.toContain("enter");
+    t.send("\r");
+    expect(t.def.screens.depth).toBe(1);
+    t.send("j");
     expect(t.render()).toContain("› P1");
+  });
+
+  it("goes on with the agents' clocks in the details too", async () => {
+    const t = setup();
+    await t.enter();
+    expect(t.render()).toContain("● running    3m12s");
+    vi.mocked(t.mode.requestRender).mockClear();
+    t.look();
+    expect(t.mode.requestRender).toHaveBeenCalledOnce();
   });
 
   it("r reads again and replaces the subscription", async () => {
     const t = setup();
     await t.enter();
     t.send("r");
-    expect(t.render()).toBe("loading…");
+    expect(t.render()).toContain("│ Reading the objectives…");
     await flush();
     expect(t.readPanel).toHaveBeenCalledTimes(2);
     expect(t.subscribe).toHaveBeenCalledTimes(2);
@@ -1072,13 +1340,28 @@ describe("live updates", () => {
 });
 
 describe("empty state and lifecycle", () => {
-  it("reports a current failure and leaves the mode", async () => {
+  it("says in its box that the objectives could not be read, stays, and reads again on r", async () => {
     const t = setup();
-    t.readPanel.mockRejectedValue(new Error("boom"));
+    t.readPanel.mockRejectedValueOnce(new Error("boom\nat x"));
     await t.enter();
-    expect(t.notify).toHaveBeenCalledWith("boom", "error");
-    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+    const drawn = t.render().split("\n");
+    expect(drawn[0]).toMatch(/^┌ Objectives ─+┐$/);
+    expect(drawn[1]).toMatch(
+      /^│ The objectives could not be read: boom at x +│$/,
+    );
+    expect(t.render()).toContain("│ r reads them again");
+    expect(drawn.at(-1)).toMatch(/^ +\? keys · esc close$/);
+    // No other key does anything there.
+    for (const key of ["\r", "a", "X", "v", "c", "j"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.readPanel).toHaveBeenCalledTimes(1);
+    t.send("r");
+    expect(t.render()).toContain("│ Reading the objectives…");
+    await flush();
+    expect(t.render()).toContain("┌ Two files · phases");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
   });
 
   it("offers the conversion in a conventional checkout", async () => {
@@ -1090,7 +1373,7 @@ describe("empty state and lifecycle", () => {
     expect(convertible.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
     expect(convertible.notify).not.toHaveBeenCalled();
     expect(convertible.subscribe).not.toHaveBeenCalled();
-    expect(convertible.render()).toBe("loading…");
+    expect(convertible.render()).toContain("│ Reading the objectives…");
   });
 
   for (const event of ["refresh", "exit", "reentry", "session"] as const) {
@@ -1131,23 +1414,22 @@ describe("empty state and lifecycle", () => {
     t.def.reset();
     t.replaceHost();
     t.signal();
-    expect(t.render()).toBe("loading…");
-    expect(before).toContain("executor loop running");
+    expect(t.render()).toContain("│ Reading the objectives…");
+    expect(before).toContain("│ build running");
   });
 });
 
 describe("objectives", () => {
-  it("moves the phase cursor with i and never moves the session on Enter", async () => {
+  it("opens the phase the cursor is on with Enter, and never moves the session by it", async () => {
     const t = setup(objectivePanel());
     await t.enter();
-    expect(t.render()).toContain("┌ Phases");
-    t.send("i");
+    expect(t.render()).toContain("┌ Two files · phases · 1 of 4 done");
     t.send("j");
-    expect(t.render()).toContain("› P2");
+    expect(t.render()).toContain("› P3");
     t.send("\r");
-    expect(t.render()).toContain("P2 · Create b");
+    expect(t.render()).toContain("┌ P3 · Create c · ◌ pending");
     expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).toContain("› P2");
+    expect(t.render()).toContain("› P3");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
@@ -1155,7 +1437,7 @@ describe("objectives", () => {
   it("opens an executor agent's transcript from its own file", async () => {
     const t = setup(objectivePanel());
     await t.enter();
-    t.send("j");
+    t.send("\t");
     t.send("\r");
     await flush();
     expect(t.replay).toHaveBeenCalledWith(implementFile);
@@ -1166,15 +1448,16 @@ describe("objectives", () => {
   it("reads the objective again on the objectives signal, keeping the cursor", async () => {
     const t = setup(objectivePanel());
     await t.enter();
-    t.send("i");
+    t.send("k");
+    expect(t.render()).toContain("│ build running");
     t.readPanel.mockResolvedValue(
       objectivePanel({ state: "blocked", executor: undefined }),
     );
     t.signal();
     expect(t.readPanel).toHaveBeenCalledTimes(2);
     await flush();
-    expect(t.render()).toContain("Two files  ·  blocked");
-    expect(t.render()).toContain("┌ Agents ──");
+    expect(t.render()).not.toContain("│ build ");
+    expect(t.render()).toContain("┌ Agents · 1 running ──");
     expect(t.render()).toContain("› P1");
     t.def.onExit?.(t.mode);
     expect(t.objectiveListeners.size).toBe(0);
@@ -1228,51 +1511,186 @@ describe("objectives", () => {
     ]);
   });
 
-  it("shows one in detail with d, and is back at the list with Escape, telling what is on screen", async () => {
+  it("shows one in detail with v, and is back at the list with one Escape, telling what is on screen", async () => {
     const t = setup(objectiveList());
     t.readPanel.mockImplementation(async (_ctx, detail) =>
-      detail ? objectivePanel() : objectiveList(),
+      detail ? panel() : objectiveList(),
     );
     await t.enter();
     t.render();
     expect(t.shown()).toEqual({ detail: RETRY_KEY });
     t.send("j");
+    // The retired key does nothing.
     t.send("d");
+    await flush();
+    expect(t.readPanel).toHaveBeenCalledTimes(1);
+    t.send("v");
     await flush();
     expect(t.readPanel).toHaveBeenLastCalledWith(
       t.mode.ctx,
       OBJECTIVE_KEY,
       true,
     );
-    expect(t.render()).toContain("┌ Phases");
+    expect(t.render()).toContain("┌ Two files · phases");
+    expect(t.render()).toMatch(/│ › P2/);
+    expect(t.render().split("\n").at(-1)).toMatch(/esc back$/);
     expect(t.shown()).toEqual({ detail: OBJECTIVE_KEY });
     // Under a phase and a transcript it is still the one in detail.
-    for (const key of ["i", "j"]) {
+    for (const key of ["j", "\t"]) {
       t.send(key);
       t.send("\r");
       t.render();
       expect(t.def.screens.depth).toBe(2);
       expect(t.shown()).toEqual({ detail: OBJECTIVE_KEY });
-      t.def.onEscape?.(t.mode);
-      t.def.onEscape?.(t.mode);
+      expect(t.def.onEscape?.(t.mode)).toBe(true);
+      expect(t.def.screens.depth).toBe(1);
     }
+    // One step, with the keys in the agents and a cursor on each list.
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     await flush();
     expect(titles(t.render())[1]).toBe("› Two files");
+    expect(t.render().split("\n").at(-1)).toMatch(/esc close$/);
     expect(t.def.onEscape?.(t.mode)).toBe(false);
+    // Another one's details begin as theirs do, not where these were left.
+    t.send("v");
+    await flush();
+    expect(t.render()).toMatch(/│ › P2/);
+    expect(t.render().split("\n").at(-1)).toContain("enter open the phase");
   });
 
-  it("stays at the list when one does not read, and says why", async () => {
+  it("stays at the list when one does not read, and says why on the last row of its box until the next key", async () => {
     const t = setup(objectiveList());
+    t.readPanel.mockImplementation(async (_ctx, detail) => {
+      if (detail) throw new Error("Corrupt\nplan");
+      return objectiveList();
+    });
+    await t.enter();
+    t.send("v");
+    // While it is read no key acts, and so none is offered.
+    expect(t.render().split("\n").at(-1)).toMatch(/^ +\? keys · esc close$/);
+    await flush();
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+    const rows = t.render().split("\n");
+    expect(rows[0]).toContain("┌ Objectives");
+    const end = rows.findIndex((row) => row.startsWith("└"));
+    expect(rows.slice(end - 2, end).join("\n")).toMatch(
+      /│ Its details could not be read: Corrupt plan +│\n│ 2 archived/,
+    );
+    expect(rows.at(-1)).toContain("enter go in · v details");
+    t.send("j");
+    expect(t.render()).not.toContain("could not be read");
+    expect(titles(t.render())[1]).toBe("› Two files");
+  });
+
+  it("keeps the keys screen that was opened while the details were read, and takes the answer away with the wheel too", async () => {
+    const t = setup(objectiveList());
+    const slow = deferred();
+    t.readPanel.mockImplementation(async (_ctx, detail) =>
+      detail ? slow.promise : objectiveList(),
+    );
+    await t.enter();
+    t.send("v");
+    t.send("?");
+    expect(t.render()).toContain("┌ Objectives · keys");
+    slow.resolve(objectivePanel());
+    await flush();
+    // Still there: closing it is the user's, and then the details are under it.
+    expect(t.def.screens.depth).toBe(2);
+    expect(t.render()).toContain("┌ Objectives · keys");
+    // No key acts on the details before they are drawn.
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    for (const key of ["a", "X", "\r"]) t.fast(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.render()).toContain("┌ Two files · phases");
+
+    // What was said of one row goes when the wheel moves the cursor.
+    const failing = setup(objectiveList());
+    failing.readPanel.mockImplementation(async (_ctx, detail) => {
+      if (detail) throw new Error("Corrupt plan");
+      return objectiveList();
+    });
+    await failing.enter();
+    failing.send("v");
+    await flush();
+    expect(failing.render()).toContain("Its details could not be read");
+    failing.def.scroller?.()?.({ rows: 1 });
+    expect(failing.render()).not.toContain("could not be read");
+  });
+
+  it("is one step from the list when the objective that was open does not read any more", async () => {
+    const t = setup(objectiveList());
+    t.readPanel.mockImplementation(async (_ctx, detail) =>
+      detail ? objectivePanel() : objectiveList(),
+    );
+    await t.enter();
+    t.send("j");
+    t.send("v");
+    await flush();
+    expect(t.render()).toContain("┌ Two files · phases");
     t.readPanel.mockImplementation(async (_ctx, detail) => {
       if (detail) throw new Error("Corrupt plan");
       return objectiveList();
     });
-    await t.enter();
-    t.send("d");
+    t.send("r");
     await flush();
-    expect(t.notify).toHaveBeenCalledExactlyOnceWith("Corrupt plan", "error");
-    expect(t.render()).toContain("┌ Objectives");
+    expect(t.render()).toContain(
+      "│ The objective could not be read: Corrupt plan",
+    );
+    expect(t.render()).toContain(
+      "│ r reads it again · esc is back at the list",
+    );
+    expect(t.render().split("\n").at(-1)).toMatch(/^ +\? keys · esc back$/);
+    // r asks for that objective again; esc is the list, with the cursor on it.
+    t.send("r");
+    await flush();
+    expect(t.readPanel).toHaveBeenLastCalledWith(
+      expect.anything(),
+      OBJECTIVE_KEY,
+    );
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    await flush();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+    expect(t.render()).toContain("┌ Objectives · 3");
+    expect(titles(t.render())[1]).toBe("› Two files");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+
+  it("says in the details why esc could not go back to the list, and in a transcript that the objective did not read", async () => {
+    const t = setup();
+    await t.enter();
+    expect(t.render()).toContain("┌ Two files · phases");
+    t.readPanel.mockRejectedValueOnce(new Error("boom"));
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    await flush();
+    // The details stay, with the answer on the last row of the box the keys are in.
+    const rows = t.render().split("\n");
+    expect(rows[0]).toContain("┌ Two files · phases");
+    const end = rows.findIndex((row) => row.startsWith("└"));
+    expect(rows[end - 1]).toMatch(/^│ Its details could not be read: boom +│/);
+    t.send("j");
+    expect(t.render()).not.toContain("could not be read");
+    // A transcript whose objective is read again, and does not read.
+    t.send("\t");
+    t.send("\r");
+    await flush();
+    expect(t.render()).toContain("┌ Transcript");
+    t.readPanel.mockRejectedValueOnce(new Error("gone\nfor now"));
+    t.send("r");
+    await flush();
+    expect(t.render()).toContain(
+      "│ The objective could not be read: gone for now",
+    );
+    expect(t.render()).toContain("│ r reads it again");
+    expect(t.render()).not.toContain("Reading the objective");
+    // No scroll key moves the transcript that is not on screen.
+    for (const key of ["g", "k", "\x1b[5~"]) t.send(key);
+    t.send("r");
+    await flush();
+    expect(t.render()).not.toContain("could not be read");
+    expect(t.render()).toContain("┌ Transcript");
+    expect(t.render()).not.toContain("scrolled");
   });
 });
 
@@ -1321,7 +1739,7 @@ describe("the status of the objective under the cursor", () => {
   it("reads only where the cursor rests, by one reader a visit", async () => {
     const t = await opened();
     t.press("j");
-    expect(t.render()).toContain("loading…");
+    expect(t.render()).toContain("│ Reading…");
     await wait(100);
     // Nor does a change hurry it.
     t.signal();
@@ -1332,7 +1750,7 @@ describe("the status of the objective under the cursor", () => {
     expect(t.asked()).toEqual([RETRY_KEY, IDLE_KEY]);
     expect(t.render()).toContain(`feature/${IDLE_KEY}`);
     // What was read stays for the visit, and is read again.
-    expect(t.press("k")).toContain("loading…");
+    expect(t.press("k")).toContain("│ Reading…");
     expect(t.press("k")).toContain(`feature/${RETRY_KEY}`);
     await wait(150);
     expect(t.asked()).toEqual([RETRY_KEY, IDLE_KEY, RETRY_KEY]);
@@ -1417,7 +1835,7 @@ describe("the status of the objective under the cursor", () => {
     t.readPanel.mockResolvedValue(objectiveList([second, third]));
     t.signal();
     await wait();
-    expect(t.render()).toContain("(no objective selected)");
+    expect(t.render()).toContain("┌ Nothing is selected ─");
     expect(t.render()).not.toContain(RETRY_KEY);
     expect(t.shown()).toEqual({});
     const reads = t.asked().length;
@@ -1446,7 +1864,7 @@ describe("the status of the objective under the cursor", () => {
   it("holds back no key while it is read", async () => {
     for (const [key, line] of [
       ["\r", `/obj open ${OBJECTIVE_KEY}`],
-      ["x", `/obj close ${OBJECTIVE_KEY}`],
+      ["X", `/obj close ${OBJECTIVE_KEY}`],
       ["a", `/obj archive ${OBJECTIVE_KEY}`],
     ] as const) {
       const t = await opened();
@@ -1460,10 +1878,10 @@ describe("the status of the objective under the cursor", () => {
     t.status.mockReturnValue(new Promise(() => {}));
     t.press("j");
     t.readPanel.mockResolvedValue(objectivePanel());
-    t.press("d");
+    t.press("v");
     expect(t.shown()?.detail).toBe(OBJECTIVE_KEY);
     await wait(200);
-    expect(t.render()).toContain("┌ Phases");
+    expect(t.render()).toContain("· phases · ");
     // Its place is taken: only the details are read now.
     const reads = t.asked().length;
     t.signal();
@@ -1486,9 +1904,9 @@ describe("the status of the objective under the cursor", () => {
     await wait(150);
     expect(t.asked()).toEqual([RETRY_KEY, OBJECTIVE_KEY]);
     t.readPanel.mockResolvedValue(objectivePanel());
-    t.press("d");
+    t.press("v");
     await wait();
-    expect(t.render()).toContain("┌ Phases");
+    expect(t.render()).toContain("· phases · ");
     // Nothing was begun for the list that was still there.
     expect(t.asked()).toHaveLength(2);
     t.readPanel.mockResolvedValue(objectiveList());
@@ -1510,7 +1928,7 @@ describe("the status of the objective under the cursor", () => {
   it("is followed again when the details do not read", async () => {
     const t = await opened();
     t.readPanel.mockRejectedValueOnce(new Error("Corrupt plan"));
-    t.press("d");
+    t.press("v");
     vi.mocked(t.mode.requestRender).mockClear();
     await wait();
     expect(t.mode.requestRender).toHaveBeenCalled();
@@ -1706,7 +2124,7 @@ describe("readPanel with a loaded objective", () => {
         statusReader: () => read,
       });
       await t.enter();
-      await vi.waitFor(() => expect(t.render()).toContain("┌ Phases"));
+      await vi.waitFor(() => expect(t.render()).toContain("· phases"));
       const drawn = vi.mocked(t.mode.requestRender);
       drawn.mockClear();
       asked.length = 0;

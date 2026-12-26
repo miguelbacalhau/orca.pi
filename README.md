@@ -117,6 +117,30 @@ objective too: `/git`, `/agents`, `/obj`, `/health`, `/notifications`. `/git`, `
 Without a terminal `/obj` and `/health` say their status, and the others that the view needs
 one.
 
+Those five fill the screen in place of the chat, and they look and work alike. Everything is in
+a box, with its title and its counts in the border. The list comes first, with `›` and a
+highlighted row where the cursor is, from the moment it opens. More about the selected row is in a
+second, muted box: beside the list from 120 columns, below it on a narrower screen. A remark
+about the whole list, and the answer to a key that could do nothing, is the last line of the
+list's box. The last row of the screen has the keys that do something for the selected row, and
+at its right end, always, `? keys` and what `esc` does.
+
+| Key | In every one of them |
+|---|---|
+| `j` / `k`, `↓` / `↑` | Move the cursor of a list, or scroll a text. A list stops at its ends |
+| `ctrl+u` / `ctrl+d`, `pgup` / `pgdn` | Half a page, a whole page |
+| `g` / `G` | The first and the last row; the top and the end of a text |
+| wheel | The same, in the box under the pointer |
+| `tab` / `shift+tab` | The next and the previous box |
+| `enter` | Open the selected row |
+| `r` | Read again |
+| `?` | Every key of the screen you are on, and on its last line which Orca runs |
+| `esc` | One step back; from the first screen, close |
+
+`x` only ever takes a row off a list. What ends something is a capital: `X` closes an
+objective's session and removes a worktree. A key acts on the row that the screen showed
+selected when you pressed it, never on one the cursor reached since.
+
 No command of Orca's takes the input to ask you something. One that says enough is done, and
 says what it did. Where something would be lost it refuses, says what, and prints the exact
 command that goes ahead (`/git worktree remove <name> --discard`, `/obj close <slug> --stop`). A real
@@ -1376,8 +1400,9 @@ checks.
 ### The `o` view
 
 A screen in place of the chat with every objective of the repository, whoever runs it, archived ones
-counted. `o` opens it from normal mode, in the hub and inside an objective, where it is the way
-straight to another one. `esc` closes it and leaves you where you were, your draft untouched.
+counted on the last row of the list. `o` opens it from normal mode, in the hub and inside an
+objective, where it is the way straight to another one. `esc` closes it and leaves you where you
+were, your draft untouched.
 
 Each row has the title (`◆` marks the one you are in), what its session does, its
 [state](#objective-states) and how many phases are done:
@@ -1406,50 +1431,37 @@ in, else on the first. When the objective under it is gone, no key acts until yo
 The status of the objective under the cursor is beside the list from 120 columns on, and below it on
 a narrower screen. One too short for both has the list alone. From the top, it has:
 
+- its open decisions: what waits for you comes first
 - what it does now: its whole question, or why its session ended; the phase that is built, its stage,
   review round and time; the agents that run, each with what it did last; its spikes
+- how its last build ended and what that decided for you
 - its phases, and how many are done
-- its open decisions
 - the last reply of its session, from the end when it is long
 - its branch and how far that is behind, its tokens, and whether what it delivers is verified
 
-What does not fit is left out from the end: `d` shows the details. It is read when the cursor rests
+What does not fit is left out from the end: `v` shows the details. It is read when the cursor rests
 on a row and follows what changes, and the keys work on that row before it is there. An agent of
 another Pi, or of a session in the background, shows the last step it finished.
 
+The details of one are three boxes: its phases, its agents, and what is said of the objective as a
+whole, beside the two lists from 120 columns on and under them on a narrower screen. They open
+with the cursor on the phase that is built, and `tab` takes the keys to the agents and back. A
+screen too short for all three has the two lists, and one shorter still the list the keys are in.
+
 | Key | In the list | In the details of one |
 |---|---|---|
-| `enter` | go into it, starting its session when none runs | the same, or open the phase or agent the cursor is on |
-| `d` | show its details | |
-| `x` | close its session (`/obj close`), unless something runs there | the same |
+| `enter` | go into it, starting its session when none runs | open the phase or the agent's transcript the cursor is on |
+| `v` | show its details | |
+| `o` | | go into it |
+| `tab` / `shift+tab` | | the keys go to the agents, or back to the phases; in a transcript, the next and the previous agent |
+| `X` | close its session (`/obj close`), unless something runs there. Offered only where this Pi runs one | the same |
 | `a` | archive it (`/obj archive`) | the same |
-| `j` / `k` | move | move over the agents; after `i`, over the phases |
-| `c` / `r` | `/orca config` / read and sort again | the same |
-| `esc` | close the view | drop the cursor, then back to the list |
+| `c` | `/orca config` | the same |
+| `t` / `ctrl+o` | | in a transcript: show or hide the thinking, open or close the tool rows |
+| `esc` | close the view | back to the list; from a phase or a transcript, back to the details |
 
-The details have the title, state, branch, spend, deliverable and executor, one row per phase
-(`✓ done <sha>`, `● implement · review round 2`, `◌ pending`, `✕ blocked on D7`) with its evidence and
-diff, the open decisions, and the agents: those of the latest build and those of the discussion
-(research, planning, spikes). A Pi started in an objective's worktree opens on that objective's.
-
-They also say how many commits the trunk has that the branch lacks, as the ref is in this
-repository, and which other objectives in progress plan the same files in phases not done yet. That
-is advice and holds nothing back. It rests on the files the planner expected to change, so it
-misses what a phase touches beyond them, and ad hoc phases, which name none.
-
-You can read the transcript of each agent, also of a session in the background or in another Pi. Those are read from their `.jsonl` recordings, about once a second, so a reply
-shows once it is finished and not as it is written. An agent of the Pi you are in streams live. The
-[`a` mode](#live-agents-on-a) has the agents of the conversation you are in: this Pi's, or inside an
-objective those of its background session.
-
-A transcript scrolls with `j` / `k` and the other scroll keys of the `a` mode, and with the wheel.
-`tab` / `shift-tab` go to the next or previous agent, and `ctrl-o` and `t` do what they do there.
-While you are scrolled up it stays in its place, and shows what is new once you are at the end
-again. The details of a phase scroll with the same keys.
-
-The [notifications](#notifications-on-n) say, wherever you are, which objectives you are not in
-wait for you: that one asks you something, has replied, how its build ended, or that its session
-ended by itself. Having one on screen here answers and reads nothing.
+The keys that move, `r` and `?` are [the same in every mode](#a-modal-editor). What cannot be
+read is said in its box, with `r` to read it again; the view never closes by itself.
 
 ### Stopping and recovery
 

@@ -1,29 +1,24 @@
-import { stripVTControlCharacters } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
-  matchesKey,
-  truncateToWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import { hints } from "../../core/layout/api.ts";
-import {
+  type Cell,
   createScreenMode,
   currentRoom,
   dispatch,
+  type KeyGroup,
   leaveRoom,
   type ModeContext,
   type ModeDefinition,
-  SCROLL_HINT,
+  moveCursor,
+  runKey,
   type Screen,
   type ScreenStack,
   type Scroll,
   scrollKey,
   scrollRows,
   scrollView,
-  tell,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
@@ -42,6 +37,7 @@ import {
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
+import { loadedVersion, versionLine } from "../../session/version/api.ts";
 import {
   followObjectives,
   loadedObjective,
@@ -59,13 +55,19 @@ import {
 } from "../../workflows/orca/api.ts";
 import {
   ACCENT,
+  type Area,
+  detailKeys,
   type Focus,
+  firstPhase,
+  listKeys,
   orderedAgents,
   type PanelView,
   renderOverview,
+  renderPhase,
   renderTranscript,
   runningAgents,
   type SelectedStatus,
+  transcriptKeys,
 } from "./panel.ts";
 
 export { elapsed } from "../../session/agents/api.ts";
@@ -259,10 +261,10 @@ const REST_MS = 120;
 /**
  * The `obj` mode: entered with `o` from normal mode, in the hub or in an
  * objective, it fills the screen with every objective and the status of the
- * one under the cursor, and `d` with that one in detail; a Pi started in an
+ * one under the cursor, and `v` with that one in detail; a Pi started in an
  * objective's worktree starts on its own.
- * `i` moves a cursor over the phases, j and k over the agents, and Enter opens
- * the one it is on. A live agent of this process streams its transcript with
+ * There the cursor is on the phase that is built, `tab` goes to the agents
+ * and back, and Enter opens the row it is on. A live agent of this process streams its transcript with
  * pi's chat components as its child writes; any other is drawn the same way
  * from its recording. In a conventional checkout it sends `/git worktree init` and
  * leaves, so the verb's confirm is the offer to convert.
@@ -312,8 +314,10 @@ export function createObjMode(
   let selectedObjective: string | undefined;
   /**
    * What the last frame of the overview drew: the objective a key would act
-   * on, and where the cursor was. A key acts on that and on nothing else:
-   * not on a row the cursor moved to since, which no frame has shown.
+   * on, and the rows it drew the cursors on. A key acts on that and on
+   * nothing else: not on a row the cursor moved to since, nor on one that
+   * had no room on screen. With it, how many rows a page of each list is and
+   * where the lists are.
    */
   let drawn:
     | {
@@ -321,6 +325,8 @@ export function createObjMode(
         focus: Focus | undefined;
         item: string | undefined;
         agent: string | undefined;
+        rooms: { objectives: number; items: number; agents: number };
+        areas: { objectives?: Area; items?: Area; agents?: Area };
       }
     | undefined;
   /**
@@ -352,6 +358,14 @@ export function createObjMode(
   let pointed = false;
   /** Whether the transcript detail is up, which is what keeps the tail read. */
   let tailOpen = false;
+  /** The transcript screen while it is in the stack, on top or under the keys. */
+  let tail: Screen | undefined;
+  /** How many phase screens are in the stack: they are one objective's, like the transcript. */
+  let phasesUp = 0;
+  /** Why the objectives could not be read: said in their box until they are read again. */
+  let failed: string | undefined;
+  /** What the last key came to, when it has to be said: the list's last row. */
+  let note: string | undefined;
   /** How transcripts are drawn, kept from one agent and read to the next. */
   let toolsExpanded = false;
   let hideThinking = true;
@@ -405,6 +419,8 @@ export function createObjMode(
     unsubscribe = undefined;
     entered = undefined;
     panel = undefined;
+    failed = undefined;
+    note = undefined;
     detail = undefined;
     order = [];
     focus = undefined;
@@ -432,7 +448,7 @@ export function createObjMode(
     };
   };
 
-  /** The rows `i` focuses: the objective's phases. */
+  /** The objective's phases. */
   const items = (): { id: string }[] => panel?.objective?.view.phases ?? [];
   const agents = () =>
     panel?.objective !== undefined ? orderedAgents(panel.objective) : [];
@@ -471,6 +487,17 @@ export function createObjMode(
         ?.key;
     pointed = true;
     focus = "objectives";
+  };
+  /**
+   * One objective's screen starts with its cursor on the phase that is built,
+   * and the agents' on the first: once per objective that is shown.
+   */
+  const pointDetail = (): void => {
+    const view = panel?.objective?.view;
+    if (!view) return;
+    selectedItem = firstPhase(view);
+    selectedAgent = agents()[0]?.id;
+    focus = selectedItem === undefined && selectedAgent ? "agents" : "items";
   };
   /** Whether the screen is the list rather than one objective. */
   const listing = () => panel !== undefined && panel.objective === undefined;
@@ -524,6 +551,12 @@ export function createObjMode(
       now: Date.now(),
       liveUsage: liveUsage((panel?.objective ?? status?.read)?.spent ?? []),
       status,
+      ...(failed === undefined ? {} : { failed }),
+      ...(failed !== undefined && typeof detail === "string"
+        ? { failedOne: true }
+        : {}),
+      ...(note === undefined ? {} : { note }),
+      ...(panel !== undefined && opening() ? { opening: true } : {}),
     };
   };
 
@@ -651,11 +684,16 @@ export function createObjMode(
     if (!agents().some((agent) => agent.id === selectedAgent)) {
       selectedAgent = undefined;
       closeReplay();
-      if (tailOpen) definition.screens.pop(mode);
+      // Only from the top: under the keys it stays, says that the agent is
+      // gone, and goes with the next read once it is up again.
+      if (tail !== undefined && definition.screens.current === tail)
+        definition.screens.pop(mode);
     }
     if (listing() && !selected()) {
       selectedObjective = undefined;
     }
+    // The keys stay in the list they were in, though it has no row left.
+    if (panel?.objective && focus !== "agents") focus = "items";
   };
 
   /**
@@ -683,11 +721,13 @@ export function createObjMode(
         const changed = next.objective?.view.key !== panel?.objective?.view.key;
         take(next, at);
         if (changed) {
-          definition.screens.reset(mode);
-          focus = undefined;
-          selectedItem = undefined;
-          selectedAgent = undefined;
+          // What was of the objective before goes. The keys screen is
+          // nobody's: it stays until the user closes it.
+          if (tail !== undefined || phasesUp > 0)
+            definition.screens.reset(mode);
+          else drawn = undefined;
           closeReplay();
+          pointDetail();
         }
         settle(mode);
         if (listing()) point();
@@ -702,7 +742,8 @@ export function createObjMode(
         // for and does not read leaves what is on screen.
         if (opening()) {
           detail = panel?.objective?.view.key ?? null;
-          tell(mode.ctx, errorMessage(error), "error");
+          // Said where the key was pressed: nothing closes, and no toast.
+          note = `Its details could not be read: ${errorMessage(error)}`;
           // Whose status is followed again.
           mode.requestRender();
         }
@@ -790,7 +831,12 @@ export function createObjMode(
       shown,
       // Its clocks go on while nothing changes.
       () => {
-        if (isCurrent() && watched !== undefined) mode.requestRender();
+        // In the details too, where the agents' times are.
+        if (
+          isCurrent() &&
+          (watched !== undefined || panel?.objective !== undefined)
+        )
+          mode.requestRender();
       },
     );
   };
@@ -805,6 +851,8 @@ export function createObjMode(
     // Taken at the key: what comes of it goes where that was pressed.
     const { target } = mode;
     panel = undefined;
+    failed = undefined;
+    note = undefined;
     order = [];
     closeStatus();
     // Read again whatever it was read at, but on screen until that is there.
@@ -827,6 +875,9 @@ export function createObjMode(
           return;
         }
         take(next, at);
+        // A visit that begins on one objective begins as its screen does.
+        if (selectedItem === undefined && selectedAgent === undefined)
+          pointDetail();
         settle(mode);
         if (listing()) point();
         else loadTail(mode);
@@ -835,70 +886,83 @@ export function createObjMode(
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
-        tell(mode.ctx, errorMessage(error), "error");
-        mode.switchTo("normal");
+        // Said in the box: `r` reads again, and the view never closes by itself.
+        failed = errorMessage(error);
+        mode.requestRender();
       });
   };
 
-  /** The next id in `ids` after `current`, wrapping; the first or last from nothing. */
-  const step = (
-    ids: string[],
-    current: string | undefined,
-    delta: 1 | -1,
-  ): string | undefined => {
-    if (ids.length === 0) return undefined;
-    const cursor = current === undefined ? -1 : ids.indexOf(current);
-    if (cursor < 0) return delta > 0 ? ids[0] : ids.at(-1);
-    return ids[(cursor + delta + ids.length) % ids.length];
-  };
-
-  /** Moves the agent cursor; the transcript, when up, follows it. */
-  const moveAgent = (delta: 1 | -1, mode: ModeContext): void => {
-    const next = step(
-      agents().map((agent) => agent.id),
-      selectedAgent,
-      delta,
-    );
-    if (next === undefined) return;
-    focus = "agents";
-    if (next !== selectedAgent) {
-      selectedAgent = next;
-      closeReplay();
-      syncTranscript(mode);
-    }
+  /** Moves the agent cursor by one, around the ends: the transcript, when up, follows it. */
+  const nextAgent = (delta: 1 | -1, mode: ModeContext): void => {
+    const ids = agents().map((agent) => agent.id);
+    if (ids.length === 0) return;
+    const at = selectedAgent === undefined ? -1 : ids.indexOf(selectedAgent);
+    const next =
+      at < 0
+        ? delta > 0
+          ? ids[0]
+          : ids.at(-1)
+        : ids[(at + delta + ids.length) % ids.length];
+    if (next === undefined || next === selectedAgent) return;
+    selectedAgent = next;
+    closeReplay();
+    syncTranscript(mode);
     mode.requestRender();
   };
 
   /**
-   * Moves the cursor in whichever list can take it: the objectives, the
-   * phases while they have focus, otherwise the agents.
+   * Moves the cursor of `list`, which stops at the ends: by default the list
+   * the keys work in. Only one that the last frame drew.
    */
-  const move = (delta: 1 | -1, mode: ModeContext): void => {
-    if (panel === undefined) return;
+  const move = (by: Scroll, list?: "items" | "agents"): void => {
+    if (panel === undefined || opening() || drawn === undefined) return;
+    // What was said of a row is not said of the next, by the wheel either.
+    if (note !== undefined) {
+      note = undefined;
+      entered?.requestRender();
+    }
     if (listing()) {
-      const next = step(
+      selectedObjective = moveCursor(
         rows().map(({ key }) => key),
         selectedObjective,
-        delta,
+        by,
+        drawn.rooms.objectives,
       );
-      if (next === undefined) return;
       focus = "objectives";
-      selectedObjective = next;
-      mode.requestRender();
-    } else if (focus === "items") {
-      selectedItem = step(
+    } else if ((list ?? focus) === "agents") {
+      if (!drawn.areas.agents) return;
+      selectedAgent = moveCursor(
+        agents().map((agent) => agent.id),
+        selectedAgent,
+        by,
+        drawn.rooms.agents,
+      );
+    } else {
+      if (!drawn.areas.items) return;
+      selectedItem = moveCursor(
         items().map((item) => item.id),
         selectedItem,
-        delta,
+        by,
+        drawn.rooms.items,
       );
-      mode.requestRender();
-    } else {
-      moveAgent(delta, mode);
     }
+    entered?.requestRender();
   };
-
-  const isDown = (data: string) => data === "j" || matchesKey(data, "down");
-  const isUp = (data: string) => data === "k" || matchesKey(data, "up");
+  const within = ({ x, y }: Cell, area: Area | undefined): boolean =>
+    area !== undefined &&
+    x >= area.x &&
+    x < area.x + area.width &&
+    y >= area.y &&
+    y < area.y + area.height;
+  /** The wheel moves the list under the pointer, and Pi's keys the one the keys work in. */
+  const wheel = (by: Scroll, at?: Cell): void => {
+    if (!at) move(by);
+    else if (listing()) {
+      // Over the status, which is no list, it moves nothing.
+      if (within(at, drawn?.areas.objectives)) move(by);
+    } else if (within(at, drawn?.areas.items)) move(by, "items");
+    else if (within(at, drawn?.areas.agents)) move(by, "agents");
+  };
 
   function phaseScreen(
     key: string,
@@ -909,51 +973,71 @@ export function createObjMode(
     /** The rows the last frame gave them. */
     let room = 0;
     const scroll = (by: Scroll): void => {
-      const rows = scrollRows(by, room - 2);
+      const rows = scrollRows(by, room);
       if (rows === "start") offset = 0;
       else if (rows === "end") offset = Number.MAX_SAFE_INTEGER;
       else offset = Math.max(0, offset + rows);
     };
+    /** Bumped per read, so that an older one never lands over a newer. */
+    let asked = 0;
+    const read = (mode: ModeContext): void => {
+      const { host, isCurrent } = guard();
+      if (!host.readPhase) return;
+      if (details.length === 0) details = ["Reading the phase…"];
+      const mine = ++asked;
+      void host
+        .readPhase(mode.ctx, key, phase.id)
+        .catch((error) => [errorMessage(error)])
+        .then((lines) => {
+          if (isCurrent() && mine === asked) {
+            details = lines;
+            mode.requestRender();
+          }
+        });
+    };
+    /** The phase as the objective has it now: what it does changes under the screen. */
+    const now = () =>
+      (panel?.objective?.view.key === key
+        ? panel.objective.view.phases.find(({ id }) => id === phase.id)
+        : undefined) ?? phase;
+    /** The phase's row as it was when the details on screen were asked for. */
+    let readAt = JSON.stringify(phase);
+    let visit: ModeContext | undefined;
     return {
       onEnter(mode) {
-        const { host, isCurrent } = guard();
-        if (!host.readPhase) return;
-        details = ["loading…"];
-        void host
-          .readPhase(mode.ctx, key, phase.id)
-          .catch((error) => [errorMessage(error)])
-          .then((lines) => {
-            if (isCurrent()) {
-              details = lines;
-              mode.requestRender();
-            }
-          });
+        phasesUp++;
+        visit = mode;
+        read(mode);
       },
+      onExit() {
+        phasesUp = Math.max(0, phasesUp - 1);
+      },
+      keys: () => [],
       handleInput(data, mode) {
         const by = scrollKey(data);
         if (by) scroll(by);
+        else if (data === "r") read(mode);
         mode.requestRender();
       },
       scroll,
       render(width, height, theme) {
-        const lines = details.flatMap((text) =>
-          wrapTextWithAnsi(stripVTControlCharacters(text), Math.max(1, width)),
+        // The title and what is under it are of one moment: a phase that
+        // stands otherwise by now is read again.
+        if (visit !== undefined && JSON.stringify(now()) !== readAt) {
+          readAt = JSON.stringify(now());
+          read(visit);
+        }
+        const frame = renderPhase(
+          `${phase.id} · ${now().title} · ${now().mark}`,
+          details,
+          offset,
+          width,
+          height,
+          theme,
         );
-        room = Math.max(0, height - 2);
-        offset = Math.min(offset, Math.max(0, lines.length - room));
-        return [
-          theme.fg(
-            "accent",
-            truncateToWidth(
-              `${phase.id} · ${phase.title} · ${phase.mark}`,
-              width,
-            ),
-          ),
-          ...lines
-            .slice(offset, offset + room)
-            .map((l) => (l.startsWith("✕") ? theme.fg("error", l) : l)),
-          hints(`${SCROLL_HINT} · esc back`, width, theme),
-        ].slice(0, height);
+        room = frame.room;
+        offset = frame.offset;
+        return frame.lines;
       },
     };
   }
@@ -962,40 +1046,55 @@ export function createObjMode(
     let visit: ModeContext | undefined;
     /** The rows the last frame gave it. */
     let rows = 0;
+    /** The agent whose transcript the last frame drew. */
+    let shown: string | undefined;
     const scroll = (by: Scroll): void => {
+      // Not one that tab went to since: it is scrolled once it is seen.
+      if (shown !== selectedAgent) return;
       const view = transcript();
       if (view) scrollView(view, by, rows);
     };
-    return {
+    const keys = (): KeyGroup[] =>
+      transcriptKeys(agents().length, {
+        next: (mode) => nextAgent(1, mode),
+        previous: (mode) => nextAgent(-1, mode),
+        tools: () => {
+          toolsExpanded = !toolsExpanded;
+          transcript()?.setToolsExpanded(toolsExpanded);
+        },
+        thinking: () => {
+          hideThinking = !hideThinking;
+          transcript()?.setHideThinking(hideThinking);
+        },
+      });
+    const screen: Screen = {
       onEnter(mode) {
         visit = mode;
         tailOpen = true;
+        tail = screen;
         closeReplay();
         syncTranscript(mode);
       },
       onExit() {
         tailOpen = false;
+        tail = undefined;
         closeReplay();
         closeLive();
       },
+      keys,
       handleInput(data, mode) {
         const by = scrollKey(data);
         if (by) scroll(by);
-        else if (matchesKey(data, "tab")) return moveAgent(1, mode);
-        else if (matchesKey(data, "shift+tab")) return moveAgent(-1, mode);
         else if (data === "r") return load(mode);
-        else if (matchesKey(data, "ctrl+o")) {
-          toolsExpanded = !toolsExpanded;
-          transcript()?.setToolsExpanded(toolsExpanded);
-        } else if (data === "t") {
-          hideThinking = !hideThinking;
-          transcript()?.setHideThinking(hideThinking);
-        } else return;
+        else if (!runKey(keys(), data, mode, definition.screens.offered))
+          return;
         mode.requestRender();
       },
       scroll,
       render(width, height, theme) {
         if (visit) showLanded(visit);
+        // Only where a transcript is drawn: not under what says the read failed.
+        shown = panel?.objective === undefined ? undefined : selectedAgent;
         const drawn = view();
         // Inside the section's borders and its one-column indent, over the hints.
         rows = Math.max(1, Math.floor(height) - 3);
@@ -1009,6 +1108,8 @@ export function createObjMode(
           drawn.transcript = {
             agent: replayed.agent,
             lines: replayed.view?.render(...inner, theme) ?? [],
+            // Not the same as one that says nothing.
+            ...(replayed.view === undefined ? { missing: true } : {}),
           };
           // Whatever made it follow again, a frame comes after it.
           if (replayed.behind && replayed.view?.following) {
@@ -1020,6 +1121,7 @@ export function createObjMode(
         return renderTranscript(panel, drawn, width, height, theme);
       },
     };
+    return screen;
   };
 
   /**
@@ -1040,90 +1142,140 @@ export function createObjMode(
     mode.switchTo("normal");
     leaveRoom();
   };
+  /** The settings are the repository's: the key asks for no row. */
+  const config = (mode: ModeContext): void => {
+    const { target } = mode;
+    mode.switchTo("normal");
+    void target.deliver("/orca config");
+  };
+  /**
+   * The objective a key acts on: the one the last frame drew, selected in
+   * the list or as its own screen, while the cursor of the list the keys
+   * work in is where it drew it. The other list may have no box.
+   */
+  const subject = (): ObjectiveView | ObjectiveRow | undefined => {
+    if (panel === undefined || opening() || drawn === undefined)
+      return undefined;
+    const on = panel.objective?.view ?? selected();
+    return on !== undefined &&
+      drawn.objective === on.key &&
+      drawn.focus === focus &&
+      (panel.objective === undefined ||
+        (focus === "agents"
+          ? drawn.agent === selectedAgent
+          : drawn.item === selectedItem))
+      ? on
+      : undefined;
+  };
+  /**
+   * The keys of the screen, for what the last frame drew. It asks nothing:
+   * `X` closes the session, or says in the chat why not.
+   */
+  const keys = (): KeyGroup[] => {
+    if (panel === undefined || opening()) return [];
+    const on = subject();
+    const ends = {
+      goIn: (mode: ModeContext) => on && goIn(on.key, on.loaded, mode),
+      close: (mode: ModeContext) => on && act(`/obj close ${on.key}`, mode),
+      archive: (mode: ModeContext) => on && act(`/obj archive ${on.key}`, mode),
+      config,
+    };
+    if (listing())
+      return listKeys(on as ObjectiveRow | undefined, {
+        ...ends,
+        details: (mode) => on && show(on.key, mode),
+      });
+    const view = on === undefined ? undefined : panel.objective?.view;
+    const onAgents = focus === "agents";
+    const tab = (mode: ModeContext): void => {
+      focus = onAgents ? "items" : "agents";
+      // The list it goes to has a cursor: on its first row, where it had none.
+      if (focus === "agents") selectedAgent ??= agents()[0]?.id;
+      else selectedItem ??= items()[0]?.id;
+      mode.requestRender();
+    };
+    return detailKeys(
+      {
+        ...(view ? { view } : {}),
+        focus: onAgents ? "agents" : "items",
+        row: (onAgents ? drawn?.agent : drawn?.item) !== undefined,
+        other:
+          (onAgents ? drawn?.areas.items : drawn?.areas.agents) !== undefined &&
+          (onAgents ? items() : agents()).length > 0,
+      },
+      {
+        ...ends,
+        tab,
+        open: (mode) => {
+          if (!view) return;
+          if (onAgents) {
+            if (selectedAgent !== undefined)
+              definition.screens.push(transcriptScreen(), mode);
+            return;
+          }
+          const phase = view.phases.find((p) => p.id === selectedItem);
+          if (phase)
+            definition.screens.push(phaseScreen(view.key, phase), mode);
+        },
+      },
+    );
+  };
   const overview = (): Screen => ({
+    // One step back: from one objective to the list, and from the list out.
     onEscape(mode) {
-      // From the list Escape leaves the mode.
-      if (panel === undefined || opening() || listing()) return false;
-      if (focus === undefined) {
-        selectedObjective ??= panel.objective?.view.key;
-        show(null, mode);
+      // One objective that did not read is one step from the list, like one that did.
+      if (
+        panel === undefined &&
+        failed !== undefined &&
+        typeof detail === "string"
+      ) {
+        selectedObjective ??= detail;
+        detail = null;
+        load(mode);
         return true;
       }
-      if (focus === "items") selectedItem = undefined;
-      if (focus === "agents") selectedAgent = undefined;
-      focus = undefined;
-      mode.requestRender();
+      if (panel === undefined || opening() || listing()) return false;
+      selectedObjective ??= panel.objective?.view.key;
+      show(null, mode);
       return true;
     },
+    onCover() {
+      drawn = undefined;
+    },
+    keys,
+    scroll: wheel,
     handleInput(data, mode) {
       // A read that hangs can be begun anew; nothing else is there to act on.
       if (panel === undefined && data === "r") return load(mode);
+      // What could not be read is read again on `r`, and on nothing else.
+      if (panel === undefined && failed !== undefined && data === "r")
+        return load(mode);
       if (panel === undefined || opening()) return;
-      if (isDown(data)) return move(1, mode);
-      if (isUp(data)) return move(-1, mode);
-      if (data === "r") return load(mode);
-      if (data === "c") {
-        const { target } = mode;
-        mode.switchTo("normal");
-        void target.deliver("/orca config");
-        return;
-      }
-      const view = panel.objective?.view;
-      const on = view ?? selected();
-      // Only what the last frame showed selected, where it showed it.
-      if (
-        on === undefined ||
-        drawn?.objective !== on.key ||
-        drawn.focus !== focus ||
-        drawn.item !== selectedItem ||
-        drawn.agent !== selectedAgent
-      )
-        return;
-      // It asks nothing: it closes the session, or says in the chat why not.
-      if (data === "x") return act(`/obj close ${on.key}`, mode);
-      if (data === "a") return act(`/obj archive ${on.key}`, mode);
-      if (view === undefined) {
-        if (matchesKey(data, "enter")) goIn(on.key, on.loaded, mode);
-        else if (data === "d") show(on.key, mode);
-        return;
-      }
-      if (data === "i") {
-        const phases = items();
-        if (phases.length === 0) return;
-        focus = "items";
-        if (!phases.some((item) => item.id === selectedItem))
-          selectedItem = phases[0]?.id;
+      if (note !== undefined) {
+        note = undefined;
         mode.requestRender();
-        return;
       }
-      if (!matchesKey(data, "enter")) return;
-      if (focus === undefined) goIn(on.key, on.loaded, mode);
-      else if (focus === "items") {
-        const phase = view.phases.find((p) => p.id === selectedItem);
-        if (phase) definition.screens.push(phaseScreen(view.key, phase), mode);
-      } else if (selectedAgent !== undefined)
-        definition.screens.push(transcriptScreen(), mode);
+      const by = scrollKey(data);
+      if (by) return move(by);
+      if (data === "r") return load(mode);
+      runKey(keys(), data, mode, definition.screens.offered);
     },
     render(width, height, theme) {
-      const { lines, status } = renderOverview(
-        panel,
-        view(),
-        width,
-        height,
-        theme,
-      );
+      const frame = renderOverview(panel, view(), width, height, theme);
       // Once another screen is asked for, no status is to come.
-      watch(opening() ? undefined : status);
+      watch(opening() ? undefined : frame.status);
       drawn =
-        panel === undefined || opening() || lines.length === 0
+        panel === undefined || opening() || frame.lines.length === 0
           ? undefined
           : {
-              objective: panel.objective?.view.key ?? selected()?.key,
+              objective: frame.objective,
               focus,
-              item: selectedItem,
-              agent: selectedAgent,
+              item: frame.item,
+              agent: frame.agent,
+              rooms: frame.rooms,
+              areas: frame.areas,
             };
-      return lines;
+      return frame.lines;
     },
   });
 
@@ -1132,6 +1284,11 @@ export function createObjMode(
     entryKey: "o",
     color: ACCENT,
     inRoom: true,
+    title: "Objectives",
+    about: () => {
+      const version = loadedVersion();
+      return version && versionLine(version);
+    },
     root: overview,
     onEnter: (mode) => {
       reset();

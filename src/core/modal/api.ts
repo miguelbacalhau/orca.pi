@@ -103,8 +103,6 @@ export {
 export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
 export {
   moveCursor,
-  PAGE_HINT,
-  SCROLL_HINT,
   type Scroll,
   scrollKey,
   scrollRows,

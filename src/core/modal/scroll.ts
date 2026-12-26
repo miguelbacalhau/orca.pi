@@ -26,11 +26,6 @@ export function scrollKey(data: string): Scroll | undefined {
   return undefined;
 }
 
-/** The hint for the keys that scroll whatever `j` and `k` do; the page keys are Pi's defaults. */
-export const PAGE_HINT = "ctrl+u/d pgup/dn g/G scroll";
-/** The hint where `j` and `k` scroll too. */
-export const SCROLL_HINT = `j/k ${PAGE_HINT}`;
-
 /** `by` as rows, where a page is `page` of them; an end stays one. */
 export function scrollRows(by: Scroll, page: number): number | "start" | "end" {
   if (typeof by === "string") return by;

@@ -211,7 +211,9 @@ describe("obj mode wiring", () => {
     expect(notify).not.toHaveBeenCalled();
     expect(switchTo).not.toHaveBeenCalled();
     expect(def?.onEscape?.(mode)).toBe(false);
-    expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
+    expect(def?.renderScreen?.(80, 20, theme)[1]).toContain(
+      "│ Reading the objectives…",
+    );
     // A subscription made in the old session would be to a dead store.
     Object.assign(objModeHost(), {
       readPanel: async () => panel(),

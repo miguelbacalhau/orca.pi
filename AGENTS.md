@@ -322,6 +322,13 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - The `o` mode decides nothing: a key that acts gives an `/obj` line with the objective's key to
   `mode.target`, and the verb refuses what may not be. A key acts only on what is selected on
   screen: a selection that vanished is not replaced, and while another screen is read none acts.
+  Its keys are declared in `panel.ts` (`listKeys`, `detailKeys`, `transcriptKeys`), from the facts
+  of the frame, so the last row and the mode never differ in what a key does: `X` is offered only
+  for a session this Pi hosts, `enter` in the details only with a row under the cursor, `tab`
+  only to a list that has a box and rows. The details begin with the cursor on `firstPhase`
+  (`pointDetail`), each time another objective's are shown, and `esc` there is one step, to the
+  list. A read that fails is said in the box (`failed`, or `note` on the list's last row for
+  details that did not read), never in a toast, and the view never closes by itself.
   `followObjectives` drives it: the session's
   one-second tick and the host's events compare `objectiveSignature`, only while somebody follows.
   What the view comes to show is added there, as a stat or a cached read, never as a poll of its own.
@@ -331,7 +338,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - The status beside the list follows the frame: the key the last one drew it for (`watched`) is what is
   read, once the cursor rests, and what `Shown.detail` names. It is kept by key, so none is drawn as
   another's, and it neither holds back a key nor touches what `reread` and `opening` go by. `boxes` in
-  `panel.ts` alone says how the list and the status share the screen. A clock
+  `panel.ts` alone says how the list and the status share the screen, by `withPreview` as in every mode. A clock
   on screen goes on by the `looked` of `followObjectives`, never by a timer or a read. Only the first
   read of a visit and `r` look the repository up (`repositoryOf`).
 - Which objectives wait for the user is a state, and the `objective` source of the notifications
