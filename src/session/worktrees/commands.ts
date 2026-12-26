@@ -506,6 +506,18 @@ const command = defineCommand<WorktreeInvocation>({
             `${entry.name} is the default worktree; set another default first`,
           );
         }
+        // A lock is somebody's word that it stays: git removes none, and
+        // `--discard` is no answer to it.
+        const lockedSays = `Not removed: ${entry.name} is locked, and git removes no locked worktree. Nothing was deleted.\ngit worktree unlock ${entry.path} unlocks it.`;
+        const isLocked = async () => {
+          const now = await refreshWorktrees(pi, ctx.cwd, location);
+          return (
+            [...(now?.entries ?? []), ...(now?.scratch ?? [])].find(
+              (one) => one.path === entry.path,
+            )?.locked === true
+          );
+        };
+        if (entry.locked) throw new Error(lockedSays);
         /**
          * What is changed there and would be lost; none when nothing is, or
          * the user said to discard it. Said, when it keeps the worktree.
@@ -550,6 +562,7 @@ const command = defineCommand<WorktreeInvocation>({
         await claimRemoval(ctx, entry.path, async () => {
           // Looked at again with the claim held: what changed since is not lost.
           if ((await kept()).length > 0) return;
+          if (await isLocked()) throw new Error(lockedSays);
           // Forced only by the flag. Without it git's own removal refuses
           // whatever was written there since the look, and nothing is lost.
           const changed =
@@ -559,9 +572,12 @@ const command = defineCommand<WorktreeInvocation>({
               force: discard,
             });
           } catch (error) {
+            // Locked since the look: no flag of ours removes that.
+            if (await isLocked().catch(() => false))
+              throw new Error(lockedSays);
             if (discard) throw error;
             throw new Error(
-              `Not removed: git refused to remove ${entry.name}, which changed while it was looked at (${errorMessage(error)}). Nothing was deleted.\n/worktree remove ${entry.name} --discard removes it with whatever is uncommitted there.`,
+              `Not removed: git refused to remove ${entry.name}, which changed while it was looked at (${errorMessage(error)}). Nothing was deleted.\n/worktree remove ${entry.name} --discard removes it with whatever is uncommitted there, and Pi's saved sessions of it.`,
             );
           }
           // Only once the worktree is gone.

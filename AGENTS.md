@@ -669,6 +669,11 @@ the loaded objective and are named `obj_*`. Where things live:
   text is a model's, so it is drawn through `plainText`.
 - `noteSetupFailure` (`health-provision.ts`) wraps every `provisionWorktree` of the
   workflow: a new caller goes through it too.
+- An archive looks at the objective's checkout once, in `checkout` (`objective-archive.ts`), before
+  the inspection reads its status and again right before anything is staged: registered here,
+  this repository's from the inside, on the objective's branch, which is checked out nowhere
+  else, unlocked, and with no work that one commit of everything would not keep. Add a new
+  condition there, never beside a single step.
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
   `checks.ts`, the doctor's deep pass, which `/orca init` and a fix reach alike. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.

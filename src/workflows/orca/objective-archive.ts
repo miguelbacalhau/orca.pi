@@ -64,13 +64,6 @@ export interface ArchiveInspection {
 }
 
 const contains = (parent: string, child: string): boolean => {
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
   const a = real(parent);
   const b = real(child);
   return b === a || b.startsWith(`${a}${path.sep}`);
@@ -85,10 +78,19 @@ async function branchTip(
     .resolve(`refs/heads/${objective.branch}`)
     .catch(() => undefined);
 }
+/**
+ * What git says is changed in `worktree`, a line each. A submodule's own
+ * work counts whatever its `ignore` says: the command line overrides it.
+ */
 async function porcelain(exec: Exec, worktree: string): Promise<string[]> {
   const status = await exec.exec(
     "git",
-    ["status", "--porcelain", "--untracked-files=all"],
+    [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+      "--ignore-submodules=none",
+    ],
     { cwd: worktree },
   );
   if (status.code !== 0)
@@ -98,6 +100,19 @@ async function porcelain(exec: Exec, worktree: string): Promise<string[]> {
   return status.stdout.split("\n").filter((line) => line !== "");
 }
 
+/** The path a status line is about, unquoted where git quoted it plainly. */
+const pathOf = (line: string): string =>
+  line
+    .slice(3)
+    .replace(/^.* -> /, "")
+    .replace(/^"(.*)"$/, "$1");
+
+/** A count with an example: what a refusal names of many paths. */
+const some = (paths: readonly string[]): string =>
+  paths.length === 1
+    ? `${paths[0]}`
+    : `${paths.length} paths, ${paths[0]} among them`;
+
 /**
  * Where a refusal's command works: an archive is asked for from the hub or
  * from another objective's room, and `/obj stop` there would be another's.
@@ -105,19 +120,127 @@ async function porcelain(exec: Exec, worktree: string): Promise<string[]> {
 const stopThere = (objective: Objective, what: string): string =>
   `/obj open ${objective.slug} goes to it, and /obj stop there stops ${what}`;
 
-/** Why the checkout at `worktree` is not the objective's to commit in and remove, or undefined. */
-async function otherBranch(
+/** `target` as the disk names it, also when only its parent is there. */
+const real = (target: string): string => {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    try {
+      return path.join(
+        fs.realpathSync(path.dirname(path.resolve(target))),
+        path.basename(target),
+      );
+    } catch {
+      return path.resolve(target);
+    }
+  }
+};
+
+/** What `checkout` found of the objective's worktree. */
+interface Checkout {
+  /** Whether there is a worktree to set aside and remove. */
+  worktree: boolean;
+  /** Its uncommitted changes (`git status --porcelain` lines). */
+  dirty: string[];
+  /** Whether it has repositories of its own, which git removes only when forced. */
+  nested: boolean;
+}
+
+/**
+ * The one look at the objective's checkout before anything is staged,
+ * committed or removed there, and it throws wherever that would not be the
+ * objective's own work: the recorded directory has to be a worktree that
+ * this repository has registered, be that very repository's from the
+ * inside too, and be on the objective's branch, which is checked out
+ * nowhere else. A directory that is gone is no worktree only when no other
+ * holds the branch, as one that was moved does. Refused too: a locked
+ * worktree, which git removes for nobody; a repository of its own in it
+ * with work, which goes with a removal and into no commit; and a file that
+ * is staged in one version and changed since, of which a commit of
+ * everything keeps only the later.
+ */
+async function checkout(
   exec: Exec,
+  repo: Repository,
   objective: Objective,
-): Promise<string | undefined> {
-  const head = await exec.exec("git", ["symbolic-ref", "-q", "HEAD"], {
-    cwd: objective.worktree,
-  });
-  const ref = head.stdout.trim();
-  if (head.code === 0 && ref === `refs/heads/${objective.branch}`)
-    return undefined;
-  const name = path.basename(objective.worktree);
-  return `${name} is ${head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, "")}` : "on no branch"}, not on ${objective.branch}, so what is there is not this objective's to set aside. Check ${objective.branch} out there first (or finish a rebase that is under way)`;
+): Promise<Checkout> {
+  const dir = objective.worktree;
+  const name = path.basename(dir);
+  const entries = await integrationGit(exec, repo.commonDir).worktrees();
+  const here = entries.find((entry) => real(entry.path) === real(dir));
+  const elsewhere = entries.find(
+    (entry) => entry.branch === objective.branch && entry !== here,
+  );
+  if (elsewhere)
+    throw new Error(
+      `${objective.branch} is checked out in ${elsewhere.path}, which is not the worktree this objective has on record (${dir}). Move it back with git worktree move, or remove that worktree, first`,
+    );
+  if (!here) {
+    if (fs.existsSync(dir))
+      throw new Error(
+        `${dir} is no worktree of this repository, so what is there is not this objective's to set aside or remove. Move it away first`,
+      );
+    return { worktree: false, dirty: [], nested: false };
+  }
+  if (!fs.existsSync(dir))
+    // Registered, and gone from the disk: git prunes it, nothing is there.
+    return { worktree: false, dirty: [], nested: false };
+  if (here.branch !== objective.branch)
+    throw new Error(
+      `${name} is ${here.branch === undefined ? "on no branch" : `on ${here.branch}`}, not on ${objective.branch}, so what is there is not this objective's to set aside. Check ${objective.branch} out there first (or finish a rebase that is under way)`,
+    );
+  // From the inside too: a directory put in its place answers for another.
+  const inside = await exec.exec(
+    "git",
+    [
+      "rev-parse",
+      "--path-format=absolute",
+      "--show-toplevel",
+      "--git-common-dir",
+    ],
+    { cwd: dir },
+  );
+  const [top, common] = inside.stdout.trim().split("\n");
+  if (
+    inside.code !== 0 ||
+    top === undefined ||
+    common === undefined ||
+    real(top) !== real(dir) ||
+    real(common) !== real(repo.commonDir)
+  )
+    throw new Error(
+      `${dir} is not the worktree this repository registered there any more, so what is there is not this objective's to set aside or remove. Move it away, or run git worktree repair, first`,
+    );
+  if (here.locked)
+    throw new Error(
+      `${name} is locked${here.lockedReason ? ` (${here.lockedReason})` : ""}, and git removes no locked worktree. git worktree unlock ${dir} unlocks it`,
+    );
+  const dirty = await porcelain(exec, dir);
+  const staged = await exec.exec("git", ["ls-files", "--stage"], { cwd: dir });
+  if (staged.code !== 0)
+    throw new Error(`Cannot read ${name}'s index: ${staged.stderr.trim()}`);
+  const links = new Set(
+    staged.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("160000 "))
+      .map((line) => line.slice(line.indexOf("\t") + 1)),
+  );
+  const theirs = dirty.map(pathOf).filter((file) => links.has(file));
+  if (theirs.length)
+    throw new Error(
+      `${name} has a repository of its own with work that an archive would not keep (${some(theirs)}): its files go into no commit of ${objective.branch}, and they go with the worktree. Commit and push it there, or discard it, first`,
+    );
+  // Staged and changed again, or staged and deleted: two versions, one commit.
+  const twice = dirty
+    .filter(
+      (line) => !/^(\?\?|!!)/.test(line) && line[0] !== " " && line[1] !== " ",
+    )
+    .map(pathOf);
+  if (twice.length)
+    throw new Error(
+      `${name} has work that is only staged: ${some(twice)} ${twice.length === 1 ? "is" : "are"} staged in one version and changed again since, and an archive would keep only the later one. Commit or unstage it there first`,
+    );
+  return { worktree: true, dirty, nested: links.size > 0 };
 }
 
 /** Why an archive is refused while the objective is planned. */
@@ -157,21 +280,17 @@ export async function inspectArchive(
     .map((spike) => spike.id);
   if (waiting.length) throw new Error(spikesOwed(waiting, objective.slug));
   const phases = loadPlan(repo, key)?.phases ?? [];
-  const worktree = fs.existsSync(objective.worktree);
-  if (worktree && contains(objective.worktree, cwd))
+  if (fs.existsSync(objective.worktree) && contains(objective.worktree, cwd))
     throw new Error(
       `This session is in ${path.basename(objective.worktree)}; switch to another worktree first (/worktree switch)`,
     );
   const tip = await branchTip(exec, repo, objective);
-  if (worktree && tip === undefined)
+  if (fs.existsSync(objective.worktree) && tip === undefined)
     throw new Error(
       `Branch ${objective.branch} is gone but ${path.basename(objective.worktree)} is still there; remove or fix it first`,
     );
-  // Before its status is read as the objective's: another branch's work is
-  // not this one's to commit, and this one's branch not to go for it.
-  const other = worktree ? await otherBranch(exec, objective) : undefined;
-  if (other !== undefined) throw new Error(other);
-  const dirty = worktree ? await porcelain(exec, objective.worktree) : [];
+  // Before its status is read as the objective's: whose checkout it is.
+  const { worktree, dirty } = await checkout(exec, repo, objective);
   // Landed as the derived state says it (every phase done, the branch in
   // the trunk), and nothing uncommitted on top that would be lost.
   const landed =
@@ -310,26 +429,25 @@ async function remove(
       throw new Error(
         `${objective.branch} moved while it was looked at, and nothing was removed; archive again`,
       );
+    // Once more, right before anything is staged: still the objective's
+    // checkout, wherever it or its branch went since the first look.
+    const found = await checkout(exec, repo, objective).catch((error) => {
+      throw new Error(`Nothing was removed: ${errorMessage(error)}`);
+    });
+    if (found.worktree !== inspection.worktree)
+      throw new Error(
+        `${path.basename(objective.worktree)} ${found.worktree ? "appeared" : "went"} while it was looked at, and nothing was removed; archive again`,
+      );
     // It was found landed with nothing uncommitted: that covers nothing
     // written since, by the session that just ended either.
-    if (
-      inspection.landed &&
-      inspection.worktree &&
-      (await porcelain(exec, objective.worktree)).length
-    )
+    if (inspection.landed && found.dirty.length)
       throw new Error(
         `${path.basename(objective.worktree)} got uncommitted changes while it was looked at, and nothing was removed; archive again, and it is set aside with them`,
       );
-    // Still the objective's checkout: whoever switched it since is refused
-    // before anything there is committed.
-    if (inspection.worktree) {
-      const other = await otherBranch(exec, objective);
-      if (other !== undefined) throw new Error(`Nothing was removed: ${other}`);
-    }
     let tip = inspection.tip;
     let wip: string | undefined;
     if (!inspection.landed && inspection.worktree) {
-      const dirty = await porcelain(exec, objective.worktree);
+      const { dirty } = found;
       if (dirty.length) {
         await git.run(["add", "--all"], objective.worktree);
         await git.run(
@@ -351,19 +469,25 @@ async function remove(
     }
     // Unforced, git itself refuses one that was written to since the look
     // or the wip commit above, and nothing is lost. It never removes one
-    // with submodules that way: that one is looked at once more, and forced.
+    // with repositories of its own that way: that one is looked at once
+    // more, their own work included, and forced.
     if (inspection.worktree) {
       const kept = `${path.basename(objective.worktree)} was written to while it was archived, so it and ${objective.branch} are kept${ref ? ` (what was committed is at ${ref} too)` : ""}; archive again`;
-      const submodules = fs.existsSync(
-        path.join(objective.worktree, ".gitmodules"),
-      );
-      if (submodules && (await porcelain(exec, objective.worktree)).length)
+      if (found.nested && (await porcelain(exec, objective.worktree)).length)
         throw new Error(kept);
       try {
-        await git.removeWorktree(objective.worktree, { force: submodules });
+        await git.removeWorktree(objective.worktree, { force: found.nested });
       } catch (error) {
         if (!fs.existsSync(objective.worktree)) throw error;
-        throw new Error(`${kept} (${errorMessage(error)})`);
+        // Locked since the look: writing there is not what keeps it.
+        const entry = (await git.worktrees().catch(() => [])).find(
+          (one) => real(one.path) === real(objective.worktree),
+        );
+        throw new Error(
+          entry?.locked
+            ? `${path.basename(objective.worktree)} was locked while it was archived, so it and ${objective.branch} are kept${ref ? ` (what was committed is at ${ref} too)` : ""}. git worktree unlock ${objective.worktree} unlocks it; archive again then (${errorMessage(error)})`
+            : `${kept} (${errorMessage(error)})`,
+        );
       }
     }
     await git.pruneWorktrees().catch(() => undefined);

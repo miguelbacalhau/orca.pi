@@ -77,6 +77,10 @@ export function integrationGit(exec: Exec, cwd: string) {
     tree(commit: string) {
       return run(["rev-parse", "--verify", `${commit}^{tree}`]);
     },
+    /** Every registered checkout, as git lists them now. */
+    async worktrees() {
+      return listWorktrees(exec, await repository());
+    },
     /** Whether `directory` is a registered worktree, its directory there or not. */
     async registered(directory: string) {
       const real = (target: string) => {

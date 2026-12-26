@@ -150,6 +150,107 @@ describe("archiving an objective", () => {
     ).rejects.toThrow("orca-ship-it is on no branch, not on feature/ship-it");
   });
 
+  it("commits and removes only in the worktree this repository registered for the objective's branch", async () => {
+    const f = await setup();
+    const tip = commitFile(f.objective.worktree, "a.txt", "a\n");
+    const dir = f.objective.worktree;
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    // Moved: the recorded directory is gone, and the branch still checked out.
+    const moved = `${dir}-moved`;
+    git(f.bare.main, "worktree", "move", dir, moved);
+    const elsewhere =
+      /feature\/ship-it is checked out in \S*orca-ship-it-moved, which is not the worktree this objective has on record/;
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(elsewhere);
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, inspection),
+    ).rejects.toThrow(elsewhere);
+    expect(git(f.bare.main, "rev-parse", "feature/ship-it")).toBe(tip);
+    // Another repository in its place, on a branch of the same name.
+    fs.mkdirSync(dir);
+    git(dir, "init", "-q", "-b", "feature/ship-it");
+    fs.writeFileSync(path.join(dir, "theirs.txt"), "theirs\n");
+    for (const refused of [
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+      archiveObjectiveWorktree(exec, f.repo, inspection),
+    ])
+      await expect(refused).rejects.toThrow(elsewhere);
+    git(f.bare.main, "worktree", "remove", moved);
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(/orca-ship-it is no worktree of this repository/);
+    // Nothing was staged or committed there, and the branch is where it was.
+    expect(git(dir, "status", "--porcelain")).toBe("?? theirs.txt");
+    expect(git(f.bare.main, "rev-parse", "feature/ship-it")).toBe(tip);
+    expect(loadObjective(f.repo, f.key).archive).toBeUndefined();
+  });
+
+  it("refuses work that one commit of everything would not keep, and a locked worktree", async () => {
+    const f = await setup();
+    const dir = f.objective.worktree;
+    commitFile(dir, "a.txt", "a\n");
+    const clean = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    // Staged in one version, changed again since.
+    fs.writeFileSync(path.join(dir, "a.txt"), "staged\n");
+    git(dir, "add", "a.txt");
+    fs.writeFileSync(path.join(dir, "a.txt"), "later\n");
+    const staged =
+      "orca-ship-it has work that is only staged: a.txt is staged in one version and changed again since, and an archive would keep only the later one. Commit or unstage it there first";
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(staged);
+    await expect(archiveObjectiveWorktree(exec, f.repo, clean)).rejects.toThrow(
+      `Nothing was removed: ${staged}`,
+    );
+    expect(git(dir, "show", ":a.txt")).toBe("staged");
+    git(dir, "checkout", "-q", "HEAD", "--", "a.txt");
+    // A repository of its own whose work git is told to pass over.
+    const lib = path.join(f.bare.root, "lib-source");
+    fs.mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    commitFile(lib, "lib.txt", "lib\n");
+    git(
+      dir,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "--quiet",
+      "add",
+      lib,
+      "lib",
+    );
+    git(dir, "config", "-f", ".gitmodules", "submodule.lib.ignore", "all");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "add lib");
+    fs.writeFileSync(path.join(dir, "lib", "lib.txt"), "work\n");
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(
+      "orca-ship-it has a repository of its own with work that an archive would not keep (lib)",
+    );
+    expect(fs.readFileSync(path.join(dir, "lib", "lib.txt"), "utf8")).toBe(
+      "work\n",
+    );
+    git(path.join(dir, "lib"), "checkout", "-q", "--", "lib.txt");
+    // Locked: said as that, before and after the look.
+    const unlocked = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    git(f.bare.main, "worktree", "lock", "--reason", "on a stick", dir);
+    const locked = `orca-ship-it is locked (on a stick), and git removes no locked worktree. git worktree unlock ${dir} unlocks it`;
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(locked);
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, unlocked),
+    ).rejects.toThrow(`Nothing was removed: ${locked}`);
+    expect(branchExists(f, "feature/ship-it")).toBe(true);
+    // Unlocked, it goes, its submodule with it: nothing there was changed.
+    git(f.bare.main, "worktree", "unlock", dir);
+    await archiveObjectiveWorktree(exec, f.repo, unlocked);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
   it("removes a landed objective's worktree and branch, and records it archived", async () => {
     const f = await setup();
     const commit = built(f);
@@ -213,7 +314,7 @@ describe("archiving an objective", () => {
     const racing: typeof exec = {
       exec: async (command, args, options) => {
         const result = await exec.exec(command, args, options);
-        if (args.includes("--porcelain") && ++looks === 1)
+        if (args[0] === "status" && ++looks === 1)
           fs.writeFileSync(late, "late");
         return result;
       },

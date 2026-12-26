@@ -667,13 +667,22 @@ describe("runWorktreeCommand", () => {
     await expect(
       runWorktreeCommand(racing, ctx, "remove topic-p"),
     ).rejects.toThrow(
-      /^Not removed: git refused to remove topic-p, which changed while it was looked at \(.*\)\. Nothing was deleted\.\n\/worktree remove topic-p --discard removes it with whatever is uncommitted there\.$/s,
+      /^Not removed: git refused to remove topic-p, which changed while it was looked at \(.*\)\. Nothing was deleted\.\n\/worktree remove topic-p --discard removes it with whatever is uncommitted there, and Pi's saved sessions of it\.$/s,
     );
     expect(fs.readFileSync(path.join(topicP, "late.txt"), "utf8")).toBe(
       "late\n",
     );
     expect(fs.existsSync(sessionDir)).toBe(true);
     expect(appendEntry).not.toHaveBeenCalled();
+    // A locked one is said to be locked, with or without the flag, which
+    // git would not heed either.
+    git(repo.commonDir, "worktree", "lock", topicP);
+    for (const line of ["remove topic-p", "remove topic-p --discard"])
+      await expect(runWorktreeCommand(pi, ctx, line)).rejects.toThrow(
+        `Not removed: topic-p is locked, and git removes no locked worktree. Nothing was deleted.\ngit worktree unlock ${fs.realpathSync(topicP)} unlocks it.`,
+      );
+    expect(fs.existsSync(path.join(topicP, "late.txt"))).toBe(true);
+    git(repo.commonDir, "worktree", "unlock", topicP);
   });
 
   it("stays in an active worktree with uncommitted changes, and carries --discard to the removal after it left", async () => {
