@@ -134,8 +134,10 @@ beside it.
   with uncommitted changes, naming them, until you add `--discard`. It also refuses the
   worktree of an objective another session owns, or that a build, a spike, planning or
   provisioning works on. `:wt` is the modal alias.
-- `/commit` commits everything pending. When no message is given, a subagent drafts it, and the
-  commit is made with that message, which is shown with how to change it (`git commit --amend`).
+- `/commit` commits what is staged, or everything pending when nothing is staged. When no message
+  is given, a subagent drafts it, and the commit is made with that message, which is shown with
+  how to change it (`git commit --amend`). When the branch, its commit or the changes are others
+  by the time the draft is written, nothing is committed and the drafted message is printed.
 - `pi --worktree <name>` starts in a worktree.
 
 Outside the layout, every verb, and `/orca` and `/obj`, point at `/worktree init`.

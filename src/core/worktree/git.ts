@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
@@ -617,6 +618,61 @@ export async function commit(
   await commitIndex(exec, cwd, message);
   const sha = await git(exec, cwd, ["rev-parse", "HEAD"]);
   return { sha };
+}
+
+/** What a commit of the checkout at `cwd` would be made on and of, as it is now. */
+export interface Pending {
+  /** The branch it is on, or "" on none. */
+  branch: string;
+  /** The commit it is on, or "" before the first. */
+  tip: string;
+  /**
+   * A digest of what would be committed: the index when `staged`, else the
+   * index, every unstaged change and every untracked file (by size and time
+   * of change, never by content, which may be large).
+   */
+  changes: string;
+}
+
+/** `pending` of the checkout at `cwd`: taken twice, it says whether a commit is still of the same. */
+export async function pending(
+  exec: Exec,
+  cwd: string,
+  staged: boolean,
+): Promise<Pending> {
+  const quiet = async (args: string[]) => {
+    const result = await exec.exec("git", args, { cwd });
+    return result.code === 0 ? result.stdout.trim() : "";
+  };
+  const hash = createHash("sha256");
+  hash.update(await git(exec, cwd, ["ls-files", "--stage", "-z"]));
+  if (!staged) {
+    hash.update(
+      await git(exec, cwd, [
+        "diff",
+        "--binary",
+        "--no-ext-diff",
+        "--no-textconv",
+      ]),
+    );
+    const others = await git(exec, cwd, [
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "-z",
+    ]);
+    for (const name of others.split("\0").filter(Boolean)) {
+      const stat = fs.lstatSync(path.join(cwd, name), {
+        throwIfNoEntry: false,
+      });
+      hash.update(JSON.stringify([name, stat?.size, stat?.mtimeMs]));
+    }
+  }
+  return {
+    branch: await quiet(["symbolic-ref", "-q", "--short", "HEAD"]),
+    tip: await quiet(["rev-parse", "-q", "--verify", "HEAD"]),
+    changes: hash.digest("hex"),
+  };
 }
 
 /** Paths with staged changes in the checkout at `cwd`. */

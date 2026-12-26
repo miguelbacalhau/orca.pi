@@ -46,6 +46,27 @@ import {
 } from "../../core/worktree/fixture.ts";
 import { logRootOf } from "../../log-root.ts";
 
+/**
+ * `/commit` drafts through `core/subagents`, which spawns a real child `pi`.
+ * No test may spawn one: the drafter answers at once, after `during`, which
+ * stands for what happens in the checkout while it reads.
+ */
+const drafting = vi.hoisted(() => ({
+  during: undefined as (() => unknown) | undefined,
+}));
+vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  spawnAgent: () => ({
+    wait: async () => {
+      drafting.during?.();
+      return {
+        status: "completed",
+        value: { message: "feat: drafted\n\nwhy" },
+      };
+    },
+  }),
+}));
+
 describe("worktreeArgumentCompletions", () => {
   const entry = (p: string, branch: string | undefined) => ({
     path: p,
@@ -435,6 +456,36 @@ describe("runWorktreeCommand", () => {
     const { ctx } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "merge feature");
     expect(storedHead("main")).toBe(git(repo.main, "rev-parse", "HEAD"));
+  });
+
+  it("commits with a drafted message only what it was drafted from, and keeps the message when that changed", async () => {
+    const file = path.join(repo.feature, "drafted.txt");
+    fs.writeFileSync(file, "one\n");
+    git(repo.feature, "add", "drafted.txt");
+    const head = git(repo.feature, "rev-parse", "HEAD");
+    // Staged again while the drafter reads.
+    drafting.during = () => {
+      fs.writeFileSync(file, "two\n");
+      git(repo.feature, "add", "drafted.txt");
+    };
+    const { ctx } = fakeCtx(repo.feature);
+    await expect(runCommitCommand(pi, ctx, "")).rejects.toThrow(
+      "Not committed: what is staged changed while the message was drafted. Nothing was staged or committed. /commit drafts one for what is there now.\nThe drafted message, to keep or to use with git commit:\nfeat: drafted\n\nwhy",
+    );
+    expect(git(repo.feature, "rev-parse", "HEAD")).toBe(head);
+    // The branch is another by then: nothing lands there.
+    drafting.during = () => git(repo.feature, "checkout", "-q", "-b", "aside");
+    await expect(runCommitCommand(pi, ctx, "")).rejects.toThrow(
+      "Not committed: this checkout is on aside now, not on feature/x while",
+    );
+    expect(git(repo.feature, "rev-parse", "HEAD")).toBe(head);
+    git(repo.feature, "checkout", "-q", "feature/x");
+    git(repo.feature, "branch", "-q", "-D", "aside");
+    // Left alone, it is committed with the draft.
+    drafting.during = undefined;
+    await runCommitCommand(pi, ctx, "");
+    expect(git(repo.feature, "log", "-1", "--format=%s")).toBe("feat: drafted");
+    expect(git(repo.feature, "show", "HEAD:drafted.txt")).toBe("two");
   });
 
   it("commits with the given message and refreshes the store", async () => {

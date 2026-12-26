@@ -27,6 +27,7 @@ export {
   gitDirectories,
   locateRepo,
   merge,
+  pending,
   pendingChanges,
   readSnapshot,
   removeWorktree,

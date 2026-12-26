@@ -37,6 +37,7 @@ import {
   locateRepo,
   type MergeResult,
   merge,
+  pending,
   pendingChanges,
   type RepoLocation,
   removeWorktree,
@@ -743,7 +744,10 @@ export const worktreeArgumentCompletions = command.getArgumentCompletions;
  * draft a Conventional Commit from the diff, commits with that, and shows
  * the message with how to change it. Staged
  * changes alone are committed when any exist; otherwise everything pending
- * is staged, so a plain `/commit` after editing commits the edits.
+ * is staged, so a plain `/commit` after editing commits the edits. A drafted
+ * message is of the branch, the commit and the changes it was drafted from
+ * (`pending`): where one of them is another by the time it is written, the
+ * commit is refused and the message printed, so that it is not lost.
  */
 export async function runCommitCommand(
   pi: ExtensionAPI,
@@ -751,6 +755,7 @@ export async function runCommitCommand(
   args: string,
 ): Promise<void> {
   const staged = (await stagedFiles(pi, ctx.cwd)).length > 0;
+  const before = await pending(pi, ctx.cwd, staged);
   let message = args.trim();
   let drafted = false;
   if (message === "") {
@@ -773,6 +778,26 @@ export async function runCommitCommand(
     }
     message = result.value.message.trim();
     drafted = true;
+    // What it was drafted from is what is committed, or nothing is.
+    const now = await pending(pi, ctx.cwd, staged);
+    const moved =
+      now.branch !== before.branch
+        ? `this checkout is on ${now.branch || "no branch"} now, not on ${before.branch || "no branch"}`
+        : now.tip !== before.tip
+          ? `${now.branch || "this checkout"} moved to another commit`
+          : now.changes !== before.changes
+            ? staged
+              ? "what is staged changed"
+              : "the pending changes are not the ones it was written for"
+            : undefined;
+    if (moved !== undefined)
+      throw new Error(
+        [
+          `Not committed: ${moved} while the message was drafted. Nothing was staged or committed. /commit drafts one for what is there now.`,
+          "The drafted message, to keep or to use with git commit:",
+          message,
+        ].join("\n"),
+      );
   }
   let sha: string;
   try {
