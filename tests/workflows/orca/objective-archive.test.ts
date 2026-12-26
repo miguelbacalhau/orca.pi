@@ -234,8 +234,12 @@ describe("archiving an objective", () => {
       "work\n",
     );
     git(path.join(dir, "lib"), "checkout", "-q", "--", "lib.txt");
+    // Its new commit, staged here with nothing left inside, is the branch's own.
+    commitFile(path.join(dir, "lib"), "lib.txt", "next\n");
+    git(dir, "add", "--force", "lib");
     // Locked: said as that, before and after the look.
     const unlocked = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    expect(unlocked.dirty).toEqual(["M  lib"]);
     git(f.bare.main, "worktree", "lock", "--reason", "on a stick", dir);
     const locked = `orca-ship-it is locked (on a stick), and git removes no locked worktree. git worktree unlock ${dir} unlocks it`;
     await expect(
@@ -244,6 +248,12 @@ describe("archiving an objective", () => {
     await expect(
       archiveObjectiveWorktree(exec, f.repo, unlocked),
     ).rejects.toThrow(`Nothing was removed: ${locked}`);
+    // And of a directory that is away, as on storage that is: the branch stays.
+    fs.renameSync(dir, `${dir}-away`);
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, unlocked),
+    ).rejects.toThrow(`Nothing was removed: ${locked}`);
+    fs.renameSync(`${dir}-away`, dir);
     expect(branchExists(f, "feature/ship-it")).toBe(true);
     // Unlocked, it goes, its submodule with it: nothing there was changed.
     git(f.bare.main, "worktree", "unlock", dir);

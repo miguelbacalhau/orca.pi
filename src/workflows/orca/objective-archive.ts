@@ -182,6 +182,12 @@ async function checkout(
       );
     return { worktree: false, dirty: [], nested: false };
   }
+  // Before a missing directory counts as gone: one on storage that is away
+  // is locked for that, and its branch is not ours to remove.
+  if (here.locked)
+    throw new Error(
+      `${name} is locked${here.lockedReason ? ` (${here.lockedReason})` : ""}, and git removes no locked worktree. git worktree unlock ${dir} unlocks it`,
+    );
   if (!fs.existsSync(dir))
     // Registered, and gone from the disk: git prunes it, nothing is there.
     return { worktree: false, dirty: [], nested: false };
@@ -211,10 +217,6 @@ async function checkout(
     throw new Error(
       `${dir} is not the worktree this repository registered there any more, so what is there is not this objective's to set aside or remove. Move it away, or run git worktree repair, first`,
     );
-  if (here.locked)
-    throw new Error(
-      `${name} is locked${here.lockedReason ? ` (${here.lockedReason})` : ""}, and git removes no locked worktree. git worktree unlock ${dir} unlocks it`,
-    );
   const dirty = await porcelain(exec, dir);
   const staged = await exec.exec("git", ["ls-files", "--stage"], { cwd: dir });
   if (staged.code !== 0)
@@ -225,7 +227,12 @@ async function checkout(
       .filter((line) => line.startsWith("160000 "))
       .map((line) => line.slice(line.indexOf("\t") + 1)),
   );
-  const theirs = dirty.map(pathOf).filter((file) => links.has(file));
+  // Work inside one, which no commit here keeps. Its new commit, staged
+  // here and nothing else, is this branch's own change.
+  const theirs = dirty
+    .filter((line) => line[1] !== " ")
+    .map(pathOf)
+    .filter((file) => links.has(file));
   if (theirs.length)
     throw new Error(
       `${name} has a repository of its own with work that an archive would not keep (${some(theirs)}): its files go into no commit of ${objective.branch}, and they go with the worktree. Commit and push it there, or discard it, first`,
