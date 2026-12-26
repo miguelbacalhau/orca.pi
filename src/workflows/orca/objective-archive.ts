@@ -6,6 +6,7 @@ import {
   OwnershipUnavailable,
   ownedExec,
 } from "../../core/execution/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import type { Archive, Objective } from "./objective.ts";
 import { spikeWaits } from "./objective.ts";
@@ -98,6 +99,32 @@ async function porcelain(exec: Exec, worktree: string): Promise<string[]> {
 }
 
 /**
+ * Where a refusal's command works: an archive is asked for from the hub or
+ * from another objective's room, and `/obj stop` there would be another's.
+ */
+const stopThere = (objective: Objective, what: string): string =>
+  `/obj open ${objective.slug} goes to it, and /obj stop there stops ${what}`;
+
+/** Why the checkout at `worktree` is not the objective's to commit in and remove, or undefined. */
+async function otherBranch(
+  exec: Exec,
+  objective: Objective,
+): Promise<string | undefined> {
+  const head = await exec.exec("git", ["symbolic-ref", "-q", "HEAD"], {
+    cwd: objective.worktree,
+  });
+  const ref = head.stdout.trim();
+  if (head.code === 0 && ref === `refs/heads/${objective.branch}`)
+    return undefined;
+  const name = path.basename(objective.worktree);
+  return `${name} is ${head.code === 0 ? `on ${ref.replace(/^refs\/heads\//, "")}` : "on no branch"}, not on ${objective.branch}, so what is there is not this objective's to set aside. Check ${objective.branch} out there first (or finish a rebase that is under way)`;
+}
+
+/** Why an archive is refused while the objective is planned. */
+const planned = (objective: Objective): string =>
+  `${objective.title} is being planned. ${stopThere(objective, "the planning")}`;
+
+/**
  * Why objective `key` cannot be archived now, or what archiving it does.
  * Refused: already archived, an executor (loop) or a planning pass
  * holding it, an interrupted run (its phase worktrees and branches belong
@@ -120,18 +147,15 @@ export async function inspectArchive(
       executorRefusal(
         repo,
         objective.key,
-        `A build holds ${objective.title}; stop it first (/obj stop)`,
+        `A build of ${objective.title} runs. ${stopThere(objective, "the build")}`,
       ),
     );
-  if (lockPresent(planningLock(repo, key)))
-    throw new Error(
-      `${objective.title} is being planned; stop that first (/obj stop)`,
-    );
+  if (lockPresent(planningLock(repo, key))) throw new Error(planned(objective));
   // Before anything is looked at: theirs to judge, and nothing here ends it.
   const waiting = loadSpikes(repo, key)
     .filter(spikeWaits)
     .map((spike) => spike.id);
-  if (waiting.length) throw new Error(spikesOwed(waiting));
+  if (waiting.length) throw new Error(spikesOwed(waiting, objective.slug));
   const phases = loadPlan(repo, key)?.phases ?? [];
   const worktree = fs.existsSync(objective.worktree);
   if (worktree && contains(objective.worktree, cwd))
@@ -143,6 +167,10 @@ export async function inspectArchive(
     throw new Error(
       `Branch ${objective.branch} is gone but ${path.basename(objective.worktree)} is still there; remove or fix it first`,
     );
+  // Before its status is read as the objective's: another branch's work is
+  // not this one's to commit, and this one's branch not to go for it.
+  const other = worktree ? await otherBranch(exec, objective) : undefined;
+  if (other !== undefined) throw new Error(other);
   const dirty = worktree ? await porcelain(exec, objective.worktree) : [];
   // Landed as the derived state says it (every phase done, the branch in
   // the trunk), and nothing uncommitted on top that would be lost.
@@ -244,12 +272,16 @@ export async function archiveObjectiveWorktree(
         executorRefusal(
           repo,
           objective.key,
-          `A build holds ${objective.title}; stop it first (/obj stop)`,
+          `A build of ${objective.title} runs. ${stopThere(objective, "the build")}`,
         ),
       );
     throw error;
   }
   try {
+    // Again, now that no build can start: a pass that began while git was
+    // asked is nothing an archive ends, and `within` would end its session.
+    if (lockPresent(planningLock(repo, objective.key)))
+      throw new Error(planned(objective));
     return await within(() => remove(exec, repo, inspection, now));
   } finally {
     lock.release();
@@ -288,6 +320,12 @@ async function remove(
       throw new Error(
         `${path.basename(objective.worktree)} got uncommitted changes while it was looked at, and nothing was removed; archive again, and it is set aside with them`,
       );
+    // Still the objective's checkout: whoever switched it since is refused
+    // before anything there is committed.
+    if (inspection.worktree) {
+      const other = await otherBranch(exec, objective);
+      if (other !== undefined) throw new Error(`Nothing was removed: ${other}`);
+    }
     let tip = inspection.tip;
     let wip: string | undefined;
     if (!inspection.landed && inspection.worktree) {
@@ -311,17 +349,39 @@ async function remove(
       if (held !== undefined && held !== tip) ref = archiveRef(objective.key);
       await git.run(["update-ref", ref, tip]);
     }
-    // Unforced, git itself refuses a landed one that was written to since the
-    // look above. It never removes one with submodules that way.
-    if (inspection.worktree)
-      await git.removeWorktree(objective.worktree, {
-        force:
-          !inspection.landed ||
-          fs.existsSync(path.join(objective.worktree, ".gitmodules")),
-      });
+    // Unforced, git itself refuses one that was written to since the look
+    // or the wip commit above, and nothing is lost. It never removes one
+    // with submodules that way: that one is looked at once more, and forced.
+    if (inspection.worktree) {
+      const kept = `${path.basename(objective.worktree)} was written to while it was archived, so it and ${objective.branch} are kept${ref ? ` (what was committed is at ${ref} too)` : ""}; archive again`;
+      const submodules = fs.existsSync(
+        path.join(objective.worktree, ".gitmodules"),
+      );
+      if (submodules && (await porcelain(exec, objective.worktree)).length)
+        throw new Error(kept);
+      try {
+        await git.removeWorktree(objective.worktree, { force: submodules });
+      } catch (error) {
+        if (!fs.existsSync(objective.worktree)) throw error;
+        throw new Error(`${kept} (${errorMessage(error)})`);
+      }
+    }
     await git.pruneWorktrees().catch(() => undefined);
-    if (inspection.tip !== undefined)
-      await git.run(["branch", "-D", objective.branch]);
+    // Only where it is the commit that was saved: one that moved since is kept.
+    if (tip !== undefined) {
+      const head = `refs/heads/${objective.branch}`;
+      try {
+        await git.run(["update-ref", "-d", head, tip]);
+      } catch (error) {
+        throw new Error(
+          `${objective.branch} moved while it was archived, so the branch is kept${inspection.worktree ? "; its worktree is removed" : ""}${ref ? `, and the commits that were looked at are at ${ref}` : ""}. Archive again (${errorMessage(error)})`,
+        );
+      }
+      // What `git branch -D` would have taken with it.
+      await git
+        .run(["config", "--remove-section", `branch.${objective.branch}`])
+        .catch(() => undefined);
+    }
     const archive: Archive = {
       outcome: inspection.landed ? "landed" : "set-aside",
       at: now.toISOString(),

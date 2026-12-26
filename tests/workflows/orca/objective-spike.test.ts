@@ -1504,7 +1504,7 @@ describe("a spike the user judges", () => {
     expect(refused.error).toMatch(/Its code so far could not be saved/);
     // An archive ends nothing that waits for them, and says how they end it.
     await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
-      "Spike S1 waits for your judgement, and an archive would end it without one.\nJudge it in the chat, or end it unjudged: /obj spike stop S1",
+      "Spike S1 waits for your judgement, and an archive would end it without one.\n/obj open add-retry-backoff goes to the objective. There, judge it in the chat, or end it unjudged: /obj spike stop S1",
     );
     expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ state: "waiting" });
     // Nor does its end remove it for the ref it has.
@@ -1799,7 +1799,7 @@ describe("a spike the user judges", () => {
     expect(git(s.bare.main, "show", `${two.ref}:mock.html`)).toBe("cut");
     expect(s.scratch()).toHaveLength(2);
     await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
-      "Spikes S1, S2 wait for your judgement, and an archive would end them without one.\nJudge them in the chat, or end each unjudged: /obj spike stop S1, /obj spike stop S2",
+      "Spikes S1, S2 wait for your judgement, and an archive would end them without one.\n/obj open add-retry-backoff goes to the objective. There, judge them in the chat, or end each unjudged: /obj spike stop S1, /obj spike stop S2",
     );
     expect(s.scratch()).toHaveLength(2);
     // Said before anything of the objective is looked at or ended.
@@ -2048,8 +2048,8 @@ describe("sweeping spikes", () => {
     expect(swept.worktree).toBeUndefined();
     expect(git(s.bare.main, "show", `${swept.ref}:probe.js`)).toBe("probe");
     expect(s.scratch()).toEqual([]);
-    // One the user judges waits for them, with its worktree. An archive
-    // ends one that is not yet on record as waiting, with what it found.
+    // One the user judges waits for them, with its worktree: an archive
+    // recovers it as any sweep does, and is refused, as by any that waits.
     for (const live of ["leave", "refuse"] as const) {
       const judged = stranded(s, false);
       const id = judged.spike.id;
@@ -2058,14 +2058,16 @@ describe("sweeping spikes", () => {
         JSON.stringify({ ...judged.spike, judge: true }),
       );
       settleSpike(s.repo, s.key, id, { state: "waiting", ...findings });
-      await sweepSpikes(exec, s.repo, s.key, live);
+      const sweep = sweepSpikes(exec, s.repo, s.key, live);
+      if (live === "leave") await sweep;
+      else
+        await expect(sweep).rejects.toThrow(
+          `Spike ${id} waits for your judgement, and an archive would end it without one.\n/obj open add-retry-backoff goes to the objective. There, judge it in the chat, or end it unjudged: /obj spike stop ${id}`,
+        );
       const found = loadSpikes(s.repo, s.key).find((spike) => spike.id === id);
-      expect(found).toMatchObject({
-        state: live === "leave" ? "waiting" : "done",
-        verdict: "yes",
-      });
-      expect(found?.worktree).toBe(live === "leave" ? judged.cwd : undefined);
-      if (live === "leave") await s.spikes.end(s.run, s.key, id);
+      expect(found).toMatchObject({ state: "waiting", verdict: "yes" });
+      expect(found?.worktree).toBe(judged.cwd);
+      await s.spikes.end(s.run, s.key, id);
     }
     expect(s.scratch()).toEqual([]);
   });

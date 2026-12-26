@@ -804,10 +804,6 @@ export class Visits {
     if (typeof host.renew !== "function") return { refused: STALE_HOST };
     /** What its end would cut off, by what was heard of it. */
     const heard = () => [
-      // Its end may leave a setup that was cut off journaled as one that ran.
-      ...(session.state.name === "provisioning"
-        ? ["the setup of its worktree"]
-        : []),
       ...(visit.shell === undefined ? [] : [`!${visit.shell}`]),
       ...endsWith(repo, key, session).values(),
       ...(session.queued.length > 0

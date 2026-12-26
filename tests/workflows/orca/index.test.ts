@@ -2982,6 +2982,16 @@ describe("Orca objectives", () => {
       expect(stop).toHaveBeenCalledTimes(2);
       expect(select).not.toHaveBeenCalled();
       ends();
+      // At the final checks there is no phase to commit or to keep active.
+      const final = h.begins({ current: () => undefined, stop });
+      const nowhere =
+        "The build stops at its next checkpoint. It is at no phase (between two, or at the final checks), and /obj start goes on from there.";
+      await h.obj("stop");
+      expect(stop.mock.calls.at(-1)).toEqual(["after", undefined]);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(nowhere, "info");
+      await h.obj("stop", "now");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(nowhere, "info");
+      final();
     } finally {
       await h.stop();
     }
@@ -3626,7 +3636,7 @@ describe("Orca objectives", () => {
       );
       await h.obj("archive");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "Not archived: A build holds Park this; stop it first (/obj stop)",
+        "Not archived: A build of Park this runs. /obj open park-this goes to it, and /obj stop there stops the build",
         "warning",
       );
       lock.release();

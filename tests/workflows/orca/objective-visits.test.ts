@@ -54,12 +54,15 @@ import {
 import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
 import type { ChatQuestion } from "../../../src/workflows/orca/objective-questions.ts";
 import {
+  endSpike,
   executorLock,
   journal,
   loadObjective,
+  loadSpikes,
   objectiveDir,
   objectiveKeys,
   planningLock,
+  startSpike,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
@@ -1422,7 +1425,7 @@ describe("/obj in a hub", () => {
       f.expire(executorLock(f.repo, key));
       expect(room().send("/obj archive", "prompt")).toBeUndefined();
       await vi.waitFor(() =>
-        expect(pi.said().at(-1)).toContain("A build holds Cache the answers"),
+        expect(pi.said().at(-1)).toContain("A build of Cache the answers runs"),
       );
       expect([room().id, alive(pid)]).toEqual([id, true]);
       expect(loadObjective(f.repo, key).archive).toBeUndefined();
@@ -1490,6 +1493,69 @@ describe("/obj in a hub", () => {
       // The hub's chat hears nothing of the swap.
       expect(pi.said()).toEqual([]);
       expect(pi.errors).toEqual([]);
+    } finally {
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  });
+
+  it("names in a refusal only commands that work from where it is shown", async () => {
+    // Both have an S1 that waits: what the refusal names must end A's.
+    const [one, other] = [
+      await f.objective("Refuse the first"),
+      await f.objective("Leave the second"),
+    ];
+    const waits = (key: string) =>
+      loadSpikes(f.repo, key).map(({ id, state }) => `${id} ${state}`);
+    for (const key of [one, other]) {
+      startSpike(f.repo, key, {
+        question: "Does it stream?",
+        minutes: 5,
+        commit: "a".repeat(40),
+        judge: true,
+      });
+      endSpike(f.repo, key, "S1", {
+        state: "waiting",
+        verdict: "yes",
+        answer: "It does",
+        tried: [],
+        learned: [],
+        limits: [],
+        faked: [],
+      });
+    }
+    const { slug } = loadObjective(f.repo, one);
+    const pi = await hub(ENTRY);
+    try {
+      // Asked from the other objective's room, where it is refused.
+      await pi.say(`/obj open ${other}`);
+      const from = room();
+      expect(from.send(`/obj archive ${slug}`, "prompt")).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(pi.said().at(-1)).toMatch(/^Not archived: Spike S1 waits/),
+      );
+      const commands =
+        pi
+          .said()
+          .at(-1)
+          ?.match(/\/obj (?:open \S+|spike stop S\d+)/g) ?? [];
+      expect(commands).toEqual([`/obj open ${slug}`, "/obj spike stop S1"]);
+      // Each typed where the user is by then, in the order they are named.
+      for (const command of commands) {
+        if (command.startsWith("/obj open")) {
+          expect(room().send(command, "prompt")).toBeUndefined();
+          await vi.waitFor(() => expect(room()).not.toBe(from));
+          await objectiveHost().get(f.repo, one)?.ready;
+        }
+        // A session that just started asks for it once more.
+        else
+          await vi.waitFor(async () =>
+            expect(await room().send(command, "prompt")).toBeUndefined(),
+          );
+      }
+      await vi.waitFor(() => expect(waits(one)).toEqual(["S1 done"]));
+      expect(waits(other)).toEqual(["S1 waiting"]);
     } finally {
       leaveRoom();
       await objectiveHost().stopAll(3000);
@@ -1605,6 +1671,15 @@ describe("/obj in a hub", () => {
       );
       expect(session.over).toBe(false);
       build.release();
+      // A worktree that is still being set up: closing would cut the script off.
+      const ready = session.state;
+      session.state = { name: "provisioning" };
+      await pi.say(`/obj close ${a}`);
+      expect(pi.said().at(-1)).toMatch(
+        /^Not closed: the session of .* is running the setup of its worktree\.\n\/obj close \S+ --stop stops that and closes it\./,
+      );
+      expect(session.over).toBe(false);
+      session.state = ready;
       const command = session.control("bash", { command: "sleep 300" });
       command.catch(() => {});
       await vi.waitFor(async () => {

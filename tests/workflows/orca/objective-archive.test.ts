@@ -22,6 +22,7 @@ import {
   loadObjective,
   loadRecords,
   objectiveDir,
+  planningLock,
   saveProposal,
   updateObjective,
   updatePhase,
@@ -71,6 +72,84 @@ const branchExists = (f: { bare: { main: string } }, branch: string) => {
 };
 
 describe("archiving an objective", () => {
+  it("loses nothing that is written while it archives, and keeps a branch that moved", async () => {
+    const f = await setup();
+    fs.writeFileSync(path.join(f.objective.worktree, "draft.txt"), "draft\n");
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    // A file is saved once the wip commit is made, as the ref is written.
+    const late = path.join(f.objective.worktree, "late.txt");
+    const writing: typeof exec = {
+      exec: (command, args, options) => {
+        if (
+          command === "git" &&
+          args.includes("update-ref") &&
+          !args.includes("-d")
+        )
+          fs.writeFileSync(late, "late\n");
+        return exec.exec(command, args, options);
+      },
+    };
+    await expect(
+      archiveObjectiveWorktree(writing, f.repo, inspection),
+    ).rejects.toThrow(
+      /^orca-ship-it was written to while it was archived, so it and feature\/ship-it are kept \(what was committed is at refs\/orca\/archive\/ship-it too\); archive again/,
+    );
+    expect(fs.readFileSync(late, "utf8")).toBe("late\n");
+    expect(branchExists(f, "feature/ship-it")).toBe(true);
+    expect(loadObjective(f.repo, f.key).archive).toBeUndefined();
+
+    // The branch moves between the removal and its deletion: it is kept.
+    const again = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    let moved: string | undefined;
+    const moving: typeof exec = {
+      exec: async (command, args, options) => {
+        if (command === "git" && args.includes("prune") && !moved) {
+          git(f.bare.main, "branch", "-f", "feature/ship-it", "main");
+          moved = git(f.bare.main, "rev-parse", "main");
+        }
+        return exec.exec(command, args, options);
+      },
+    };
+    await expect(
+      archiveObjectiveWorktree(moving, f.repo, again),
+    ).rejects.toThrow(
+      /^feature\/ship-it moved while it was archived, so the branch is kept; its worktree is removed, and the commits that were looked at are at refs\/orca\/archive\/\S*ship-it\. Archive again/,
+    );
+    expect(git(f.bare.main, "rev-parse", "feature/ship-it")).toBe(moved);
+    // Under its key: the slug's ref has what the first attempt committed.
+    expect(
+      git(f.bare.main, "show", `refs/orca/archive/${f.key}:late.txt`),
+    ).toBe("late");
+    expect(loadObjective(f.repo, f.key).archive).toBeUndefined();
+  });
+
+  it("refuses a checkout that is on another branch, before and after it looked", async () => {
+    const f = await setup();
+    commitFile(f.objective.worktree, "a.txt", "a\n");
+    const tip = git(f.bare.main, "rev-parse", "feature/ship-it");
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    git(f.objective.worktree, "checkout", "-q", "-b", "other");
+    fs.writeFileSync(path.join(f.objective.worktree, "theirs.txt"), "t\n");
+    const refusal =
+      "orca-ship-it is on other, not on feature/ship-it, so what is there is not this objective's to set aside. Check feature/ship-it out there first (or finish a rebase that is under way)";
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow(refusal);
+    // Switched after the look: nothing of the other branch is committed.
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, inspection),
+    ).rejects.toThrow(`Nothing was removed: ${refusal}`);
+    expect(git(f.objective.worktree, "rev-parse", "other")).toBe(tip);
+    expect(git(f.bare.main, "rev-parse", "feature/ship-it")).toBe(tip);
+    expect(fs.existsSync(path.join(f.objective.worktree, "theirs.txt"))).toBe(
+      true,
+    );
+    git(f.objective.worktree, "checkout", "-q", "--detach");
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow("orca-ship-it is on no branch, not on feature/ship-it");
+  });
+
   it("removes a landed objective's worktree and branch, and records it archived", async () => {
     const f = await setup();
     const commit = built(f);
@@ -345,14 +424,16 @@ describe("archiving an objective", () => {
     const lock = acquireOwnership(executorLock(f.repo, f.key));
     await expect(
       inspectArchive(exec, f.repo, f.key, f.bare.main),
-    ).rejects.toThrow("A build holds Ship it; stop it first");
+    ).rejects.toThrow(
+      "A build of Ship it runs. /obj open ship-it goes to it, and /obj stop there stops the build",
+    );
     // Taken between the question and the archive: refused, nothing removed.
     lock.release();
     const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
     const again = acquireOwnership(executorLock(f.repo, f.key));
     await expect(
       archiveObjectiveWorktree(exec, f.repo, inspection),
-    ).rejects.toThrow("A build holds Ship it");
+    ).rejects.toThrow("A build of Ship it runs.");
     again.release();
     expect(fs.existsSync(f.objective.worktree)).toBe(true);
 
@@ -364,6 +445,22 @@ describe("archiving an objective", () => {
         path.join(f.objective.worktree, "sub"),
       ),
     ).rejects.toThrow("This session is in orca-ship-it");
+
+    // Planning began while git was asked: an archive ends no pass.
+    const planning = acquireOwnership(planningLock(f.repo, f.key));
+    let ended = false;
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, inspection, {
+        within: async (archive) => {
+          ended = true;
+          return archive();
+        },
+      }),
+    ).rejects.toThrow(
+      "Ship it is being planned. /obj open ship-it goes to it, and /obj stop there stops the planning",
+    );
+    expect(ended).toBe(false);
+    planning.release();
 
     // The branch moved after the question.
     commitFile(f.objective.worktree, "moved.txt", "m\n");

@@ -345,7 +345,10 @@ const notices: [string, NoticeSource, NoticeData][] = [
   [
     "an archive that a spike holds up",
     OBJECTIVE,
-    { level: "warning", text: `Not archived: ${spikesOwed(["S2"])}` },
+    {
+      level: "warning",
+      text: `Not archived: ${spikesOwed(["S2"], "checkout-retries")}`,
+    },
   ],
   [
     "a plan that was refused twice",

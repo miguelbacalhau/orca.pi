@@ -166,7 +166,7 @@ export interface OrcaCommandDeps {
   session(
     repo: Repository,
     key: string,
-  ): Pick<ObjectiveSession, "stop" | "work" | "beside"> | undefined;
+  ): Pick<ObjectiveSession, "stop" | "work" | "beside" | "state"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** The loaded objective's spikes that wait for the user's judgement, for completion. */
@@ -303,7 +303,10 @@ export function createObjCommand(
     const from = whenGiven();
     if (loops.active.has(key)) {
       ctx.ui.notify(
-        "A build of this objective is running here; stop it first (/obj stop).",
+        // In a room, `/obj stop` is that room's objective's.
+        visits()?.current === undefined
+          ? "Not archived: a build of this objective is running here. /obj stop stops it."
+          : "Not archived: a build of that objective is running in the chat outside this room. /obj stop stops it from there.",
         "warning",
       );
       return;
@@ -1025,11 +1028,14 @@ export function createObjCommand(
           // The phase it works on as the command is taken: named, so that
           // a build that went on meanwhile stops no later than there.
           const phase = loop.current();
-          const named = phase ?? "the current phase";
+          // At no phase there is none to commit, and none that stays active:
+          // the final checks, or the step between two phases.
+          const nowhere =
+            "It is at no phase (between two, or at the final checks), and /obj start goes on from there.";
           if (now) {
             loop.stop("now");
             ctx.ui.notify(
-              `The build stops at its next checkpoint. ${phase ?? "Its phase"} stays active, and /obj start resumes it.`,
+              `The build stops at its next checkpoint. ${phase ? `${phase} stays active, and /obj start resumes it.` : nowhere}`,
               "info",
             );
             return;
@@ -1041,10 +1047,12 @@ export function createObjCommand(
             return;
           }
           ctx.ui.notify(
-            [
-              `The build stops once ${named} is committed.`,
-              `/obj stop now stops it at the next checkpoint instead: ${named} then stays active, and /obj start resumes it.`,
-            ].join("\n"),
+            phase
+              ? [
+                  `The build stops once ${phase} is committed.`,
+                  `/obj stop now stops it at the next checkpoint instead: ${phase} then stays active, and /obj start resumes it.`,
+                ].join("\n")
+              : `The build stops at its next checkpoint. ${nowhere}`,
             "info",
           );
         },

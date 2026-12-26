@@ -35,6 +35,7 @@ import {
   judgeSpike,
   keepUndrained,
   loadDecisions,
+  loadObjective,
   loadSpikes,
   markUndrained,
   preparedSpike,
@@ -421,12 +422,17 @@ async function resumeRemoval(
   }
 }
 
-/** Why an archive is refused while the spikes `ids` wait for the user's judgement. */
-export function spikesOwed(ids: readonly string[]): string {
+/**
+ * Why an archive is refused while the spikes `ids` of objective `slug` wait
+ * for the user's judgement. The archive is asked for from the hub or from
+ * another objective's room, where `/obj spike stop` would be another's: it
+ * says where to go first.
+ */
+export function spikesOwed(ids: readonly string[], slug: string): string {
   const one = ids.length === 1;
   return [
     `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for your judgement, and an archive would end ${one ? "it" : "them"} without one.`,
-    `Judge ${one ? "it" : "them"} in the chat, or end ${one ? "it" : "each"} unjudged: ${ids.map((id) => `/obj spike stop ${id}`).join(", ")}`,
+    `/obj open ${slug} goes to the objective. There, judge ${one ? "it" : "them"} in the chat, or end ${one ? "it" : "each"} unjudged: ${ids.map((id) => `/obj spike stop ${id}`).join(", ")}`,
   ].join("\n");
 }
 
@@ -446,7 +452,8 @@ export function spikesOwed(ids: readonly string[]): string {
  * A spike that waits for the user is nobody's to end but theirs: it is left
  * as it is, with its worktree, and refuses an archive (`refuse`), which
  * would end it without a judgement. One whose later turn died with its
- * session waits again with what it had found; an archive ends that one.
+ * session, or whose turn had ended with it waiting, waits again with what
+ * it had found, and refuses an archive as any that waits.
  */
 export async function sweepSpikes(
   exec: Exec,
@@ -482,7 +489,8 @@ export async function sweepSpikes(
           held.push(spike.id);
         }
       }
-      if (owed.length) throw new Error(spikesOwed(owed));
+      if (owed.length)
+        throw new Error(spikesOwed(owed, loadObjective(repo, key).slug));
       if (held.length && live === "refuse")
         throw new Error(
           `Spike ${held.join(", ")} is still running; it ends with its timebox or with its session`,
@@ -494,18 +502,18 @@ export async function sweepSpikes(
     return owned;
   });
   const kept: string[] = [];
+  /** Those that wait again, as their session would have left them. */
+  const waits: string[] = [];
   try {
     for (const { spike: claim } of claimed) {
-      let spike = claim;
+      const spike = claim;
       // How its turn ended, when that was known before its session ended:
       // only its cleanup was cut off, and it ends as it would have.
       const settling = spike.state === "running" ? spike.settling : undefined;
       // A later turn died with its session: what it had found stands.
       const found = spike.state === "running" && (spike.turns ?? 0) > 0;
-      if (
-        (settling ? settling.state === "waiting" : found) &&
-        live === "leave"
-      ) {
+      if (settling ? settling.state === "waiting" : found) {
+        waits.push(spike.id);
         // Settled as its session would have: what it left running ended,
         // its code saved, its worktree kept for the user.
         let scratch: SpikeScratch = "kept";
@@ -564,9 +572,6 @@ export async function sweepSpikes(
         );
         continue;
       }
-      // Under an archive nobody is left to judge it.
-      if (spike.state === "waiting")
-        spike = judgeSpike(repo, key, spike.id, undefined);
       // What a turn, or the user looking at it, left there since its ref
       // was written. One that had ended and has its ref was saved before
       // its removal began: what is there since is what a removal left.
@@ -669,12 +674,7 @@ export async function sweepSpikes(
           repo,
           key,
           spike.id,
-          (settling === undefined
-            ? undefined
-            : settling.state === "waiting"
-              ? // Nobody is left to wait for under an archive.
-                { ...settling, state: "done" as const }
-              : settling) ??
+          settling ??
             (found
               ? {
                   state: "done",
@@ -692,6 +692,9 @@ export async function sweepSpikes(
   } finally {
     for (const { owner } of claimed) owner.release();
   }
+  // Theirs to judge: an archive would end them without a judgement.
+  if (waits.length && live === "refuse")
+    throw new Error(spikesOwed(waits, loadObjective(repo, key).slug));
   if (kept.length && live === "refuse") throw new Error(kept.join("; "));
   return kept;
 }

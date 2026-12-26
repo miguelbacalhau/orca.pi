@@ -472,9 +472,13 @@ const sessionFacts = (session: ObjectiveSession): StandingFacts => ({
 export function endsWith(
   repo: Repository,
   key: string,
-  session: Pick<ObjectiveSession, "work" | "beside">,
+  session: Pick<ObjectiveSession, "work" | "beside" | "state">,
 ): Map<unknown, string> {
   const ends = new Map<unknown, string>();
+  // No part of `beside`: the session says it as its own state, and its end
+  // cuts the setup script off where it is, which may be journaled as one that ran.
+  if (session.state.name === "provisioning")
+    ends.set("provisioning", "the setup of its worktree");
   const build = runningBuild(repo, key);
   if (build !== undefined) {
     const shown = buildOf(repo, key);
