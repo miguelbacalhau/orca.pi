@@ -78,7 +78,7 @@ export interface DefinedCommand<Ctx> {
   usage: string;
   /**
    * The words `handler` dispatches as a verb, exact: the spec's verbs in
-   * declaration order, then `help`. What a `:` alias hands the renderer.
+   * declaration order, then `help`. What a command-line alias hands the renderer.
    */
   verbs: readonly string[];
   handler(args: string, ctx: Ctx): Promise<void>;

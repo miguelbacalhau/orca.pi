@@ -900,6 +900,34 @@ describe("cmd mode execution", () => {
     expect(mc.switched).toEqual(["normal", "normal", "normal"]);
   });
 
+  it("takes a `/` at the start of the open line as the one that opened it", () => {
+    const execute = vi.fn();
+    registerCommand({ name: "greet", execute });
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "/greet a/b", mc);
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("greet")}${plain(" a/b")}${CURSOR}`,
+    ]);
+    mode.handleInput(ENTER, mc);
+
+    expect(execute.mock.calls).toEqual([["a/b", mc.ctx, mc.target]]);
+  });
+
+  it("opens with `/`, and the shell line keeps a `/` at its start", () => {
+    expect(createCmdMode().entryKey).toBe("/");
+    const shell = createShellMode();
+    const mc = modeContext();
+
+    shell.onEnter?.(mc);
+    type(shell, "/bin/ls", mc);
+    shell.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!/bin/ls"]);
+  });
+
   it("notifies an error and pops to normal for an unknown command", () => {
     const mode = createCmdMode();
     const mc = modeContext();
@@ -1082,7 +1110,7 @@ describe("cmd mode falling through to pi", () => {
 
     expect(mc.submitted).toEqual([]);
     expect(mc.spy.ui.notify).toHaveBeenCalledWith(
-      "unknown command: rel",
+      "unknown command: /rel",
       "error",
     );
     expect(mc.switched).toEqual(["normal"]);

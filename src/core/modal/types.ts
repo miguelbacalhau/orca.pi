@@ -111,7 +111,7 @@ export interface ModeDefinition {
   menu?(): ModeMenu | undefined;
 }
 
-/** The verbs a `:` command recognizes after its name, for the cmd-line renderer. */
+/** The verbs a command-line command recognizes after its name, for the cmd-line renderer. */
 export interface VerbTable {
   /** Every word the command dispatches as a verb, exact: its own verbs in declaration order, then `help`. */
   readonly names: readonly string[];
@@ -119,9 +119,9 @@ export interface VerbTable {
   leadingArgument?(word: string): boolean;
 }
 
-/** A `:`-prefixed command line entry, dispatched by name from cmd mode. */
+/** A command only the command line knows, dispatched by name from cmd mode. */
 export interface CommandDefinition {
-  /** Command name without the ":" prefix. */
+  /** Command name without the "/". */
   name: string;
   description?: string;
   /**

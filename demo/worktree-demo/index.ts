@@ -12,7 +12,7 @@ const WALKTHROUGH = [
   "",
   "0. g (from normal mode)               git mode: j/k over the worktrees, enter switches, d/a/x/m/c act, r refreshes",
   "1. /worktree                          picker; choose feature-greeting and watch the footer cwd change",
-  "2. :wt switch main                    the modal alias dispatches the same command",
+  "2. /wt switch main                    the modal alias dispatches the same command",
   "3. /worktree add topic/demo from main then /worktree switch topic-demo",
   "4. ! echo note > note.txt   /commit   commits everything pending (no message: a subagent drafts one)",
   "5. /worktree merge feature-greeting   merges cleanly into main; then /worktree merge feature-clash",

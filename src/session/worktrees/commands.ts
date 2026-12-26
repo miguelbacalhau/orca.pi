@@ -365,7 +365,7 @@ async function cloneCheckout(
 
 /**
  * `/worktree`: the one slash command that owns every switch. Modal
- * `:worktree` and `:wt` and the startup hook dispatch to it through
+ * `/worktree` and `/wt` and the startup hook dispatch to it through
  * `pi.sendUserMessage`, so the fragile part — a session replacement —
  * exists in exactly one place. Bare invocation opens the picker, which the
  * startup hook relies on when auto-switch is on and no default is set.
@@ -742,7 +742,7 @@ const command = defineCommand<WorktreeInvocation>({
 
 export const WORKTREE_USAGE = command.usage;
 
-/** The words `/worktree` dispatches as verbs, `help` included; what `:worktree` and `:wt` hand the cmd-line highlighter. */
+/** The words `/worktree` dispatches as verbs, `help` included; what `/worktree` and `/wt` hand the cmd-line highlighter. */
 export const WORKTREE_VERBS = command.verbs;
 
 /** What pi's command list says about `/worktree`. */

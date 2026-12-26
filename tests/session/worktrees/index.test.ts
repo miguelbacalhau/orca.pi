@@ -69,7 +69,7 @@ function fakePi(flag?: string) {
 const ctxAt = (cwd: string): ExtensionContext =>
   ({ cwd, mode: "tui" }) as unknown as ExtensionContext;
 
-/** The `:name` command as the modal registry holds it. */
+/** The `/name` command as the modal registry holds it. */
 function modalCommand(name: string): CommandDefinition {
   const registry = (
     globalThis as Record<
@@ -78,7 +78,7 @@ function modalCommand(name: string): CommandDefinition {
     >
   )[REGISTRY_KEY];
   const command = registry?.commands.get(name);
-  if (command === undefined) throw new Error(`:${name} is not registered`);
+  if (command === undefined) throw new Error(`/${name} is not registered`);
   return command;
 }
 
@@ -96,7 +96,7 @@ afterEach(() => {
 });
 
 describe("worktree wiring", () => {
-  it("registers the commands, the flag, :worktree, :wt, the notices, and the session_start hook", () => {
+  it("registers the commands, the flag, /worktree, /wt, the notices, and the session_start hook", () => {
     const { calls, sendUserMessage } = fakePi();
     expect(calls).toEqual([
       ["registerCommand", "worktree"],
@@ -120,7 +120,7 @@ describe("worktree wiring", () => {
       { expandPromptTemplates: true },
     );
   });
-  it("hands :worktree and :wt the /worktree verb table, help included, with no leading argument", () => {
+  it("hands /worktree and /wt the /worktree verb table, help included, with no leading argument", () => {
     const { sendUserMessage } = fakePi();
     for (const name of ["worktree", "wt"]) {
       const table = modalCommand(name).verbs?.();

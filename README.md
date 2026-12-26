@@ -20,7 +20,7 @@ changes and gets an independent review.
 /worktree init --convert          # adopt the bare-repo layout (once per repository)
 /orca init                        # set the repository up: provisioning script and checks
 /obj new [<idea>]                 # go into a session of its own that researches and discusses it
-/obj open [<slug>]                # go into an objective's session; :hub goes back out
+/obj open [<slug>]                # go into an objective's session; /hub goes back out
 /obj start                        # plan it for your approval, then build it, one commit per phase
 /obj stop | status | archive      # stop the build, inspect, or retire an objective
 /pr create                        # draft a pull request from the objective's report; a reply opens it
@@ -74,7 +74,7 @@ TypeScript directly.
    repository's checks, proves them in a throwaway worktree, and asks for your approval.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, and takes you into the objective's own session, which researches
-   the code and starts the discussion. `:hub` goes back to where you were.
+   the code and starts the discussion. `/hub` goes back to where you were.
 5. **Plan and build.** Say go or run `/obj start`. It posts a plan in the chat, and builds it once
    you say so there, in your own words.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
@@ -96,8 +96,9 @@ The extension takes over Pi's editor with four modes:
 
 - **normal**
 - **insert**, which refuses `/` and `!` lines.
-- **cmd** (`:`), where commands run: Pi's `/` commands as well as the `:` commands the extension
-  registers. A completion menu sits above the input.
+- **cmd** (`/`), the command line, where commands run as they are written: Pi's `/` commands
+  and those only this line knows (`/hub`, `/abort`, `/quit`). The mode's box stands for the `/`,
+  so `/obj start` is typed as it reads. A completion menu sits above the input.
 - **shell** (`!`, labelled SH), which runs Pi's `!` bash lines and completes `@` file
   references.
 
@@ -139,7 +140,7 @@ beside it.
   it, keeps the branch and prints the `git branch -d` that deletes it. It refuses a worktree
   with uncommitted changes, naming them, until you add `--discard`. It also refuses the
   worktree of an objective another session owns, or that a build, a spike, planning or
-  provisioning works on. `:wt` is the modal alias.
+  provisioning works on. `/wt` is its short form on the command line.
 - `/commit` commits what is staged, or everything pending when nothing is staged. When no message
   is given, a subagent drafts it, and the commit is made with that message, which is shown with
   how to change it (`git commit --amend`). When the branch, its commit or the changes are others
@@ -151,7 +152,7 @@ Outside the layout, every verb, and `/orca` and `/obj`, point at `/worktree init
 ### Pull requests through `gh`
 
 `/pr show`, `comments`, `checks`, `web`, `refresh`, `create`, and `ready` act on the active
-worktree's pull request; `:pr` is the alias. Only `/pr create` leads to a new one. It drafts the
+worktree's pull request. Only `/pr create` leads to a new one. It drafts the
 title and body with a subagent and puts the draft in the chat as a question that waits, like a
 plan: nothing is pushed or opened by the command. A reply of yours, sent with that draft before
 you, opens it exactly as shown, or changes the title or the text, which shows the changed draft
@@ -284,7 +285,7 @@ not list it: there the call's row and its recording are what is left of it.
 - **A page is data.** The agent reports what pages say and is told never to act on them. Its
   answer is cut at 8000 characters and reaches the model marked as data, not instructions.
 - **The model waits for it**, as for a shell command: usually under a minute, and five at most,
-  after which the agent is stopped. You can type meanwhile, and `:abort` stops it. Questions asked
+  after which the agent is stopped. You can type meanwhile, and `/abort` stops it. Questions asked
   in one reply run side by side.
 - **One model.** The agent runs on `claude-sonnet-5-6` at low effort. It is no row of
   `/orca config`: only the `claude` harness has web tools.
@@ -331,7 +332,7 @@ itself where an independent read is worth a model run.
   same model; any other name is another, so a server that reports its models under names of
   its own cannot be asked this way.
 - **The model waits for it**, as for a shell command, fifteen minutes at most from the call.
-  You can type meanwhile, and `:abort` stops it, as the session's end does; no agent starts
+  You can type meanwhile, and `/abort` stops it, as the session's end does; no agent starts
   after either, though a git lookup that was under way may still finish. Calls of one reply
   run side by side, so two models can read the same thing at once, unless a tool of that
   reply has to run alone, as those that write an objective do.
@@ -554,7 +555,6 @@ Two commands split the work: **`/orca` is about the repository, `/obj` is about 
   `spike`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
-`:orca` and `:obj` are the modal aliases.
 
 - A bare `/orca` prints its verbs.
 - A bare `/obj` prints the objective's status inside one. In the hub it opens the
@@ -569,8 +569,8 @@ its own session, a Pi in the background in the objective's worktree. `/obj new <
 `/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
 place of the chat. The session is only the objective's chat: the objective itself is its records,
 and every session loads it from them. The first row says which objective it is and what it does (needs you, building, working, waits for a prompt).
-**`esc`** in normal mode or **`:hub`** goes back out; from any other mode `esc` leads to normal mode first. Going out stops nothing
-and answers nothing; only `:abort` interrupts. [`o`](#the-o-view) or `:obj open <slug>` goes straight from one objective to another.
+**`esc`** in normal mode or **`/hub`** goes back out; from any other mode `esc` leads to normal mode first. Going out stops nothing
+and answers nothing; only `/abort` interrupts. [`o`](#the-o-view) or `/obj open <slug>` goes straight from one objective to another.
 
 Inside, the input talks to the objective and to nothing else:
 
@@ -578,14 +578,14 @@ Inside, the input talks to the objective and to nothing else:
 |---|---|
 | a prompt | the objective; while it runs, it steers it |
 | `alt+enter`, `alt+up` | the objective: a follow-up, and what is queued back into the input |
-| `:abort` | the objective: interrupts it, and puts what was queued back into the input |
+| `/abort` | the objective: interrupts it, and puts what was queued back into the input |
 | `/obj …`, `/commit`, `/pr`, skills, prompt templates | the objective |
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
 | `/new` | the hub, which ends the objective's session and starts a new one with an empty chat; you stay where you are |
 | `!command`, `!!command` | a shell in the objective's worktree |
 | `@file`, a pasted image, the external editor | the draft you are in; files are those of the worktree |
 | `/obj open`, `/obj new`, `/obj close`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
-| `:quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
+| `/quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
 | `o` | the list of [all objectives](#the-o-view) |
 | `/orca config` | the repository's settings, as in the hub |
 | `g` | the git view of the objective's worktree. `/commit` and `/pr` run in the objective; switching, adding, removing and merging worktrees is refused |
@@ -616,7 +616,7 @@ Inside, the input talks to the objective and to nothing else:
   opens them again. Delete them all and the objective begins a new chat the next time it is
   opened. `/obj archive` leaves them where they are.
 - When a session ends or crashes, its conversation stays on screen with the reason, and
-  `:obj open <slug>` starts it again. Nothing restarts by itself. After a crash the objective can
+  `/obj open <slug>` starts it again. Nothing restarts by itself. After a crash the objective can
   be opened again only after about 15 seconds, and the screen says so.
 - `/reload` comes back to the same objective, its session still running. Drafts and input history
   are kept, and the scroll position is not. Pi reloads only while the hub is idle and nothing
@@ -625,7 +625,7 @@ Inside, the input talks to the objective and to nothing else:
   follows the sessions, which goes on running them and stays as Pi started it. The hub then says so
   in the chat, with both commits: quit Pi and start it again to host the objectives with the
   installed code. It says so at each reload until then, and never ends a session by itself.
-- Quitting ends Pi at once and everything it runs: `:quit`, `ctrl+d` on an empty draft and
+- Quitting ends Pi at once and everything it runs: `/quit`, `ctrl+d` on an empty draft and
   `ctrl+c` twice, in the hub and in an objective, also in the middle of a turn. Nothing is asked.
   Every session ends with it, and every build, planning, investigation, spike and other agent in
   them, with the commands they started: each is told to stop and gets a moment to record that,
@@ -1676,7 +1676,7 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 
 The same colors tint each mode's chip in the chat. Every message you sent
 has the chip of the mode you sent it from over it, and says `user` where other rows name a model. Git's orange colors every branch name, in the
-footer, the git view, and the `o` view. The `:` line draws a recognized command name in blue,
+footer, the git view, and the `o` view. The command line draws a recognized command name in blue,
 or in Pi's `accent` under a light theme. Each light-theme key in the table is picked for its hue
 in Pi's built-in themes.
 

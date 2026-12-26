@@ -1655,15 +1655,15 @@ export default function orcaExtension(
     });
   registerSlashAlias(pi, {
     name: "orca",
-    description: "Orca: :orca [init|doctor|config] …",
+    description: "Orca: /orca [init|doctor|config] …",
     verbs: { names: orca.verbs },
-    // As `:obj`: a fix that goes into an objective knows the key that asked.
+    // As `/obj`: a fix that goes into an objective knows the key that asked.
     run: (args, question) => void run(orca, args, question),
   });
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|open|close|start|stop|status|spike|archive] …",
+      "Objectives: /obj [new|open|close|start|stop|status|spike|archive] …",
     verbs: { names: obj.verbs },
     run: (args, question) => void run(obj, args, question),
   });

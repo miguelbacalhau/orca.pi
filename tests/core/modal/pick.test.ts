@@ -196,10 +196,10 @@ describe("pick mode", () => {
     registerMode({
       name: "line",
       textInput: true,
-      entryKey: ":",
+      entryKey: "/",
       handleInput() {},
     });
-    h.send(":", "a");
+    h.send("/", "a");
     const answer = pick(h.ctx, { title: "Which?", choices });
     expect(h.menu()).toBe("");
     h.send(ESC);

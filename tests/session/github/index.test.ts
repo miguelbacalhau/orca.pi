@@ -37,7 +37,7 @@ function fakePi() {
   return { pi, calls, sendUserMessage };
 }
 
-/** The `:name` command as the modal registry holds it. */
+/** The `/name` command as the modal registry holds it. */
 function modalCommand(name: string): CommandDefinition {
   const registry = (
     globalThis as Record<
@@ -46,7 +46,7 @@ function modalCommand(name: string): CommandDefinition {
     >
   )[REGISTRY_KEY];
   const command = registry?.commands.get(name);
-  if (command === undefined) throw new Error(`:${name} is not registered`);
+  if (command === undefined) throw new Error(`/${name} is not registered`);
   return command;
 }
 
@@ -57,7 +57,7 @@ beforeEach(() => {
 });
 
 describe("github wiring", () => {
-  it("registers /pr, :pr, the notices and the tool for a reply to a draft, and no session_start handler at all", () => {
+  it("registers /pr, /pr, the notices and the tool for a reply to a draft, and no session_start handler at all", () => {
     const { calls } = fakePi();
     expect(calls).toEqual([
       ["registerCommand", "pr"],
@@ -68,7 +68,7 @@ describe("github wiring", () => {
       /already registered/,
     );
   });
-  it("hands :pr the /pr verb table, help included, and treats a leading number as an argument", () => {
+  it("hands /pr the /pr verb table, help included, and treats a leading number as an argument", () => {
     const { sendUserMessage } = fakePi();
     const table = modalCommand("pr").verbs?.();
     expect(table?.names).toEqual([

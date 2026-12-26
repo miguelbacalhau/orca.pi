@@ -964,7 +964,7 @@ export class Visits {
     const { session } = visit;
     if (!session || session.over)
       return {
-        refused: `The session is not running: :obj open ${slug} opens it again`,
+        refused: `The session is not running: /obj open ${slug} opens it again`,
       };
     if (!usable(session))
       return {
@@ -1067,7 +1067,7 @@ export class Visits {
     text: string,
   ): Sent {
     if (visit.shell !== undefined)
-      return { refused: `Still running ${visit.shell}: :abort stops it` };
+      return { refused: `Still running ${visit.shell}: /abort stops it` };
     const excludeFromContext = text.startsWith("!!");
     const command = text.slice(excludeFromContext ? 2 : 1).trim();
     if (command === "") return undefined;
@@ -1112,7 +1112,7 @@ export class Visits {
     if (name === "model") {
       const [, provider, modelId] = /^([^/\s]+)\/(\S+)$/.exec(args) ?? [];
       if (!modelId)
-        return { refused: "Name it in full: :model <provider>/<id>" };
+        return { refused: "Name it in full: /model <provider>/<id>" };
       return run(session.control("set_model", { provider, modelId }));
     }
     if (visit.commands === BUILTINS)
@@ -1122,7 +1122,7 @@ export class Visits {
     if (visit.commands.some((command) => command.name === name))
       return run(send());
     return {
-      refused: `/${name} is no command here. Of Pi's own only ${BUILTINS.map((b) => `/${b.name}`).join(", ")} and :quit are; the others work in the hub: esc goes there`,
+      refused: `/${name} is no command here. Of Pi's own only ${BUILTINS.map((b) => `/${b.name}`).join(", ")} and /quit are; the others work in the hub: esc goes there`,
     };
   }
 
@@ -1280,7 +1280,7 @@ export class Visits {
     const { session, objective, why } = visit;
     if (visit.shell !== undefined)
       return [
-        `${theme.fg("accent", "Running")} ${visit.shell.replace(/\s+/g, " ")} ${theme.fg("dim", "· :abort stops it")}`,
+        `${theme.fg("accent", "Running")} ${visit.shell.replace(/\s+/g, " ")} ${theme.fg("dim", "· /abort stops it")}`,
       ];
     if (session && !session.over) {
       if (session.state.name === "ready")
@@ -1300,7 +1300,7 @@ export class Visits {
     const recovering = this.recovering(visit);
     return [
       ...(recovering === undefined ? [] : [theme.fg("warning", recovering)]),
-      `${theme.fg("accent", `:obj open ${objective.slug}`)} ${theme.fg("dim", "opens it again; the conversation is saved")}`,
+      `${theme.fg("accent", `/obj open ${objective.slug}`)} ${theme.fg("dim", "opens it again; the conversation is saved")}`,
     ];
   }
 

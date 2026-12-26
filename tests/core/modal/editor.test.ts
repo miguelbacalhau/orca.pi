@@ -368,7 +368,7 @@ describe("modal caret", () => {
     registerMode(createCmdMode());
     const { editor, tui, showOverlay } = createEditor();
     (editor as CustomEditor).focused = true;
-    send(editor, ":", "a", "b", "c");
+    send(editor, "/", "a", "b", "c");
     expect(showOverlay).toHaveBeenCalledOnce();
     expect(tui.terminal.write).toHaveBeenLastCalledWith("\x1b[1 q");
     for (const width of [20, 40, 80]) {
@@ -489,6 +489,16 @@ describe("normal mode", () => {
 
     expect(editor.getText()).toBe("");
     expect(labelRow(editor)).toContain("│ NORMAL │");
+  });
+
+  it("opens the command line with `/`, and nothing with `:`", () => {
+    registerMode(createCmdMode());
+    const { editor } = createEditor();
+
+    send(editor, ":");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
+    send(editor, "/");
+    expect(labelRow(editor)).toContain("│  CMD   │");
   });
 
   it("leaves the draft alone on backspace and the other editing keys", () => {
@@ -1047,7 +1057,7 @@ describe("fixed box geometry", () => {
     const inNormal = editor.render(80)[0];
     send(editor, "i");
     const inInsert = editor.render(80)[0];
-    send(editor, ESC, ":");
+    send(editor, ESC, "/");
     const inCmd = editor.render(80)[0];
 
     expect(inInsert).toBe(inNormal);
@@ -1099,7 +1109,7 @@ describe("the draft across a cmd round-trip", () => {
     const { editor } = createEditor();
 
     send(editor, "i", "h", "i", ESC);
-    send(editor, ":", "a", "b", ESC);
+    send(editor, "/", "a", "b", ESC);
 
     expect(editor.getText()).toBe("hi");
     expect(editor.render(80).some((line) => line.includes("hi"))).toBe(true);
@@ -1331,7 +1341,7 @@ describe("the submit gate", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(editor.getText()).toBe("/reload");
     expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining(":reload"),
+      expect.stringContaining("press esc, then /reload"),
       "warning",
     );
 
@@ -1357,7 +1367,7 @@ describe("the submit gate", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(editor.getText()).toBe("/x");
     expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining(":x"),
+      expect.stringContaining("shell mode: type /x"),
       "warning",
     );
   });

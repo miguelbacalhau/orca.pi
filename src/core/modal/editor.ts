@@ -281,10 +281,9 @@ const noted = (text: string, note: string | undefined): string =>
     ? withNote(text, note)
     : text;
 
-/** The normal-mode keys for a refused line: `/reload` → `:reload`, `!ls` → `!ls` (shell mode). */
+/** The normal-mode keys for a refused line: the line as typed, `/reload` or `!ls`. */
 function cmdHint(text: string): string {
-  const line = text.trim();
-  return line.startsWith("/") ? `:${line.slice(1)}` : line;
+  return text.trim();
 }
 
 /**
@@ -1169,7 +1168,8 @@ class ModalEditor extends CustomEditor {
     if (isCommandLine(text)) {
       draft.setText(text);
       this.ctx.ui.notify(
-        `"/" commands run from cmd mode and "!" from shell mode: press esc, then ${cmdHint(text)}`,
+        // Esc in normal mode would go out of a room, and run the line in the hub.
+        `"/" commands run from the command line and "!" from shell mode: ${inserts(this.modeName) ? "press esc, then" : "type"} ${cmdHint(text)}`,
         "warning",
       );
       return;
@@ -1484,7 +1484,7 @@ class ModalEditor extends CustomEditor {
     if (!done) {
       const what = this.kb.getDefinition(id as never)?.description ?? id;
       this.ctx.ui.notify(
-        `"${what}" works in the hub only: :hub goes there`,
+        `"${what}" works in the hub only: /hub goes there`,
         "warning",
       );
       return;
@@ -1639,7 +1639,7 @@ class ModalEditor extends CustomEditor {
     // The Esc contract is the editor's, applied before any mode handler sees
     // the keystroke: a mode may consume Esc; otherwise it pops to normal.
     // Neither path ever aborts an agent: Esc only steps out, and from normal
-    // mode in a room that is out to the hub. `:abort` is what stops things.
+    // mode in a room that is out to the hub. `/abort` is what stops things.
     if (this.kb.matches(data, "app.interrupt")) {
       if (modeByName(this.modeName)?.onEscape?.(this.modeContext) === true) {
         this.tui.requestRender();

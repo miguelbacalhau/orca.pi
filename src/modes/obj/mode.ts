@@ -268,7 +268,7 @@ const REST_MS = 120;
  * leaves, so the verb's confirm is the offer to convert.
  *
  * It decides nothing: a key that acts gives an `/obj …` line that names its
- * objective to the conversation the user is in, as `:obj …` does, and the
+ * objective to the conversation the user is in, as `/obj …` does, and the
  * command refuses what may not be. Such a key acts on what was selected on
  * screen when it was pressed, never on what took its place. It never runs git,
  * reads a directory on a timer, or calls an executor.
@@ -1009,7 +1009,7 @@ export function createObjMode(
   };
 
   /**
-   * Does what a key asks for by an `/obj` line, as `:obj` does where the user
+   * Does what a key asks for by an `/obj` line, as `/obj` does where the user
    * is. The view closes, for what comes of it is said in the chat.
    */
   const act = (line: string, mode: ModeContext): void => {

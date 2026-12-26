@@ -336,7 +336,7 @@ const data = (output: Awaited<ReturnType<ToolDefinition["execute"]>>) =>
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 
-/** The `:name` command as the modal registry holds it. */
+/** The `/name` command as the modal registry holds it. */
 function modalCommand(name: string): CommandDefinition {
   const registry = (
     globalThis as Record<
@@ -345,7 +345,7 @@ function modalCommand(name: string): CommandDefinition {
     >
   )[REGISTRY_KEY];
   const command = registry?.commands.get(name);
-  if (command === undefined) throw new Error(`:${name} is not registered`);
+  if (command === undefined) throw new Error(`/${name} is not registered`);
   return command;
 }
 
@@ -636,7 +636,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("hands :orca and :obj their commands' verb tables, help included, and dispatches through the session", async () => {
+  it("hands /orca and /obj their commands' verb tables, help included, and dispatches through the session", async () => {
     const h = await harness();
     try {
       await h.start();

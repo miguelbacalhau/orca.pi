@@ -39,10 +39,10 @@ const hub = targetOf(undefined, () => {
 const holder = globalThis as Record<symbol, unknown>;
 const WT_VERBS: VerbTable = { names: ["switch", "merge", "plain", "help"] };
 
-/** The `:name` command as the registry holds it, or a throw. */
+/** The `/name` command as the registry holds it, or a throw. */
 function alias(name: string) {
   const command = commandByName(name);
-  if (command === undefined) throw new Error(`:${name} is not registered`);
+  if (command === undefined) throw new Error(`/${name} is not registered`);
   return command;
 }
 
@@ -83,7 +83,7 @@ describe("registerSlashAlias", () => {
     expect(sendUserMessage).not.toHaveBeenCalled();
   });
 
-  it("registers the : command once, under the given description", () => {
+  it("registers the command once, under the given description", () => {
     const { pi } = fakePi();
     registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
     expect(alias("pr").description).toBe("Pull requests");
@@ -126,7 +126,14 @@ describe("registerSlashAlias", () => {
       }),
     ).not.toThrow();
     const third = fakePi();
-    registerSlashAlias(third.pi, { name: "pr", description: "Pull requests" });
+    registerSlashAlias(third.pi, { name: "pr", description: "As it says now" });
+    // What an earlier build said of it is not what the menu shows.
+    expect(alias("pr").description).toBe("As it says now");
+    // Another extension's command of that name keeps what it says.
+    registerCommand({ name: "theirs", description: "Theirs", execute() {} });
+    registerSlashAlias(third.pi, { name: "theirs", description: "Ours" });
+    registerSlashAlias(third.pi, { name: "theirs", description: "Ours" });
+    expect(alias("theirs").description).toBe("Theirs");
     alias("pr").execute("web", ctx, hub);
     expect(third.sendUserMessage).toHaveBeenCalledExactlyOnceWith("/pr web", {
       expandPromptTemplates: true,
@@ -152,7 +159,7 @@ describe("registerSlashAlias", () => {
     });
     delete holder[anchor("pr")];
     expect(() => alias("pr").execute("", ctx, hub)).toThrow(
-      'alias ":pr" has no dispatcher',
+      'alias "/pr" has no dispatcher',
     );
     expect(alias("pr").verbs?.()).toBeUndefined();
   });
@@ -166,7 +173,7 @@ describe("registerSlashAlias", () => {
     });
     delete holder[anchor("wt")];
     expect(() => alias("wt").execute("switch main", ctx, hub)).toThrow(
-      'alias ":wt" has no dispatcher',
+      'alias "/wt" has no dispatcher',
     );
     expect(alias("wt").verbs?.()).toBeUndefined();
   });

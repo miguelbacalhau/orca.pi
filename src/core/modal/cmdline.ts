@@ -52,7 +52,7 @@ function isBashLine(typed: string): boolean {
 }
 
 /**
- * The color of a recognized command or verb token on the `:` line: blue,
+ * The color of a recognized command or verb token on the command line: blue,
  * else pi's accent. Private to this module, which is the only place that
  * draws it.
  */
@@ -101,9 +101,9 @@ function askProvider(
 /**
  * Pop to normal, then parse `name[ args]` and dispatch. In order: an empty
  * line just pops; a `!` line is pi's bash line and goes to pi verbatim, so
- * `:!!cmd` keeps its excluded-from-context meaning; a name in the `:` registry
+ * `:!!cmd` keeps its excluded-from-context meaning; a name in the command-line registry
  * runs from there, shadowing any pi command of the same name (the seeded
- * `:quit` and `:abort` rely on this); any other name is validated against pi's
+ * `/quit` and `/abort` rely on this); any other name is validated against pi's
  * autocomplete provider — the only source that lists builtins — and sent to
  * pi as `/name args` when it lists the name exactly. In a room
  * (`room.ts`) such a line is the room's, and a registry command that does not
@@ -147,7 +147,7 @@ function executeLine(buffer: string, mode: ModeContext): void {
   if (command !== undefined) {
     if (room && !command.inRoom) {
       mode.ctx.ui.notify(
-        `:${name} works in the hub only: esc goes there`,
+        `/${name} works in the hub only: esc goes there`,
         "warning",
       );
       return;
@@ -172,7 +172,7 @@ function executeLine(buffer: string, mode: ModeContext): void {
   }
 
   const unknown = () => {
-    tell(mode.ctx, `unknown command: ${name}`, "error");
+    tell(mode.ctx, `unknown command: /${name}`, "error");
   };
   const provider = mode.autocomplete;
   if (provider === undefined) {
@@ -320,7 +320,7 @@ function styleTail(
   return out;
 }
 
-/** The `:` registry as completion items, in registration order. */
+/** The command-line registry as completion items, in registration order. */
 function registryItems(): AutocompleteItem[] {
   return [...modalRegistry().commands.values()]
     .filter((command) =>
@@ -335,7 +335,7 @@ function registryItems(): AutocompleteItem[] {
     }));
 }
 
-/** What the provider last answered, merged with the `:` registry. */
+/** What the provider last answered, merged with the command-line registry. */
 interface Suggestions {
   items: AutocompleteItem[];
   /** The provider's prefix, which `applyCompletion` needs for an argument. */
@@ -363,20 +363,21 @@ interface LineModeSpec {
   color: ModeDefinition["color"];
   /**
    * Leading text every line starts with and backspace cannot delete; it is
-   * never drawn, the mode box standing in for it. Empty for the `:` line.
+   * never drawn, the mode box standing in for it. Empty for the command line,
+   * which `/` opens and whose lines are typed without it.
    */
   prefix: string;
 }
 
 /**
- * The `:` command line. Buffer state lives in the returned instance's closure,
+ * The command-line command line. Buffer state lives in the returned instance's closure,
  * so each created mode is independent, and `onEnter` clears it — re-entering
  * after a cancel always starts from an empty line. Esc is not handled here: the
  * editor pops to normal before a mode ever sees it.
  *
  * Two strings matter: `typed`, what the user has entered, and the displayed
  * line, which is `typed` with the selected suggestion applied. Every change to
- * `typed` asks pi's provider for `/` + `typed` and merges the `:` registry in
+ * `typed` asks pi's provider for `/` + `typed` and merges the command-line registry in
  * front (fuzzy-filtered by the same function, registry names shadowing pi's,
  * and only while no argument has been started). A `!` line is pi's bash line
  * and asks only while its last token is an `@` file reference. The rows and
@@ -393,7 +394,7 @@ interface LineModeSpec {
  * cell — drawn inside the editor's own chrome, an input-box look-alike. The
  * real editor buffer is never touched: nothing here reads or writes the
  * editor's text, so a draft survives the whole cmd round-trip and simply
- * reappears when the surface stops being drawn. On the `:` line a first
+ * reappears when the surface stops being drawn. On the command line a first
  * token naming a registry command, or a pi command the provider has confirmed
  * for it (and keeps while that token stands), or a name row previewed by the
  * selection, is drawn in `COMMAND_COLOR`, as is the one verb token a
@@ -403,7 +404,7 @@ interface LineModeSpec {
 export function createCmdMode(): ModeDefinition {
   return createLineMode({
     name: "cmd",
-    entryKey: ":",
+    entryKey: "/",
     // Red, else pi's error red.
     color: { hue: ONE_DARK.red, fallback: "error" },
     prefix: "",
@@ -679,6 +680,9 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       }
       if (isPrintable(data)) {
         commit();
+        // The mode's box stands for the `/` that opened the line: a second
+        // one at its start would be no part of any command's name.
+        if (data === "/" && prefix === "" && typed === "") return;
         typed += data;
         request(mode);
         mode.requestRender();
@@ -692,7 +696,7 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       const line = displayedLine().slice(prefix.length);
       const tail = clipToTail(line, Math.max(0, width - 1));
       const cursor = CURSOR_MARKER + theme.inverse(" ");
-      // Only the `:` line is styled; the shell line and pi's `!` bash line
+      // Only the command line is styled; the shell line and pi's `!` bash line
       // are drawn raw, so neither ever goes through `theme.fg`.
       if (prefix !== "" || isBashLine(line)) return [tail + cursor];
       // Clipping happened on plain text, so the tail is a suffix of `line`

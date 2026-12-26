@@ -5,7 +5,7 @@
  * one cannot: the point of `session/worktrees` is where pi *starts* — at a bare
  * root, it lands in the default worktree — and pi reads its cwd once, at
  * startup. So this script builds a scratch bare-repo layout, starts pi
- * there with the worktree module, git mode, the modal substrate (for `:wt`), and the
+ * there with the worktree module, git mode, the modal substrate (for `/wt`), and the
  * harness loaded explicitly, and deletes the layout and its sessions again
  * when pi exits. The repository's own extension is not loaded.
  */

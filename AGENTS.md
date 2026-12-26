@@ -208,9 +208,9 @@ the loaded objective and are named `obj_*`. Where things live:
 - The input talks to one conversation: the hub's, or that of the room the user is in
   (`core/modal/room.ts`, which knows nothing of objectives). What is typed leaves the input only
   through a `Target`, taken when the key is pressed: what comes of it later goes there, wherever the
-  user is by then. A mode uses `mode.target`, a `:` command the `target` it is run with, and never
+  user is by then. A mode uses `mode.target`, a command of the command line the `target` it is run with, and never
   `pi.sendUserMessage`. What was typed in a room is never handed back to Pi as a line: what the hub
-  does for it is a call. A mode or `:` command heeds rooms by declaring `inRoom`; any other is
+  does for it is a call. A mode or a command of the command line heeds rooms by declaring `inRoom`; any other is
   refused in one. The editor runs every key it passes on in the context of its conversation
   (`press`), so a late submit, paste or `setText` finds it; what comes with no context is the hub's.
   What the hub asks waits until the user is out (`held.ts`), unless they started it from the room
@@ -313,7 +313,7 @@ the loaded objective and are named `obj_*`. Where things live:
   lock's token), and covers that alone. What else a
   session runs beside its conversation is `beside` in `index.ts`, which a hosted one announces to its
   hub: whatever new runs there is added to it.
-- `:obj` and the `o` mode's keys call the `/obj` handler (`SlashAlias.run`), never through Pi's queue,
+- `/obj` typed on the command line and the `o` mode's keys call the `/obj` handler (`SlashAlias.run`), never through Pi's queue,
   which loses the key that `movable` compares with. Nobody awaits such a call, and it may outlive its
   session: `runCommand` ends it quietly, `tell` reports what nobody waits for, and `assertLive`
   keeps it from beginning anything on the objectives, which are its successor's.
@@ -837,6 +837,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   room): whether it is hidden is the user's setting, read through `pi.getSettings()` (a room goes by
   what it was when its session began, and by its own `ctrl+t`) and never written, and while it is shown in the chat the working line stays Pi's own. An
   agent's log goes by its mode's `t` and has the thought on its last row while a reply streams.
+- The command line (`core/modal/cmdline.ts`) opens with `/` and with nothing else: a command is
+  typed as it is written, and every text of ours spells one with its `/`, those that only this
+  line knows too (`/hub`, `/abort`, `/quit`). Its buffer never holds that first `/`: one typed or
+  pasted at the start of the open line is the one that opened it. A name in its registry runs
+  from there and is never sent to the model.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
   chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
   every screen, in `core/modal/scroll.ts`.

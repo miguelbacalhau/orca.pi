@@ -1,6 +1,6 @@
 /**
  * The modal substrate's sibling-facing surface. Modules and extensions that
- * register a mode or a `:` command import from here and nowhere else:
+ * register a mode or a command-line command import from here and nowhere else:
  *
  * ```ts
  * import { registerMode } from "../modal/api.ts";
@@ -11,7 +11,7 @@
  * own `session_start` wiring runs.
  *
  * `registerSlashAlias` is the one helper built on top of the registry: it
- * registers a `:` command that dispatches to a `/` command of pi's, surviving
+ * registers a command-line command that dispatches to a `/` command of pi's, surviving
  * the extension re-import a worktree switch causes. An alias may carry a
  * `VerbTable`, the verbs the cmd line highlights after its name.
  * `createScreenMode` builds a mode whose full-height view is a stack of

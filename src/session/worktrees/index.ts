@@ -20,17 +20,17 @@ import { refreshWorktrees } from "./store.ts";
 /**
  * Session module of the orca.pi extension: bare-repo worktrees as a
  * first-class citizen. Registers `/worktree` (picker, switch, default, add, remove,
- * merge, init), `/commit`, the modal `:worktree` alias and its short form `:wt`,
+ * merge, init), `/commit`, the modal `/worktree` alias and its short form `/wt`,
  * the `--worktree <name>` flag, the git-voiced notices those commands leave in
  * the transcript, and the `session_start` hook that fills the
  * `worktrees` store from git and, at startup only, lands the session in a
  * worktree when pi was launched at the bare root.
  *
- * `:worktree` gets argument completion for free, because pi's provider looks
- * the `/` command up by the name typed on the `:` line; `:wt` is there for
+ * `/worktree` gets argument completion for free, because pi's provider looks
+ * the `/` command up by the name typed on the command line; `/wt` is there for
  * typing speed and completes nothing after its name, though it carries the
- * same verb table, so the cmd line highlights `:wt switch` like
- * `:worktree switch`.
+ * same verb table, so the cmd line highlights `/wt switch` like
+ * `/worktree switch`.
  */
 export default function worktreeExtension(pi: ExtensionAPI): void {
   pi.registerCommand("worktree", {
@@ -50,7 +50,7 @@ export default function worktreeExtension(pi: ExtensionAPI): void {
     type: "string",
   });
   const description =
-    "Worktrees: :worktree [switch|default|add|remove|merge|init] …";
+    "Worktrees: /worktree [switch|default|add|remove|merge|init] …";
   const verbs: VerbTable = { names: WORKTREE_VERBS };
   registerSlashAlias(pi, { name: "worktree", description, verbs });
   registerSlashAlias(pi, {

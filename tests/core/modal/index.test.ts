@@ -213,7 +213,7 @@ describe("session_start wiring", () => {
     start(wire(), ctx);
 
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
-    expect(modalRegistry().modes.get("cmd")?.entryKey).toBe(":");
+    expect(modalRegistry().modes.get("cmd")?.entryKey).toBe("/");
     expect(modalRegistry().modes.get("sh")?.entryKey).toBe("!");
     expect(modalRegistry().commands.get("abort")).toBeDefined();
     expect(modalRegistry().commands.get("quit")).toBeDefined();
@@ -252,7 +252,7 @@ describe("session_start wiring", () => {
     });
     const staleCmd: ModeDefinition = brandAsSeed({
       name: "cmd",
-      entryKey: ":",
+      entryKey: "/",
       handleInput: () => {},
     });
     const staleAbort = brandAsSeed({ name: "abort", execute: vi.fn() });
@@ -312,7 +312,7 @@ describe("session_start wiring", () => {
     });
     const staleCmd: ModeDefinition = brandAsSeed({
       name: "cmd",
-      entryKey: ":",
+      entryKey: "/",
       handleInput: () => {},
     });
     const staleAbort = brandAsSeed({ name: "abort", execute: vi.fn() });
@@ -360,7 +360,7 @@ describe("session_start wiring", () => {
     start(handler, second.ctx, "new");
     const editor = installedEditor(slot);
 
-    send(editor, ":", "a", "b", "o", "r", "t", ENTER);
+    send(editor, "/", "a", "b", "o", "r", "t", ENTER);
 
     expect(second.abort).toHaveBeenCalledOnce();
     expect(first.abort).not.toHaveBeenCalled();
@@ -474,7 +474,7 @@ describe("session_start wiring", () => {
 
     expect(setEditorComponent).toHaveBeenCalledOnce();
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
-    expect(modalRegistry().modes.get("cmd")?.entryKey).toBe(":");
+    expect(modalRegistry().modes.get("cmd")?.entryKey).toBe("/");
     expect(modalRegistry().modes.get("sub")).toBe(sibling);
     expect(modalRegistry().modes.size).toBe(5);
   });
@@ -504,10 +504,10 @@ describe("the installed editor, driven for real", () => {
     expect(labelRow(editor)).toContain("│ NORMAL │");
 
     // `:` reaches cmd mode, whose command line is the box's content region.
-    send(editor, ":");
+    send(editor, "/");
     const cmdRow = labelRow(editor);
     expect(cmdRow).toContain("│  CMD   │");
-    expect(cmdRow).not.toContain(":");
+    expect(cmdRow).not.toContain("/");
     send(editor, ESC);
 
     // `!` reaches shell mode, labelled SH so the box centers it.

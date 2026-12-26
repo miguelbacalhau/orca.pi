@@ -319,13 +319,13 @@ describe("what is typed in a room", () => {
     ["a file mention", ["i", "@", "a", ESC, "i", ENTER], ["@a"]],
     [
       "an alias of a slash command",
-      [":", ..."obj status", ENTER],
+      ["/", ..."obj status", ENTER],
       ["/obj status"],
     ],
-    ["a slash command", [":", ..."compact now", ENTER], ["/compact now"]],
-    ["a name nobody knows", [":", ..."nope", ENTER], ["/nope"]],
+    ["a slash command", ["/", ..."compact now", ENTER], ["/compact now"]],
+    ["a name nobody knows", ["/", ..."nope", ENTER], ["/nope"]],
     ["a shell command", ["!", ..."ls", ENTER], ["!ls"]],
-    ["a hidden shell command", [":", ..."!!ls", ENTER], ["!!ls"]],
+    ["a hidden shell command", ["/", ..."!!ls", ENTER], ["!!ls"]],
   ])("sends %s there, and nothing to the hub", async (_, keys, expected) => {
     const a = fakeRoom("a");
     enterRoom(a.room);
@@ -409,7 +409,7 @@ describe("what is typed in a room", () => {
     enterRoom(a.room);
     h.send(ESC);
     h.send("i", "h", "i", ENTER);
-    h.send(":", ..."obj status", ENTER);
+    h.send("/", ..."obj status", ENTER);
     h.send("!", ..."ls", ENTER);
     await flush();
     expect(h.hub).toEqual(["submit hi", "alias /obj status", "submit !ls"]);
@@ -420,13 +420,13 @@ describe("what is typed in a room", () => {
     const a = fakeRoom("a");
     enterRoom(a.room);
     h.send("g");
-    h.send(":", ..."foreign", ENTER);
+    h.send("/", ..."foreign", ENTER);
     h.send(ctrl("l"));
     await flush();
     expect(a.said).toEqual([
       "warning: GIT mode is about the hub: esc goes there",
-      "warning: :foreign works in the hub only: esc goes there",
-      'warning: "app.model.select" works in the hub only: :hub goes there',
+      "warning: /foreign works in the hub only: esc goes there",
+      'warning: "app.model.select" works in the hub only: /hub goes there',
     ]);
     expect([h.hub, a.sent]).toEqual([[], []]);
   });
@@ -464,12 +464,12 @@ describe("what is typed in a room", () => {
     expect(h.hub).toEqual([]);
   });
 
-  it("aborts the room's run with :abort, and puts what was queued back", async () => {
+  it("aborts the room's run with /abort, and puts what was queued back", async () => {
     const a = fakeRoom("a");
     a.state.back = "queued";
     enterRoom(a.room);
     h.send("i", ..."new", ESC);
-    h.send(":", ..."abort", ENTER);
+    h.send("/", ..."abort", ENTER);
     await flush();
     expect(a.acts).toEqual(["app.interrupt"]);
     expect(a.room.input.draft).toBe("queued\n\nnew");
@@ -491,19 +491,19 @@ describe("what is typed in a room", () => {
     a.state.answer = { refused: "/new takes no words" };
     enterRoom(a.room);
     h.send("i", ..."a draft", ESC);
-    h.send(":", ..."new please look at this", ENTER);
+    h.send("/", ..."new please look at this", ENTER);
     await flush();
     expect(a.sent).toEqual(["/new please look at this"]);
     expect(a.said).toEqual(["warning: /new takes no words"]);
     // In front of the draft, which stays.
     expect(a.room.input.draft).toBe("/new please look at this\n\na draft");
-    h.send(":", ..."new", ENTER);
+    h.send("/", ..."new", ENTER);
     await flush();
     expect(a.said).toHaveLength(2);
     expect(a.room.input.draft).toBe("/new please look at this\n\na draft");
     // One that was taken leaves nothing.
     a.state.answer = undefined;
-    h.send(":", ..."compact keep it", ENTER);
+    h.send("/", ..."compact keep it", ENTER);
     await flush();
     expect(a.room.input.draft).toBe("/new please look at this\n\na draft");
   });
@@ -514,21 +514,21 @@ describe("what is typed in a room", () => {
     a.state.answer = { refused: "Still starting" };
     enterRoom(a.room);
     h.send("i", ..."a draft", ESC);
-    h.send(":", ..."obj start with care", ENTER);
+    h.send("/", ..."obj start with care", ENTER);
     await flush();
     expect(a.sent).toEqual(["/obj start with care"]);
     expect(a.room.input.draft).toBe("/obj start with care\n\na draft");
-    h.send(":", ..."!make all", ENTER);
+    h.send("/", ..."!make all", ENTER);
     await flush();
     expect(a.sent.at(-1)).toBe("!make all");
     const draft = "!make all\n\n/obj start with care\n\na draft";
     expect(a.room.input.draft).toBe(draft);
     expect(a.said).toEqual(Array(2).fill("warning: Still starting"));
     // Neither has anything to give back without words, nor once it was taken.
-    h.send(":", ..."obj", ENTER);
+    h.send("/", ..."obj", ENTER);
     a.state.answer = undefined;
     await flush();
-    h.send(":", ..."obj start again", ENTER);
+    h.send("/", ..."obj start again", ENTER);
     await flush();
     expect(a.room.input.draft).toBe(draft);
     expect(h.hub).toEqual([]);
@@ -623,7 +623,7 @@ describe("what is typed in a room", () => {
       return { items: [{ value: "compact", label: "" }], prefix: "" };
     };
     h.editor.setAutocompleteProvider?.(slow);
-    h.send(":", ..."compact secret", ENTER);
+    h.send("/", ..."compact secret", ENTER);
     enterRoom(a.room);
     list();
     await flush();
@@ -631,7 +631,7 @@ describe("what is typed in a room", () => {
     // A room takes its own at once, and says what became of it there.
     const answered: ((sent: Sent) => void)[] = [];
     a.room.send = () => new Promise((resolve) => answered.push(resolve));
-    h.send(":", ..."compact", ENTER, "i", ..."line", ENTER);
+    h.send("/", ..."compact", ENTER, "i", ..."line", ENTER);
     enterRoom(b.room);
     for (const answer of answered) answer({ refused: "Not now" });
     await flush();
@@ -650,11 +650,11 @@ describe("what is typed in a room", () => {
     );
     const a = fakeRoom("a");
     enterRoom(a.room);
-    h.send(":", ..."summary private", ENTER);
+    h.send("/", ..."summary private", ENTER);
     await flush();
     expect([a.sent, h.hub]).toEqual([["/summary private"], []]);
     leaveRoom();
-    h.send(":", ..."summary", ENTER);
+    h.send("/", ..."summary", ENTER);
     await flush();
     expect([a.sent.length, h.hub]).toEqual([1, ["/summary"]]);
   });
@@ -715,7 +715,7 @@ describe("what is typed in a room", () => {
         return { items: [{ value: "compact", label: "" }], prefix: "" };
       },
     });
-    h.send("i", ctrl("v"), ESC, ":", ..."compact", ENTER);
+    h.send("i", ctrl("v"), ESC, "/", ..."compact", ENTER);
     h.reload();
     read();
     list();
@@ -969,7 +969,7 @@ describe("the question that what is typed in the hub is sent with", () => {
         if (data === "s") dispatch("obj", "/obj start", mode.target);
       },
     });
-    h.send(":", ..."obj start", ENTER);
+    h.send("/", ..."obj start", ENTER);
     read();
     h.send("v", "s");
     expect(given).toEqual(["start: q1", "start: undefined"]);
@@ -992,7 +992,7 @@ describe("the question that what is typed in the hub is sent with", () => {
     read();
     h.send("i", ..."go", ENTER);
     // A command typed there is handed on with it too.
-    h.send(":", ..."obj start", ENTER);
+    h.send("/", ..."obj start", ENTER);
     asking = undefined;
     h.send("i", ..."go", ALT_ENTER);
     await flush();
@@ -1149,7 +1149,7 @@ describe("a mode with a note under what it sends", () => {
     h.send("l", ..."/x", ENTER, ctrl("c"), "!", ENTER);
     expect(h.hub).toEqual([]);
     expect(h.notes).toHaveLength(2);
-    h.send(ESC, ":", ..."foreign", ENTER, "!", ..."ls", ENTER);
+    h.send(ESC, "/", ..."foreign", ENTER, "!", ..."ls", ENTER);
     expect(h.hub).toEqual(["foreign", "submit !ls"]);
   });
 
@@ -1192,10 +1192,10 @@ describe("going in and out", () => {
     expect(h.editor.getText()).not.toContain("sent in a");
   });
 
-  it("goes out with esc from normal mode, where it leads from any other, and with :hub", () => {
+  it("goes out with esc from normal mode, where it leads from any other, and with /hub", () => {
     const a = fakeRoom("a");
     enterRoom(a.room);
-    for (const key of ["i", ":", "!"]) {
+    for (const key of ["i", "/", "!"]) {
       h.send(key, ESC);
       expect(currentRoom()).toBe(a.room);
       expect(h.screen()).toContain("NORMAL");
@@ -1206,7 +1206,7 @@ describe("going in and out", () => {
     // A key of no meaning here.
     h.send(ctrl("r"));
     expect(currentRoom()).toBe(a.room);
-    h.send(":", ..."hub", ENTER);
+    h.send("/", ..."hub", ENTER);
     expect(currentRoom()).toBeUndefined();
     expect([a.sent, a.acts, h.hub]).toEqual([[], [], []]);
   });
@@ -1445,7 +1445,7 @@ describe("questions and dialogs beside a room", () => {
       },
     });
     enterRoom(a.room);
-    h.send(":", ..."ask", ENTER);
+    h.send("/", ..."ask", ENTER);
     await flush();
     await flush();
     expect(h.hub).toEqual(["input From here"]);
@@ -1498,7 +1498,7 @@ describe("a reload", () => {
     // From the hub as well, whose draft would get it.
     leaveRoom();
     h.editor.setAutocompleteProvider?.(provider("reload"));
-    h.send(":", ..."reload", ENTER);
+    h.send("/", ..."reload", ENTER);
     await flush();
     expect([h.notes, h.hub]).toEqual([[WAIT], []]);
     read();
@@ -1527,9 +1527,9 @@ describe("a reload", () => {
 
 describe("quitting", () => {
   // `ctx.shutdown()` only asks Pi to end once its turn is over: the keys end
-  // it through Pi's own exit, which does not wait, and so does `:quit`.
+  // it through Pi's own exit, which does not wait, and so does `/quit`.
   it.each<[string, string[]]>([
-    [":quit", [":", ..."quit", ENTER]],
+    ["/quit", ["/", ..."quit", ENTER]],
     ["ctrl+d", [ctrl("d")]],
     ["ctrl+c twice", [ctrl("c"), ctrl("c")]],
   ])("with %s ends Pi at once, in the hub and in a room", (_, keys) => {
@@ -1560,7 +1560,7 @@ describe("quitting", () => {
 
   it("goes by the action Pi has for its exit where it set no handler for the key", () => {
     h.editor.onCtrlD = undefined;
-    h.send(":", ..."quit", ENTER);
+    h.send("/", ..."quit", ENTER);
     expect(h.hub).toEqual(["abort", "app.exit"]);
   });
 });
@@ -1780,7 +1780,7 @@ describe("what there is to read beside a conversation", () => {
     h.send("i", "x");
     await frame();
     expect(shown()).toHaveLength(0);
-    h.send(ESC, ":");
+    h.send(ESC, "/");
     expect(shown()).toHaveLength(1);
   });
 

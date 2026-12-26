@@ -588,7 +588,7 @@ describe("an objective the user is in", () => {
     h.change(a, { name: "exited", reason: "The session was killed" });
     expect(screen()).toContain("Something said");
     expect(screen()).toContain("The session ended: The session was killed");
-    expect(screen()).toContain(":obj open stream-export opens it again");
+    expect(screen()).toContain("/obj open stream-export opens it again");
     expect(screen()).toContain("· ended");
     expect(room().send("hi", "prompt")).toEqual({
       refused: expect.stringContaining("not running"),
@@ -809,7 +809,7 @@ describe("an objective the user is in", () => {
     expect(screen()).toContain(
       'The session did not start: "pi" is not on PATH',
     );
-    expect(screen()).toContain(":obj open stream-export");
+    expect(screen()).toContain("/obj open stream-export");
   });
 
   it("gives the footer the statuses of its session, and who else waits, over a reload too", async () => {
@@ -2821,7 +2821,7 @@ describe("/obj in a hub", () => {
       expect(loadObjective(f.repo, key).archive).toBeDefined();
       expect(path.basename(room().id)).toBe(key);
       expect(pi.said().join("\n")).toContain(
-        "is archived: :hub goes to the hub",
+        "is archived: /hub goes to the hub",
       );
     } finally {
       detachRoomHost(editor);

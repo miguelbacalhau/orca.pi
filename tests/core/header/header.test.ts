@@ -17,7 +17,7 @@ const theme = {
 } as unknown as Theme;
 const hints = () => [
   { key: "o", description: "objectives" },
-  { key: ":obj new", description: "start an objective" },
+  { key: "/obj new", description: "start an objective" },
 ];
 const plain = (rows: string[]) =>
   rows.map((row) => stripTerminalSequences(row));
@@ -46,7 +46,7 @@ describe("orca greeting header", () => {
     const beside = rows.slice(wordmark).join("\n");
     expect(beside).toContain("on pi v1.2.3");
     expect(beside).toMatch(/o +objectives/);
-    expect(beside).toMatch(/:obj new +start an objective/);
+    expect(beside).toMatch(/\/obj new +start an objective/);
     expect(theme.fg).toHaveBeenCalledWith("accent", "▓████");
     expect(theme.fg).toHaveBeenCalledWith("dim", "░░░░░░");
   });
@@ -73,7 +73,7 @@ describe("orca greeting header", () => {
     }
   });
 
-  it("lists the objective view's key and :obj new from the live registry", () => {
+  it("lists the objective view's key and /obj new from the live registry", () => {
     let start:
       | ((e: SessionStartEvent, ctx: ExtensionContext) => void)
       | undefined;
@@ -92,8 +92,8 @@ describe("orca greeting header", () => {
     const header = factory({ terminal: { rows: 50 } }, theme);
     const rows = plain(header.render(120)).join("\n");
     expect(rows).toMatch(/o +objectives/);
-    expect(rows).toMatch(/:obj new +start an objective/);
-    expect(rows).not.toContain(":orca");
+    expect(rows).toMatch(/\/obj new +start an objective/);
+    expect(rows).not.toContain("/orca");
   });
 
   it("installs the header only in the TUI", () => {

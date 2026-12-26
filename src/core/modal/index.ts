@@ -87,7 +87,7 @@ function modeConflicts(def: ModeDefinition): string[] {
 /** What blocks seeding this command, or empty when the way is clear. */
 function commandConflicts(def: CommandDefinition): string[] {
   const claim = commandByName(def.name);
-  return claim === undefined || isSeed(claim) ? [] : [`command ":${def.name}"`];
+  return claim === undefined || isSeed(claim) ? [] : [`command "/${def.name}"`];
 }
 
 /**
@@ -95,7 +95,7 @@ function commandConflicts(def: CommandDefinition): string[] {
  * one of their names or entry keys. Whatever is left holding either got past
  * the conflict check, so it is this substrate's own seed from an earlier
  * evaluation — possibly registered under a name this build no longer uses
- * while still claiming `i` or `:`. Matching on the entry key too is what keeps
+ * while still claiming `i` or `/`. Matching on the entry key too is what keeps
  * such a survivor from tripping `registerMode`'s duplicate-key check mid-write.
  */
 function displacedModeNames(modes: ModeDefinition[]): string[] {
@@ -171,7 +171,7 @@ function seedRegistry(): void {
  * Installs a factory closed over *this* event's context. `session_start` also
  * fires on reload, new, resume, and fork, each carrying a fresh
  * `ExtensionContext`, so keeping the first factory would leave every mode and
- * `:` command aborting and shutting down through a stale context.
+ * command-line command aborting and shutting down through a stale context.
  *
  * The delegation base is the factory that held the slot before this substrate
  * first took it, remembered across those re-installs. A factory carrying the

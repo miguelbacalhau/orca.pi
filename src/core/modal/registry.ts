@@ -109,13 +109,13 @@ export function unregisterMode(name: string): boolean {
 }
 
 /**
- * Register a `:` command. Throws on a duplicate name, leaving the earlier
+ * Register a command-line command. Throws on a duplicate name, leaving the earlier
  * registration in place.
  */
 export function registerCommand(def: CommandDefinition): void {
   const registry = modalRegistry();
   if (registry.commands.has(def.name)) {
-    throw new Error(`command "${def.name}" is already registered`);
+    throw new Error(`command "/${def.name}" is already registered`);
   }
   registry.commands.set(def.name, def);
 }

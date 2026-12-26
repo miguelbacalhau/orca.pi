@@ -405,7 +405,7 @@ export function createObjCommand(
       if (movable(from)) leaveRoom();
       else
         ctx.ui.notify(
-          `${objective.title} is archived: :hub goes to the hub`,
+          `${objective.title} is archived: /hub goes to the hub`,
           "info",
         );
     }
@@ -797,7 +797,7 @@ export function createObjCommand(
       if (!running) {
         ctx.ui.notify(
           key === loadedObjective(repo)
-            ? `${title} is this conversation's own: :quit ends it`
+            ? `${title} is this conversation's own: /quit ends it`
             : (ownedElsewhere(repo, key) ?? `No session of ${title} runs`),
           "info",
         );

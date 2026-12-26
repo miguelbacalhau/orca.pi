@@ -19,7 +19,7 @@ function hints(): HeaderHint[] {
     const key = modeByName(mode)?.entryKey;
     return key === undefined ? [] : [{ key, description }];
   });
-  return [...keys, { key: ":obj new", description: "start an objective" }];
+  return [...keys, { key: "/obj new", description: "start an objective" }];
 }
 
 /** Replace pi's startup header with the orca greeting in each new session. */

@@ -12,7 +12,7 @@ import {
 import modal from "../../src/core/modal/index.ts";
 
 /**
- * The document beside the chat, by hand: `:viewer-demo plan` offers a new
+ * The document beside the chat, by hand: `/viewer-demo plan` offers a new
  * plan, `spec` the spec, `none` nothing, `fill` writes chat rows to wrap, and
  * `room` goes into a room with a plan of its own, where the same do the same. In normal mode `p` and `s` open them, `j`/`k`
  * and `J`/`K` scroll, `esc` closes; the wheel scrolls whatever it is over.
@@ -56,7 +56,7 @@ function source(name: string) {
         ? made.spec()
         : plan > 0
           ? made.plan()
-          : "It has no plan yet: :viewer-demo plan makes one",
+          : "It has no plan yet: /viewer-demo plan makes one",
   };
   return {
     presents,
@@ -86,7 +86,7 @@ export default function viewerDemo(pi: ExtensionAPI): void {
     } as unknown as Room["autocomplete"],
     send(text) {
       said.push(`you: ${text}`);
-      // A room gets a `:` command of Pi's as the line it is.
+      // A room gets a command-line command of Pi's as the line it is.
       const what = text.trim().replace(/^\/viewer-demo\s+/, "");
       if (what === "plan" || what === "spec") inRoom.offer(what);
       else if (what === "none") inRoom.offer(undefined);

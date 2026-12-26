@@ -1,16 +1,20 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerCommand } from "./registry.ts";
+import { commandByName, registerCommand } from "./registry.ts";
 import type { Target } from "./room.ts";
-import type { VerbTable } from "./types.ts";
+import type { CommandDefinition, VerbTable } from "./types.ts";
 
-/** What a `:` alias of a slash command needs to know. */
+/** Marks a command that `registerSlashAlias` made, over every load of the extension. */
+const ALIAS = Symbol.for("orca.pi/modal-alias-made");
+type Made = CommandDefinition & { [ALIAS]?: true };
+
+/** What a command-line alias of a slash command needs to know. */
 export interface SlashAlias {
-  /** The `:` name, without the colon. */
+  /** The name on the command line, without the slash. */
   name: string;
   /** The `/` command it dispatches to, without the slash; defaults to `name`. */
   target?: string;
   description: string;
-  /** The verbs the cmd-line renderer highlights after `:name`; omit for none. */
+  /** The verbs the cmd-line renderer highlights after `/name`; omit for none. */
   verbs?: VerbTable;
   /**
    * Does in the hub what the command does, called with its arguments while the
@@ -54,7 +58,7 @@ function anchor(name: string): AliasAnchor | undefined {
 export function dispatch(name: string, line: string, target: Target): void {
   const send = anchor(name);
   if (send === undefined) {
-    throw new Error(`alias ":${name}" has no dispatcher`);
+    throw new Error(`alias "/${name}" has no dispatcher`);
   }
   send(line, target);
 }
@@ -65,15 +69,15 @@ function verbsOf(name: string): VerbTable | undefined {
 }
 
 /**
- * Registers `:<name>` as an alias of `/<target>`: `:name args` sends the line
+ * Registers `/<name>` on the command line as an alias of `/<target>`: `/name args` sends the line
  * `/target args` into the conversation the input talks to as a user message,
- * and a bare `:name` sends `/target`. Which conversation that is comes with
+ * and a bare `/name` sends `/target`. Which conversation that is comes with
  * the line: this module may be another extension's copy, which knows no room.
  * In the hub an alias with a `run` calls that instead.
  *
  * The modal registry outlives this module's evaluation — it is anchored on
  * `globalThis`, and a worktree switch re-imports the whole extension — so a
- * `:` command registered by an earlier evaluation survives with a stale `pi`
+ * command-line command registered by an earlier evaluation survives with a stale `pi`
  * in its closure. The registered `execute` therefore closes over nothing:
  * it reads the dispatcher from the alias's anchor at call time, and every
  * call of this function installs the live `pi.sendUserMessage` there first.
@@ -91,7 +95,7 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
   const holder = globalThis as Record<symbol, AliasAnchor | undefined>;
   const send: AliasAnchor = (line, to) => {
     // A definition of an older build knows no conversation, and none is guessed.
-    if (!to) throw new Error(`:${name} is of an older Orca: restart Pi`);
+    if (!to) throw new Error(`/${name} is of an older Orca: restart Pi`);
     void to.deliver(line, "prompt", (line, question) => {
       if (alias.run) alias.run(line.slice(target.length + 1).trim(), question);
       else pi.sendUserMessage(line, { expandPromptTemplates: true });
@@ -100,7 +104,7 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
   send.verbs = alias.verbs;
   holder[anchorKey(name)] = send;
   try {
-    registerCommand({
+    const made: Made = {
       name,
       description,
       inRoom: true,
@@ -109,10 +113,15 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
         dispatch(name, rest === "" ? `/${target}` : `/${target} ${rest}`, to);
       },
       verbs: () => verbsOf(name),
-    });
+      [ALIAS]: true,
+    };
+    registerCommand(made);
   } catch {
     // Already registered by an earlier evaluation of the extension in this
     // process; that definition reads the dispatcher and the verb table
-    // installed just above.
+    // installed just above. What it says of itself is this load's: only
+    // of one that an alias made, not of another extension's of that name.
+    const kept = commandByName(name) as Made | undefined;
+    if (kept?.[ALIAS]) kept.description = description;
   }
 }

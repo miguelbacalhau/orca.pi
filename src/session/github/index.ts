@@ -13,7 +13,7 @@ import { registerPrTool } from "./tool.ts";
 
 /**
  * Session module of the orca.pi extension: the active worktree's pull request,
- * through `gh`. Registers `/pr`, the modal `:pr` alias, the git-voiced
+ * through `gh`. Registers `/pr`, the modal `/pr` alias, the git-voiced
  * notices `/pr` leaves in the transcript, and `pr_open`, by which a reply to
  * the draft `/pr create` put in the chat opens it, and deliberately
  * registers no `session_start` handler — every session replacement, a
@@ -32,10 +32,10 @@ export default function githubExtension(pi: ExtensionAPI): void {
   registerSlashAlias(pi, {
     name: "pr",
     description:
-      "Pull requests: :pr [show|comments|checks|web|refresh|create|ready] …",
+      "Pull requests: /pr [show|comments|checks|web|refresh|create|ready] …",
     verbs: {
       names: PR_VERBS,
-      // `:pr #123 show`: the number is an argument the verb follows — the
+      // `/pr #123 show`: the number is an argument the verb follows — the
       // same test `leadingNumber` applies in commands.ts, without its shift.
       leadingArgument: (word) => /^#?\d+$/.test(word),
     },
