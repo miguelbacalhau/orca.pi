@@ -11,8 +11,10 @@ import { VERSION_STATUS } from "../../../src/core/footer/api.ts";
 import {
   describeVersion,
   hasCommit,
+  loadedVersion,
   runningVersion,
   versionLabel,
+  versionLine,
 } from "../../../src/session/version/api.ts";
 import wireVersion from "../../../src/session/version/index.ts";
 import { readVersion } from "../../../src/session/version/read.ts";
@@ -79,6 +81,9 @@ describe("which Orca runs", () => {
     expect(versionLabel(clean)).toBe(clean.commit);
     expect(describeVersion(clean)).toBe(
       `Orca: ${clean.commit} of ${date} (${clone})`,
+    );
+    expect(versionLine(clean)).toBe(
+      `Orca ${clean.commit} of ${date} · ${clone}`,
     );
 
     // A file git does not track is none of the code that runs.
@@ -186,6 +191,8 @@ describe("which Orca runs", () => {
     const first = session();
     start({}, first.ctx);
     const version = await runningVersion(pi);
+    // A frame takes it without waiting, once it was read.
+    expect(loadedVersion()).toBe(version);
     expect(version.root).toBe(fs.realpathSync(path.resolve(".")));
     expect(version.release).toBe(
       JSON.parse(fs.readFileSync("package.json", "utf8")).version,

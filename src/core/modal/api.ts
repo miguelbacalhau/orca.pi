@@ -17,7 +17,9 @@
  * `createScreenMode` builds a mode whose full-height view is a stack of
  * screens: a root plus the details pushed from it, popped one at a time by
  * Escape; one with a `scroll` gets the wheel and Pi's keys for its chat. A
- * mode's color is a `core/theme` `ModeColor`.
+ * screen declares its keys once (`Key`, `KeyGroup`): `runKey` calls them,
+ * `screenHints` is its last row, and `?` shows them all. `moveCursor` is how
+ * every list's cursor moves. A mode's color is a `core/theme` `ModeColor`.
  * `createInsertMode` builds a mode that is insert with a note under what it
  * sends, and `markMessages` has a chat lead every message of the user's with a chip,
  * which names that mode in the note's place.
@@ -49,6 +51,14 @@ export {
 } from "./alias.ts";
 export { createInsertMode, MODE_LABEL_WIDTH } from "./editor.ts";
 export { hubWaits } from "./held.ts";
+export {
+  type Key,
+  type KeyGroup,
+  keyHints,
+  runKey,
+  screenHints,
+  type WayOut,
+} from "./keys.ts";
 export { markMessages } from "./note.ts";
 export {
   confirm,
@@ -92,6 +102,7 @@ export {
 } from "./room.ts";
 export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
 export {
+  moveCursor,
   PAGE_HINT,
   SCROLL_HINT,
   type Scroll,

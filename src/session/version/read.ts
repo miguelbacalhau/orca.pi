@@ -94,6 +94,11 @@ export function describeVersion(version: RunningVersion): string {
   return `Orca: ${versionSays(version)} (${version.root})`;
 }
 
+/** The same for the last row of a mode's `?` screen, which is no finding: `Orca 110263d of 2026-12-25 · /path`. */
+export function versionLine(version: RunningVersion): string {
+  return `Orca ${versionSays(version)} · ${version.root}`;
+}
+
 /**
  * Whether the Orca of `version` holds `commit` in its history: what was seen
  * on that commit was seen on an older Orca. False wherever git does not say

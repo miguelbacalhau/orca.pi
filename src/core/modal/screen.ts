@@ -1,7 +1,9 @@
 import type { ModeColor } from "../theme/api.ts";
+import { keysScreen, offeredBy } from "./keys.ts";
 import type {
   ModeContext,
   ModeDefinition,
+  Offered,
   Screen,
   ScreenStack,
 } from "./types.ts";
@@ -13,6 +15,10 @@ export interface ScreenModeSpec {
   color?: ModeColor;
   /** See `ModeDefinition.inRoom`. */
   inRoom?: boolean;
+  /** What the `?` screen calls the mode. Default: its name, with a capital. */
+  title?: string;
+  /** Which Orca runs, for the last row of the `?` screen. */
+  about?(): string | undefined;
   /** A fresh root screen, made on every entry into the mode. */
   root: () => Screen;
   /** Runs before the root is entered. */
@@ -26,7 +32,8 @@ export interface ScreenModeSpec {
  * top screen takes every keystroke and every frame; Escape asks it first,
  * then pops it, and from the root leaves the mode. Entering the mode starts
  * on a fresh root, and leaving unwinds whatever was pushed, so no detail
- * survives a visit. Between visits the stack is empty and a root is made on
+ * survives a visit. `?` pushes the keys of the screen that is up, where it
+ * declares them (`Screen.keys`). Between visits the stack is empty and a root is made on
  * demand, which keeps `current` total for a caller that renders or keys the
  * definition outside a visit.
  */
@@ -34,6 +41,9 @@ export function createScreenMode(
   spec: ScreenModeSpec,
 ): ModeDefinition & { screens: ScreenStack } {
   let stack: Screen[] = [];
+  const nothing: Offered = new Map();
+  /** What the frame on screen offered, of the screen that is up. */
+  let offered = nothing;
 
   const top = (): Screen => {
     const current = stack.at(-1);
@@ -56,8 +66,12 @@ export function createScreenMode(
     get depth() {
       return Math.max(1, stack.length);
     },
+    get offered() {
+      return offered;
+    },
     push(screen, mode) {
-      top();
+      top().onCover?.();
+      offered = nothing;
       stack.push(screen);
       screen.onEnter?.(mode);
       mode.requestRender();
@@ -65,11 +79,15 @@ export function createScreenMode(
     pop(mode) {
       if (stack.length <= 1) return false;
       stack.pop()?.onExit?.(mode);
+      // The screen that is up again has not drawn the frame on screen.
+      offered = nothing;
+      top().onCover?.();
       mode.requestRender();
       return true;
     },
     reset(mode) {
       unwind(mode);
+      offered = nothing;
       const root = spec.root();
       stack = [root];
       root.onEnter?.(mode);
@@ -93,10 +111,29 @@ export function createScreenMode(
       return screens.pop(mode);
     },
     handleInput(data, mode) {
-      top().handleInput(data, mode);
+      const screen = top();
+      // The keys of the screen that is up, as it has them now.
+      if (data === "?" && screen.keys) {
+        screens.push(
+          keysScreen(
+            spec.title ??
+              `${spec.name.slice(0, 1).toUpperCase()}${spec.name.slice(1)}`,
+            spec.color ?? "accent",
+            screen.keys(),
+            spec.about?.(),
+          ),
+          mode,
+        );
+        return;
+      }
+      screen.handleInput(data, mode);
     },
     renderScreen(width, height, theme) {
-      return top().render(width, height, theme);
+      const screen = top();
+      const lines = screen.render(width, height, theme);
+      // After the frame, so that it is of what the frame drew selected.
+      offered = offeredBy(screen.keys?.() ?? []);
+      return lines;
     },
     scroller: () => top().scroll,
   };

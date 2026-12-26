@@ -6,17 +6,24 @@ import {
 } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
+  beside,
   columnWidths,
   fill,
   fitColumns,
   grid,
+  hintRow,
+  listBox,
+  listHeight,
   padCell,
   padTo,
   plainText,
+  screenOf,
   section,
   shape,
+  textBox,
   visibleText,
   windowed,
+  withPreview,
   wordsCapped,
   wordsWithin,
 } from "../../../src/core/layout/api.ts";
@@ -232,5 +239,317 @@ describe("plainText", () => {
     );
     expect(plainText("lone\x1b esc \x9b[2J c1")).toBe("lone esc [2J c1");
     expect(plainText("plain")).toBe("plain");
+  });
+});
+
+/** Every size a terminal may have, the tiny ones included. */
+const SIZES: [number, number][] = [
+  [120, 30],
+  [119, 30],
+  [80, 24],
+  [80, 18],
+  [40, 8],
+  [12, 4],
+  [6, 3],
+  [3, 2],
+  [1, 1],
+  [0, 0],
+];
+const exact = (lines: string[], width: number, height: number): void => {
+  expect(lines).toHaveLength(height);
+  for (const line of lines) expect(visibleWidth(line)).toBe(width);
+};
+
+describe("the hint row", () => {
+  const { theme } = spyTheme();
+  const RIGHT = ["? keys", "esc close"];
+  const text = (left: string[], width: number) =>
+    stripTerminalSequences(hintRow(left, RIGHT, width, theme));
+
+  it("has what acts on the left and the way out at the right end", () => {
+    const row = text(["enter open", "x hide"], 60);
+    expect(row).toHaveLength(60);
+    expect(row.startsWith(" enter open · x hide ")).toBe(true);
+    expect(row.endsWith("? keys · esc close ")).toBe(true);
+  });
+
+  it("drops the least needed whole, and never the way out", () => {
+    expect(text(["enter open", "x hide"], 38).trim()).toMatch(
+      /^enter open {2,}\? keys · esc close$/,
+    );
+    expect(text(["enter open", "x hide"], 30).trim()).toBe(
+      "? keys · esc close",
+    );
+    // The right end stays whole down to its own columns: its margin goes first.
+    expect(text(["enter open"], 19)).toBe("? keys · esc close ");
+    expect(text(["enter open"], 18)).toBe("? keys · esc close");
+    expect(text(["enter open"], 17).trim()).toBe("esc close");
+    // Then the keys screen goes, and escape is said to the last column.
+    expect(text(["enter open"], 12).trim()).toBe("esc close");
+    expect(text(["enter open"], 10)).toBe("esc close ");
+    expect(text(["enter open"], 5)).toBe("esc c");
+    expect(text(["enter open"], 0)).toBe("");
+  });
+
+  it("always says escape, at every width that has room for the word", () => {
+    for (let width = 3; width <= 140; width++) {
+      const row = text(
+        ["enter open", "x hide", "a archive", "c config"],
+        width,
+      );
+      expect(visibleWidth(row)).toBe(width);
+      expect(row).toContain("esc");
+    }
+  });
+});
+
+describe("a list in its box", () => {
+  const rows = ["one", "two", "three", "four", "five", "six"];
+  const draw = (over: Partial<Parameters<typeof listBox>[3]> = {}) => {
+    const { theme, bg } = spyTheme();
+    const frame = listBox("Things · 6", rows, theme, {
+      width: 30,
+      height: 8,
+      focused: true,
+      cursor: 1,
+      ...over,
+    });
+    return { ...frame, text: frame.lines.map(stripTerminalSequences), bg };
+  };
+
+  it("marks the cursor's row with › and the bar while it has the focus", () => {
+    const frame = draw();
+    expect(frame.text[0]).toMatch(/^┌ Things · 6 ─+┐$/);
+    expect(frame.text[1]).toMatch(/^│ {3}one +│$/);
+    expect(frame.text[2]).toMatch(/^│ › two +│$/);
+    expect(frame.shown).toBe(1);
+    expect(frame.room).toBe(6);
+    expect(frame.bg).toHaveBeenCalledTimes(1);
+    expect(frame.lines[2]).toContain("\x1b[7m");
+  });
+
+  it("keeps a › without the bar while another box has the focus", () => {
+    const frame = draw({ focused: false });
+    expect(frame.text[2]).toMatch(/^│ › two +│$/);
+    expect(frame.bg).not.toHaveBeenCalled();
+    expect(frame.shown).toBe(1);
+  });
+
+  it("keeps what is said of the whole list on its last rows, and a row for the list", () => {
+    const frame = draw({ aside: ["2 left out"], height: 6 });
+    expect(frame.text.at(-2)).toMatch(/^│ 2 left out +│$/);
+    expect(frame.room).toBe(3);
+    expect(frame.text.join("\n")).toContain("› two");
+    expect(frame.text.join("\n")).toContain("more");
+    // One row inside: the list has it, and the aside waits.
+    const tight = draw({ aside: ["2 left out"], height: 3 });
+    expect(tight.text[1]).toMatch(/^│ › two +│$/);
+    expect(tight.shown).toBe(1);
+  });
+
+  it("says once that it is empty, and shows no cursor", () => {
+    const { theme } = spyTheme();
+    const frame = listBox("Things", [], theme, {
+      width: 30,
+      height: 5,
+      focused: true,
+      cursor: 0,
+      empty: "Nothing here.",
+    });
+    const text = frame.lines.map(stripTerminalSequences);
+    expect(text[1]).toMatch(/^│ Nothing here\. +│$/);
+    expect(text.join("\n")).not.toContain("›");
+    expect(frame.shown).toBe(-1);
+  });
+
+  it("says that it is empty in one row, though an item would take two, and before what is said of the list", () => {
+    const { theme } = spyTheme();
+    const said = (height: number, aside: string[] = []) =>
+      listBox("Things", [], theme, {
+        width: 30,
+        height,
+        span: 2,
+        empty: "Nothing here.",
+        aside,
+      }).lines.map(stripTerminalSequences);
+    expect(said(3)[1]).toMatch(/^│ Nothing here\. +│$/);
+    expect(said(3, ["2 left out"])[1]).toMatch(/^│ Nothing here\. +│$/);
+    const both = said(4, ["2 left out"]);
+    expect(both[1]).toMatch(/^│ Nothing here\. +│$/);
+    expect(both[2]).toMatch(/^│ 2 left out +│$/);
+    expect(said(2).join("\n")).not.toContain("Nothing");
+  });
+
+  it("gives an item of two rows the bar on both, and windows by items", () => {
+    const frame = draw({ span: 2, height: 8, cursor: 2 });
+    expect(frame.room).toBe(3);
+    expect(frame.bg).toHaveBeenCalledTimes(2);
+    expect(frame.shown).toBe(2);
+    const at = frame.text.findIndex((line) => line.includes("› five"));
+    expect(frame.text[at + 1]).toMatch(/^│ {3}six +│$/);
+  });
+
+  it("shows no cursor that it has no row for, and is exact at every size", () => {
+    for (const [width, height] of SIZES) {
+      const frame = draw({ width, height, aside: ["left out"] });
+      exact(frame.lines, width, height);
+      if (height < 3 || width < 6) expect(frame.shown).toBe(-1);
+      else
+        expect(frame.text.some((line) => line.includes("›"))).toBe(
+          frame.shown === 1,
+        );
+    }
+  });
+
+  it("wants its rows, a blank one and its asides, between its borders", () => {
+    expect(listHeight(3)).toBe(5);
+    expect(listHeight(3, 1)).toBe(7);
+    expect(listHeight(0)).toBe(3);
+    expect(listHeight(4, 0, 2)).toBe(10);
+  });
+});
+
+describe("a text in its box", () => {
+  const text = Array.from({ length: 20 }, (_, index) => `line ${index}`);
+  it("scrolls, never past the end, and counts what is below", () => {
+    const { theme } = spyTheme();
+    const draw = (offset: number) => {
+      const frame = textBox("A text", text, offset, theme, {
+        width: 30,
+        height: 7,
+        focused: true,
+      });
+      return { ...frame, text: frame.lines.map(stripTerminalSequences) };
+    };
+    const top = draw(0);
+    expect(top.room).toBe(5);
+    expect(top.text[1]).toMatch(/^│ line 0 +│$/);
+    expect(top.text.at(-1)).toMatch(/15 more below ─┘$/);
+    expect(top.below).toBe(15);
+    const end = draw(999);
+    expect(end.offset).toBe(15);
+    expect(end.below).toBe(0);
+    // A box that no key scrolls says how much is left out to whoever asks, not in its border.
+    const still = textBox("A text", text, 0, theme, {
+      width: 30,
+      height: 7,
+      counted: false,
+    });
+    expect(still.below).toBe(15);
+    expect(stripTerminalSequences(still.lines.at(-1) ?? "")).toMatch(/^└─+┘$/);
+    expect(end.text.at(-2)).toMatch(/^│ line 19 +│$/);
+    expect(end.text.at(-1)).toMatch(/^└─+┘$/);
+  });
+
+  it("wraps a long row, keeps a blank one, and pins its asides", () => {
+    const { theme } = spyTheme();
+    const frame = textBox(
+      "A text",
+      ["one two three four five six seven", "", "end"],
+      0,
+      theme,
+      { width: 20, height: 9, aside: ["about"] },
+    );
+    const rows = frame.lines.map(stripTerminalSequences);
+    expect(rows[1]).toMatch(/^│ one two three +│$/);
+    expect(rows[2]).toMatch(/^│ four five six +│$/);
+    expect(rows[3]).toMatch(/^│ seven +│$/);
+    expect(rows[4]).toMatch(/^│ +│$/);
+    expect(rows[5]).toMatch(/^│ end +│$/);
+    expect(rows.at(-2)).toMatch(/^│ about +│$/);
+  });
+
+  it("cuts a title and an aside that are too long after a whole word, and says with … that it did", () => {
+    const { theme } = spyTheme();
+    const title = `Notifications · 4 · ${theme.fg("warning", "1 needs you")}`;
+    const aside = ["It waits for your answer: enter opens it"];
+    for (const frame of [
+      textBox(title, ["a"], 0, theme, { width: 32, height: 5, aside }),
+      listBox(title, ["a"], theme, { width: 32, height: 5, aside }),
+    ]) {
+      const rows = frame.lines.map(stripTerminalSequences);
+      expect(rows[0]).toMatch(/^┌ Notifications · 4 · 1 needs… ─*┐$/);
+      expect(rows.at(-2)).toMatch(/^│ It waits for your answer… +│$/);
+      exact(frame.lines, 32, 5);
+    }
+    // A plain section cuts its title the same way.
+    expect(
+      stripTerminalSequences(
+        section("Status of feature-x · 12 changed", [], 26, theme)[0] ?? "",
+      ),
+    ).toMatch(/^┌ Status of feature-x… ─*┐$/);
+    // Never a separator with nothing after it.
+    expect(
+      stripTerminalSequences(
+        listBox("Health · 4 open · 1 stops a build", [], theme, {
+          width: 22,
+          height: 3,
+        }).lines[0] ?? "",
+      ),
+    ).toMatch(/^┌ Health · 4 open… ─+┐$/);
+  });
+
+  it("is exact at every size", () => {
+    const { theme } = spyTheme();
+    for (const [width, height] of SIZES)
+      exact(
+        textBox("A text", text, 3, theme, { width, height, aside: ["a"] })
+          .lines,
+        width,
+        height,
+      );
+  });
+});
+
+describe("a list and its preview", () => {
+  it("are beside each other from 120 columns, and above each other under that", () => {
+    expect(withPreview(120, 29, { beside: 72, rows: 10 })).toEqual({
+      list: { width: 72, height: 29 },
+      preview: { width: 48, height: 29 },
+    });
+    expect(withPreview(119, 29, { beside: 72, rows: 10 })).toEqual({
+      list: { width: 119, height: 10 },
+      preview: { width: 119, height: 19 },
+    });
+    expect(withPreview(80, 23, { beside: 72, rows: 10 })).toEqual({
+      list: { width: 80, height: 10 },
+      preview: { width: 80, height: 13 },
+    });
+  });
+
+  it("leave the list alone where both do not fit, and keep the preview its floor", () => {
+    expect(withPreview(80, 8, { beside: 72, rows: 5 })).toEqual({
+      list: { width: 80, height: 8 },
+    });
+    expect(withPreview(80, 14, { beside: 72, rows: 40 })).toEqual({
+      list: { width: 80, height: 14 },
+    });
+    expect(withPreview(80, 23, { beside: 72, rows: 40 })).toEqual({
+      list: { width: 80, height: 14 },
+      preview: { width: 80, height: 9 },
+    });
+  });
+});
+
+describe("a whole screen", () => {
+  it("has the hint on its last row whatever is above, at every size", () => {
+    for (const [width, height] of SIZES) {
+      const lines = screenOf(["a", "b", "c"], "hint", width, height);
+      exact(lines, width, height);
+      if (height > 0 && width >= 4) expect(lines.at(-1)?.trim()).toBe("hint");
+    }
+  });
+
+  it("puts blocks side by side, row by row", () => {
+    expect(beside([["ab", "cd"], ["x"]], 2)).toEqual(["abx", "cd"]);
+  });
+
+  it("says in the bottom border what a section was given to say there", () => {
+    const { theme } = spyTheme();
+    const lines = section("T", ["a"], 20, theme, { foot: "3 more below" });
+    expect(stripTerminalSequences(lines.at(-1) ?? "")).toBe(
+      "└─── 3 more below ─┘",
+    );
+    expect(visibleWidth(lines.at(-1) ?? "")).toBe(20);
   });
 });

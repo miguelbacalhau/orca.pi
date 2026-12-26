@@ -1864,7 +1864,12 @@ class ModalEditor extends CustomEditor {
     const height = this.screenHeight();
     const { theme } = this.ctx.ui;
     this.joined = undefined;
-    if (height <= 0) return [];
+    if (height <= 0) {
+      // A screen with no row left draws nothing, and has to know it: a key
+      // acts only on what its last frame showed.
+      def?.renderScreen?.(width, 0, theme);
+      return [];
+    }
     if (def?.renderScreen !== undefined)
       return fitScreen(def.renderScreen(width, height, theme), width, height);
     const room = currentRoom();

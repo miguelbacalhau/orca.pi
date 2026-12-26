@@ -6,6 +6,8 @@ import { type RunningVersion, readVersion } from "./read.ts";
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 
 let running: Promise<RunningVersion> | undefined;
+/** What that read gave, once it has. */
+let loaded: RunningVersion | undefined;
 
 /**
  * Which Orca this process runs, read once per load of the extension. A
@@ -14,7 +16,10 @@ let running: Promise<RunningVersion> | undefined;
  * changes nothing of the code that runs.
  */
 export function runningVersion(exec: Exec): Promise<RunningVersion> {
-  running ??= readVersion(exec, ROOT);
+  running ??= readVersion(exec, ROOT).then((version) => {
+    loaded = version;
+    return version;
+  });
   return running;
 }
 
@@ -24,4 +29,12 @@ export function runningVersion(exec: Exec): Promise<RunningVersion> {
  */
 export function knownVersion(): Promise<RunningVersion> | undefined {
   return running;
+}
+
+/**
+ * The same for a frame, which waits for nothing: undefined until that read
+ * has answered.
+ */
+export function loadedVersion(): RunningVersion | undefined {
+  return loaded;
 }

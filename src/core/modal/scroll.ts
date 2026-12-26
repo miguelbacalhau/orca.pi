@@ -49,3 +49,30 @@ export function scrollView(
   else if (rows === "end") view.follow();
   else view.scrollBy(rows);
 }
+
+/**
+ * Where a list's cursor goes from `selected` by `by`, a page being `page`
+ * rows: it stops at the ends, and from a row that is gone it comes back at
+ * the nearer end. Undefined only for an empty list.
+ */
+export function moveCursor<T>(
+  ids: readonly T[],
+  selected: T | undefined,
+  by: Scroll,
+  page: number,
+): T | undefined {
+  if (!ids.length) return undefined;
+  const step = scrollRows(by, page);
+  const cursor = selected === undefined ? -1 : ids.indexOf(selected);
+  const next =
+    step === "start"
+      ? 0
+      : step === "end"
+        ? ids.length - 1
+        : cursor < 0
+          ? step > 0
+            ? 0
+            : ids.length - 1
+          : Math.min(ids.length - 1, Math.max(0, cursor + step));
+  return ids[next];
+}

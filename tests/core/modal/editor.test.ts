@@ -2420,14 +2420,22 @@ describe("a mode's screen", () => {
     expect(tall[23]).toBe("row 23");
   });
 
-  it("draws nothing when no row is left for the screen", () => {
+  it("draws nothing when no row is left for the screen, and has the mode know it", () => {
     const renderScreen = registerScreenMode();
     const created = screenEditor();
+    drawFrame(created);
+    renderScreen.mockClear();
     (created.tui.terminal as { rows: number }).rows = 5;
 
     const { editor, screen } = drawFrame(created);
 
-    expect(renderScreen).not.toHaveBeenCalled();
+    // A frame of no rows: what the mode drew before is on screen no more,
+    // and a key acts only on what its last frame showed.
+    expect(renderScreen).toHaveBeenCalledExactlyOnceWith(
+      80,
+      0,
+      created.appTheme,
+    );
     expect(screen).toEqual([]);
     expect(editor).toHaveLength(3);
   });

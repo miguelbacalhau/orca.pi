@@ -1,6 +1,14 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import {
+  type KeyGroup,
+  keyHints,
+  runKey,
+  screenHints,
+} from "../../../src/core/modal/keys.ts";
 import { createScreenMode } from "../../../src/core/modal/screen.ts";
+import { moveCursor } from "../../../src/core/modal/scroll.ts";
 import type { ModeContext, Screen } from "../../../src/core/modal/types.ts";
 
 const theme = {} as unknown as Theme;
@@ -188,5 +196,289 @@ describe("createScreenMode", () => {
     // Exiting without a visit unwinds that root and still exits the mode.
     def.onExit?.(mode);
     expect(log).toEqual(["root1:x", "exit root1", "mode exit"]);
+  });
+});
+
+describe("the keys of a screen", () => {
+  const drawTheme = {
+    fg: (_: string, text: string) => text,
+    bg: (_: string, text: string) => text,
+    bold: (text: string) => text,
+    style: (text: string) => text,
+  } as unknown as Theme;
+  const groups = (log: string[], on = true): KeyGroup[] => [
+    {
+      title: "A row",
+      keys: [
+        {
+          keys: ["enter", "v"],
+          does: "open it here",
+          hint: "open",
+          on,
+          run: () => log.push("open"),
+        },
+        { keys: ["X"], does: "remove it", run: () => log.push("remove") },
+      ],
+    },
+    {
+      title: "The list",
+      keys: [
+        {
+          keys: ["space"],
+          does: "hide",
+          hint: "hide",
+          run: () => log.push("hide"),
+        },
+        { keys: ["tab"], does: "the other box", hint: "other box" },
+        {
+          keys: ["shift+tab"],
+          does: "the box before",
+          hint: "box before",
+          on: false,
+          everywhere: true,
+        },
+      ],
+    },
+  ];
+
+  it("runs the key that was pressed, by its character or its name, and no other", () => {
+    const log: string[] = [];
+    const mode = modeContext();
+    expect(runKey(groups(log), "\r", mode)).toBe(true);
+    expect(runKey(groups(log), "v", mode)).toBe(true);
+    expect(runKey(groups(log), "X", mode)).toBe(true);
+    expect(runKey(groups(log), " ", mode)).toBe(true);
+    // Another case is another key, and one that is only said runs nothing.
+    expect(runKey(groups(log), "x", mode)).toBe(false);
+    expect(runKey(groups(log), "V", mode)).toBe(false);
+    expect(runKey(groups(log), "\t", mode)).toBe(false);
+    expect(log).toEqual(["open", "open", "remove", "hide"]);
+  });
+
+  it("runs no key that is not offered now, so the last row says all a key will do", () => {
+    const log: string[] = [];
+    const mode = modeContext();
+    expect(runKey(groups(log, false), "\r", mode)).toBe(false);
+    expect(runKey(groups(log, false), "v", mode)).toBe(false);
+    // The others still run.
+    expect(runKey(groups(log, false), "X", mode)).toBe(true);
+    expect(log).toEqual(["remove"]);
+    // Of two keys that share a name, the one that is offered runs.
+    const both: KeyGroup[] = [
+      {
+        title: "A",
+        keys: [
+          { keys: ["enter"], does: "a", on: false, run: () => log.push("a") },
+        ],
+      },
+      {
+        title: "B",
+        keys: [{ keys: ["enter"], does: "b", run: () => log.push("b") }],
+      },
+    ];
+    expect(runKey(both, "\r", mode)).toBe(true);
+    expect(log).toEqual(["remove", "b"]);
+  });
+
+  it("hints only the keys that act now, with the way out at the right end", () => {
+    expect(keyHints(groups([]))).toEqual([
+      "enter open",
+      "space hide",
+      "tab other box",
+    ]);
+    expect(keyHints(groups([], false))).toEqual([
+      "space hide",
+      "tab other box",
+    ]);
+    const row = screenHints(groups([]), "back", 70, drawTheme);
+    expect(row.startsWith(" enter open · space hide · tab other box")).toBe(
+      true,
+    );
+    expect(row.endsWith("? keys · esc back ")).toBe(true);
+    expect(screenHints(groups([]), "close", 20, drawTheme).trim()).toBe(
+      "? keys · esc close",
+    );
+  });
+
+  const keyed = (log: string[]): Screen => ({
+    ...screen("root", log),
+    keys: () => groups(log),
+  });
+  const mount = (log: string[], about?: string) => {
+    const def = createScreenMode({
+      name: "git",
+      color: "accent",
+      root: () => keyed(log),
+      ...(about === undefined ? {} : { about: () => about }),
+    });
+    const mode = modeContext();
+    def.onEnter?.(mode);
+    return { def, mode };
+  };
+
+  it("shows every key of the screen on ?, and Escape is the one way back", () => {
+    const log: string[] = [];
+    const { def, mode } = mount(log, "Orca abc1234 of 2026-12-26 · /orca");
+    def.handleInput("?", mode);
+    expect(def.screens.depth).toBe(2);
+    expect(log).not.toContain("root:?");
+    const lines = def.renderScreen?.(80, 24, drawTheme) ?? [];
+    expect(lines).toHaveLength(24);
+    const text = lines.join("\n");
+    expect(lines[0]).toMatch(/^┌ Git · keys ─+┐$/);
+    expect(text).toContain("In every mode");
+    expect(text).toMatch(/j\/k {2}↓\/↑ +move the cursor of a list/);
+    expect(text).toContain("A row");
+    expect(text).toMatch(/enter {2}v +open it here/);
+    expect(text).toMatch(/X +remove it/);
+    expect(text).toMatch(/tab +the other box/);
+    // A key that every mode has is listed once, with those.
+    expect(text).not.toContain("the box before");
+    // Which Orca runs is its last row, and nowhere else on a mode's screens.
+    expect(lines.at(-3)).toMatch(/^│ Orca abc1234 of 2026-12-26 · \/orca +│$/);
+    expect(lines.at(-1)?.trim()).toBe("esc back");
+    // It has no keys of its own: no key acts under it, and ? opens no second one.
+    for (const key of ["?", "X", "\r", " "]) def.handleInput(key, mode);
+    expect(def.screens.depth).toBe(2);
+    expect(log.filter((entry) => !entry.startsWith("enter"))).toEqual([]);
+    expect(def.onEscape?.(mode)).toBe(true);
+    expect(def.screens.depth).toBe(1);
+    expect(def.onEscape?.(mode)).toBe(false);
+  });
+
+  it("scrolls where the keys do not fit, and fits every size", () => {
+    const { def, mode } = mount([]);
+    def.handleInput("?", mode);
+    const first = () => (def.renderScreen?.(60, 8, drawTheme) ?? [])[1] ?? "";
+    expect(first()).toContain("In every mode");
+    expect((def.renderScreen?.(60, 8, drawTheme) ?? []).at(-2)).toContain(
+      "more below",
+    );
+    def.handleInput("j", mode);
+    expect(first()).toContain("j/k");
+    def.scroller?.()?.("end");
+    expect(def.renderScreen?.(60, 8, drawTheme)?.join("\n")).toContain("tab");
+    def.handleInput("g", mode);
+    expect(first()).toContain("In every mode");
+    for (const [width, height] of [
+      [120, 30],
+      [80, 24],
+      [20, 5],
+      [8, 2],
+      [3, 1],
+      [0, 0],
+    ] as const) {
+      const lines = def.renderScreen?.(width, height, drawTheme) ?? [];
+      expect(lines).toHaveLength(height);
+      for (const line of lines) expect(visibleWidth(line)).toBe(width);
+      if (height > 0 && width >= 3) expect(lines.at(-1)).toContain("esc");
+    }
+  });
+
+  it("tells a screen that another was put over it, the ? screen included", () => {
+    const covered: string[] = [];
+    const root: Screen = {
+      ...keyed([]),
+      onCover: () => covered.push("root"),
+    };
+    const def = createScreenMode({ name: "git", root: () => root });
+    const mode = modeContext();
+    def.onEnter?.(mode);
+    expect(covered).toEqual([]);
+    def.handleInput("?", mode);
+    expect(covered).toEqual(["root"]);
+    // The one that is up again has not drawn the frame on screen either.
+    def.onEscape?.(mode);
+    expect(covered).toEqual(["root", "root"]);
+    def.screens.push(
+      { ...screen("detail", []), onCover: () => covered.push("detail") },
+      mode,
+    );
+    expect(covered).toEqual(["root", "root", "root"]);
+    def.onEscape?.(mode);
+    expect(covered).toEqual(["root", "root", "root", "root"]);
+  });
+
+  it("keeps what the frame on screen offered, and none of a screen that has not drawn since it came up", () => {
+    const log: string[] = [];
+    let on = false;
+    const root: Screen = {
+      keys: () => [
+        {
+          title: "A row",
+          keys: [
+            {
+              keys: ["x"],
+              does: "take it off the list",
+              hint: on ? "dismiss" : "hide",
+              run: () => log.push(on ? "dismiss" : "hide"),
+            },
+            { keys: ["f"], does: "fix it", on, run: () => log.push("fix") },
+          ],
+        },
+      ],
+      handleInput(data, mode) {
+        runKey(root.keys?.() ?? [], data, mode, def.screens.offered);
+      },
+      render: () => [],
+    };
+    const def = createScreenMode({ name: "git", root: () => root });
+    const mode = modeContext();
+    def.onEnter?.(mode);
+    // Before the first frame nothing was offered.
+    def.handleInput("x", mode);
+    expect(log).toEqual([]);
+    def.renderScreen?.(80, 24, theme);
+    expect([...def.screens.offered]).toEqual([["x", "hide"]]);
+    def.handleInput("x", mode);
+    expect(log).toEqual(["hide"]);
+    // What became possible, or another thing, since the frame waits for the next.
+    on = true;
+    def.handleInput("f", mode);
+    def.handleInput("x", mode);
+    expect(log).toEqual(["hide"]);
+    def.renderScreen?.(80, 24, theme);
+    def.handleInput("f", mode);
+    def.handleInput("x", mode);
+    expect(log).toEqual(["hide", "fix", "dismiss"]);
+    // Under another screen, and right after it, the frame on screen is not this one's.
+    def.handleInput("?", mode);
+    expect(def.screens.offered.size).toBe(0);
+    def.onEscape?.(mode);
+    def.handleInput("x", mode);
+    expect(log).toHaveLength(3);
+    def.renderScreen?.(80, 24, theme);
+    def.handleInput("x", mode);
+    expect(log).toHaveLength(4);
+  });
+
+  it("passes ? on to a screen that declares no keys", () => {
+    const log: string[] = [];
+    const { def, mode } = build(log);
+    def.onEnter?.(mode);
+    def.handleInput("?", mode);
+    expect(def.screens.depth).toBe(1);
+    expect(log).toContain("root1:?");
+  });
+});
+
+describe("a list's cursor", () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  it("moves by rows and pages and stops at the ends", () => {
+    expect(moveCursor(ids, "a", { rows: 1 }, 3)).toBe("b");
+    expect(moveCursor(ids, "a", { rows: -1 }, 3)).toBe("a");
+    expect(moveCursor(ids, "e", { rows: 1 }, 3)).toBe("e");
+    expect(moveCursor(ids, "a", { pages: 1 }, 3)).toBe("d");
+    expect(moveCursor(ids, "d", { pages: 1 }, 3)).toBe("e");
+    expect(moveCursor(ids, "c", { pages: -0.5 }, 3)).toBe("b");
+    expect(moveCursor(ids, "c", "start", 3)).toBe("a");
+    expect(moveCursor(ids, "c", "end", 3)).toBe("e");
+  });
+
+  it("comes back at the nearer end from a row that is gone, and has none in an empty list", () => {
+    expect(moveCursor(ids, "gone", { rows: 1 }, 3)).toBe("a");
+    expect(moveCursor(ids, "gone", { rows: -1 }, 3)).toBe("e");
+    expect(moveCursor(ids, undefined, { rows: 1 }, 3)).toBe("a");
+    expect(moveCursor([], "a", { rows: 1 }, 3)).toBeUndefined();
   });
 });

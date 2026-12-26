@@ -1,6 +1,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import type { ModeColor } from "../theme/api.ts";
+import type { KeyGroup } from "./keys.ts";
 import type { Target } from "./room.ts";
 import type { Scroll } from "./scroll.ts";
 
@@ -164,17 +165,43 @@ export interface Screen {
   onEscape?(mode: ModeContext): boolean;
   handleInput(data: string, mode: ModeContext): void;
   render(width: number, height: number, theme: Theme): string[];
+  /**
+   * What this screen drew is on screen no more, so a key that comes before
+   * its next frame acts on nothing: another screen was put over it, or the
+   * one over it was just taken away and it has not drawn since.
+   */
+  onCover?(): void;
   /** See `ModeDefinition.scroller`; a screen without it does not scroll. */
   scroll?: Scroller;
+  /**
+   * The keys the screen has now, beside those of every screen: what `?`
+   * shows. A screen without it has no `?`.
+   */
+  keys?(): readonly KeyGroup[];
 }
 
 /** The screens of a screen mode, root first; the top one is drawn and keyed. */
+/**
+ * What the last frame of a screen offered: each of its keys that did
+ * something then, with what it was said to do.
+ */
+export type Offered = ReadonlyMap<string, string>;
+
 export interface ScreenStack {
   readonly current: Screen;
   readonly depth: number;
+  /**
+   * What the frame on screen offered (`runKey` takes it): empty while the
+   * screen that is up has drawn nothing since it came up.
+   */
+  readonly offered: Offered;
   /** Pushes a detail and calls its `onEnter`. */
   push(screen: Screen, mode: ModeContext): void;
-  /** Pops the top detail, calling its `onExit`; false at the root. */
+  /**
+   * Pops the top detail, calling its `onExit`, and the `onCover` of the
+   * screen under it, whose last frame is not the one on screen; false at
+   * the root.
+   */
   pop(mode: ModeContext): boolean;
   /** Unwinds every screen, `onExit` top-down, and enters a fresh root. */
   reset(mode: ModeContext): void;

@@ -4,6 +4,7 @@ import {
   stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { type Ink, paint } from "../theme/api.ts";
 
@@ -222,8 +223,10 @@ export interface SectionOptions {
   focused?: boolean;
   /** The focused border's colour. Default: the theme's `borderAccent`. */
   accent?: Ink;
-  /** The highlighted row, `-1` for none. */
-  selected?: number;
+  /** The highlighted row, or the rows of one item; `-1` for none. */
+  selected?: number | readonly number[];
+  /** Said at the right end of the bottom border, such as what is below. */
+  foot?: string;
   /** Borders included. Default: as tall as its rows. */
   height?: number;
   /** How the selected row is marked. Default: the theme's `selectedBg`. */
@@ -248,11 +251,16 @@ export function section(
     selected = -1,
     height = rows.length + 2,
     highlight = (row: string) => theme.bg("selectedBg", row),
+    foot = "",
   } = options;
+  const marked = (index: number): boolean =>
+    typeof selected === "number"
+      ? index === selected
+      : selected.includes(index);
   const inner = Math.max(0, width - 2);
   const border = (text: string) =>
     paint(theme, focused ? accent : "borderMuted", text);
-  const label = truncateToWidth(` ${title} `, inner, "");
+  const label = truncateToWidth(` ${inBorder(title, width)} `, inner, "");
   const lines = [
     border("┌") +
       theme.bold(theme.fg("text", label)) +
@@ -261,11 +269,313 @@ export function section(
   for (let index = 0; index < height - 2; index++) {
     const row = padTo(` ${rows[index] ?? ""}`, inner);
     lines.push(
-      border("│") + (index === selected ? highlight(row) : row) + border("│"),
+      border("│") + (marked(index) ? highlight(row) : row) + border("│"),
     );
   }
-  lines.push(border(`└${"─".repeat(inner)}┘`));
+  const under =
+    foot && inner >= 2 ? truncateToWidth(` ${foot} `, inner - 2, "") : "";
+  lines.push(
+    border(
+      `└${"─".repeat(Math.max(0, inner - visibleWidth(under) - (under ? 1 : 0)))}`,
+    ) +
+      theme.fg("dim", under) +
+      border(`${under ? "─" : ""}┘`),
+  );
   return lines.map((line) => padTo(line, width));
+}
+
+/** A box's title as its top border has room for it: cut after a whole word, never after a ` · `. */
+function inBorder(title: string, width: number): string {
+  return wordsWithin(title, Math.max(0, width - 4)).replace(/ ·…$/, "…");
+}
+
+/** A box on screen, borders included. */
+export interface Box {
+  width: number;
+  height: number;
+}
+
+/** What every box of a mode's screen is drawn with. */
+export interface BoxOptions extends Box {
+  /** The mode's color: the border of the box the keys work in, and its cursor. */
+  accent?: Ink;
+  /** The keys work in this box. Default: they do not. */
+  focused?: boolean;
+  /**
+   * Kept on the box's last rows: what is true of the whole list, or the
+   * answer to the last key. A list keeps one row for itself before these.
+   */
+  aside?: readonly string[];
+}
+
+export interface ListOptions extends BoxOptions {
+  /** The item under the cursor, `-1` for none. */
+  cursor?: number;
+  /** How many rows each item has. Default: one. */
+  span?: number;
+  /** What an empty list says, once and without brackets. */
+  empty?: string;
+}
+
+/** A list in its box. */
+export interface ListFrame {
+  lines: string[];
+  /** The item whose row was drawn with the cursor on it, `-1` when none was. */
+  shown: number;
+  /** How many items the box has room for: a page of it. */
+  room: number;
+}
+
+/** The rows a list of `count` items wants in its box, the borders and the asides included. */
+export function listHeight(count: number, asides = 0, span = 1): number {
+  return Math.max(1, count * span) + (asides ? asides + 1 : 0) + 2;
+}
+
+/**
+ * A list in a titled box, as every mode draws one: `›` before the item
+ * under the cursor, in the accent and with the bar across its rows while
+ * the box has the focus, dim and without the bar while it has not, so that
+ * the place is kept. The items are windowed around the cursor and the
+ * asides stay on the last rows. Exactly the box's rows and columns.
+ */
+export function listBox(
+  title: string,
+  rows: readonly string[],
+  theme: Theme,
+  options: ListOptions,
+): ListFrame {
+  const {
+    width,
+    height,
+    accent = "borderAccent",
+    focused = false,
+    cursor = -1,
+    empty,
+  } = options;
+  const span = Math.max(1, options.span ?? 1);
+  const depth = Math.max(0, height - 2);
+  const count = Math.ceil(rows.length / span);
+  // The list keeps a row, or what it says when it is empty, before anything is said about it.
+  const aside = (options.aside ?? [])
+    .slice(0, Math.max(0, depth - (count === 0 ? 1 : span)))
+    .map((row) => wordsWithin(row, Math.max(0, width - 4)));
+  const room = Math.floor((depth - aside.length) / span);
+  const at = cursor >= 0 && cursor < count ? cursor : -1;
+  const mark = focused ? paint(theme, accent, "›") : theme.fg("dim", "›");
+  const item = (index: number): string[] =>
+    rows
+      .slice(index * span, index * span + span)
+      .map((row, part) => `${index === at && part === 0 ? mark : " "} ${row}`);
+  // Windowed by items; what is left out either side is one row, where an item's would be.
+  const window = windowed(
+    Array.from({ length: count }, (_, index) => String(index)),
+    at,
+    room,
+    (left) => `more ${left}`,
+  );
+  const body: string[] = [];
+  const bar: number[] = [];
+  let shown = -1;
+  for (const entry of window.rows) {
+    if (entry.startsWith("more ")) {
+      body.push(theme.fg("dim", `  … ${entry.slice(5)} more`));
+      for (let rest = 1; rest < span; rest++) body.push("");
+      continue;
+    }
+    const index = Number(entry);
+    if (index === at) {
+      shown = index;
+      for (let part = 0; part < span; part++) bar.push(body.length + part);
+    }
+    body.push(...item(index));
+  }
+  // One row is enough to say it, whatever an item would take.
+  if (count === 0 && empty !== undefined && depth > aside.length)
+    body.push(theme.fg("dim", empty));
+  while (body.length < depth - aside.length) body.push("");
+  const lines = fill(
+    section(
+      inBorder(title, width),
+      [...body.slice(0, depth - aside.length), ...aside],
+      width,
+      theme,
+      {
+        accent,
+        focused,
+        selected: focused ? bar : -1,
+        height,
+      },
+    ),
+    width,
+    Math.max(0, height),
+  );
+  // Only a row with room for the cursor and something of what it names shows it.
+  return { lines, shown: height >= 3 && width >= 6 ? shown : -1, room };
+}
+
+/** A text in its box, scrolled. */
+export interface TextFrame {
+  lines: string[];
+  /** The rows the text has in the box: a page of it. */
+  room: number;
+  /** The offset that was drawn, never past the end. */
+  offset: number;
+  /** How many rows of the text are below what was drawn. */
+  below: number;
+}
+
+export interface TextOptions extends BoxOptions {
+  /**
+   * Whether the bottom border counts the rows that are below. Default: it
+   * does. A box that no key scrolls says nothing of it.
+   */
+  counted?: boolean;
+}
+
+/**
+ * A text in a titled box, scrolled to `offset`: each of `text` is wrapped to
+ * the box, an empty one is a blank row, and the bottom border counts the
+ * rows that are below. Exactly the box's rows and columns.
+ */
+export function textBox(
+  title: string,
+  text: readonly string[],
+  offset: number,
+  theme: Theme,
+  options: TextOptions,
+): TextFrame {
+  const { width, height, accent = "borderAccent", focused = false } = options;
+  const depth = Math.max(0, height - 2);
+  const aside = (options.aside ?? [])
+    .slice(0, Math.max(0, depth - 1))
+    .map((row) => wordsWithin(row, Math.max(0, width - 4)));
+  const room = depth - aside.length;
+  const columns = Math.max(1, width - 4);
+  const wrapped = text.flatMap((row) =>
+    row === "" ? [""] : wrapTextWithAnsi(row, columns),
+  );
+  const from = Math.min(
+    Math.max(0, Math.floor(offset)),
+    Math.max(0, wrapped.length - room),
+  );
+  const below = Math.max(0, wrapped.length - from - room);
+  const body = wrapped.slice(from, from + room);
+  while (body.length < room) body.push("");
+  return {
+    lines: fill(
+      section(inBorder(title, width), [...body, ...aside], width, theme, {
+        accent,
+        focused,
+        height,
+        ...(below && options.counted !== false
+          ? { foot: `${below} more below` }
+          : {}),
+      }),
+      width,
+      Math.max(0, height),
+    ),
+    room,
+    offset: from,
+    below,
+  };
+}
+
+/** As wide as this, a screen has the preview beside its list, not below. */
+export const BESIDE = 120;
+/** The least rows either box is of use in, with its borders. */
+const PREVIEW_FLOOR = 9;
+const LIST_FLOOR = 7;
+
+/**
+ * Where a list and the preview of its selected row go in `width` by
+ * `height`: beside each other from `BESIDE` columns, the list `beside` wide,
+ * and under that the list above, as high as the `rows` it wants while the
+ * preview keeps its floor. The list comes first: where both do not fit, it
+ * is alone. What is selected changes nothing here, so nothing jumps as the
+ * cursor moves.
+ */
+export function withPreview(
+  width: number,
+  height: number,
+  list: { beside: number; rows: number },
+): { list: Box; preview?: Box } {
+  const alone = { list: { width, height } };
+  if (height < PREVIEW_FLOOR) return alone;
+  if (width >= BESIDE) {
+    const left = Math.min(width, Math.max(0, list.beside));
+    return {
+      list: { width: left, height },
+      preview: { width: width - left, height },
+    };
+  }
+  const room = height - Math.max(PREVIEW_FLOOR, Math.floor(height * 0.4));
+  if (room < Math.min(list.rows, LIST_FLOOR)) return alone;
+  const rows = Math.min(list.rows, room);
+  return {
+    list: { width, height: rows },
+    preview: { width, height: height - rows },
+  };
+}
+
+/** Blocks of equal height side by side, row by row. */
+export function beside(blocks: readonly string[][], height: number): string[] {
+  return Array.from({ length: Math.max(0, height) }, (_, row) =>
+    blocks.map((block) => block[row] ?? "").join(""),
+  );
+}
+
+/**
+ * The last row of a screen. On the left what acts now, the least needed
+ * last: those that do not fit go whole. On the right the way out, which
+ * never goes: of `right` the last part stays whatever the width, and the
+ * ones before it go only once nothing is left of the left.
+ */
+export function hintRow(
+  left: readonly string[],
+  right: readonly string[],
+  width: number,
+  theme: Theme,
+): string {
+  const columns = Math.max(0, Math.floor(width));
+  const out = [...right];
+  // Alone, the right end needs only its own columns: the margin goes first.
+  const fits = (parts: readonly string[], end: readonly string[]): boolean =>
+    parts.length === 0
+      ? visibleWidth(end.join(" · ")) <= columns
+      : 1 +
+          visibleWidth(parts.join(" · ")) +
+          2 +
+          visibleWidth(end.join(" · ")) +
+          1 <=
+        columns;
+  const acts = [...left];
+  while (acts.length && !fits(acts, out)) acts.pop();
+  while (out.length > 1 && !fits([], out)) out.shift();
+  const start = acts.length ? ` ${acts.join(" · ")}` : "";
+  const end = out.join(" · ");
+  const gap = Math.max(
+    0,
+    columns - visibleWidth(start) - visibleWidth(end) - 1,
+  );
+  const row =
+    visibleWidth(end) + 1 <= columns
+      ? `${start}${" ".repeat(gap)}${end} `
+      : truncateToWidth(end, columns, "");
+  return padTo(theme.fg("dim", row), columns);
+}
+
+/**
+ * A whole screen: `body` in the rows over `hint`, which is the last row
+ * whatever is above it and however few rows there are.
+ */
+export function screenOf(
+  body: readonly string[],
+  hint: string,
+  width: number,
+  height: number,
+): string[] {
+  if (height < 1) return [];
+  return [...fill([...body], width, height - 1), padTo(hint, width)];
 }
 
 /** Exactly `height` rows of `width` columns: blank rows added, extra ones cut. */

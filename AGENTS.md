@@ -908,8 +908,28 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   that edits the draft hands it to the stock editor with its markers. A new mode that takes text
   takes a paste too.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
-  chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
-  every screen, in `core/modal/scroll.ts`.
+  chat. Without one those scroll the chat beneath, unseen: every screen of a mode has one. The
+  keys are one set for every screen, in `core/modal/scroll.ts`, and a list's cursor moves by
+  `moveCursor` alone, which stops at the ends.
+- The full-screen modes (`o`, `g`, `a`, `h`, `n`) have one look and one set of keys (`README.md`,
+  A modal editor). A screen is boxes over a hint row, drawn with `core/layout` and nothing of
+  its own: `listBox` (the `›`, the bar while the box has the focus, the asides on its last rows),
+  `textBox` for what scrolls, `withPreview` for where a list and the preview of its selected row
+  go, `screenOf` and `hintRow` for the last row, which keeps `esc` at every width. Nothing is
+  drawn outside a box, a title is sentence case with its counts after ` · `, only the focused
+  box has the mode's accent, and loading, empty, failed and gone are said in the box. A screen
+  declares its keys once (`Screen.keys`, `core/modal/keys.ts`): `runKey` calls them,
+  `screenHints` offers those that do something for the selected row (`on`), and `?` lists them
+  all (`createScreenMode`), with which Orca runs on its last row (`versionLine`) and nowhere
+  else on a mode's screen. So a key is added there, never as a branch beside it, a hint
+  never names a key the screen does not declare, and a key that is not offered does nothing
+  (`runKey` skips it): one that only answers why it cannot act has no `hint` instead. A key
+  acts only on what the last frame drew selected: a list returns it (`ListFrame.shown`), a
+  screen keeps it beside its cursor, and drops it when another screen is put over it
+  (`Screen.onCover`), the `?` screen included. A title or an aside too long for its box is cut
+  after a whole word by the box itself.
+  `x` only takes a row off a list; what ends something is a capital. `esc` is one real step
+  back, never a step that only clears a highlight.
 - A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
 - Nothing of ours takes the input to ask (Words on screen, rule 7). `pick`, `confirm` and `input`
