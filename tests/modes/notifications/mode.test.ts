@@ -441,7 +441,16 @@ describe("notifications mode wiring", () => {
 
   it("registers n in a terminal only, for rooms too, and keeps its identity over a reload", () => {
     const on = vi.fn();
-    notificationsModeExtension({ on } as unknown as ExtensionAPI);
+    const registerCommand = vi.fn();
+    notificationsModeExtension({
+      on,
+      registerCommand,
+      sendUserMessage() {},
+    } as unknown as ExtensionAPI);
+    // The command of the view, in every session.
+    expect(registerCommand.mock.calls.map(([name]) => name)).toEqual([
+      "notifications",
+    ]);
     const start = on.mock.calls[0]?.[1] as (
       event: SessionStartEvent,
       ctx: ExtensionContext,

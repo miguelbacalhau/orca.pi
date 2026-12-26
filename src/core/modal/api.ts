@@ -39,7 +39,13 @@
  * and `viewerChanged` when that may be another thing.
  */
 export type { SlashAlias } from "./alias.ts";
-export { dispatch, registerSlashAlias } from "./alias.ts";
+export {
+  dispatch,
+  registerSlashAlias,
+  registerViewCommand,
+  type ViewCommand,
+  viewUsage,
+} from "./alias.ts";
 export { createInsertMode, MODE_LABEL_WIDTH } from "./editor.ts";
 export { hubWaits } from "./held.ts";
 export { markMessages } from "./note.ts";

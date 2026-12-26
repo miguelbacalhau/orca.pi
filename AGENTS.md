@@ -137,7 +137,7 @@ sequence through a recording `pi` stub; extend it whenever a wiring line is adde
 is the objective. It registers three commands, split by one rule: `/orca` is about the repository
 (`init`, `config`), `/health` about what is wrong with its setup (`status`, `setup`, `fix`,
 `done`, `dismiss`, `reopen`; bare it opens the `h` view), `/obj` about an objective (`new`,
-`open`, `close`, `start`, `stop`, `status`, `spike`, `archive`). A
+`open`, `close`, `start`, `stop`, `status`, `spike`, `archive`; bare it opens the `o` view). A
 tool is an agent's way to a command and begins with its name: the conversation tools work on
 the loaded objective and are named `obj_*`, health's `health_*`. Where things live:
 
@@ -866,7 +866,12 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   command they typed bare, through `openMode` (`core/modal/room.ts`, the editor's host as for
   `quitPi`). It says whether it opened, and opens nothing without a terminal, over a question,
   or over a line half typed in the command or shell line. No tool calls it: an agent never
-  opens a view.
+  opens a view. Every view has the command of its name: `/obj` and `/health` are the
+  workflow's, whose bare form opens the view and says the status where there is no
+  terminal, and a view without verbs gets its command from `registerViewCommand`
+  (`/agents`, `/notifications`), which says that it needs a terminal. In a room a bare one
+  is caught and opens the view there (`VIEWS` in `objective-visits.ts`): add a new view's
+  command to that list.
 - A paste is text, in every mode, and is never read as keys or run: `pasteOf` (`router.ts`) tells
   one by its marker, which Pi's terminal layer puts around every paste, whole, however many
   chunks it came in. A line mode types it as one line (`pastedLine`), normal mode opens insert

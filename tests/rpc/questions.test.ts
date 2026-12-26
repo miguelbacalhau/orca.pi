@@ -293,7 +293,8 @@ describe("a question over RPC", () => {
   it("answers a command that needs the terminal with one line", async () => {
     await move();
     for (const [line, reply] of [
-      ["/obj", "/obj open <slug>, one of two-files."],
+      // Bare it would open a view: here it says the status.
+      ["/obj", "No objective in this conversation."],
       ["/obj open", "/obj open <slug>, one of two-files."],
       ["/orca config", "/orca config <stage>|all|default"],
       ["/worktree", "/worktree switch <name>"],

@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { commandByName, registerCommand } from "./registry.ts";
-import type { Target } from "./room.ts";
+import { openMode, type Target } from "./room.ts";
 import type { CommandDefinition, VerbTable } from "./types.ts";
 
 /** Marks a command that `registerSlashAlias` made, over every load of the extension. */
@@ -124,4 +124,55 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
     const kept = commandByName(name) as Made | undefined;
     if (kept?.[ALIAS]) kept.description = description;
   }
+}
+
+/** The usage of a view's command, which has no verb: also what it says of an argument. */
+export const viewUsage = (name: string): string =>
+  `/${name} takes no arguments: typed alone, it opens the ${name} view`;
+
+/** A view that a command opens: a mode that fills the screen. */
+export interface ViewCommand {
+  /** The command's name, without the slash, and the name on the command line. */
+  name: string;
+  /** The mode it opens; the command's name by default. */
+  mode?: string;
+  /** One line for the command lists. */
+  description: string;
+}
+
+/**
+ * Registers `/<name>`, which opens a view when the user types it, as the
+ * mode's key does: with Pi and on the command line. It takes no argument,
+ * and says in a line when it opens nothing: without a terminal, or over
+ * what `openMode` refuses to cover. In a room the line goes to the room,
+ * as every alias's does, which opens the view by itself.
+ */
+export function registerViewCommand(pi: ExtensionAPI, view: ViewCommand): void {
+  const { name, description } = view;
+  pi.registerCommand(name, {
+    description,
+    handler: async (args, ctx) => {
+      const rest = args.trim();
+      if (rest !== "") {
+        // Its whole usage is that line, which `help` says too.
+        ctx.ui.notify(viewUsage(name), rest === "help" ? "info" : "error");
+        return;
+      }
+      if (ctx.mode !== "tui") {
+        const line = `/${name} opens the ${name} view, which needs a terminal`;
+        if (!ctx.hasUI)
+          throw new Error(
+            `${line} (requires TUI mode, but the current mode is "${ctx.mode}")`,
+          );
+        ctx.ui.notify(line, "info");
+        return;
+      }
+      if (!openMode(view.mode ?? name))
+        ctx.ui.notify(
+          `The ${name} view cannot open over what is on screen now`,
+          "warning",
+        );
+    },
+  });
+  registerSlashAlias(pi, { name, description });
 }

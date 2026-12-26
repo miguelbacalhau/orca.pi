@@ -39,6 +39,7 @@ import {
   type Sent,
   typedSince,
   viewerChanged,
+  viewUsage,
 } from "../../core/modal/api.ts";
 import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import {
@@ -105,8 +106,11 @@ const BUILTINS: SlashCommand[] = [
 ];
 /** What is the repository's, not an objective's: the hub's to do. */
 const REPOSITORY = ["worktree"];
-/** The view a bare `/health` opens: the `h` mode's name. */
-const HEALTH_VIEW = "health";
+/**
+ * The commands that open a view when typed bare, each its mode's name: in a
+ * room the view opens here, as its key opens it, and nothing is sent.
+ */
+const VIEWS = ["health", "obj", "agents", "notifications"];
 
 /** Why a host of an Orca from before an update launches nothing new. */
 const STALE_HOST =
@@ -932,6 +936,22 @@ export class Visits {
   ): Sent | Promise<Sent> {
     const { name, args } = readCommand(text);
     const { slug } = visit.objective;
+    if (name !== undefined && VIEWS.includes(name)) {
+      const verbs = name === "health" || name === "obj";
+      if (words(args).length === 0)
+        return openMode(name)
+          ? undefined
+          : {
+              refused: `The ${name} view cannot open over what is on screen now`,
+            };
+      if (!verbs) {
+        // Its help is its one line, and no refusal: the line is not put back.
+        if (args.trim() !== "help") return { refused: viewUsage(name) };
+        visit.view.follow();
+        visit.conversation.say("info", viewUsage(name), false);
+        return undefined;
+      }
+    }
     if (name === "obj") {
       const [verb, ...rest] = words(args);
       // Those choose or make an objective, or end this session: the hub does
@@ -966,19 +986,9 @@ export class Visits {
       return undefined;
     }
     if (name === "health") {
-      // The view opens here as its key opens it, and what the user decides
-      // about an item says nothing in the hub's chat. The status and a fix
-      // do, and what a fix asks is answered there.
-      const [verb] = words(args);
-      if (verb === undefined) {
-        if (!openMode(HEALTH_VIEW))
-          return {
-            refused:
-              "The health view cannot open over what is on screen now: h opens it",
-          };
-        return undefined;
-      }
-      if (!isDoctorMark(verb))
+      // What the user decides about an item says nothing in the hub's chat.
+      // The status and a fix do, and what a fix asks is answered there.
+      if (!isDoctorMark(words(args)[0]))
         return {
           refused:
             "Only /health done, dismiss and reopen work here: esc goes to the hub, which runs the rest",

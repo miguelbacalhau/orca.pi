@@ -19,8 +19,15 @@ import {
   acquireOwnership,
   currentExecutionScope,
 } from "../../../src/core/execution/api.ts";
-import type { CommandDefinition } from "../../../src/core/modal/api.ts";
-import { currentRoom, targetOf } from "../../../src/core/modal/room.ts";
+import {
+  type CommandDefinition,
+  currentRoom,
+} from "../../../src/core/modal/api.ts";
+import {
+  attachRoomHost,
+  detachRoomHost,
+  targetOf,
+} from "../../../src/core/modal/room.ts";
 import { setupFile } from "../../../src/core/provision/api.ts";
 import { postDraft, settleDraft } from "../../../src/session/github/draft.ts";
 import * as origin from "../../../src/session/origin/api.ts";
@@ -1799,12 +1806,35 @@ describe("Orca objectives", () => {
   const contextJson = (message: { content: string }) =>
     JSON.parse(message.content.split("## Conversation context\n\n")[1]);
 
-  it("runs bare /obj as status with an objective loaded, the picker without one, and one line outside the TUI", async () => {
+  it("opens the objectives view for a bare /obj, says the status where there is no terminal, and keeps the picker for /obj open", async () => {
     const h = await harness(discussion);
     const notify = h.ctx.ui.notify as ReturnType<typeof vi.fn>;
+    const editor = {
+      insert() {},
+      requestRender() {},
+      atRest: () => true,
+      covered: () => false,
+      busy: () => undefined,
+      reload() {},
+      quit() {},
+      open: vi.fn((_name: string) => true),
+    };
+    attachRoomHost(editor);
     try {
       await h.begin("Add retry backoff");
+      // In a terminal: the view, with an objective loaded or without.
+      let said = notify.mock.calls.length;
       await h.command("obj");
+      expect(editor.open.mock.calls).toEqual([["obj"]]);
+      expect(notify).toHaveBeenCalledTimes(said);
+      editor.open.mockReturnValue(false);
+      await h.command("obj");
+      expect(notify).toHaveBeenLastCalledWith(
+        "The objectives view cannot open over what is on screen now. /obj status says where this one is.",
+        "warning",
+      );
+      // The status has its verb, and so has the picker.
+      await h.command("obj", "status");
       expect(notify).toHaveBeenLastCalledWith(
         expect.stringMatching(/^Add retry backoff · discussing\n/),
         "info",
@@ -1812,19 +1842,27 @@ describe("Orca objectives", () => {
       clearSelection();
       const custom = vi.fn(async () => ({ kind: "cancelled" }));
       h.ctx.ui.custom = custom as never;
-      const said = notify.mock.calls.length;
-      await h.command("obj");
+      said = notify.mock.calls.length;
+      await h.command("obj", "open");
       expect(custom).toHaveBeenCalledOnce();
       expect(notify).toHaveBeenCalledTimes(said);
       expect(loadedObjective(h.repo)).toBeUndefined();
+      // Without a terminal no view opens: it says the status.
+      editor.open.mockClear();
       Object.assign(h.ctx, { mode: "print" });
       await h.command("obj");
-      expect(custom).toHaveBeenCalledOnce();
+      expect(notify).toHaveBeenLastCalledWith(NO_OBJECTIVE, "info");
+      expect([editor.open.mock.calls, custom.mock.calls.length]).toEqual([
+        [],
+        1,
+      ]);
+      await h.command("obj", "open");
       expect(notify).toHaveBeenLastCalledWith(
         "Name the one to open: /obj open <slug>, one of add-retry-backoff.",
         "info",
       );
     } finally {
+      detachRoomHost(editor);
       await h.stop();
     }
   });

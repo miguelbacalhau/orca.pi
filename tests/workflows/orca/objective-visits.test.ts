@@ -543,15 +543,35 @@ describe("an objective the user is in", () => {
     busy = undefined;
     expect(await to("/reload")).toEqual([]);
     expect(editor.reload).toHaveBeenCalledOnce();
-    // The health view opens here as its key opens it, and nothing is sent.
-    expect(await to("/health")).toEqual([]);
-    expect(editor.open.mock.calls).toEqual([["health"]]);
+    // A view's command, typed bare, opens the view here as its key does,
+    // and nothing is sent or run.
+    for (const view of ["health", "obj", "agents", "notifications"])
+      expect(await to(`/${view}`), view).toEqual([]);
+    expect(editor.open.mock.calls).toEqual([
+      ["health"],
+      ["obj"],
+      ["agents"],
+      ["notifications"],
+    ]);
     opens = false;
     expect(await to("/health")).toEqual({
-      refused:
-        "The health view cannot open over what is on screen now: h opens it",
+      refused: "The health view cannot open over what is on screen now",
     });
-    expect(h.health).not.toHaveBeenCalled();
+    // Those two have no verbs.
+    expect(await to("/agents stop")).toEqual({
+      refused:
+        "/agents takes no arguments: typed alone, it opens the agents view",
+    });
+    // Its help is the same line, said and not refused: nothing is put back.
+    expect(await to("/agents help")).toEqual([]);
+    expect(screen()).toContain(
+      "/agents takes no arguments: typed alone, it opens the agents view",
+    );
+    expect(await to("/notifications all")).toEqual({
+      refused:
+        "/notifications takes no arguments: typed alone, it opens the notifications view",
+    });
+    expect([h.health.mock.calls, h.obj.mock.calls]).toEqual([[], []]);
     detachRoomHost(editor);
     // The settings are the repository's: the hub has them, asked from here.
     expect(await to("/orca config research fake/model")).toEqual([]);

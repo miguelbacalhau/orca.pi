@@ -981,11 +981,14 @@ export function createObjCommand(
     },
     bare: {
       description:
-        "inside an objective, its status; in the hub, pick one to go into",
+        "open the objectives view, as o does; without a terminal, say the status",
       run: async (ctx) => {
-        const repo = await getRepo(ctx);
-        if (loadedObjective(repo)) await status.run([], ctx, "");
-        else await open.run([], ctx, "");
+        if (ctx.mode !== "tui") return status.run([], ctx, "");
+        if (!openMode(OBJ_VIEW))
+          ctx.ui.notify(
+            "The objectives view cannot open over what is on screen now. /obj status says where this one is.",
+            "warning",
+          );
       },
     },
     verbs: {
@@ -1409,6 +1412,9 @@ export function createOrcaCommand(
     },
   });
 }
+
+/** The view `/obj` opens: the `o` mode's name. */
+const OBJ_VIEW = "obj";
 
 /** The view `/health` opens: the `h` mode's name. */
 const HEALTH_VIEW = "health";

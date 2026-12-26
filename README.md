@@ -111,6 +111,11 @@ From normal mode, `g` opens the git view, `a` the live agents, `o` the objective
 obj mode), `h` [what is wrong](#health), and `n` [what waits for you](#notifications-on-n). `d` is insert for
 [only discussing](#only-discussing).
 
+Each of those views has a command of its name that opens it when typed alone, inside an
+objective too: `/agents`, `/obj`, `/health`, `/notifications`. `/obj` and `/health` have verbs,
+which are what the keys of their view run; the other two have none. Without a terminal `/obj`
+and `/health` say their status, and the others that the view needs one.
+
 No command of Orca's takes the input to ask you something. One that says enough is done, and
 says what it did. Where something would be lost it refuses, says what, and prints the exact
 command that goes ahead (`/worktree remove <name> --discard`, `/obj close <slug> --stop`). A real
@@ -567,8 +572,9 @@ wrong with its setup, `/obj` about an objective.**
 A verb given to a command that lacks it gets the usual unknown-verb line.
 
 - A bare `/orca` prints its verbs.
-- A bare `/obj` prints the objective's status inside one. In the hub it opens the
-  picker; outside the TUI it prints the verbs. `/obj help` prints the verbs.
+- A bare `/obj` opens the [`o` view](#the-o-view), and a bare `/health` the health view.
+  `/obj open` is the picker and `/obj status` the status, which a bare `/obj` prints where
+  there is no terminal. `/obj help` and `/health help` print the verbs.
 - A mistyped verb gets a one-line list of the verbs. Wrong arguments get only that verb's
   usage, as with `/worktree` and `/pr`.
 

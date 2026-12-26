@@ -3,13 +3,19 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { dispatch, registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import {
+  dispatch,
+  registerSlashAlias,
+  registerViewCommand,
+} from "../../../src/core/modal/alias.ts";
 import type { VerbTable } from "../../../src/core/modal/api.ts";
 import {
   commandByName,
   registerCommand,
 } from "../../../src/core/modal/registry.ts";
 import {
+  attachRoomHost,
+  detachRoomHost,
   inRoom,
   keyPressed,
   type Target,
@@ -241,5 +247,84 @@ describe("registerSlashAlias", () => {
     alias("wt").execute("switch main", ctx, hub);
     expect(bare).toHaveBeenCalledExactlyOnceWith("/worktree switch main", hub);
     expect(alias("wt").verbs?.()).toBeUndefined();
+  });
+});
+
+describe("registerViewCommand", () => {
+  const editor = {
+    insert() {},
+    requestRender() {},
+    atRest: () => true,
+    covered: () => false,
+    busy: () => undefined,
+    reload() {},
+    quit() {},
+    open: vi.fn((_name: string) => true),
+  };
+  function view() {
+    const { pi, sendUserMessage } = fakePi();
+    const registerCommand = vi.fn();
+    Object.assign(pi, { registerCommand });
+    registerViewCommand(pi, { name: "agents", description: "The agents" });
+    const [name, { handler }] = registerCommand.mock.calls[0] as [
+      string,
+      { handler(args: string, ctx: ExtensionContext): Promise<void> },
+    ];
+    const notify = vi.fn();
+    const run = (args: string, mode = "tui", hasUI = true) =>
+      handler(args, { mode, hasUI, ui: { notify } } as never);
+    return { name, run, notify, sendUserMessage };
+  }
+  beforeEach(() => {
+    delete holder[anchor("agents")];
+    editor.open.mockReset().mockReturnValue(true);
+    attachRoomHost(editor);
+    return () => detachRoomHost(editor);
+  });
+
+  it("opens the view of its name when typed bare, and nothing with an argument", async () => {
+    const v = view();
+    expect(v.name).toBe("agents");
+    await v.run("  ");
+    expect(editor.open.mock.calls).toEqual([["agents"]]);
+    expect(v.notify).not.toHaveBeenCalled();
+    await v.run("stop");
+    // Every command has help: this one's is its one line.
+    await v.run("help");
+    expect(editor.open).toHaveBeenCalledOnce();
+    expect(v.notify.mock.calls).toEqual([
+      [
+        "/agents takes no arguments: typed alone, it opens the agents view",
+        "error",
+      ],
+      [
+        "/agents takes no arguments: typed alone, it opens the agents view",
+        "info",
+      ],
+    ]);
+  });
+
+  it("says so in a line when no view opens: over what is on screen, and without a terminal", async () => {
+    const v = view();
+    editor.open.mockReturnValue(false);
+    await v.run("");
+    await v.run("", "rpc");
+    expect(editor.open).toHaveBeenCalledOnce();
+    expect(v.notify.mock.calls).toEqual([
+      ["The agents view cannot open over what is on screen now", "warning"],
+      ["/agents opens the agents view, which needs a terminal", "info"],
+    ]);
+    await expect(v.run("", "print", false)).rejects.toThrow(
+      "/agents opens the agents view, which needs a terminal",
+    );
+  });
+
+  it("is on the command line too, where the hub's line goes to Pi and a room's to the room", async () => {
+    const v = view();
+    alias("agents").execute("", ctx, hub);
+    expect(v.sendUserMessage.mock.calls).toEqual([
+      ["/agents", { expandPromptTemplates: true }],
+    ]);
+    expect(alias("agents").inRoom).toBe(true);
   });
 });
