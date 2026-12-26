@@ -100,10 +100,12 @@ describe("verifySetup", () => {
   it("reports a failing check", async () => {
     const bare = layout();
     const result = await verifySetup(exec, bare.root, "exit 0", {
-      check: "echo broken >&2; exit 2",
+      check: "echo broken https://bot:s3cret@example.com/dep.git >&2; exit 2",
     });
     expect(result).toMatchObject({ rc: 0, checkRc: 2, clean: true });
-    expect(result.tail).toContain("broken");
+    // What it printed is kept without the password of an address in it.
+    expect(result.tail).toContain("broken https://example.com/dep.git");
+    expect(result.tail).not.toContain("s3cret");
     expect(verified(result)).toBe(false);
   });
 
@@ -117,7 +119,11 @@ describe("verifySetup", () => {
       {
         checks: [
           { id: "deps", run: "test -f node_modules/dep", timeoutMs: 10000 },
-          { id: "red", run: "echo failing >&2; exit 4", timeoutMs: 10000 },
+          {
+            id: "red",
+            run: "echo failing https://bot:s3cret@example.com >&2; exit 4",
+            timeoutMs: 10000,
+          },
           { id: "slow", run: "sleep 600", timeoutMs: 1000 },
           {
             id: "dirty",
@@ -133,7 +139,7 @@ describe("verifySetup", () => {
     const byId = Object.fromEntries(result.checks.map((c) => [c.id, c]));
     expect(proven(byId.deps)).toBe(true);
     expect(byId.red).toMatchObject({ rc: 4, clean: true });
-    expect(byId.red.tail).toContain("failing");
+    expect(byId.red.tail).toContain("failing https://example.com");
     expect(byId.slow).toMatchObject({ rc: 124, timedOut: true });
     expect(byId.dirty).toMatchObject({ rc: 0, clean: false });
     expect(byId.dirty.dirty).toContain("?? out.txt");

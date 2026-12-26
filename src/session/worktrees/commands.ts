@@ -15,7 +15,7 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
-import { errorMessage } from "../../core/notice/api.ts";
+import { errorMessage, withoutCredentials } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
   provisionSays,
@@ -351,7 +351,7 @@ async function cloneCheckout(
 ): Promise<void> {
   const { pi, ctx } = inv;
   const root = cloneTarget(ctx.cwd, url, target);
-  ctx.ui.notify(`Cloning ${url} into ${root}…`, "info");
+  ctx.ui.notify(`Cloning ${withoutCredentials(url)} into ${root}…`, "info");
   const result = await cloneBare(pi, url, root);
   worktreeNotice(
     pi,

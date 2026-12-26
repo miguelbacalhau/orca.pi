@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
+import { withoutCredentials } from "../notice/api.ts";
 import type {
   Capability,
   CheckRollup,
@@ -82,14 +83,6 @@ const FAILING_STATES = new Set([
  * concluded from.
  */
 const PASSING_STATES = new Set(["SUCCESS", "SKIPPED", "NEUTRAL"]);
-
-/**
- * `text` without the user and password of any URL in it: what git or gh
- * printed, or a command line, before it is shown, stored or given to a model.
- */
-export function withoutCredentials(text: string): string {
-  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1");
-}
 
 /**
  * A subprocess that failed in a way no caller expected, named with its

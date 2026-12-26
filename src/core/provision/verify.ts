@@ -7,12 +7,13 @@ import {
   type ExecutionScope,
   groupDrain,
 } from "../execution/api.ts";
+import { withoutCredentials } from "../notice/api.ts";
 import { integrationGit, scratchName } from "../worktree/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
   type EnvelopeOptions,
+  runEnvelope as envelope,
   resolveTrunk,
-  runEnvelope,
   SETUP_TIMEOUT_MS,
   TAIL_BYTES,
 } from "./setup.ts";
@@ -142,6 +143,12 @@ export async function verifySetup(
       | undefined;
     const onSpawn: EnvelopeOptions["onSpawn"] = ({ pid, kill, exited }) =>
       turn?.scope.registerChild({ kill, drain: groupDrain(pid, exited) });
+    // What a script or a check printed goes to a model, a record and the
+    // chat: an address in it loses its password here, where it is captured.
+    const runEnvelope: typeof envelope = async (...args) => {
+      const ran = await envelope(...args);
+      return { ...ran, tail: withoutCredentials(ran.tail) };
+    };
     try {
       const secrets = await placeSecrets(exec, root, worktree);
       const bytes = await git.trackedDigest(worktree);

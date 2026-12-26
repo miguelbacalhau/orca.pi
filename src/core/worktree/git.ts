@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
+import { withoutCredentials } from "../notice/api.ts";
 import { reserveUnoccupiedTarget } from "./access.ts";
 import { parseWorktreeList, slugForBranch } from "./porcelain.ts";
 import { isScratchName } from "./scratch.ts";
@@ -25,8 +26,11 @@ const CONFIG_UNSET = 1;
 export class GitError extends Error {
   constructor(args: string[], result: { stderr: string; code: number }) {
     const detail = result.stderr.trim();
+    // An address in the arguments or in what git printed may hold a password.
     super(
-      `git ${args.join(" ")} failed (exit ${result.code})${detail === "" ? "" : `: ${detail}`}`,
+      withoutCredentials(
+        `git ${args.join(" ")} failed (exit ${result.code})${detail === "" ? "" : `: ${detail}`}`,
+      ),
     );
     this.name = "GitError";
   }

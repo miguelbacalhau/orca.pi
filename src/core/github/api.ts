@@ -37,7 +37,6 @@ export {
   pushBranch,
   pushDestinations,
   remoteHead,
-  withoutCredentials,
 } from "./gh.ts";
 export type {
   Capability,

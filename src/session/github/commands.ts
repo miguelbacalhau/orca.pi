@@ -28,9 +28,8 @@ import {
   type RepoRef,
   remoteHead,
   unresolvedThreads,
-  withoutCredentials,
 } from "../../core/github/api.ts";
-import { errorMessage } from "../../core/notice/api.ts";
+import { errorMessage, withoutCredentials } from "../../core/notice/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
 import {

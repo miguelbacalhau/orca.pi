@@ -12,9 +12,9 @@ import {
   pushDestinations,
   remoteHead,
   resolveRepo,
-  withoutCredentials,
 } from "../../../src/core/github/gh.ts";
 import type { RepoRef } from "../../../src/core/github/types.ts";
+import { withoutCredentials } from "../../../src/core/notice/api.ts";
 import { detailPayload, prRow, readyRepo, stubExec } from "./fixture.ts";
 
 const repo: RepoRef = {

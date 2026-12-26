@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
+import { withoutCredentials } from "../notice/api.ts";
 import {
   createWorktree,
   DEFAULT_WORKTREE_KEY,
@@ -454,7 +455,7 @@ export async function cloneBare(
   };
 
   fs.mkdirSync(root, { recursive: true });
-  await run(`git clone --bare ${url}`, () =>
+  await run(`git clone --bare ${withoutCredentials(url)}`, () =>
     git(exec, root, ["clone", "--bare", url, commonDir]),
   );
   await run("write .git pointer", () =>

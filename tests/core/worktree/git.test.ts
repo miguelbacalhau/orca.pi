@@ -6,6 +6,7 @@ import {
   addWorktree,
   autoSwitchEnabled,
   commit,
+  GitError,
   getSharedConfig,
   listWorktrees,
   locateRepo,
@@ -307,6 +308,20 @@ describe("merge", () => {
 
     await expect(merge(exec, repo.main, "no-such-branch")).rejects.toThrow(
       /no-such-branch/,
+    );
+  });
+});
+
+describe("GitError", () => {
+  it("names the command and what git printed, without the password of an address", () => {
+    expect(
+      new GitError(["clone", "--bare", "https://me:s3cret@example.com/r.git"], {
+        stderr:
+          "fatal: unable to access 'https://me:s3cret@example.com/r.git/'",
+        code: 128,
+      }).message,
+    ).toBe(
+      "git clone --bare https://example.com/r.git failed (exit 128): fatal: unable to access 'https://example.com/r.git/'",
     );
   });
 });

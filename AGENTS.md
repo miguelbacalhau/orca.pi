@@ -597,7 +597,9 @@ the loaded objective and are named `obj_*`. Where things live:
   the objective's delivery, and last of all, after every call to the network, where origin
   pushes to. The recorded commit is what is pushed, to `origin` by name, so that no address is
   in an argument or an error, and whatever a failed git or gh call says loses the credentials of
-  its URLs before it leaves `core/github` (`withoutCredentials`). The reply is used up once
+  its URLs before it leaves `core/github` or `core/worktree` (`withoutCredentials` of
+  `core/notice`), and so does what a verified script or check printed, where it is captured
+  (`verifySetup`), never the script itself. The reply is used up once
   publishing begins: `beginDraft` says so in the chat before the push, and a run stopped before
   that publishes nothing and leaves the draft waiting (the tool's `signal`). Whatever then ends
   without an open pull request, a session's end included (`restoreDraft` finds the entry), is
