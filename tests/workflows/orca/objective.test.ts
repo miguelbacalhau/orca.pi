@@ -12,6 +12,7 @@ import {
   followUpCandidates,
   idNumber,
   intentDigest,
+  intermittentAt,
   nextId,
   nextPhaseId,
   notRunAt,
@@ -710,6 +711,34 @@ describe("verificationOf", () => {
       "i1",
     );
     expect(notRunOf(partly)).toEqual(notRun);
+  });
+  it("has the checks that passed only when run again with the verdict they stand beside", () => {
+    const intermittent = [
+      { id: "e2e", first: "ended with exit code 3", output: "loop/final.json" },
+    ];
+    const says =
+      "Passed only when run again: e2e (the first run ended with exit code 3)";
+    const passed = verificationOf(
+      installed([done]),
+      [
+        moved,
+        { ...settled(true), data: { ...settled(true).data, intermittent } },
+      ],
+      "i1",
+    );
+    expect(passed.last).toEqual({ commit: SHA, passed: true, intermittent });
+    expect(intermittentAt(passed)).toBe(says);
+    // A failure after it has its own, and the pass lends it none.
+    const failure = { commit: SHA, failure: "R1", evidence: "e" };
+    const failed = (data: object) =>
+      verificationOf(
+        installed([done]),
+        [moved, { type: "final-assessment", data }],
+        "i1",
+      );
+    expect(intermittentAt(failed(failure))).toBeUndefined();
+    expect(intermittentAt(failed({ ...failure, intermittent }))).toBe(says);
+    expect(intermittentAt(undefined)).toBeUndefined();
   });
   it("is pending again once the branch's tip is not the one last judged, unless it landed", () => {
     const other = "c".repeat(40);

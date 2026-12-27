@@ -372,6 +372,32 @@ describe("checks that final acceptance did not run", () => {
       }),
     ).toBe("Finished, 2 checks not run · Two files");
   });
+  it("names every check that passed only when run again, whole, under the line that counts them", () => {
+    const intermittent = Array.from({ length: 5 }, (_, i) => ({
+      id: `${"long-check-name-".repeat(6)}${i}`,
+      first: "ended with exit code 3",
+      output: "loop/final.json",
+    }));
+    const now = records([done(1)], {
+      ...passed,
+      last: { commit: SHA, passed: true, intermittent },
+    } as Verification);
+    const ended = endOf(now, ends(now, "completed"));
+    expect(ended.says).toBe("Finished, 5 checks passed only when run again");
+    const lines = endMessage(now, {
+      end: ends(now, "completed"),
+      ended,
+      title: "Two files",
+      branch: "feature/two-files",
+      tip: SHA,
+      done: ["P1"],
+      reason: "Why it ended",
+      report: "/r/report.md",
+    }).split("\n");
+    const line = lines.find((l) => l.startsWith("Passed only when run again"));
+    for (const { id } of intermittent)
+      expect(line).toContain(`${id} (the first run ended with exit code 3)`);
+  });
   it("are not said of an acceptance that ran all, nor of a build that did not finish", () => {
     const other = records([done(1)], passed);
     expect(endOf(other, ends(other, "completed")).says).toBe("Finished");

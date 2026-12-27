@@ -221,7 +221,7 @@ const PLAN =
   "Write the whole next plan for this objective as the requested JSON, following your instructions. `installed` is the plan installed now (null for the first plan); `nextPhase` is the id the first new phase takes.";
 /** Said with every request that has the planner write a plan. */
 const SPIKES =
-  "`spikes`, when given, is reference data as its `note` says: plan from the spec. A spike changes no citation: a phase cites the design points it realizes and the decided decisions that direct it, as your instructions say, and its implementer is then given the spikes those rest on.";
+  "`spikes`, when given, is reference data as its `note` says: plan from the spec. A spike sets no requirement and no design, but what it found about how to measure is evidence that acceptance goes by. A spike changes no citation: a phase cites the design points it realizes and the decided decisions that direct it, as your instructions say, and its implementer is then given the spikes those rest on.";
 const DECLINED =
   "`declined` is the last proposal, which the user wants changed or which the objective changed under; the objective and decisions are as they stand now. Reuse what still holds.";
 const REFUSED =
@@ -229,7 +229,7 @@ const REFUSED =
 const REVISE =
   "The plan review found critical or high problems in `previousPlan`. Address or rebut each finding (a rebuttal is a risks entry naming the finding and why it stands); weigh the medium and low ones. Write the whole plan again. This revision is final: it is not reviewed again.";
 const REVIEW =
-  "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged. `spikes`, when given, is reference data as its `note` says: a plan is held to the spec, never to a spike, and one that would pass off what a spike only faked as the real thing, where the spec asks for the real thing, is a finding. Report findings; none when the plan holds.";
+  "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged. `spikes`, when given, is reference data as its `note` says: a spike sets no requirement and no design, and a plan is held to the spec for those, but what a spike found about how to measure is evidence that acceptance goes by. A plan that would pass off what a spike only faked as the real thing, where the spec asks for the real thing, is a finding. Report findings; none when the plan holds.";
 
 /** What a proposal is made for: when any of it is another, the proposal is out of date. */
 const planIdentity = (

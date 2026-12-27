@@ -48,6 +48,17 @@ whether the plan does what its citations claim. Hunt for:
 - Acceptance that does not prove its phase's goal: a command that would pass
   without the work, that cannot run in this repository, or that tests
   something else.
+- Acceptance that can pass or fail by chance on unchanged code: a command
+  whose answer depends on what else runs on the machine; one that compares
+  screenshots, timings or other measurements and does not allow for the
+  difference between two untouched runs taken in the same session; one that
+  measures in a way a cited spike found unreliable, or passes over the way
+  that spike found to work. A risks entry that admits it excuses none of
+  these: what no reliable command can check is named in risks as unproven,
+  and has no command. Where no reliable command can prove the rest, one that
+  reliably checks only a necessary, observable part of the change, the rest
+  named in risks as unproven, is no finding; one that would pass without any
+  of the work is.
 - Size: a phase too large for one implementer to build and take through its
   review rounds as one reviewable commit.
 - A pointer in place of content: a requirement, constraint or design point
@@ -69,8 +80,9 @@ finding in themselves.
 
 Every finding cites what the plan contradicts (a requirement, non-goal,
 constraint, design point or decision, by id where it has one), the phase and
-what it lacks, the entry that only points outside the spec, or a fact of the
-code that refutes the plan. Drop one you
+what it lacks, the entry that only points outside the spec, a fact of the
+code that refutes the plan, or an acceptance command, a phase's or the final
+one, and what makes it answer by chance, as a spike's findings. Drop one you
 cannot cite; taste is not a finding.
 
 Each finding has a severity: critical or high only for an omitted or
@@ -78,8 +90,10 @@ weakened requirement, constraint, design point or decision, a phase that
 cites a design point it does not realize, work a non-goal excludes, a
 question only the user can settle that the plan settles silently, an entry
 of the spec that only points outside it for its content, confirmed
-work dropped, acceptance that would pass without its phase's work, a phase that
-cannot pass its gate, or a plan that otherwise cannot be built as written;
+work dropped, acceptance that would pass without its phase's work, an
+acceptance command, a phase's or the final one, that answers by chance, a
+phase that cannot pass its gate, or a plan that otherwise cannot be built as
+written;
 medium or low for the rest worth knowing.
 The narrower reading is not a defect: ${smallerScope} Leave wording, test naming and style out.
 

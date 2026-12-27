@@ -899,8 +899,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 - `/obj stop` stops the running build after its current phase, and says which that is;
   `/obj stop now` stops it at its next checkpoint, and the phase stays active. During final
   acceptance there is no phase: `/obj stop` lets it run to its end and records what it finds (a
-  fix phase it adds waits for `/obj start`), and `/obj stop now` ends it at once with nothing
-  recorded. One that is still
+  fix phase it adds waits for `/obj start`), and `/obj stop now` ends it at once with no verdict
+  recorded: `/obj start` goes on after the checks that had finished. One that is still
   starting never begins, and its plan stays installed. Without a build it stops
   the planning or, without that, the investigations, at once. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
@@ -1211,7 +1211,9 @@ its agent has answered, if its objective is still loaded in that session. They a
   replan nor a new final acceptance.
 - What a cited spike found reaches the build, as reference. The planner and the plan's reviewer
   read the spikes the design and the decisions cite: the findings, your feedback and
-  judgement, what the code fakes, and the ref of the code. The implementer of a phase reads
+  judgement, what the code fakes, and the ref of the code. A spike sets no requirement and no
+  design for them either, but what it found about how to measure is evidence that the plan's
+  acceptance goes by. The implementer of a phase reads
   those behind the design points and decisions that phase cites, and is told to write the real
   thing anew: the spec decides, and where a spike differs the spec is right. The code reviewer
   of that phase gets what the spikes faked, to check that none of it was built in as if it
@@ -1319,8 +1321,13 @@ check for one phase leaves final acceptance responsible for it, and the delivera
 then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
-final acceptance and all completed phases, including ad hoc and fix phases. Then the verifier
-inspects the result against the objective, its design points and decisions:
+final acceptance and all completed phases, including ad hoc and fix phases. A check that is red
+there, and does not fail the way the baseline accepted it to, is run once more on the same tree
+before anything is made of it, since a display asleep or
+a port taken is no fault of the delivery. Green the second time, it passed: the report says that
+it passed only when run again and links what its first run printed, and a later acceptance never
+leaves it out for that pass. Only a check that is red both times fails the acceptance. Then the
+verifier inspects the result against the objective, its design points and decisions:
 
 - An implementer records in its summary what it ran in the running product and what the
   product answered, where the work asks for such a look. The verifier is handed the summaries

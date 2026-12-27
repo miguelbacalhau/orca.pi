@@ -34,6 +34,7 @@ import {
   degrade,
   emptyReport,
   type InstalledPlan,
+  type Intermittent,
   idNumber,
   installedPlanSchema,
   intentDigest,
@@ -982,6 +983,8 @@ export function recordFinalFailure(
   evidence: string,
   /** The final checks it did not run. */
   notRun?: NotRun,
+  /** Those that passed only when run again. */
+  intermittent?: Intermittent,
 ): void {
   readableRecords(repo, key);
   const prior = journalEvents(repo, key).findLast(
@@ -997,6 +1000,7 @@ export function recordFinalFailure(
     failure,
     evidence,
     ...(notRun?.length ? { notRun } : {}),
+    ...(intermittent?.length ? { intermittent } : {}),
   });
   renderDocuments(repo, key);
 }
@@ -1013,6 +1017,8 @@ export function settleFinalAcceptance(
   intent: string,
   /** The final checks it did not run. */
   notRun?: NotRun,
+  /** Those that passed only when run again. */
+  intermittent?: Intermittent,
 ): void {
   withRecords(repo, key, () => {
     readableRecords(repo, key);
@@ -1021,6 +1027,7 @@ export function settleFinalAcceptance(
       passed,
       intent,
       ...(notRun?.length ? { notRun } : {}),
+      ...(intermittent?.length ? { intermittent } : {}),
     });
     renderDocuments(repo, key);
   });

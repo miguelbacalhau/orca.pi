@@ -15,6 +15,7 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
+import { shellWord } from "../../core/execution/api.ts";
 import { errorMessage, withoutCredentials } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
@@ -215,10 +216,6 @@ function provisioningHint(inv: WorktreeInvocation, root: string): void {
       "info",
     );
 }
-
-/** `word` as a shell takes it for one argument. */
-const shellWord = (word: string): string =>
-  /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
 /** At most three of `names`, then how many more there are. */
 function someOf(names: readonly string[]): string {

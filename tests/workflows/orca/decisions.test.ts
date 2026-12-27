@@ -133,7 +133,8 @@ describe("a build's decision", () => {
     expect(one.message()).toContain("`answer`, in words");
     // What no answer may grant, and what is done where only a person could.
     for (const said of [
-      "may not have the agent move the branch, get around a commit hook, or build more than the spec asks for",
+      "The agent never commits: Orca commits the phase after its checks and reviews. So your answer never has it commit, move the branch, or build more than the spec asks for.",
+      "Where a commit hook refused the work, your answer has the cause fixed, and never the hook got around.",
       "the smallest thing that can be built without it",
     ])
       expect(one.message()).toContain(said);

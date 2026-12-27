@@ -70,6 +70,11 @@ what each one reads is unchanged, as the reason beside it says. That is neither
 a pass nor a failure, and by itself no blocker. They are not among the results:
 never say or count one as passed, and take none as evidence that an entry is met.
 
+When the request lists \`intermittent\` checks, each of those failed once, as
+the note beside it says, and passed when the controller ran it again on the
+same tree. Its result is the pass: it is no blocker, and its first failure is by
+itself no evidence that an entry is unmet.
+
 Cite concrete evidence for each requirement and each design point.
 A blocker is what else stands in the way, under the entry it breaks: not what
 \`coverage\` or \`conflicts\` says already.

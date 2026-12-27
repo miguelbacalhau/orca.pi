@@ -68,7 +68,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export type Exec = Pick<ExtensionAPI, "exec">;
 
 export { currentExecutionScope, withExecutionScope } from "./ambient.ts";
-export { type CheckEvidence, executeCheck } from "./checks.ts";
+export { type CheckEvidence, executeCheck, shellWord } from "./checks.ts";
 export {
   durableAppend,
   durableDirectory,

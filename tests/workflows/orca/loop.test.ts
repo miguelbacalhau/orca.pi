@@ -43,7 +43,6 @@ import {
   rulingFallback,
   rulingOf,
   rulingOptions,
-  shellWord,
   staleStop,
   toldAs,
   unchangedChecks,
@@ -104,6 +103,7 @@ import {
   type StageRunner,
   stageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
+import * as store from "../../../src/workflows/orca/store.ts";
 import { event, events } from "../../../src/workflows/orca/store.ts";
 import {
   spawnScripted,
@@ -3479,6 +3479,12 @@ describe("LoopExecutor", () => {
       6,
       /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit 36c55cc\)/,
     ],
+    // The generation that joined a check's arguments by spaces in what its
+    // steps journaled, and ran each final check once.
+    [
+      7,
+      /started by an older Orca, whose records this version cannot continue\. Finish it with the last version that can \(commit b40a61f\)/,
+    ],
     [999, /started by a newer Orca.*update Orca, then run \/obj start/],
   ])(
     "refuses incompatible generation %s before touching an active attempt",
@@ -4046,6 +4052,51 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
       state: "verified",
     });
+  });
+
+  it("accepts a baseline's check that fails otherwise in the first final run and as accepted in the second", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-odd-"));
+    cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const odd = path.join(directory, "odd");
+    const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
+    // Red as at the base, but for the one run that finds the file.
+    const s = await setup(agent, {
+      lint: `echo old; if test -e '${odd}'; then rm '${odd}'; echo other; fi; exit 1`,
+    });
+    s.judge.choose = answer((_title, ids) =>
+      ids.find((id) => id === "baseline"),
+    );
+    s.judge.why = "The existing failure";
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+    const tips = [git(s.worktree, "rev-parse", "HEAD")];
+    // Another tip, and so another acceptance, whose first run of it differs.
+    commitFile(s.worktree, "more.txt", "more\n");
+    tips.push(git(s.worktree, "rev-parse", "HEAD"));
+    fs.writeFileSync(odd, "");
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(fs.existsSync(odd)).toBe(false);
+    // Each acceptance by its commit: a directory lists them in no order.
+    const final = path.join(loopDir(s.repo, s.key), "final");
+    expect(fs.readdirSync(final)).toHaveLength(2);
+    expect(
+      tips.map((tip) =>
+        events(path.join(final, `${tip.slice(0, 12)}-1`)).flatMap((e) =>
+          e.type === "final-again" ? [e.data] : [],
+        ),
+      ),
+    ).toEqual([[{ ids: [] }], [{ ids: ["lint"] }]]);
+    // The second run is the one that is compared with the base, and judged.
+    const context = contextOf(calls("verify").at(-1) as StageScriptRequest);
+    expect(context.accepted).toMatchObject([{ check: "lint" }]);
+    expect(
+      (context.checks as { id: string; detail: string }[]).find(
+        (c) => c.id === "lint",
+      )?.detail,
+    ).not.toContain("other");
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
   });
 
   it.each([
@@ -5146,42 +5197,66 @@ describe("LoopExecutor", () => {
     expect((await loop.done).done).toEqual(["P2", "P3"]);
   });
 
-  it("restarts a settled block at implement with the work that was set aside and the decision", async () => {
-    const found: (string | undefined)[] = [];
-    const { agent, calls } = scripted({
-      review: (_key, n) => (n < 2 ? [high()] : []),
-      hook: (request) => {
-        if (request.stage === "implement") found.push(inTree(s, "a.txt"));
-        return undefined;
-      },
-    });
-    const s: Setup = await setup(agent);
-    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
-    await run(s, { until: "P1" });
-    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
-    if (!open) throw new Error("missing block");
-    expect(fs.existsSync(path.join(s.worktree, "a.txt"))).toBe(false);
-    saveDecision(s.repo, s.key, {
-      ...open,
-      state: "decided",
-      decision: "Keep the uppercase token",
-    });
-    const resumed = await run(s, { until: "P1" });
-    expect(resumed.outcome.done).toEqual(["P1"]);
-    expect(calls("implement", "P1")).toHaveLength(2);
-    expect(found).toEqual([undefined, "P1\n"]);
-    expect(calls("implement", "P1")[1].prompt).toContain(
-      `kept on refs/orca/${s.key}/P1, is back in the worktree`,
-    );
-    expect(calls("implement", "P1")[1].prompt).toContain(
-      "Keep the uppercase token",
-    );
-    expect(s.state("P1")?.state).toBe("done");
-    // The work came back, and went into the commit with what led to it.
-    const placed = loadDecisions(s.repo, s.key).find((d) => d.id === open.id);
-    expect(placed?.own?.commit).toBe(s.state("P1")?.commit);
-    expect(placed?.own?.ref).toBeUndefined();
-  });
+  it.each([
+    ["this build's generation", undefined],
+    // Set aside before an update: the work on the ref is still the user's.
+    ["generation 7", 7],
+  ])(
+    "restarts a settled block at implement with the work that was set aside and the decision, in an attempt of %s",
+    async (_of, generation) => {
+      const found: (string | undefined)[] = [];
+      const { agent, calls } = scripted({
+        review: (_key, n) => (n < 2 ? [high()] : []),
+        hook: (request) => {
+          if (request.stage === "implement") found.push(inTree(s, "a.txt"));
+          return undefined;
+        },
+      });
+      const s: Setup = await setup(agent);
+      s.judge.choose = answer((_title, ids) =>
+        ids.find((id) => id === "aside"),
+      );
+      await run(s, { until: "P1" });
+      const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+      if (!open) throw new Error("missing block");
+      expect(fs.existsSync(path.join(s.worktree, "a.txt"))).toBe(false);
+      if (generation) {
+        const file = path.join(
+          loopDir(s.repo, s.key),
+          "P1",
+          "1",
+          "contract.json",
+        );
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            ...JSON.parse(fs.readFileSync(file, "utf8")),
+            generation,
+          }),
+        );
+      }
+      saveDecision(s.repo, s.key, {
+        ...open,
+        state: "decided",
+        decision: "Keep the uppercase token",
+      });
+      const resumed = await run(s, { until: "P1" });
+      expect(resumed.outcome.done).toEqual(["P1"]);
+      expect(calls("implement", "P1")).toHaveLength(2);
+      expect(found).toEqual([undefined, "P1\n"]);
+      expect(calls("implement", "P1")[1].prompt).toContain(
+        `kept on refs/orca/${s.key}/P1, is back in the worktree`,
+      );
+      expect(calls("implement", "P1")[1].prompt).toContain(
+        "Keep the uppercase token",
+      );
+      expect(s.state("P1")?.state).toBe("done");
+      // The work came back, and went into the commit with what led to it.
+      const placed = loadDecisions(s.repo, s.key).find((d) => d.id === open.id);
+      expect(placed?.own?.commit).toBe(s.state("P1")?.commit);
+      expect(placed?.own?.ref).toBeUndefined();
+    },
+  );
 
   /** `P1` set aside after its second review, as whoever decides says. */
   const aside = answer((_title, ids) => ids.find((id) => id === "aside"));
@@ -6196,7 +6271,7 @@ describe("LoopExecutor", () => {
     const outcome = await loop.done;
     s.pi.exec = whole;
     expect(outcome.reason).toBe(
-      "Stopped during final acceptance; the next /obj start runs it again",
+      "Stopped during final acceptance; no verdict is recorded, and the next /obj start goes on after the checks that had finished",
     );
     expect(finals(s)).toEqual([]);
     expect(settled(s)).toEqual([]);
@@ -6616,7 +6691,7 @@ describe("LoopExecutor", () => {
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
     ).toMatchObject({
-      generation: 7,
+      generation: 8,
       item: { id: "P1", design: [{ id: "G7" }] },
     });
     expect(calls("implement", "P1")).toHaveLength(1);
@@ -7397,6 +7472,14 @@ describe("LoopExecutor", () => {
     expect(contextOf(calls("verify")[0]).accepted).toMatchObject([
       { check: "lint" },
     ]);
+    // It failed as it was accepted to, so it was not run once more.
+    const final = path.join(loopDir(s.repo, s.key), "final");
+    expect(
+      fs
+        .readdirSync(final)
+        .flatMap((name) => events(path.join(final, name)))
+        .flatMap((e) => (e.type === "final-again" ? [e.data] : [])),
+    ).toEqual([{ ids: [] }]);
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
       state: "verified",
     });
@@ -7862,13 +7945,6 @@ describe("LoopExecutor", () => {
     expect(calls("implement", "P1")).toHaveLength(1);
     expect(calls("repair")).toHaveLength(0);
     expect(git(s.worktree, "show", "HEAD~1:a.txt")).toBe("P1");
-  });
-
-  it("gives a path in a command as one word of a shell", () => {
-    expect(shellWord("/repo/orca-two_files.1")).toBe("/repo/orca-two_files.1");
-    expect(shellWord("/my repo/it's $HOME `x`")).toBe(
-      "'/my repo/it'\\''s $HOME `x`'",
-    );
   });
 
   it("promises no resume either when a build is stopped at once in a writer that moved the branch", async () => {
@@ -8647,6 +8723,420 @@ describe("final checks that say what they read", () => {
       expect(journaled()).toEqual([]);
     }
   });
+
+  /**
+   * A final check that counts its runs in a file outside the worktree, and
+   * ends each as `script` says, with the number of the run in `$n` and the
+   * file's directory in `$d`.
+   */
+  const counting = (id: string, script: string, paths?: string[]) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-count-"));
+    cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const count = path.join(directory, "count");
+    return {
+      directory,
+      runs: () =>
+        fs.existsSync(count) ? fs.readFileSync(count, "utf8").length : 0,
+      check: {
+        id,
+        run: `d='${directory}'; printf x >> "$d/count"; n=$(($(wc -c < "$d/count"))); echo "run $n"; ${script}`,
+        timeout: 60,
+        gate: "final",
+        ...(paths ? { paths } : {}),
+      },
+    };
+  };
+  const report = (s: Setup) =>
+    fs.readFileSync(
+      path.join(objectiveDir(s.repo, s.key), "report.md"),
+      "utf8",
+    );
+
+  it("takes a check that is red and then green on the same tree as passed, and says that it was red", async () => {
+    const { log, ran } = logFile();
+    const flaky = counting("flaky", "test $n -gt 1 || exit 3", ["a.txt"]);
+    const { agent, calls } = scripted();
+    const s = await setup(agent, {
+      final: [logged(log, "e2e", ["a.txt"]), flaky.check],
+    });
+    const { outcome } = await run(s);
+    const said =
+      "Passed only when run again: flaky (the first run ended with exit code 3)";
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2"],
+      reason: `Every phase is done and final acceptance passed. ${said}`,
+      ended: {
+        says: "Finished, 1 check passed only when run again",
+        level: "success",
+      },
+    });
+    // Only the red one ran again, once, and no fix phase came of it.
+    expect(flaky.runs()).toBe(2);
+    expect(ran()).toEqual(["e2e"]);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+    const [attempt] = attempts(s);
+    expect(of(attempt, "final-again")).toEqual([{ ids: ["flaky"] }]);
+    // The verifier judges the second run, and is told of the first.
+    expect(calls("verify")).toHaveLength(1);
+    const context = verified(calls) as ReturnType<typeof verified> & {
+      checks: { id: string; ok: boolean; detail: string }[];
+      intermittent?: object[];
+    };
+    expect(context.checks.find((c) => c.id === "flaky")).toMatchObject({
+      ok: true,
+      detail: expect.stringContaining("run 2"),
+    });
+    expect(context.intermittent).toEqual([
+      { id: "flaky", first: "ended with exit code 3" },
+    ]);
+    // The first failure is kept whole, and every surface names it.
+    const output = path.join(
+      path.relative(objectiveDir(s.repo, s.key), attempt),
+      "verification",
+      "final.json",
+    );
+    const intermittent = [
+      { id: "flaky", first: "ended with exit code 3", output },
+    ];
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(objectiveDir(s.repo, s.key), output), "utf8"),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        id: "flaky",
+        ok: false,
+        code: 3,
+        detail: expect.stringContaining("run 1"),
+      }),
+    );
+    expect(
+      journalEvents(s.repo, s.key).findLast(
+        (e) => e.type === "final-acceptance",
+      )?.data,
+    ).toMatchObject({ passed: true, intermittent });
+    expect(report(s)).toContain(`${said}\n\n[flaky first run](<${output}>)`);
+    expect(lastWords(s)).toContain(said);
+    // The status says it once, beside the acceptance.
+    const status = await liveDigest(exec, s.repo, s.key);
+    expect(status.split(said)).toHaveLength(2);
+    expect(status).toMatch(/\nDeliverable: verified$/);
+    const digest = async () =>
+      (await objectiveDigest(exec, s.repo, s.key)).digest;
+    expect((await digest()).split(said)).toHaveLength(2);
+    // Still verified, and still said once, over a phase that has not begun.
+    addAdHocPhase(s.repo, s.key, notesPhase());
+    for (const text of [
+      await digest(),
+      await liveDigest(exec, s.repo, s.key),
+    ]) {
+      expect(text).toContain(`Deliverable: verified · ${said}`);
+      expect(text.split(said)).toHaveLength(2);
+    }
+    expect(report(s)).toContain(`${said}\n\n[flaky first run](<${output}>)`);
+    // Its pass is no pass that a later acceptance leaves it out for: the
+    // same inputs gave both.
+    expect(of(attempt, "final-green")).toEqual([
+      {
+        commit: git(s.worktree, "rev-parse", "HEAD"),
+        checks: [expect.objectContaining({ id: "e2e" })],
+      },
+    ]);
+  });
+
+  it("takes a check that is red twice as failed, and runs it no third time", async () => {
+    const { log, ran } = logFile();
+    const bad = counting("bad", "exit 3");
+    const { agent, calls, interrupt } = interruptAt("verify");
+    const s = await setup(agent, {
+      final: [logged(log, "e2e"), bad.check],
+    });
+    // Up to the verifier of the first acceptance: what a red check leads to
+    // from there is as before.
+    await interrupt(s.executor.start(s.ctx, s.repo, s.key));
+    expect(bad.runs()).toBe(2);
+    expect(ran()).toEqual(["e2e"]);
+    const [attempt] = attempts(s);
+    expect(of(attempt, "final-again")).toEqual([{ ids: ["bad"] }]);
+    const context = verified(calls) as ReturnType<typeof verified> & {
+      checks: { id: string; ok: boolean; detail: string }[];
+    };
+    // The second run is the result.
+    expect(context.checks.find((c) => c.id === "bad")).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("run 2"),
+    });
+    expect(context).not.toHaveProperty("intermittent");
+  });
+
+  /** Starts a build, stops it at once when `file` is there, and says how it ended. */
+  const stoppedAt = async (s: Setup, file: string) => {
+    const loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
+    loop.stop("now");
+    return (await loop.done).reason;
+  };
+  const passedAgain = (...ids: string[]) =>
+    `Every phase is done and final acceptance passed. Passed only when run again: ${ids.map((id) => `${id} (the first run ended with exit code 3)`).join(", ")}`;
+
+  it("keeps a red that was seen before a stop in the first run, and gives it one second run", async () => {
+    // Green from its second run on: run from the start after the stop, it
+    // would have passed with nothing to say that it was red.
+    const a = counting("a", "test $n -gt 1 || exit 3", ["a.txt"]);
+    // Its first run waits to be killed.
+    const b = counting("b", 'test $n -gt 1 || { : > "$d/first"; sleep 600; }');
+    const { agent, calls } = scripted();
+    const s = await setup(agent, { final: [a.check, b.check] });
+    // A stop is no result: nothing is judged, and nothing recorded.
+    expect(await stoppedAt(s, path.join(b.directory, "first"))).toMatch(
+      /^Stopped during final acceptance/,
+    );
+    expect(calls("verify")).toHaveLength(0);
+    const [attempt] = attempts(s);
+    expect(of(attempt, "final-ran")).toMatchObject([
+      { suite: "final", result: { id: "lint", ok: true } },
+      { suite: "final", result: { id: "a", ok: false } },
+    ]);
+    expect(of(attempt, "final-again")).toEqual([]);
+
+    expect((await again(s)).outcome.reason).toBe(passedAgain("a"));
+    expect(attempts(s)).toEqual([attempt]);
+    // The suite went on at b, whose killed run was none; then a alone ran again.
+    expect([a.runs(), b.runs()]).toEqual([2, 2]);
+    expect(of(attempt, "final-again")).toEqual([{ ids: ["a"] }]);
+    // The file the report links has the red run beside the rest.
+    expect(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(attempt, "verification", "final.json"),
+          "utf8",
+        ),
+      ).map((c: { id: string; ok: boolean }) => [c.id, c.ok]),
+    ).toEqual([
+      ["lint", true],
+      ["a", false],
+      ["b", true],
+      ["A1", true],
+      ["A2", true],
+      ["final", true],
+    ]);
+    expect(of(attempt, "final-green")).toEqual([
+      { commit: git(s.worktree, "rev-parse", "HEAD"), checks: [] },
+    ]);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+  });
+
+  it("gives no check a third run after a stop in the second, and runs nothing again that was through", async () => {
+    const { log, ran } = logFile();
+    // Green on its second run alone: a third would reverse it.
+    const a = counting("a", "test $n -eq 2 || exit 3");
+    // Its second run waits to be killed.
+    const b = counting(
+      "b",
+      'case $n in 1) exit 3;; 2) : > "$d/second"; sleep 600;; esac',
+    );
+    const { agent, calls } = scripted();
+    const s = await setup(agent, {
+      final: [logged(log, "e2e"), a.check, b.check],
+    });
+    expect(await stoppedAt(s, path.join(b.directory, "second"))).toMatch(
+      /^Stopped during final acceptance/,
+    );
+    expect(calls("verify")).toHaveLength(0);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+    const [attempt] = attempts(s);
+    expect(of(attempt, "final-again")).toEqual([{ ids: ["a", "b"] }]);
+
+    expect((await again(s)).outcome.reason).toBe(passedAgain("a", "b"));
+    // The same attempt went on: which ones run again was decided once.
+    expect(attempts(s)).toEqual([attempt]);
+    expect(ran()).toEqual(["e2e"]);
+    expect([a.runs(), b.runs()]).toEqual([2, 3]);
+    expect(of(attempt, "final-again")).toHaveLength(1);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+  });
+
+  it("takes a check that ran out of time and then passed as intermittent too", async () => {
+    // Long enough for its second run on a busy machine.
+    const slow = {
+      ...counting("slow", "test $n -gt 1 || sleep 600", ["a.txt"]).check,
+      timeout: 3,
+    };
+    const { agent } = scripted();
+    const s = await setup(agent, { final: [slow] });
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed. Passed only when run again: slow (the first run ran out of time)",
+    );
+    const [attempt] = attempts(s);
+    expect(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(attempt, "verification", "final.json"),
+          "utf8",
+        ),
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        id: "slow",
+        ok: false,
+        killed: true,
+        detail: expect.stringContaining("run 1"),
+      }),
+    );
+    expect(of(attempt, "final-green")).toEqual([
+      { commit: git(s.worktree, "rev-parse", "HEAD"), checks: [] },
+    ]);
+  });
+
+  it("does not run a red check again once the worktree left the branch while the build waited for its turn", async () => {
+    // Its first run waits for the test, which is next in the queue by then.
+    const flaky = counting(
+      "flaky",
+      'test $n -gt 1 || { : > "$d/first"; while ! test -e "$d/go"; do sleep 0.05; done; exit 3; }',
+    );
+    const { agent, calls } = scripted();
+    const s = await setup(agent, { final: [flaky.check] });
+    const loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await vi.waitFor(() =>
+      expect(fs.existsSync(path.join(flaky.directory, "first"))).toBe(true),
+    );
+    const turn = takeCheckSlot(
+      s.repo,
+      "another",
+      new AbortController().signal,
+      () => fs.writeFileSync(path.join(flaky.directory, "go"), ""),
+    );
+    const release = await turn;
+    const [attempt] = attempts(s);
+    // The second run waits behind it, having looked at the worktree before.
+    await vi.waitFor(() =>
+      expect(
+        of(attempt, "checks-wait").map((e) => (e as { id: string }).id),
+      ).toContain("final/checks/again"),
+    );
+    git(s.worktree, "checkout", "-q", "--detach");
+    release();
+    expect((await loop.done).reason).toContain(
+      "The objective worktree is no longer on",
+    );
+    expect(flaky.runs()).toBe(1);
+    expect(calls("verify")).toHaveLength(0);
+  });
+
+  it("leaves no pass of a check that has the line of one that was red, whatever each read", async () => {
+    // One script under two ids: red on its first run, which is a's, whose
+    // inputs git does not give, since the tip lacks the path.
+    const a = counting("a", "test $n -gt 1 || exit 3", ["nowhere"]);
+    const { agent } = scripted();
+    const s = await setup(agent, {
+      final: [a.check, { ...a.check, id: "b", paths: ["a.txt"] }],
+    });
+    expect((await run(s)).outcome.reason).toBe(passedAgain("a"));
+    expect(a.runs()).toBe(3);
+    const [attempt] = attempts(s);
+    expect(of(attempt, "final-inputs")).toEqual([
+      { inputs: { b: expect.any(String) }, notRun: [] },
+    ]);
+    expect(of(attempt, "final-green")).toEqual([
+      { commit: git(s.worktree, "rev-parse", "HEAD"), checks: [] },
+    ]);
+  });
+
+  it.each([
+    ["the link to its output", "check-output"],
+    ["the file of the results", "file"],
+  ] as const)(
+    "goes by the journal of what ran where a suite was cut off before %s was written, in either run",
+    async (_what, at) => {
+      // Green on its second run alone: forgotten, it would pass without a
+      // word, and a third run would reverse it. Each run leaves a file.
+      const a = counting(
+        "a",
+        'echo "run $n" > "$ORCA_OUTPUT_DIR/said.txt"; test $n -eq 2 || exit 3',
+      );
+      const { agent } = scripted();
+      const s = await setup(agent, { final: [a.check] });
+      // Once in each run, right after a's result is in the journal.
+      const cuts = new Set(["final", "final-again"]);
+      const cutOnce = (suite: string) => {
+        if (!cuts.delete(suite)) return;
+        throw new Error("cut off");
+      };
+      const event = store.event;
+      const writeJson = store.writeJson;
+      const spies = [
+        vi.spyOn(store, "event").mockImplementation((directory, type, data) => {
+          const output = data as { check: string; directory: string };
+          if (at === "check-output" && type === at && output.check === "a")
+            cutOnce(path.basename(output.directory).replace(/-a-[^-]+$/, ""));
+          return event(directory, type, data);
+        }),
+        vi.spyOn(store, "writeJson").mockImplementation((file, value) => {
+          const name = path.basename(file, ".json");
+          if (
+            at === "file" &&
+            cuts.has(name) &&
+            (value as { id: string }[]).at(-1)?.id === "a"
+          )
+            cutOnce(name);
+          writeJson(file, value);
+        }),
+      ];
+      try {
+        // The step is tried again by itself, as after any failure.
+        expect((await run(s)).outcome.reason).toBe(passedAgain("a"));
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      expect(cuts.size).toBe(0);
+      // No result was lost, and none run for a third time.
+      expect(a.runs()).toBe(2);
+      const [attempt] = attempts(s);
+      const ofA = (type: string) =>
+        of(attempt, type).filter(
+          (e) =>
+            ((e as { result?: { id: string } }).result?.id ??
+              (e as { check: string }).check) === "a",
+        );
+      expect(ofA("final-ran")).toMatchObject([
+        { suite: "final", result: { ok: false } },
+        { suite: "final-again", result: { ok: true } },
+      ]);
+      // One link for each run, to what that run wrote.
+      expect(
+        (ofA("check-output") as { directory: string }[]).map((o) =>
+          fs.readFileSync(path.join(o.directory, "said.txt"), "utf8"),
+        ),
+      ).toEqual(["run 1\n", "run 2\n"]);
+      // Both files are whole, from the journal.
+      const file = (name: string) =>
+        JSON.parse(
+          fs.readFileSync(path.join(attempt, "verification", name), "utf8"),
+        ).flatMap((c: { id: string; ok: boolean }) =>
+          c.id === "a" ? [c.ok] : [],
+        );
+      expect(file("final.json")).toEqual([false]);
+      expect(file("final-again.json")).toEqual([true]);
+    },
+  );
+
+  it("takes no result of a red check that left the branch, and does not run it again there", async () => {
+    // At the same commit and tree: only the branch says that it moved.
+    const leaves = counting("leaves", "git checkout -q --detach; exit 3");
+    const { agent, calls } = scripted();
+    const s = await setup(agent, { final: [leaves.check] });
+    const { outcome } = await run(s);
+    expect(outcome.reason).toContain("The objective worktree is no longer on");
+    expect(leaves.runs()).toBe(1);
+    expect(calls("verify")).toHaveLength(0);
+    const [attempt] = attempts(s);
+    // Of what ran before it alone.
+    expect(of(attempt, "final-ran")).toMatchObject([
+      { result: { id: "lint" } },
+    ]);
+    expect(of(attempt, "final-again")).toEqual([]);
+  });
 });
 
 describe("a loop's agents and the shared log root", () => {
@@ -9400,7 +9890,7 @@ describe("the rows an attempt freezes", () => {
           "utf8",
         ),
       ).generation,
-    ).toBe(7);
+    ).toBe(8);
     expect(frozen(s, "P1")).toEqual({
       implement: pi("fake/other", "high"),
       "code-review": scriptedLarge,
@@ -9761,7 +10251,7 @@ describe("the rows an attempt freezes", () => {
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
     ).toEqual({
-      generation: 7,
+      generation: 8,
       spec: expect.anything(),
       item: null,
       intent: expect.any(String),
@@ -9778,7 +10268,7 @@ describe("the rows an attempt freezes", () => {
       JSON.parse(
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
-    ).toMatchObject({ generation: 7, spec: expect.anything() });
+    ).toMatchObject({ generation: 8, spec: expect.anything() });
     expect(fs.readdirSync(final)).toHaveLength(1);
   });
 

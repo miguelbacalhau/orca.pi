@@ -225,6 +225,55 @@ describe("objective documents", () => {
       }),
     ).toBe('bash -c "bun run ci"');
   });
+  it("says which checks passed only when run again, also while the fix phase of that acceptance is to build", () => {
+    const intermittent = [
+      {
+        id: "e2e",
+        first: "ended with exit code 3",
+        output: "loop/f/final.json",
+      },
+    ];
+    const said =
+      "Passed only when run again: e2e (the first run ended with exit code 3)";
+    const failure = {
+      commit: SHA,
+      failure: "check art",
+      evidence: "e",
+      intermittent,
+    };
+    const of = (state: "done" | "pending") =>
+      renderReport(emptyReport(), {
+        objective: objective(),
+        decisions: [],
+        plan: installed([
+          phase(1, { state: "done", commit: SHA, executor: { kind: "loop" } }),
+          phase(2, { state }),
+        ]),
+        verification: { pending: true, failure },
+      });
+    const link = "[e2e first run](<loop/f/final.json>)";
+    expect(of("done")).toContain(`\n${said}\n\n${link}`);
+    // A pass that is still said, over a phase added since that has not begun.
+    const kept = renderReport(emptyReport(), {
+      objective: objective(),
+      decisions: [],
+      plan: installed([
+        phase(1, { state: "done", commit: SHA, executor: { kind: "loop" } }),
+        phase(2),
+      ]),
+      verification: {
+        pending: false,
+        last: { commit: SHA, passed: true, intermittent },
+      },
+    });
+    expect(kept).toContain(
+      `: verified on ${SHA.slice(0, 7)}\n\n${said}\n\n${link}`,
+    );
+    // Its fix phase waits: nothing else here speaks of that acceptance.
+    expect(of("pending")).toContain(
+      `\nFinal acceptance failed on ${SHA.slice(0, 7)}. ${said}\n\n${link}`,
+    );
+  });
   it("renders the report with the deliverable, phases, blocked and follow-ups", () => {
     const plan = installed([
       phase(1, { state: "done", commit: SHA, executor: { kind: "loop" } }),

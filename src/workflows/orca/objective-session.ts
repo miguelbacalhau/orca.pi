@@ -15,6 +15,7 @@ import { renderDigest } from "./documents.ts";
 import { noteSetupFailure } from "./health-provision.ts";
 import {
   atTip,
+  intermittentAt,
   type Objective,
   type ObjectiveState,
   verdict,
@@ -403,12 +404,20 @@ export async function objectiveDigest(
     repo,
     loadRecords(repo, key),
   );
+  const digest = renderDigest(records, state, undefined, forModel);
+  const word = verdict(records.report, records.verification);
+  // With a phase still to build the digest has no line of the acceptance:
+  // a verdict of it is then never said without the checks that passed only
+  // when run again.
+  const again = ["verified", "failed"].includes(word)
+    ? intermittentAt(records.verification)
+    : undefined;
   return {
     records,
     state,
     digest: [
-      renderDigest(records, state, undefined, forModel),
-      `Deliverable: ${verdict(records.report, records.verification)}`,
+      digest,
+      `Deliverable: ${word}${again && !digest.includes(again) ? ` · ${again}` : ""}`,
       ...behindLines(
         records.objective,
         await behindBase(exec, repo, records.objective, state),

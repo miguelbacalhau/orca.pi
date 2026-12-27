@@ -5,6 +5,8 @@ import {
   type Decision,
   type Executor,
   type InstalledPlan,
+  intermittentAt,
+  intermittentOf,
   notRunAt,
   type Objective,
   type ObjectiveReport,
@@ -381,12 +383,19 @@ export function renderReport(
   const judged = (verification?.failure ?? verification?.last)?.commit;
   // Beside the line that says how the acceptance went, and never in it.
   const notRun = settled ? notRunAt(verification) : undefined;
+  // So is a check that passed on its second run: "verified" alone would
+  // call it cleanly passed. The link is to all that its first run printed.
+  // Also of an acceptance that failed and whose fix phase is still to
+  // build, where nothing else here speaks of it.
+  const assessed = settled ? undefined : verification?.failure;
   const word = verdict(report, verification);
   // A saved document cannot follow the branch: it names the commit it speaks of.
-  const deliverable =
-    judged && ["verified", "failed"].includes(word)
-      ? `${word} on ${short(judged)}`
-      : word;
+  const named = judged !== undefined && ["verified", "failed"].includes(word);
+  const deliverable = named ? `${word} on ${short(judged)}` : word;
+  // And wherever that verdict is still said, as while a phase added since
+  // has not begun.
+  const intermittent =
+    settled || assessed || named ? intermittentAt(verification) : undefined;
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const phases = report.phases.map((p) => {
     return [
@@ -436,6 +445,14 @@ export function renderReport(
       ? [`Final acceptance: ${verificationLine(verification)}\n`]
       : []),
     ...(notRun ? [`${notRun}\n`] : []),
+    ...(intermittent
+      ? [
+          `${assessed ? `Final acceptance failed on ${short(assessed.commit)}. ` : ""}${intermittent}\n`,
+          ...intermittentOf(verification).map(
+            (c) => `[${c.id} first run](<${c.output}>)`,
+          ),
+        ]
+      : []),
     ...outputLinks(verification?.outputs),
     ...(report.final?.open.length
       ? [
@@ -544,6 +561,7 @@ export function renderDigest(
       ? [
           `Final acceptance: ${verificationLine(verification)}`,
           ...[notRunAt(verification) ?? []].flat(),
+          ...[intermittentAt(verification) ?? []].flat(),
         ]
       : []),
     ...(proposal !== undefined

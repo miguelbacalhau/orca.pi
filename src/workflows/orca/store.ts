@@ -136,6 +136,15 @@ const payloadSchemas: Record<string, TSchema> = {
     inputs: Type.Record(string, string),
     notRun: Type.Array(Type.Object({ id: string, why: string })),
   }),
+  // Each result of a final acceptance's checks as its command ended, in the
+  // first run (`final`) or the second (`final-again`): the first record that
+  // the command ran, with where its output is. And before the second run,
+  // the red checks that are run once more.
+  "final-ran": Type.Object({
+    suite: string,
+    result: Type.Object({ id: string, ok: Type.Boolean(), detail: string }),
+  }),
+  "final-again": Type.Object({ ids: Type.Array(string) }),
   "final-green": Type.Object({
     commit: string,
     checks: Type.Array(

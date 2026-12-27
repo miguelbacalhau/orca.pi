@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { codeReviewAgent } from "../../../src/agents/code-review.ts";
 import { implementAgent } from "../../../src/agents/implement.ts";
@@ -60,6 +62,54 @@ function reviewContext(): ReviewContext {
 }
 
 describe("agent view of the contract", () => {
+  it("shows a check as a line that a shell reads back as its command and arguments", () => {
+    const args = [
+      "%s\\0",
+      "-p",
+      "./game/render ./cmd/game",
+      'echo $HOME `id` \\ "x"',
+      "it's",
+      "",
+    ];
+    const { run } = agentCheck({ ...command, command: "printf", args });
+    // What needs no quoting reads as it was written.
+    expect(run).toContain("printf '%s\\0' -p './game/render ./cmd/game' ");
+    expect(
+      execFileSync("sh", ["-c", run], { encoding: "utf8" }).split("\0"),
+    ).toEqual([...args.slice(1), ""]);
+    expect(
+      agentCheck({ ...command, command: "scripts/check", args: ["-p", "./a"] })
+        .run,
+    ).toBe("scripts/check -p ./a");
+  });
+  it("quotes a program whose name a shell reads as syntax where a command begins", () => {
+    const { run } = agentCheck({
+      ...command,
+      command: "if",
+      args: ["--check"],
+    });
+    expect(run).toBe("'if' --check");
+    // Read, not run: unquoted it is an `if` without its `then`.
+    execFileSync("sh", ["-n", "-c", run]);
+    expect(() =>
+      execFileSync("sh", ["-n", "-c", "if --check"], { stdio: "ignore" }),
+    ).toThrow();
+    // As an argument it is a word like any other.
+    expect(agentCheck({ ...command, command: "run", args: ["if"] }).run).toBe(
+      "run if",
+    );
+  });
+  it("shows a command that begins with assignments as `env` is given it", () => {
+    const { run } = agentCheck({
+      ...command,
+      command: "A=b",
+      args: ["B=two words", "printenv", "B"],
+    });
+    expect(run).toBe("env A=b 'B=two words' printenv B");
+    expect(execFileSync("sh", ["-c", run], { encoding: "utf8" })).toBe(
+      "two words\n",
+    );
+  });
   it("leaves the controller's gates and check timeouts out of the spec", () => {
     const view = agentSpec(contract());
     expect(JSON.stringify(view)).not.toContain("integrationChecks");
@@ -214,6 +264,55 @@ describe("agent instructions", () => {
     expect(review).toContain("In an objective audit nothing has");
     expect(review).toContain("a command that would pass without the work");
     expect(review).toContain("Drop one you cannot cite");
+  });
+
+  it("keeps a plan to acceptance commands that answer the same each time, and lets no risk excuse one that does not", () => {
+    for (const said of [
+      "gives the same answer each time it runs on unchanged code, also while other work runs on the machine",
+      "allows for the difference between two untouched runs taken in the same session",
+      "Where a spike found a way to measure that works, use that one, and never one it found unreliable",
+      // It still proves what it can, so a phase keeps its commands.
+      "What no reliable command can check gets no acceptance command: the commands prove what they reliably can of the goal, at the least a necessary, observable part of the change and never what would pass without any of the work, and a risks entry says what stays unproven",
+      "A risks entry never excuses an unreliable command",
+    ])
+      expect(planner).toContain(said);
+    for (const said of [
+      "Acceptance that can pass or fail by chance on unchanged code",
+      "a command whose answer depends on what else runs on the machine",
+      "does not allow for the difference between two untouched runs taken in the same session",
+      "measures in a way a cited spike found unreliable, or passes over the way that spike found to work",
+      "A risks entry that admits it excuses none of these",
+      // A part that is proven reliably is enough where no more can be.
+      "Where no reliable command can prove the rest, one that reliably checks only a necessary, observable part of the change, the rest named in risks as unproven, is no finding; one that would pass without any of the work is.",
+      // The final commands have no phase to cite.
+      "or an acceptance command, a phase's or the final one, and what makes it answer by chance, as a spike's findings. Drop one you cannot cite",
+    ])
+      expect(review).toContain(said);
+    // Serious enough for the plan to be revised.
+    expect(
+      review.split("critical or high only for")[1]?.split("medium or low")[0],
+    ).toContain(
+      "an acceptance command, a phase's or the final one, that answers by chance",
+    );
+  });
+
+  it("tells whoever answers a builder's question that the builder never commits", () => {
+    const guidance = flat(
+      readFileSync(
+        new URL("../../../src/workflows/orca/conversation.md", import.meta.url),
+        "utf8",
+      ),
+    );
+    expect(guidance).toContain(
+      "The agent never commits: Orca commits the phase after its checks and reviews. So no answer has it commit, move the branch or build more than the spec asks for.",
+    );
+    expect(guidance).toContain(
+      "Where a commit hook refused the work, the answer has the cause fixed, and never the hook got around.",
+    );
+    // The builder's own rule says the same.
+    expect(flat(implementAgent.systemPrompt)).toContain(
+      "no commit, amend, rebase, merge, reset, stash, or checkout of another branch or commit. Never ask for one either, and no answer allows it",
+    );
   });
 
   it("gives planner and reviewer the same pre-commit gate, including the exception for a baseline failure", () => {

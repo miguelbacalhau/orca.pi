@@ -22,6 +22,7 @@ import {
   type Ended,
   type Executor,
   type InstalledPlan,
+  intermittentAt,
   notRunAt,
   type Objective,
   type ObjectiveState,
@@ -773,12 +774,16 @@ function buildView(
             lines: listedLines(decided),
           },
         }),
-    // A verified one never without the checks that did not run for it.
+    // A verified one never without the checks that did not run for it, nor
+    // without those that passed only when run again.
     deliverable: [
       verdict(report, records.verification, executor?.running),
       ...(executor?.running
         ? []
-        : [notRunAt(records.verification) ?? []].flat()),
+        : [
+            notRunAt(records.verification) ?? [],
+            intermittentAt(records.verification) ?? [],
+          ].flat()),
     ].join(" · "),
     planned: plan !== undefined,
     phases,
@@ -892,9 +897,17 @@ export async function liveDigest(
         ...(stopping ? ["stopping"] : []),
       ]
     : [];
+  const digest = renderDigest(records, state, marks);
+  // Said once: where the digest has it beside the acceptance, the
+  // deliverable's line, which the view shows alone, goes without.
+  const again = intermittentAt(records.verification);
+  const deliverable =
+    again && digest.includes(again)
+      ? shown.deliverable.replace(` · ${again}`, "")
+      : shown.deliverable;
   return [
-    renderDigest(records, state, marks),
-    `Deliverable: ${shown.deliverable}`,
+    digest,
+    `Deliverable: ${deliverable}`,
     ...(executor ? [`Executor: ${words.join(" · ")}`] : []),
     ...behindLines(records.objective, shown.behind),
     ...overlapLines(shown.overlaps).map(

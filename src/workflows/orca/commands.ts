@@ -1151,7 +1151,7 @@ export function createObjCommand(
               phase
                 ? `The build stops at its next checkpoint. ${phase} stays active, and /obj start resumes it.`
                 : accepting
-                  ? "The build stops now, in the middle of final acceptance: nothing of that is recorded, and /obj start runs it again."
+                  ? "The build stops now, in the middle of final acceptance: no verdict is recorded, and /obj start goes on after the checks that had finished."
                   : "The build stops now, between two phases. /obj start goes on with the next one.",
               "info",
             );
@@ -1172,7 +1172,7 @@ export function createObjCommand(
               : accepting
                 ? [
                     "The build stops once final acceptance has run to its end: what it finds is recorded, and a fix phase it adds waits for /obj start.",
-                    "/obj stop now ends it at once instead: nothing of it is recorded then, and /obj start runs it again.",
+                    "/obj stop now ends it at once instead: no verdict is recorded then, and /obj start goes on after the checks that had finished.",
                   ].join("\n")
                 : "The build stops before its next phase begins. /obj start goes on with that one.",
             "info",

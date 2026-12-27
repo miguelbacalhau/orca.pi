@@ -3340,12 +3340,12 @@ describe("Orca objectives", () => {
       });
       await h.obj("stop");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "The build stops once final acceptance has run to its end: what it finds is recorded, and a fix phase it adds waits for /obj start.\n/obj stop now ends it at once instead: nothing of it is recorded then, and /obj start runs it again.",
+        "The build stops once final acceptance has run to its end: what it finds is recorded, and a fix phase it adds waits for /obj start.\n/obj stop now ends it at once instead: no verdict is recorded then, and /obj start goes on after the checks that had finished.",
         "info",
       );
       await h.obj("stop", "now");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "The build stops now, in the middle of final acceptance: nothing of that is recorded, and /obj start runs it again.",
+        "The build stops now, in the middle of final acceptance: no verdict is recorded, and /obj start goes on after the checks that had finished.",
         "info",
       );
       final();

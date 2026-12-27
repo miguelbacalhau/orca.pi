@@ -3,6 +3,8 @@ import {
   type Decision,
   type Ended,
   type InstalledPlan,
+  intermittentAt,
+  intermittentOf,
   type JournalEvent,
   type JournalPayload,
   notRunAt,
@@ -315,9 +317,16 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
   // Said wherever the end is, so that no "Finished" stands for a check that
   // did not run. It is how the acceptance was meant to go, and no warning.
   const notRun = finished ? notRunOf(records.verification).length : 0;
+  // Nor for one that was red the first time it ran.
+  const intermittent = finished
+    ? intermittentOf(records.verification).length
+    : 0;
   const all = [
     ...rest,
     ...(notRun ? [`${counted(notRun, "check")} not run`] : []),
+    ...(intermittent
+      ? [`${counted(intermittent, "check")} passed only when run again`]
+      : []),
   ];
   return {
     says: `${first}${all.length ? `${first === "Stopped" ? ": " : ", "}${all.join(", ")}` : ""}`,
@@ -371,6 +380,9 @@ export function endMessage(
   const explains =
     ended.says.startsWith("Stopped") || left.length > waiting.length;
   const notRun = finished ? notRunAt(records.verification) : undefined;
+  const intermittent = finished
+    ? intermittentAt(records.verification)
+    : undefined;
   return [
     `${ended.says} · ${title}`,
     `${branch}${tip ? ` at ${tip.slice(0, 12)}` : ""}${done.length ? ` · built ${listed(done)}` : ""}${waiting.length ? ` · still to build: ${waiting.join(", ")}` : ""}`,
@@ -379,6 +391,8 @@ export function endMessage(
       ? ["Not verified:", ...some(open, OPEN).map((line) => `  ${line}`)]
       : []),
     ...(notRun ? [clip(notRun)] : []),
+    // Whole: the first line has the count, and this is where each is named.
+    ...(intermittent ? [intermittent] : []),
     ...lines,
     ...(told ? [`Decided for you in earlier builds: ${told}`] : []),
     ...(one

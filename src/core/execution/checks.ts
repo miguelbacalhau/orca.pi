@@ -15,6 +15,16 @@ export interface CheckEvidence {
   output: string;
 }
 
+/**
+ * `text` as one word of a POSIX shell, quoted when it has to be: in single
+ * quotes, where a shell expands nothing, so a line of such words reads back
+ * as exactly those words.
+ */
+export const shellWord = (text: string): string =>
+  /^[A-Za-z0-9_./:=@%+,-]+$/.test(text)
+    ? text
+    : `'${text.replaceAll("'", "'\\''")}'`;
+
 /** Execution errors propagate. A nonzero exit is evidence, never a transport error. */
 export async function executeCheck(
   exec: Exec,

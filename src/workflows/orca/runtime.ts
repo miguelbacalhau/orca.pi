@@ -264,6 +264,16 @@ export async function partialChanged(
     : "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj start.";
 }
 
+/**
+ * The results a suite of checks had before it was cut off, by its journal,
+ * and where each new one is journaled. Such a suite runs on the attempt's
+ * branch alone, at the same commit too: a check may do another thing detached.
+ */
+export interface KeptResults {
+  had: readonly CheckEvidence[];
+  ran: (result: CheckEvidence) => void;
+}
+
 export class Runtime {
   /** Only the first step that is run again may spend a user's resume. */
   private resumed = false;
@@ -1015,17 +1025,39 @@ export class Runtime {
   }
   /**
    * Runs `commands` in `cwd`, one after the other in one turn: a suite's checks
-   * may build on what the ones before them left.
+   * may build on what the ones before them left. With `kept` they are the rest
+   * of a suite that was cut off: its results so far come first, and each new
+   * one is handed over as its command ends, before anything else is written
+   * of it.
    */
   async commands(
     cwd: string,
     commands: readonly Command[],
     key: string,
     candidate?: Candidate,
+    kept?: KeptResults,
   ): Promise<CheckEvidence[]> {
+    // Cut off after its last command: nothing runs, so no turn is taken.
+    if (kept && !commands.length)
+      return this.runCommands(
+        this.wf.exec,
+        cwd,
+        commands,
+        key,
+        candidate,
+        kept,
+      );
     return this.inTurn((exec) =>
-      this.runCommands(exec, cwd, commands, key, candidate),
+      this.runCommands(exec, cwd, commands, key, candidate, kept),
     );
+  }
+  /** Journals where `result`'s check wrote, when it wrote anything. */
+  private linkOutput({ id, output }: CheckEvidence): void {
+    if (fs.existsSync(output) && fs.readdirSync(output).length)
+      event(this.manifest.directory, "check-output", {
+        check: id,
+        directory: output,
+      });
   }
   private async runCommands(
     exec: Exec,
@@ -1033,32 +1065,51 @@ export class Runtime {
     commands: readonly Command[],
     key: string,
     candidate?: Candidate,
+    kept?: KeptResults,
   ): Promise<CheckEvidence[]> {
-    const evidence: CheckEvidence[] = [];
+    const evidence: CheckEvidence[] = [...(kept?.had ?? [])];
     const root = path.join(this.manifest.directory, "verification");
     fs.mkdirSync(root, { recursive: true });
     const file = path.join(root, key.replaceAll("/", "-"));
+    // Inside the turn: the worktree may have changed while this waited.
     if (candidate) await this.assertCandidate(cwd, candidate);
-    for (const command of commands) {
-      const output = fs.mkdtempSync(`${file}-${command.id}-`);
-      evidence.push(
-        await executeCheck(
-          exec,
-          cwd,
-          command,
-          output,
-          this.wf.signal,
-          async () => {
-            if (candidate)
-              await this.assertCandidate(cwd, candidate, command.id);
-          },
+    if (kept && commands.length) await this.assertBranch(cwd);
+    // What follows a result in the journal is made from it again: a cut
+    // after it left the link to its output or the file behind.
+    if (kept?.had.length) {
+      const linked = new Set(
+        events(this.manifest.directory).flatMap((e) =>
+          e.type === "check-output"
+            ? [(e.data as { directory: string }).directory]
+            : [],
         ),
       );
-      if (fs.readdirSync(output).length)
-        event(this.manifest.directory, "check-output", {
-          check: command.id,
-          directory: output,
-        });
+      for (const result of kept.had)
+        if (!linked.has(result.output)) this.linkOutput(result);
+      writeJson(`${file}.json`, evidence);
+    }
+    for (const command of commands) {
+      const output = fs.mkdtempSync(`${file}-${command.id}-`);
+      const result = await executeCheck(
+        exec,
+        cwd,
+        command,
+        output,
+        this.wf.signal,
+        async () => {
+          if (candidate) await this.assertCandidate(cwd, candidate, command.id);
+        },
+      );
+      // The journal first, once the worktree is known to be as it was: it is
+      // the one word that the command ran, and has where its output is. The
+      // link to that and the file follow, and are made from it again where
+      // a suite was cut off between them.
+      if (kept) {
+        await this.assertBranch(cwd);
+        kept.ran(result);
+      }
+      this.linkOutput(result);
+      evidence.push(result);
       writeJson(`${file}.json`, evidence);
     }
     return evidence;

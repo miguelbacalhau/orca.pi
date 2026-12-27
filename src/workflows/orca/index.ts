@@ -2433,7 +2433,7 @@ export default function orcaExtension(
               phase
                 ? `It works on ${phase}: after: ${phase} stops it once that phase is committed, mode now at its next checkpoint, and the phase stays active.`
                 : loop.accepting()
-                  ? "It runs final acceptance, at no phase: mode after lets that finish and records what it finds, mode now ends it at once with nothing recorded."
+                  ? "It runs final acceptance, at no phase: mode after lets that finish and records what it finds, mode now ends it at once with no verdict recorded, and the next build goes on after the checks that had finished."
                   : "It is between two phases: mode after and mode now both stop it before the next one begins."
             }`,
           );

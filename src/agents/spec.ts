@@ -49,6 +49,16 @@ Phases, in file order; every dependency points at an earlier phase:
   to three commands ({id, command, args, timeout in ms}) that prove its own
   goal. Acceptance ids are unique across the plan. Never cite an open or
   deferred decision.
+- An acceptance command, a phase's or the final one, gives the same answer
+  each time it runs on unchanged code, also while other work runs on the
+  machine. One that compares screenshots, timings or other measurements
+  allows for the difference between two untouched runs taken in the same
+  session. Where a spike found a way to measure that works, use that one,
+  and never one it found unreliable. What no reliable command can check gets
+  no acceptance command: the commands prove what they reliably can of the
+  goal, at the least a necessary, observable part of the change and never
+  what would pass without any of the work, and a risks entry says what stays
+  unproven. A risks entry never excuses an unreliable command.
 - A new phase is state "pending", source "plan", with no commit, blockedOn or
   executor; new ids continue from the request's nextPhase, consecutively.
 - Every requirement is realized by at least one phase.

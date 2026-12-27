@@ -1,5 +1,5 @@
 import { smallerScope } from "../../agents/instructions.ts";
-import type { CheckEvidence } from "../../core/execution/api.ts";
+import { type CheckEvidence, shellWord } from "../../core/execution/api.ts";
 import {
   type AcceptedCheck,
   type Command,
@@ -28,9 +28,32 @@ export interface CheckResult {
   ok: boolean;
   detail: string;
 }
+/**
+ * `run` is the line an agent types: each word as a shell reads it back, so
+ * an argument with a space stays one and a script's `$` is not expanded.
+ */
 export function agentCheck(command: Command): AgentCheck {
-  return { id: command.id, run: [command.command, ...command.args].join(" ") };
+  // A program may have the name of a word that a shell reads as syntax where
+  // a command begins.
+  const name = RESERVED.has(command.command)
+    ? `'${command.command}'`
+    : shellWord(command.command);
+  return {
+    id: command.id,
+    run: [
+      // A name with `=` is an assignment to `env`, which runs the checks, and
+      // so are the words after it: shown as given to `env`, it reads the same.
+      ...(command.command.includes("=") ? ["env"] : []),
+      name,
+      ...command.args.map(shellWord),
+    ].join(" "),
+  };
 }
+const RESERVED = new Set(
+  "case do done elif else esac fi for function if in select then time until while".split(
+    " ",
+  ),
+);
 export function agentItem(item: Item) {
   const { integrationChecks: _gates, acceptance, ...rest } = item;
   return { ...rest, acceptance: acceptance.map(agentCheck) };

@@ -897,6 +897,37 @@ export function notRunAt(
   return notRun.length ? notRunLine(notRun) : undefined;
 }
 /**
+ * The checks of a final acceptance that were red, and green when they were
+ * run once more on the same tree: what counts is the second run, and no
+ * surface says that such a check passed without saying this. `first` is how
+ * the first run ended, `output` the file that has all of it, under the
+ * objective's directory. Journaled beside `notRun`, absent when there is none.
+ */
+const intermittentSchema = Type.Array(
+  Type.Object(
+    { id: text, first: text, output: text },
+    { additionalProperties: false },
+  ),
+);
+export type Intermittent = Static<typeof intermittentSchema>;
+/** `Passed only when run again: game-up (the first run ended with exit code 3)`. */
+export function intermittentLine(intermittent: Intermittent): string {
+  return `Passed only when run again: ${intermittent.map((c) => `${c.id} (the first run ${c.first})`).join(", ")}`;
+}
+/** The checks that the final acceptance `verification` speaks of passed on their second run only. */
+export function intermittentOf(
+  verification: Verification | undefined,
+): Intermittent {
+  return (verification?.failure ?? verification?.last)?.intermittent ?? [];
+}
+/** The same as a line, or none. */
+export function intermittentAt(
+  verification: Verification | undefined,
+): string | undefined {
+  const intermittent = intermittentOf(verification);
+  return intermittent.length ? intermittentLine(intermittent) : undefined;
+}
+/**
  * `report.json`. What is blocked is not stored: `report.md` reads it off the
  * plan's blocked phases, so the two never disagree.
  */
@@ -1247,6 +1278,7 @@ export const journalPayloads = {
     failure: text,
     evidence: text,
     notRun: Type.Optional(notRunSchema),
+    intermittent: Type.Optional(intermittentSchema),
   }),
   "final-acceptance": Type.Object(
     {
@@ -1254,6 +1286,7 @@ export const journalPayloads = {
       passed: Type.Boolean(),
       intent: text,
       notRun: Type.Optional(notRunSchema),
+      intermittent: Type.Optional(intermittentSchema),
     },
     { additionalProperties: false },
   ),
@@ -1613,12 +1646,18 @@ export interface Verification {
   moved?: true;
   /** What checks wrote, but for those the acceptance it speaks of did not run. */
   outputs?: Array<{ check: string; directory: string }>;
-  last?: { commit: string; passed: boolean; notRun?: NotRun };
+  last?: {
+    commit: string;
+    passed: boolean;
+    notRun?: NotRun;
+    intermittent?: Intermittent;
+  };
   failure?: {
     commit: string;
     failure: string;
     evidence: string;
     notRun?: NotRun;
+    intermittent?: Intermittent;
   };
 }
 export function verificationOf(
@@ -1644,6 +1683,7 @@ export function verificationOf(
           passed: boolean;
           intent: string;
           notRun?: NotRun;
+          intermittent?: Intermittent;
         });
   const failure = failed
     ? (history[assessment].data as NonNullable<Verification["failure"]>)
@@ -1669,6 +1709,7 @@ export function verificationOf(
             commit: last.commit,
             passed: last.passed,
             ...(last.notRun ? { notRun: last.notRun } : {}),
+            ...(last.intermittent ? { intermittent: last.intermittent } : {}),
           },
         }
       : {}),

@@ -142,7 +142,7 @@ session has ended, the next change made here takes it over: read the records aga
   later phase is done); `now` cancels: it stops at the next checkpoint and leaves the
   phase `active` for the next build to resume. During final acceptance there is no
   phase: `after` lets it finish and records what it finds, `now` ends it at once with
-  nothing recorded. Only the user may have that done, so `now`
+  no verdict recorded, and the next build goes on after the checks that had finished. Only the user may have that done, so `now`
   is refused in a turn that did not come from them. While a build runs, a call with
   neither is refused: when they did not say which, ask in the chat first, after the phase
   it is in, by its id (`after: P<n>`), or now. Without a build it stops the planning or
@@ -456,8 +456,10 @@ decides instead.
 **Questions of the agent that builds** are yours in the same way. They have no options:
 give an `answer` in words, which the agent builds to. Answer from the spec, the decisions
 and the discussion; where those do not say, take the smaller scope, also where the product
-then behaves differently from what the spec or the plan say (`behavior: true`). No answer lets the agent move the branch, get around a commit
-hook or build more than the spec asks for. Where it needs what only a person has (a secret, an
+then behaves differently from what the spec or the plan say (`behavior: true`). The agent never commits: Orca
+commits the phase after its checks and reviews. So no answer has it commit, move the branch or
+build more than the spec asks for. Where a commit hook refused the work, the answer has the
+cause fixed, and never the hook got around. Where it needs what only a person has (a secret, an
 account, a judgement of taste that the spec leaves open), answer with the smallest thing that
 can be built without it, and say in `reason` what is left for the user. Never wait for them.
 Several come one after the other, each with its own `id`. The default answer is to take the

@@ -1020,6 +1020,11 @@ describe("spikes in planning", () => {
       expect(sent.spikes.entries).toEqual([reference]);
       expect(sent.spikes.note).toContain("They bind nothing: the spec decides");
       expect(sent.instructions).toContain("`spikes`, when given, is reference");
+      // No requirement and no design, but how to measure is taken from it.
+      expect(sent.instructions).toContain("sets no requirement and no design");
+      expect(sent.instructions).toContain(
+        "about how to measure is evidence that acceptance goes by",
+      );
     }
     // The plan that waits was made with that judgement: with another it is
     // no longer the plan to answer.

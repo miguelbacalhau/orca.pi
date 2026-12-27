@@ -512,7 +512,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   record before its cleanup (`settling`), so a sweep ends a spike cut off there as its turn ended;
   `removeSpikeScratch` marks the record (`removing`) before anything is deleted, and from then on
   nothing saves what is there.
-  A cited spike reaches the build as a `SpikeReference` under `SPIKES_NOTE`, never as direction:
+  A cited spike reaches the build as a `SpikeReference` under `SPIKES_NOTE`, never as direction
+  (in a plan alone, what it found about how to measure is evidence that acceptance goes by):
   the planner and plan reviewer get those the design and decisions cite (in `planIdentity` too),
   a phase's attempt freezes those behind what the phase cites in `contract.json` (`spikes`, absent
   when none, so an attempt without them replays as before and needs no generation), its
@@ -550,6 +551,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   change goes to checks or review. Reviews and every other stage stay one-shot.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
+  What a finished attempt of an earlier generation left for the user is still read: `lastAside`
+  takes the `set-aside` of any generation that had one (`ASIDE_SINCE`).
   A loop started with an ad-hoc phase stops at it unless `until` names a later one; the phase is
   numbered under the records lock and refused while one is active. A stop only shortens a loop.
 - A phase that is set aside leaves the worktree to the others (`set-aside.ts`): its work goes to a ref
@@ -672,6 +675,22 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `verificationOf` (`notRunOf`, `notRunAt`), never from another record: none calls it passed, and
   none links what an earlier run of it wrote. What a check reads beside its paths is
   `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.
+- A final command that is red is run once more before anybody judges it, as a step of its own
+  (`final/checks/again`): in the objective's turn, on the same `candidate`, in the suite's order,
+  and only those the `final-again` event names, which is written before it and which a resume
+  takes. Left out is a red check that fails as the baseline accepted it (`matchesBase` of the
+  first run). The second run is the result, green or red, and a stop is no run. Each command's
+  result of either run is journaled as it ends (`final-ran`), with the worktree still on the
+  branch, which is looked at inside the turn. That event is the first record of a command that
+  ran and has where its output is: `check-output` and the evidence file come after it, and are
+  made from it again, once each, as a suite that was cut off goes on after the last journaled
+  command (`KeptResults`). So a red that was seen is never forgotten, and no command gets a
+  third run. One that was
+  red and then green is in `intermittent`, never among what passed without a word: journaled
+  beside `notRun` and read from `verificationOf` alike (`intermittentOf`, `intermittentAt`), with
+  the file that has its first run. It is in no `final-green`, which goes by the first run: the
+  same inputs gave both, so they do not decide it. Nor is any other check with the line of one
+  that was red there, whatever it read, since `unchangedChecks` goes by the line and not by the id.
 - The verifier of a final acceptance inspects: alone of a build's one-shot stages it has a shell
   beside the read tools (`inspectionTools`, chosen in `Runtime.spawnOptions`), to try the
   delivery, and no `edit` or `write`. That it changes nothing, in the repository or in a

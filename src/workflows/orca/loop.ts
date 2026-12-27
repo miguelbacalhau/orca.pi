@@ -8,11 +8,13 @@ import { type Static, type TSchema, Type } from "typebox";
 import { implementAgent } from "../../agents/implement.ts";
 import {
   acquireOwnership,
+  type CheckEvidence,
   type Exec,
   ManualRecovery,
   type Ownership,
   OwnershipUnavailable,
   probeOwnership,
+  shellWord,
 } from "../../core/execution/api.ts";
 import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
@@ -80,6 +82,7 @@ import {
   type FinalFindings,
   type InstalledPlan,
   intentDigest,
+  intermittentLine,
   isPhaseRuling,
   isVerifyRuling,
   nextPhaseId,
@@ -157,6 +160,7 @@ import {
 } from "./pipeline.ts";
 import { sayRefusals, validatePlan } from "./plan-validation.ts";
 import {
+  agentCheck,
   type CheckResult,
   phaseImplementPrompt,
   redAtBase,
@@ -1090,9 +1094,13 @@ function attemptsOf(repo: Repository, key: string, phase: string): number[] {
 }
 /**
  * What the last attempt of `phase` left as it was set aside, or the last one
- * before attempt `before`. None of an earlier generation did. One that Orca
- * crashed on before the phase was active says nothing: none of it ever ran.
+ * before attempt `before`. None from before `ASIDE_SINCE` did; one of a later
+ * generation than that is read whatever this build's is, since it is over
+ * and its `set-aside` event is all that is asked of it: the work on that ref
+ * is the user's. One that Orca crashed on before the phase was active says
+ * nothing: none of it ever ran.
  */
+const ASIDE_SINCE = 7;
 function lastAside(
   repo: Repository,
   key: string,
@@ -1103,7 +1111,7 @@ function lastAside(
     if (n >= before) continue;
     const directory = path.join(loopDir(repo, key), phase, String(n));
     if (!fs.existsSync(path.join(directory, "manifest.json"))) continue;
-    if (generationOf(directory) !== GENERATION) return undefined;
+    if ((generationOf(directory) ?? 0) < ASIDE_SINCE) return undefined;
     const aside = asideOf(directory);
     if (aside || events(directory).length) return aside;
   }
@@ -1674,12 +1682,6 @@ async function worktreeStop(
     : undefined;
 }
 
-/** `text` as one word of a POSIX shell, quoted when it has to be. */
-export const shellWord = (text: string): string =>
-  /^[A-Za-z0-9_./:=@%+,-]+$/.test(text)
-    ? text
-    : `'${text.replaceAll("'", "'\\''")}'`;
-
 /** What comes after a phase that stopped where a start goes on from. */
 const RESUMES = "It stays active; /obj start resumes it";
 
@@ -2188,15 +2190,21 @@ function phaseWorkflow(run: PhaseRun) {
  * of the round before, and a stop says when a repair changed nothing
  * (`stuck`). Resumed here, a generation 6 attempt could drop a review it had
  * paid for, or ask again what was ruled on.
+ * 8: the line of a check that a step is handed is one a shell reads back as
+ * the command and its arguments, and a final acceptance runs a red check
+ * once more before it is judged. A generation 7 attempt journaled its steps
+ * with the arguments joined by spaces, so none that had a quoted one would
+ * replay, and its inspector was handed results of one run.
  */
-const GENERATION = 7;
+const GENERATION = 8;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
  * 0. `2d7f11c` is the last commit that writes and reads generation 1,
  * `19a1c33` the last for generation 2, `29488dc` the last for generation 3,
  * `e218a76` the last for generation 4, `2dc5b72` the last for generation 5,
- * and `36c55cc` the last for generation 6.
+ * `36c55cc` the last for generation 6, and `b40a61f` the last for
+ * generation 7.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
@@ -2206,6 +2214,7 @@ const LAST_BUILD: Readonly<Record<number, string>> = {
   4: "e218a76",
   5: "2dc5b72",
   6: "36c55cc",
+  7: "b40a61f",
 };
 /**
  * What an attempt is held to, frozen in `contract.json` when the attempt is
@@ -2816,6 +2825,16 @@ const finalResultSchema = Type.Object({
   checks: checkResultsSchema,
   // Absent when every check ran.
   notRun: Type.Optional(notRunSchema),
+  // Absent when no check was red and then green.
+  intermittent: Type.Optional(
+    Type.Array(
+      Type.Object({
+        id: Type.String(),
+        first: Type.String(),
+        output: Type.String(),
+      }),
+    ),
+  ),
   assessment: verificationSchema,
 });
 /**
@@ -3160,8 +3179,10 @@ interface FinalRun {
 }
 /**
  * The loop's final acceptance once the last phase is done, on the objective
- * worktree's committed tip: `finalCommands`, then the `verify` agent against
- * the objective and its decisions. A red check that was accepted
+ * worktree's committed tip: `finalCommands`, those that were red once more,
+ * then the `verify` agent against the objective and its decisions. A check
+ * that is green the second time passed, and is said to be intermittent
+ * wherever the acceptance is told. A red check that was accepted
  * (`acceptedFinally`) is handed to the agent as accepted. What a failure leads
  * to is settled after it (`finalChoice`).
  */
@@ -3201,41 +3222,133 @@ function finalWorkflow(run: FinalRun) {
         manifest.baseCommit,
         true,
       );
-      const results = await runtime.retry(
-        {
-          id: "final/checks",
-          version: VERSION,
-          input: Type.Unknown(),
-          output: checkResultsSchema,
-          maxAttempts: 2,
-          recovery: {
-            kind: "reconcile",
-            reconcile: async (_p, _i, previous) =>
-              previous.status === "completed"
-                ? {
-                    action: "completed",
-                    value: validate(
-                      checkResultsSchema,
-                      previous.output,
-                      "final checks",
-                    ),
-                  }
-                : { action: "restart" },
+      // A suite of checks as a step: in the objective's turn, on the branch
+      // and the tree that `candidate` is. Each command's result is journaled
+      // as it ends (`final-ran`), and a suite that was cut off goes on after
+      // the last of them: run from its start, a check that was red before
+      // the cut could be green now, with nothing to say that it was ever
+      // red, or get a third run after its second.
+      const checked = (id: string, file: string, suite: readonly Command[]) =>
+        runtime.retry(
+          {
+            id,
+            version: VERSION,
+            input: Type.Unknown(),
+            output: checkResultsSchema,
+            maxAttempts: 2,
+            recovery: {
+              kind: "reconcile",
+              reconcile: async (_p, _i, previous) =>
+                previous.status === "completed"
+                  ? {
+                      action: "completed",
+                      value: validate(
+                        checkResultsSchema,
+                        previous.output,
+                        "final checks",
+                      ),
+                    }
+                  : { action: "restart" },
+            },
           },
-        },
-        { manifest: runtime.identity, cwd, commands },
-        async () => {
-          await runtime.assertCandidate(cwd, candidate);
-          return runtime.commands(cwd, commands, "final", candidate);
-        },
+          { manifest: runtime.identity, cwd, commands: suite },
+          async () => {
+            await runtime.assertCandidate(cwd, candidate);
+            const had = events(manifest.directory).flatMap((e) => {
+              const ran = e.data as { suite: string; result: CheckEvidence };
+              return e.type === "final-ran" && ran.suite === file
+                ? [ran.result]
+                : [];
+            });
+            const left = suite.filter((c) => !had.some((r) => r.id === c.id));
+            return runtime.commands(cwd, left, file, candidate, {
+              had,
+              ran: (result) =>
+                event(manifest.directory, "final-ran", { suite: file, result }),
+            });
+          },
+        );
+      const first = await checked("final/checks", "final", commands);
+      const accepted = acceptedFinally(records);
+      const asAtBase = async (check: CheckResult): Promise<boolean> => {
+        const command = commands.find((c) => c.id === check.id);
+        if (!command) throw new Error(`Missing check command ${check.id}`);
+        return (
+          "commit" in base &&
+          (await runtime.matchesBase(
+            repo,
+            key,
+            base.commit,
+            command,
+            check as CheckEvidence,
+            "final",
+          ))
+        );
+      };
+      const { directory } = manifest;
+      // A red check may be the machine's and not the delivery's: a display
+      // asleep, a port taken. So each is run once more, here, before anybody
+      // judges it, and only one that is red both times is a failure. Not one
+      // that fails as it is accepted to, at the base: that is no surprise.
+      // Which ones is decided once: a resume runs those and no others.
+      let again = (
+        events(directory).find((e) => e.type === "final-again")?.data as
+          | { ids: string[] }
+          | undefined
+      )?.ids;
+      if (!again && first.some((c) => !c.ok)) {
+        again = [];
+        for (const check of first)
+          if (!check.ok && !(accepted.has(check.id) && (await asAtBase(check))))
+            again.push(check.id);
+        event(directory, "final-again", { ids: again });
+      }
+      // In the suite's order, and after all of it: what a check builds on is
+      // still there, since nothing but ignored files may have changed.
+      const second = again?.length
+        ? await checked(
+            "final/checks/again",
+            "final-again",
+            commands.filter((c) => again.includes(c.id)),
+          )
+        : [];
+      // The second run is the result, green or red.
+      const results = first.map(
+        (check) => second.find((c) => c.id === check.id) ?? check,
       );
+      const intermittent = first.flatMap((check) => {
+        if (!second.some((c) => c.id === check.id && c.ok)) return [];
+        const { killed, code } = check as CheckEvidence;
+        return [
+          {
+            id: check.id,
+            first: killed ? "ran out of time" : `ended with exit code ${code}`,
+            // All that the first run printed, which no result has any more.
+            output: path.relative(
+              objectiveDir(repo, key),
+              path.join(directory, "verification", "final.json"),
+            ),
+          },
+        ];
+      });
       // What was green on which inputs, for a later acceptance to go by. An
       // attempt cut off before this writes it as it resumes, from the same
       // results; one that is never resumed leaves none, and the check runs.
+      // By the first run alone: a check that was red and then green on the
+      // same inputs has shown that they do not decide it, so it runs again.
       const read = (
         events(manifest.directory).find((e) => e.type === "final-inputs")
           ?.data as FinalInputs | undefined
       )?.inputs;
+      // Nor does any check with the line of a red one leave a pass, whatever
+      // its id or what it read: a later acceptance goes by the line.
+      const red = new Set(
+        commands.flatMap((command) =>
+          first.some((r) => r.id === command.id && !r.ok)
+            ? [commandLine(command)]
+            : [],
+        ),
+      );
       if (
         read &&
         !events(manifest.directory).some((e) => e.type === "final-green")
@@ -3244,7 +3357,8 @@ function finalWorkflow(run: FinalRun) {
           commit: manifest.baseCommit,
           checks: commands.flatMap((command) =>
             Object.hasOwn(read, command.id) &&
-            results.some((r) => r.id === command.id && r.ok)
+            !red.has(commandLine(command)) &&
+            first.some((r) => r.id === command.id && r.ok)
               ? [
                   {
                     id: command.id,
@@ -3255,34 +3369,16 @@ function finalWorkflow(run: FinalRun) {
               : [],
           ),
         } satisfies FinalGreen);
-      const accepted = acceptedFinally(records);
-      for (const check of results) {
-        const command = commands.find((c) => c.id === check.id);
-        if (!command) throw new Error(`Missing check command ${check.id}`);
-        if (
-          !check.ok &&
-          accepted.has(check.id) &&
-          !(
-            "commit" in base &&
-            (await runtime.matchesBase(
-              repo,
-              key,
-              base.commit,
-              command,
-              check as import("../../core/execution/api.ts").CheckEvidence,
-              "final",
-            ))
-          )
-        )
+      // Asked once for each result: one that was not run again is known.
+      for (const check of results)
+        if (!check.ok && accepted.has(check.id) && !(await asAtBase(check)))
           accepted.delete(check.id);
-      }
       const waived = results.flatMap((c) =>
         !c.ok && accepted.has(c.id)
           ? [{ check: c.id, why: accepted.get(c.id) as string }]
           : [],
       );
       // Read once: a resume hands the inspector what the attempt began with.
-      const { directory } = manifest;
       const frozen = () =>
         events(directory).find((e) => e.type === "final-reports")?.data as
           | { reports: BuilderReport[] }
@@ -3297,13 +3393,23 @@ function finalWorkflow(run: FinalRun) {
         checks: results,
         commit: manifest.baseCommit,
         // The lines that ran, a repository's own checks too: no trial is one.
-        ran: commands.map((c) => ({ id: c.id, line: commandLine(c) })),
+        // As a shell reads them back, since the inspector has one.
+        ran: commands.map((c) => ({ id: c.id, line: agentCheck(c).run })),
         // Where the whole change begins, when git said.
         ...("commit" in base ? { base: base.commit } : {}),
         // Only when a red check is an accepted one.
         ...(waived.length ? { accepted: waived } : {}),
         // Only when a check was left out.
         ...(notRun.length ? { notRun } : {}),
+        // Only when a check was red, and green when it was run again.
+        ...(intermittent.length
+          ? {
+              intermittent: intermittent.map(({ id, first }) => ({
+                id,
+                first,
+              })),
+            }
+          : {}),
         // Only when an implementer left one.
         ...(reports.length ? { reports } : {}),
       };
@@ -3346,6 +3452,7 @@ function finalWorkflow(run: FinalRun) {
         waived: [...accepted.keys()],
         checks: results,
         ...(notRun.length ? { notRun } : {}),
+        ...(intermittent.length ? { intermittent } : {}),
         assessment,
       };
     },
@@ -4397,12 +4504,12 @@ export class LoopExecutor {
       handle = undefined;
       const stopped: FinalOutcome = {
         reason:
-          "Stopped during final acceptance; the next /obj start runs it again",
+          "Stopped during final acceptance; no verdict is recorded, and the next /obj start goes on after the checks that had finished",
       };
       if (result.status === "aborted") return stopped;
       if (result.status !== "completed")
         return {
-          reason: `Final acceptance stopped: ${result.error}. Nothing is recorded; the next /obj start resumes it`,
+          reason: `Final acceptance stopped: ${result.error}. No verdict is recorded; the next /obj start goes on after the checks that had finished`,
           level: "error",
         };
       if (
@@ -4433,11 +4540,16 @@ export class LoopExecutor {
           conclude("obsolete");
           return {
             reason:
-              "The spec or a decision changed during final acceptance, so its result is of the objective as it was. Nothing is recorded; the next /obj start runs it again",
+              "The spec or a decision changed during final acceptance, so its result is of the objective as it was. No verdict is recorded, and the next /obj start begins a new one",
             level: "warning",
           };
         }
-        const { checks: results, assessment, notRun } = result.value;
+        const {
+          checks: results,
+          assessment,
+          notRun,
+          intermittent,
+        } = result.value;
         const written = journalEvents(repo, key);
         for (const output of checkOutputs(directory, objectiveDir(repo, key))) {
           // By the journal itself: `verification.outputs` is what is shown.
@@ -4477,17 +4589,33 @@ export class LoopExecutor {
           // Passing restores a deliverable lowered only by what it re-checks.
           // Before the settlement, after which no start would come back to it.
           const state = restoreDeliverable(repo, key, tip).deliverable.state;
-          settleFinalAcceptance(repo, key, tip, true, intent, notRun);
+          settleFinalAcceptance(
+            repo,
+            key,
+            tip,
+            true,
+            intent,
+            notRun,
+            intermittent,
+          );
           conclude("passed");
           return {
             settled: true,
-            reason: `Every phase is done and final acceptance passed${notRun?.length ? `. ${notRunLine(notRun)}` : ""}`,
+            reason: `Every phase is done and final acceptance passed${notRun?.length ? `. ${notRunLine(notRun)}` : ""}${intermittent?.length ? `. ${intermittentLine(intermittent)}` : ""}`,
             ...(state === "unverified" ? { level: "warning" as const } : {}),
           };
         }
         // Nothing is decided for a build that lost its lock.
         holds();
-        recordFinalFailure(repo, key, tip, clip(why), directory, notRun);
+        recordFinalFailure(
+          repo,
+          key,
+          tip,
+          clip(why),
+          directory,
+          notRun,
+          intermittent,
+        );
         const disputed = disputedItems(failure, plan.phases);
         const phaseFor = (open: readonly string[]) =>
           fixPhase(
@@ -4560,7 +4688,15 @@ export class LoopExecutor {
             restorable: true,
           }),
         });
-        settleFinalAcceptance(repo, key, tip, false, intent, notRun);
+        settleFinalAcceptance(
+          repo,
+          key,
+          tip,
+          false,
+          intent,
+          notRun,
+          intermittent,
+        );
         conclude("unverified");
         return {
           settled: true,
