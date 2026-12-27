@@ -77,7 +77,8 @@ export function listKeys(
  * symbol in its color, its source in the color of that, what it is about,
  * why it is here and since when. One the user has seen is dim, and no part
  * of how many need them. On a narrow screen the reason has a row
- * of its own. What the last key came to is the box's last row. Exactly
+ * of its own, or where the box is too short for that what its title leaves
+ * of the one row. What the last key came to is the box's last row. Exactly
  * `height` rows, with the key of the one whose row it drew the cursor on
  * (`shown`), if it drew one, and how many items a page has (`room`).
  */
@@ -121,21 +122,33 @@ export function renderList(
   const reasons = items.map(({ reason }) => clean(reason));
   const widest = Math.max(0, ...titles.map((text) => visibleWidth(text)));
   const wordiest = Math.max(0, ...reasons.map((text) => visibleWidth(text)));
-  // Beside each other the title has what it needs while the reasons have
-  // theirs, and half of what is free at the least.
-  const titled = wide
-    ? Math.min(
-        widest,
-        Math.max(Math.floor((free - GAP) / 2), free - GAP - wordiest, 0),
-      )
-    : free;
-  const reasoned = wide
-    ? Math.max(0, free - titled - GAP)
-    : Math.max(0, inner - lead);
   // Under each other an item has two rows, where the box has them beside
-  // what is said of the last key: on a shorter one it is its first row alone.
+  // what is said of the last key: a shorter one has one row for each.
   const two =
     !wide && Math.max(0, rows - 3) - (view.note === undefined ? 0 : 1) >= 2;
+  // The title and the reason share a row on a wide screen, and where an item
+  // has one row alone: a title may be that of several, and the reason is
+  // what tells them apart.
+  const shared = wide || !two;
+  // Beside each other on a wide screen the title has what it needs while
+  // the reasons have theirs, and half of what is free at the least, in two
+  // columns. On a narrow one each row is by itself: its title first, and
+  // its reason in what that leaves, so a long title of another row takes
+  // nothing from it.
+  const column = Math.min(
+    widest,
+    Math.max(Math.floor((free - GAP) / 2), free - GAP - wordiest, 0),
+  );
+  const titledAt = (index: number): number =>
+    wide
+      ? column
+      : shared
+        ? Math.min(visibleWidth(titles[index] ?? ""), free)
+        : free;
+  const reasonedAt = (index: number): number =>
+    shared
+      ? Math.max(0, free - titledAt(index) - GAP)
+      : Math.max(0, inner - lead);
   const drawn = items.flatMap((item, index) => {
     const { symbol, color } = URGENCY[item.urgency];
     // One the user has seen is dim all over: only its words say what it is.
@@ -149,6 +162,8 @@ export function renderList(
             item.source.padEnd(sources),
           )
     }${" ".repeat(GAP)}`;
+    const titled = titledAt(index);
+    const reasoned = reasonedAt(index);
     const reason = theme.fg(
       seen ? "dim" : "muted",
       wordsWithin(reasons[index] ?? "", reasoned),
@@ -156,7 +171,7 @@ export function renderList(
     const name = padTo(wordsWithin(titles[index] ?? "", titled), titled);
     const said = seen ? theme.fg("dim", name) : name;
     const first =
-      wide && reasoned ? `${said}${" ".repeat(GAP)}${reason}` : said;
+      shared && reasoned ? `${said}${" ".repeat(GAP)}${reason}` : said;
     const when = aged
       ? `${" ".repeat(GAP)}${theme.fg("dim", (ages[index] ?? "").padStart(aged))}`
       : "";
@@ -182,10 +197,27 @@ export function renderList(
   // Only a row with room for what names the item shows it: its title whole,
   // or two letters of it at the least. An ellipsis alone names nothing.
   const name = titles[frame.shown] ?? "";
-  const named = wordsWithin(name, titled);
+  const named = wordsWithin(name, titledAt(frame.shown));
+  // Rows of one source and one title, as health's of one owner, are told
+  // apart by their reasons: where an item's rows show of its reason only
+  // what they show of another's, which is not the same, and no other age,
+  // it is not known which it is. Two that say the same in full are as they
+  // always were.
+  const whyAt = (index: number): string =>
+    wordsWithin(reasons[index] ?? "", reasonedAt(index));
+  const told = items.every(
+    (item, index) =>
+      index === frame.shown ||
+      item.source !== items[frame.shown]?.source ||
+      titles[index] !== name ||
+      reasons[index] === reasons[frame.shown] ||
+      whyAt(index) !== whyAt(frame.shown) ||
+      (aged > 0 && ages[index] !== ages[frame.shown]),
+  );
   const under =
     frame.shown >= 0 &&
     free > 0 &&
+    told &&
     (named === name || named.replace("…", "").length >= 2)
       ? items[frame.shown]
       : undefined;

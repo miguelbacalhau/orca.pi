@@ -11,6 +11,8 @@ export {
   type HealthListing,
   type HealthState,
   settled,
+  UNCONFIRMED,
+  WHOSE,
 } from "./health-view.ts";
 export { OBJECTIVE, ORCA } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";

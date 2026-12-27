@@ -1,5 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
+  BESIDE,
   type Box,
   beside,
   listBox,
@@ -28,6 +29,8 @@ import {
   type HealthItem,
   type HealthState,
   settled,
+  UNCONFIRMED,
+  WHOSE,
 } from "../../workflows/orca/api.ts";
 
 /** The color of health, as its rows among the notifications have it. */
@@ -87,27 +90,32 @@ function stated(item: HealthItem, theme: Theme, width = 0): string {
   return item.open ? text : theme.fg("dim", text);
 }
 
-const ABOUT: Record<HealthItem["about"], string> = {
-  orca: "Orca itself",
-  project: "this repository",
-  environment: "the machine or the network",
-  user: "how Orca is used here",
-};
-/** Where a change of each kind is made. */
+/** Where a change of each kind is made, in the words of whose it is (`WHOSE`). */
 const CHANGE_IN: Record<HealthItem["about"], string> = {
-  orca: "in Orca itself, which no repository fixes",
-  project: "in this repository",
-  environment: "on the machine or the network, not in the repository",
-  user: "in how Orca is used here",
+  orca: `in ${WHOSE.orca}, which no repository fixes`,
+  project: `in ${WHOSE.project}`,
+  environment: `on ${WHOSE.environment}, not in the repository`,
+  user: `in ${WHOSE.user}`,
 };
 
-/** Whose it is to fix. */
-const whose = (item: HealthItem): string =>
-  item.kind === "live"
-    ? ABOUT.project
-    : item.kind === "signal"
-      ? "not confirmed"
-      : ABOUT[item.about];
+/** Whose it is to fix, or that nobody confirmed it. */
+const whose = (item: HealthItem): string => item.whose ?? UNCONFIRMED;
+/** What the list's column has for an item that is nobody's yet. */
+const NOBODY = "–";
+/** The columns the titles have at the least beside the column that says whose each item is. */
+const TITLE_KEEPS = 24;
+
+/** Whether two of `titles` that read apart when cut to `wide` read alike when cut to `narrow`. */
+function alike(titles: readonly string[], narrow: number, wide: number) {
+  const apart = new Map<string, string>();
+  for (const title of titles) {
+    const cut = wordsWithin(title, narrow);
+    const was = wordsWithin(title, wide);
+    if ((apart.get(cut) ?? was) !== was) return true;
+    apart.set(cut, was);
+  }
+  return false;
+}
 
 /** A record's text is a model's or a tool's: one line of it, without what a terminal would obey. */
 const clean = (text: string): string =>
@@ -585,17 +593,36 @@ export function renderList(
   const states = Math.max(0, ...items.map((item) => stateOf(item).length));
   // A narrow box keeps the mark and gives the rest to the title.
   const worded = inner >= 44;
-  const lead = worded ? 2 + states + 2 : 2;
-  const drawn = items.map((item) => {
+  // Whose each item is, after its state: the first column the list gives
+  // up, before the states' words. The preview says it then.
+  const owners = Math.max(
+    0,
+    ...items.map((item) => (item.whose ?? NOBODY).length),
+  );
+  const titles = items.map((item) => clean(item.title));
+  const shared = inner - (2 + states + 2) - (owners + 2);
+  // On a narrow screen, one with the preview below, it costs no title its
+  // end: every title is whole beside it, or the column is not there, so it
+  // never comes back as the screen gets narrower. A wide screen keeps the
+  // column while the titles have their least, unless two of them would
+  // read alike for it: a row a key acts on is told from the others.
+  const owned =
+    worded &&
+    shared >= TITLE_KEEPS &&
+    (columns >= BESIDE
+      ? !alike(titles, shared, shared + owners + 2)
+      : titles.every((title) => wordsWithin(title, shared) === title));
+  const lead = worded ? 2 + states + 2 + (owned ? owners + 2 : 0) : 2;
+  const drawn = items.map((item, at) => {
+    const quiet = settled(item) || item.state === "validating";
+    const owner = owned
+      ? `${theme.fg(quiet ? "dim" : "muted", padCell(item.whose ?? NOBODY, owners))}  `
+      : "";
     const head = worded
-      ? `${stated(item, theme, states)}  `
+      ? `${stated(item, theme, states)}  ${owner}`
       : marked(item, theme);
-    const title = wordsWithin(clean(item.title), Math.max(0, inner - lead));
-    return `${head}${
-      settled(item) || item.state === "validating"
-        ? theme.fg("dim", title)
-        : title
-    }`;
+    const title = wordsWithin(titles[at] ?? "", Math.max(0, inner - lead));
+    return `${head}${quiet ? theme.fg("dim", title) : title}`;
   });
   const cursor =
     view.selected === undefined

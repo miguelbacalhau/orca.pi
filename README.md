@@ -452,7 +452,7 @@ you have, each the newest first.
 │ › ! objective  Gear, sockets and seals   Build plan 1?                        4m │
 │   ✕ agent      scout                     failed after 2m 10s                  9m │
 │   ✓ objective  Chi stances as cards      its build ended · Finished           1h │
-│   · health     checks                    The checks may be out of date           │
+│   · health     your project              The checks may be out of date           │
 └──────────────────────────────────────────────────────────────────────────────────┘
  enter open                                                      ? keys · esc close
 ```
@@ -486,7 +486,8 @@ for what is only to know.
   of the box says why. `x` is for what the row says: when it says something else by the time
   you press, nothing is hidden and the row is drawn anew. A title or a reason too long for its
   column ends in `…` after its last whole word, and under 100 columns the reason has a line of
-  its own under the title.
+  its own under the title, or, where the box is too short for two lines a row, what the title
+  leaves of its one line.
 - `j` / `k` and the other scroll keys move and stop at the ends, `r` asks every source again,
   `?` shows the keys, and `esc` closes.
 - **An objective** is one row, by what it asks first, then a reply you have not read, then what
@@ -501,8 +502,8 @@ for what is only to know.
   that objective out; when you leave, what is not over there is back, dim. Opening an
   objective in the conversation that owns it ends what its session left. All of this is said
   of the sessions this Pi runs, not of those in another Pi.
-- **A row of health** names what it is about (the checks, the setup, Orca itself, your project)
-  and then what is wrong, and that it was seen again when it was. `enter` opens the health view
+- **A row of health** names whose it is to fix (your project, Orca itself, this machine, how
+  Orca is used), as the health view does, and then what is wrong, and that it was seen again when it was. `enter` opens the health view
   with that item under the cursor, which settles nothing: the keys under the list there say what
   fixes it. `x` is `/health dismiss`. Health is the repository's: every Pi in it has
   these rows.
@@ -560,7 +561,7 @@ them, by its short name where it has one.
   `! gear-sockets-seals: Build plan 1?`. With none there is no status.
 - **The color.** That of the one it names, with the `!`, while something you have not seen
   needs you or failed. Otherwise it is dim and has no `!`:
-  `3 · checks: The checks may be out of date`, `gear-sockets-seals: your turn`. What you have
+  `3 · your project: The checks may be out of date`, `gear-sockets-seals: your turn`. What you have
   seen is still counted.
 - **On a narrow terminal** the text it quotes is cut first, between two words, then the name goes, and the count
   stays longest. The model's side is not pushed out.
@@ -1642,20 +1643,27 @@ script or the checks are the cause, the entry's fix is what `/health setup` does
 **The list, on `h`.** From normal mode `h` fills the screen with the list: what stops a build,
 what warns, the open entries of this repository and those about Orca, the signals that wait
 for their validator, and last, dimmed, what is done, hidden or was not confirmed. Its title
-says how much is open and how much of it stops a build. A second box says what is wrong with
-the selected item and what `f` would do about it, before you press anything.
+says how much is open and how much of it stops a build. After its state each row says whose the
+item is to fix, in the words the [notifications](#notifications-on-n) have for it: `your
+project`, `Orca itself`, `this machine` or `how Orca is used`. What Orca reads from the
+repository (the setup, the checks, a lock) is your project's, and a signal that nobody confirmed
+has a dash there: it is nobody's yet. Under 120 columns the column is there only while it
+costs no title its end, and at any width only while the titles keep 24 columns beside it and no
+two of them read alike for it; the box of the selected item says whose it is either way. That
+second box says what is wrong with the selected item and what `f` would do about it, before you
+press anything.
 
 ```
-┌ Health · 4 open · 1 stops a build ─────────────────────┐┌ No checks yet: a build cannot start ┐
-│ › ! stops a build  No checks yet: a build cannot start ││ ! stops a build · this repository   │
-│   ● warning        An older Orca left a lock on …      ││                                     │
-│   ● open           The lint check reads a stale cache  ││ What is wrong                       │
-│   ◌ being checked  Typecheck printed nothing           ││ .orca/checks.json is absent.        │
-│   ✓ done           The test suite leaves a server …    ││                                     │
-│                                                        ││ What happens when you press f       │
-│ 8 saved records left out · /health status says why     ││ Orca works out the setup script …   │
-└────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
- enter details · f remake setup and checks · x hide · s set up anew          ? keys · esc close
+┌ Health · 4 open · 1 stops a build ───────────────────────────────────┐┌ No checks yet: a build cannot start ┐
+│ › ! stops a build  your project  No checks yet: a build cannot start ││ ! stops a build · your project      │
+│   ● warning        your project  An older Orca left a lock on…       ││                                     │
+│   ● open           Orca itself   Orca waits a minute for nothing     ││ What is wrong                       │
+│   ◌ being checked  –             Typecheck printed nothing           ││ .orca/checks.json is absent.        │
+│   ✓ done           this machine  The registry is out of reach…       ││                                     │
+│                                                                      ││ What happens when you press f       │
+│ 8 saved records left out · /health status says why                   ││ Orca works out the setup script …   │
+└──────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────┘
+ enter details · f remake setup and checks · x hide · s set up anew                         ? keys · esc close
 ```
 
 | Key | What it does |

@@ -1503,7 +1503,7 @@ describe("Orca commands and conversation tools", () => {
       expect(all).toContain("Builds cannot start");
       expect(all).toContain(`/health fix ${entry.id}`);
       const one = text(await h.call("health_look", { id: entry.id }));
-      expect(one).toContain(`${entry.id} · open · about the environment`);
+      expect(one).toContain(`${entry.id} · open · about this machine`);
       expect(one).toContain("Suggested change: Clear it.");
       expect(one).toContain(`Its fix: /health fix ${entry.id} shows it.`);
       // Every id is in the answer, also of what the report only counts.

@@ -23,7 +23,11 @@ import {
   renderDetails,
   renderList,
 } from "../../../src/modes/health/mode.ts";
-import type { Board, HealthItem } from "../../../src/workflows/orca/api.ts";
+import {
+  type Board,
+  type HealthItem,
+  WHOSE,
+} from "../../../src/workflows/orca/api.ts";
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -60,7 +64,7 @@ const checks: HealthItem = {
   kind: "live",
   state: "blocking",
   open: true,
-  subject: "checks",
+  whose: "your project",
   title: "No checks yet: a build cannot start",
   about: "project",
   dir: "/h",
@@ -76,7 +80,7 @@ const checks: HealthItem = {
 };
 const lock: HealthItem = {
   id: "lock:20261225-100000-old:executor",
-  subject: "locks",
+  whose: "your project",
   kind: "live",
   state: "warning",
   open: true,
@@ -104,7 +108,7 @@ const entry = (
   state: "open",
   open: true,
   title: "The lint check reads a stale cache",
-  subject: about,
+  whose: WHOSE[about],
   about,
   dir: "/h",
   seen: 3,
@@ -136,7 +140,6 @@ const entry = (
 });
 const signal: HealthItem = {
   id: "S-9",
-  subject: "signal",
   kind: "signal",
   state: "validating",
   open: false,
@@ -245,20 +248,28 @@ describe("the health list", () => {
     const left = lines.map((line) => part(line, 0, 72));
     expect(left.slice(0, 7)).toEqual([
       "┌ Health · 4 open · 1 stops a build ┐",
-      "› ! stops a build No checks yet: a build cannot start",
-      "● warning An older Orca left a lock on 20261225-100000-old",
-      "● open The lint check reads a stale cache",
-      "● open Orca waits a minute for nothing",
-      "◌ being checked odd output",
-      "✓ done The test suite leaves a server on port 4100",
+      // After the state, whose each is: a dash for what nobody confirmed.
+      "› ! stops a build your project No checks yet: a build cannot start",
+      "● warning your project An older Orca left a lock on…",
+      "● open your project The lint check reads a stale cache",
+      "● open Orca itself Orca waits a minute for nothing",
+      "◌ being checked – odd output",
+      "✓ done your project The test suite leaves a server on…",
     ]);
+    // The column is one: every title starts where the others do.
+    const starts = lines.slice(1, 7).map((line) =>
+      bare(line)
+        .replace(">", "")
+        .search(/No checks|An older|The lint|Orca waits|odd output|The test/),
+    );
+    expect(new Set(starts).size).toBe(1);
     const right = lines
       .slice(0, -1)
       .map((line) => part(line, 72))
       .filter(Boolean);
     expect(right).toEqual([
       "┌ No checks yet: a build cannot start ┐",
-      "! stops a build · this repository",
+      "! stops a build · your project",
       "What is wrong",
       ".orca/checks.json is absent.",
       "What happens when you press f",
@@ -276,6 +287,95 @@ describe("the health list", () => {
     expect(room).toBe(27);
   });
 
+  it("says whose each item is after its state, and gives that column up before a narrow screen cuts a title for it", () => {
+    const rows = (width: number, items = all) =>
+      renderList({ board: board(items) }, width, 30, theme).lines.map(plain);
+    // Every row has it, in the notifications' words; a signal has a dash.
+    expect(rows(100).slice(1, 7)).toEqual([
+      "› ! stops a build your project No checks yet: a build cannot start",
+      "● warning your project An older Orca left a lock on 20261225-100000-old",
+      "● open your project The lint check reads a stale cache",
+      "● open Orca itself Orca waits a minute for nothing",
+      "◌ being checked – odd output",
+      "✓ done your project The test suite leaves a server on port 4100",
+    ]);
+    // Under 120 columns the column goes before it costs a title its end: the
+    // lock's is whole without it at 80 columns, and would not be beside it.
+    const narrow = rows(80);
+    expect(narrow.slice(1, 7)).toEqual([
+      "› ! stops a build No checks yet: a build cannot start",
+      "● warning An older Orca left a lock on 20261225-100000-old",
+      "● open The lint check reads a stale cache",
+      "● open Orca waits a minute for nothing",
+      "◌ being checked odd output",
+      "✓ done The test suite leaves a server on port 4100",
+    ]);
+    // The preview of the selected item still says whose it is.
+    expect(narrow).toContain("! stops a build · your project");
+    // Titles that are whole beside it keep it, on the same screen.
+    expect(rows(80, [checks, entry("H-1"), signal]).slice(1, 4)).toEqual([
+      "› ! stops a build your project No checks yet: a build cannot start",
+      "● open your project The lint check reads a stale cache",
+      "◌ being checked – odd output",
+    ]);
+    // One column decides it: the title has its 35 beside the column, or all of the row.
+    expect(rows(72, [checks])[1]).toBe(
+      "› ! stops a build your project No checks yet: a build cannot start",
+    );
+    expect(rows(71, [checks])[1]).toBe(
+      "› ! stops a build No checks yet: a build cannot start",
+    );
+    // It never comes back as the screen gets narrower: a title that is cut
+    // anyway is cut without it.
+    const long = entry("H-9", { title: "word ".repeat(30).trim() });
+    let gone = false;
+    for (let width = 119; width >= 30; width--) {
+      const has = (rows(width, [checks, long])[1] ?? "").includes(
+        "your project",
+      );
+      if (gone) expect(has).toBe(false);
+      gone ||= !has;
+    }
+    expect(rows(110, [long])[1]).toMatch(/^› ● open word .*…$/);
+    // Where the titles would keep fewer than 24 columns it goes, however short they are.
+    expect(rows(55, [signal, entry("H-1", { title: "Stale cache" })])).toEqual(
+      expect.arrayContaining([
+        "› ◌ being checked odd output",
+        "● open Stale cache",
+      ]),
+    );
+    // Narrower still, the states' words go too, as before.
+    expect(rows(40)[1]).toMatch(/^› ! No checks yet/);
+    // From 120 columns it stays, and a long title is cut for it.
+    expect(rows(120)[2]).toMatch(
+      /^● warning your project An older Orca left a lock on…/,
+    );
+    // But not where two titles would read alike for it: locks of two objectives.
+    const other: HealthItem = {
+      ...lock,
+      id: "lock:20261225-100001-new:executor",
+      title: "An older Orca left a lock on 20261225-100001-new",
+    };
+    const two = rows(120, [lock, other]);
+    expect(two[1]).toMatch(
+      /^› ● warning An older Orca left a lock on 20261225-100000-old /,
+    );
+    expect(two[2]).toMatch(
+      /^● warning An older Orca left a lock on 20261225-100001-new\b/,
+    );
+    // By each pair, not by how many read alike: here one pair would come
+    // to read alike for the column while another would come apart.
+    const three = [
+      "Database migrations fail on the test replica: redis-cluster-01.local",
+      "Database migrations fail on the test server: redis-cluster-02.local",
+      "Database migrations fail on the test server redis-cluster-03.local",
+    ].map((title, at) => entry(`H-4${at}`, { title }));
+    for (const row of rows(120, three).slice(1, 4))
+      expect(row).toMatch(/^(› )?● open Database/);
+    // A signal alone: nobody's, and never the project's.
+    expect(rows(100, [signal]).join("\n")).not.toContain("your project");
+  });
+
   it("puts the preview below the list under 120 columns, and leaves it out where both do not fit", () => {
     const { lines } = renderList({ board: board(all) }, 80, 24, theme);
     expect(lines).toHaveLength(24);
@@ -284,7 +384,7 @@ describe("the health list", () => {
     expect(text[0]).toBe("┌ Health · 4 open · 1 stops a build ┐");
     expect(text[7]).toBe("└┘");
     expect(text[8]).toBe("┌ No checks yet: a build cannot start ┐");
-    expect(text[9]).toBe("! stops a build · this repository");
+    expect(text[9]).toBe("! stops a build · your project");
     expect(text.at(-1)).toBe(
       "enter details · f remake setup and checks · x hide ? keys · esc close",
     );
@@ -489,7 +589,7 @@ describe("the health list", () => {
     ).lines.map(plain);
     expect(narrow.join("\n")).toMatch(/Builds are stopped/);
     expect(text[1]).toBe(
-      "› ! hidden, stops a build No checks yet: a build cannot start",
+      "› ! hidden, stops a build your project No checks yet: a build…",
     );
     expect(text.at(-3)).toBe(
       "Builds are stopped by 1 hidden item · u on it opens it again",
@@ -499,7 +599,7 @@ describe("the health list", () => {
       "enter details · u open again · s set up anew ? keys · esc close",
     );
     const whole = renderDetails(hidden, 0, 120, 30, theme).lines.map(plain);
-    expect(whole[1]).toBe("! hidden, stops a build · this repository");
+    expect(whole[1]).toBe("! hidden, stops a build · your project");
     expect(whole.join("\n")).toContain(
       "It still keeps builds from starting: hiding it changed only what is counted as open.",
     );
@@ -517,7 +617,7 @@ describe("the health list", () => {
     const mild = renderList({ board: board([quiet]) }, 120, 20, theme).lines;
     expect(part(mild[0], 0, 72)).toBe("┌ Health · nothing open ┐");
     expect(part(mild[1], 0, 72)).toBe(
-      "› · hidden An older Orca left a lock on 20261225-100000-old",
+      "› · hidden your project An older Orca left a lock on…",
     );
   });
 
@@ -568,7 +668,7 @@ describe("the health list", () => {
     const lines = listLines({ board: board([odd]) }, 120, 12, theme);
     // biome-ignore lint/suspicious/noControlCharactersInRegex: that none is left is the point.
     expect(bare(lines.join(""))).not.toMatch(/[\x00-\x1f]/);
-    expect(part(lines[1], 0, 72)).toBe("› ● open checks and more");
+    expect(part(lines[1], 0, 72)).toBe("› ● open your project checks and more");
     expect(part(lines[0], 72)).toBe("┌ checks and more ┐");
   });
 });
@@ -579,10 +679,10 @@ describe("an item's details", () => {
     for (const line of lines) expect(visibleWidth(line)).toBe(120);
     expect(lines.map(plain).filter(Boolean)).toEqual([
       "┌ The lint check reads a stale cache ┐",
-      "● open · this repository · seen 3 times",
+      "● open · your project · seen 3 times",
       "Cause",
       "The lint check reads a stale cache every time",
-      "Suggested fix · a small change in this repository",
+      "Suggested fix · a small change in your project",
       "Clear the cache before the check runs",
       "What happens when you press f",
       "A new objective is made from this report, and the report is marked done at once, before the fix is built.",
@@ -608,7 +708,7 @@ describe("an item's details", () => {
     const live = renderDetails(lock, 0, 100, 40, theme).lines.map(plain);
     expect(live.filter(Boolean)).toEqual([
       "┌ An older Orca left a lock on 20261225-100000-old ┐",
-      "● warning · this repository",
+      "● warning · your project",
       "What is wrong",
       "The lock has no owner record.",
       "What to do",
@@ -690,19 +790,19 @@ describe("the health mode", () => {
     expect(cursor(f.render())).toContain("No checks yet");
     f.send("j");
     f.send("j");
-    expect(cursor(f.render())).toContain("● open The lint check");
+    expect(cursor(f.render())).toContain("● open your project The lint check");
     f.send("G");
-    expect(cursor(f.render())).toContain("✓ done The test suite");
+    expect(cursor(f.render())).toContain("✓ done your project The test suite");
     f.send("j");
-    expect(cursor(f.render())).toContain("✓ done The test suite");
+    expect(cursor(f.render())).toContain("✓ done your project The test suite");
     f.send("\x1b[H");
     expect(cursor(f.render())).toContain("No checks yet");
     // The wheel and Pi's page keys move it too: the chat beneath never scrolls.
     const scroll = f.def.scroller?.();
     scroll?.({ rows: 2 });
-    expect(cursor(f.render())).toContain("● open The lint check");
+    expect(cursor(f.render())).toContain("● open your project The lint check");
     scroll?.({ pages: 1 });
-    expect(cursor(f.render())).toContain("✓ done The test suite");
+    expect(cursor(f.render())).toContain("✓ done your project The test suite");
     scroll?.("start");
     expect(cursor(f.render())).toContain("No checks yet");
     // Over the list the wheel moves it; over the preview, which scrolls nowhere, nothing.
@@ -751,7 +851,7 @@ describe("the health mode", () => {
     f.send("u");
     expect(f.acted()).toEqual([]);
     f.send("G");
-    expect(cursor(f.render())).toContain("✓ done The test suite");
+    expect(cursor(f.render())).toContain("✓ done your project The test suite");
     // A second objective for a report that is done would be one too many.
     for (const key of ["f", "d", "x"]) f.send(key);
     expect(f.acted()).toEqual([]);
@@ -814,7 +914,7 @@ describe("the health mode", () => {
   it("acts on nothing for a signal, nor for a selection that is gone", () => {
     const f = open();
     for (let i = 0; i < 4; i++) f.send("j");
-    expect(cursor(f.render())).toContain("◌ being checked odd output");
+    expect(cursor(f.render())).toContain("◌ being checked – odd output");
     for (const key of ["f", "d", "x", "u"]) f.send(key);
     f.send("k");
     expect(cursor(f.render())).toContain("Orca waits");
@@ -845,7 +945,7 @@ describe("the health mode", () => {
     expect(plain(f.render(80, 10)[0] ?? "")).toBe(
       "┌ The lint check reads a stale cache ┐",
     );
-    expect(f.render(80, 10)[1]).toContain("● open · this repository");
+    expect(f.render(80, 10)[1]).toContain("● open · your project");
     expect(f.def.scroller?.()).toBeTypeOf("function");
     f.send("j");
     f.send("j");

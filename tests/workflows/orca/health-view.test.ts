@@ -17,6 +17,7 @@ import {
   ANSWERED_SHOWN,
   listHealth,
   settled,
+  WHOSE,
 } from "../../../src/workflows/orca/health-view.ts";
 
 const made: string[] = [];
@@ -166,22 +167,29 @@ describe("the health list", () => {
     ]);
     // Open is what is wrong and undecided: no signal, nothing settled.
     expect(listing).toMatchObject({ open: 4, blocking: 1 });
-    // What each is about, in a word or two: a list has no room for a cause.
-    expect(listing.items.map((item) => item.subject)).toEqual([
-      "checks",
-      "setup",
+    // Whose each is to fix, in the one set of words: what Orca reads from the
+    // repository is the project's, and a signal nobody confirmed is nobody's.
+    expect(listing.items.map((item) => item.whose)).toEqual([
+      "your project",
+      "your project",
       "Orca itself",
       "your project",
-      "signal",
-      "signal",
+      undefined,
+      undefined,
       "this machine",
       "how Orca is used",
-      "signal",
+      undefined,
+    ]);
+    expect(Object.values(WHOSE)).toEqual([
+      "Orca itself",
+      "your project",
+      "this machine",
+      "how Orca is used",
     ]);
     expect(
       list(p, [issue({ id: "lock:20260102-two-files:executor" })]).items[0]
-        ?.subject,
-    ).toBe("locks");
+        ?.whose,
+    ).toBe("your project");
     // Each knows the directory its mark belongs in.
     expect(listing.items[2]).toMatchObject({ dir: p.improvements, seen: 1 });
     expect(listing.items[3].dir).toBe(p.dir);

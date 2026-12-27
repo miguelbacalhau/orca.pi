@@ -82,6 +82,8 @@ const agent = () =>
   });
 const checks = () =>
   item("health", "checks", {
+    // Health's rows are titled by whose the item is, not by what it is.
+    title: "your project",
     reason: "The checks drifted from their sources",
     dismiss: vi.fn(),
   });
@@ -147,7 +149,7 @@ describe("the list of notifications", () => {
       "› ! objective Gear: dropped gear rolls 3 to 5 filled sockets (#285) Build plan 1? 4m",
       "✓ objective Cards: push, pull, jump and swap (#181) its build ended · 5 of 5 phases 20m",
       "✕ agent web-research failed after 2m 31m",
-      "· health checks The checks drifted from their sources",
+      "· health your project The checks drifted from their sources",
       "└┘",
       // The cursor is on a question, which cannot be hidden: x is not offered.
       "enter open ? keys · esc close",
@@ -241,7 +243,7 @@ describe("the list of notifications", () => {
       "its build ended · 5 of 5 phases",
       "✕ agent web-research 31m",
       "failed after 2m",
-      "· health checks",
+      "· health your project",
       "The checks drifted from their sources",
     ]);
     // The reason starts under the title.
@@ -371,6 +373,101 @@ describe("the list of notifications", () => {
     const short = renderList({ items: [gear()], now: NOW }, 80, 4, theme);
     expect(short.shown).toBe(gear().key);
     expect(short.lines.map(plain)[1]).toMatch(/^› ! objective Gear/);
+    // There the reason is beside the title, as far as it fits: two of one
+    // title, as health's of one owner are, are told apart before `x` hides one.
+    const alike = [
+      item("health", "checks", {
+        title: "your project",
+        reason: "The checks may be out of date",
+      }),
+      item("health", "setup", {
+        title: "your project",
+        reason: "The setup script may be out of date",
+      }),
+    ];
+    const rowOf = (selected: string | undefined) => {
+      const drew = renderList(
+        { items: alike, now: NOW, ...(selected ? { selected } : {}) },
+        80,
+        4,
+        theme,
+      );
+      return [drew.shown, plain(drew.lines[1] ?? "")];
+    };
+    expect(rowOf(undefined)).toEqual([
+      alike[0]?.key,
+      "› · health your project The checks may be out of date",
+    ]);
+    expect(rowOf(alike[1]?.key)).toEqual([
+      alike[1]?.key,
+      "› · health your project The setup script may be out of date",
+    ]);
+    // A long title of another row takes nothing from theirs.
+    const beside = renderList(
+      {
+        items: [gear(), ...alike],
+        now: NOW,
+        selected: alike[1]?.key ?? "",
+      },
+      80,
+      4,
+      theme,
+    );
+    expect(beside.lines.map(plain)[1]).toBe(
+      "› · health your project The setup script may be out of date",
+    );
+    // Where the row has no room for the reason either, no key acts on one of the two.
+    const tight = renderList({ items: alike, now: NOW }, 30, 4, theme);
+    expect(plain(tight.lines[1] ?? "")).toBe("› · health your project");
+    expect(tight.shown).toBeUndefined();
+    expect(plain(tight.lines.at(-1) ?? "")).not.toMatch(/hide|open/);
+    // Nor where what fits of the two reasons is the same.
+    const same = renderList({ items: alike, now: NOW }, 34, 4, theme);
+    expect(plain(same.lines[1] ?? "")).toBe("› · health your project The…");
+    expect(same.shown).toBeUndefined();
+    // With two rows each, too, where the reasons' row is cut to the same.
+    const low = renderList({ items: alike, now: NOW }, 20, 8, theme);
+    expect(low.lines.map(plain).slice(1, 3)).toEqual([
+      "› · health your",
+      "The…",
+    ]);
+    expect(low.shown).toBeUndefined();
+    // Two that say the same in full are no less known than they ever were.
+    const scouts = [1, 9].map((ago) =>
+      item("agent", `scout-${ago}`, {
+        title: "scout",
+        reason: "failed after 2s",
+        urgency: "failed",
+        since: minutes(ago),
+      }),
+    );
+    for (const [width, height] of [
+      [120, 24],
+      [60, 4],
+    ] as const)
+      expect(
+        renderList({ items: scouts, now: NOW }, width, height, theme).shown,
+      ).toBe(scouts[0]?.key);
+    // Nor are two whose ages on screen differ, whatever is cut of their reasons.
+    const aged = [
+      item("agent", "scout-a", {
+        title: "scout",
+        reason: "failed after 2s",
+        since: minutes(1),
+      }),
+      item("agent", "scout-b", {
+        title: "scout",
+        reason: "failed after 3s",
+        since: minutes(9),
+      }),
+    ];
+    expect(renderList({ items: aged, now: NOW }, 29, 8, theme).shown).toBe(
+      aged[0]?.key,
+    );
+    // One alone is what it is.
+    expect(
+      renderList({ items: alike.slice(0, 1), now: NOW }, 30, 4, theme).shown,
+    ).toBe(alike[0]?.key);
     // Five have one for what is said of the last key, too.
     const said = renderList(
       { items: [gear()], now: NOW, note: "It stays" },
@@ -572,7 +669,7 @@ describe("the notifications mode", () => {
     f.send("k");
     expect(cursor(f.render())).toMatch(/^› ! objective Gear/);
     for (let press = 0; press < 9; press++) f.send("j");
-    expect(cursor(f.render())).toMatch(/^› · health checks/);
+    expect(cursor(f.render())).toMatch(/^› · health your project/);
   });
 
   it("keeps the cursor on its notification as the list changes, and never moves to another when that one is gone", () => {
@@ -632,7 +729,7 @@ describe("the notifications mode", () => {
   it("scrolls by the cursor, with the keys every screen has", () => {
     const f = open();
     f.def.screens.current.scroll?.(scrollKey("G") as never);
-    expect(cursor(f.render())).toMatch(/^› · health checks/);
+    expect(cursor(f.render())).toMatch(/^› · health your project/);
     f.def.screens.current.scroll?.({ rows: -1 });
     expect(cursor(f.render())).toMatch(/^› ✕ agent/);
     f.send("\x1b[H");

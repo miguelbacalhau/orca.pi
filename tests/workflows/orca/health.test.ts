@@ -302,8 +302,8 @@ describe("health in a session", () => {
     await vi.waitFor(
       () =>
         expect(f.waits()).toEqual([
-          "needs checks: No checks yet: a build cannot start",
-          "info setup: No setup script yet: new worktrees get only the files git tracks",
+          "needs your project: No checks yet: a build cannot start",
+          "info your project: No setup script yet: new worktrees get only the files git tracks",
         ]),
       wait,
     );
@@ -363,7 +363,7 @@ describe("health in a session", () => {
         state,
         open: true,
         title: "The cache is stale",
-        subject: "your project",
+        whose: "your project",
         about: "project",
         dir: "/h",
         entry: { updated: "2026-02-01T00:00:00.000Z" },
@@ -376,7 +376,7 @@ describe("health in a session", () => {
         state: "blocking",
         open: true,
         title: "No checks yet",
-        subject: "checks",
+        whose: "your project",
         about: "project",
         dir: "/h",
         live: { state },
@@ -403,6 +403,12 @@ describe("health in a session", () => {
     expect(healthNotifications([live("absent")])[0]?.revision).toBe(
       absent?.revision,
     );
+    // A row's title is whose it is, in the list's words: what Orca reads from
+    // the repository is the project's, as an entry about it.
+    expect([first?.title, absent?.title]).toEqual([
+      "your project",
+      "your project",
+    ]);
   });
 
   it("goes on from what it remembers of an issue another Pi saw go, until its own look at git", async () => {
@@ -416,7 +422,12 @@ describe("health in a session", () => {
     fs.mkdirSync(executorLock(f.repo, key));
     await f.emit("session_start");
     await vi.waitFor(
-      () => expect(f.waits()).toEqual([expect.stringMatching(/^info locks: /)]),
+      () =>
+        expect(f.waits()).toEqual([
+          expect.stringMatching(
+            /^info your project: An older Orca left a lock /,
+          ),
+        ]),
       wait,
     );
     // It is removed, and another Pi looks.

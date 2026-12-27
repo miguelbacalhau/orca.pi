@@ -42,9 +42,15 @@ export interface HealthItem {
   open: boolean;
   /** One line. */
   title: string;
-  /** What it is about, in a word or two: the checks, the setup, Orca. */
-  subject: string;
-  /** Where the fix belongs. */
+  /**
+   * Whose it is to fix, in the words of `WHOSE`: what every surface says it
+   * by. None for a signal, which nobody confirmed.
+   */
+  whose?: string;
+  /**
+   * Where the fix belongs. Of a signal it is only what the type needs:
+   * nobody said whose it is, so nothing shows or goes by it (`whose`).
+   */
   about: About;
   /** The directory its record and its mark are in. */
   dir: string;
@@ -82,13 +88,18 @@ export interface HealthSources {
 /** How many signals a validator did not confirm are listed, the newest. */
 export const ANSWERED_SHOWN = 30;
 
-/** Whose an entry is to fix, as a list names it. */
-const ABOUT: Record<About, string> = {
+/**
+ * Whose an item is to fix. The one set of words for it: the list, its
+ * preview, the details and the notifications say it by these and no others.
+ */
+export const WHOSE: Record<About, string> = {
   orca: "Orca itself",
   project: "your project",
   environment: "this machine",
   user: "how Orca is used",
 };
+/** What is said in the place of whose it is, of a signal nobody confirmed. */
+export const UNCONFIRMED = "not confirmed";
 
 /** One line of what a model may have written, without what a terminal would obey. */
 const oneLine = (value: string): string =>
@@ -124,7 +135,7 @@ function entryItem(
     state,
     open: state === "open" || state === "seen-again",
     title: oneLine(entry.title),
-    subject: ABOUT[entry.about],
+    whose: WHOSE[entry.about],
     about: entry.about,
     dir,
     entry,
@@ -147,7 +158,7 @@ function signalItem(signal: Signal, dir: string): HealthItem | undefined {
     state: verdict ?? "validating",
     open: false,
     title: oneLine(signal.what),
-    subject: "signal",
+    // Nobody confirmed it, so it is nobody's yet: no `whose`.
     about: "project",
     dir,
     signal,
@@ -168,8 +179,8 @@ function liveItem(
     state: dismissed ? "dismissed" : issue.level,
     open: !dismissed,
     title: issue.title,
-    // `setup`, `checks`, and for a lock the objective it holds.
-    subject: issue.id.startsWith("lock:") ? "locks" : issue.id,
+    // The setup, the checks and the locks are the repository's own.
+    whose: WHOSE.project,
     about: "project",
     dir,
     live: issue,

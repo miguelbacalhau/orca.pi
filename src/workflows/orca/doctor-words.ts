@@ -731,7 +731,12 @@ export function lookItem(item: HealthItem): Said {
       ...(item.decided ? { decided: item.decided } : {}),
     }),
   ];
-  const head = `${item.id} · ${stands(item)} · about ${item.about === "orca" ? "Orca itself" : `the ${item.about}`}`;
+  // Whose it is, in the words the list has; of a signal nobody said.
+  const head = [
+    item.id,
+    stands(item),
+    ...(item.whose ? [`about ${item.whose}`] : []),
+  ].join(" · ");
   if (item.kind === "signal") {
     const signal = item.signal;
     return {

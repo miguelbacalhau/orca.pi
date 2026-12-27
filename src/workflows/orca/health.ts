@@ -59,7 +59,7 @@ import {
   type Pill,
 } from "./health-runner.ts";
 import { fileSignal, type Signal } from "./health-store.ts";
-import type { HealthItem } from "./health-view.ts";
+import { type HealthItem, UNCONFIRMED } from "./health-view.ts";
 import { hostedObjective } from "./objective-child.ts";
 import { conversationFile } from "./objective-conversations.ts";
 import { runningBuild } from "./objective-owner.ts";
@@ -194,7 +194,7 @@ export function healthNotifications(
       const since = Date.parse(item.last ?? "");
       return {
         id: item.id,
-        title: item.subject,
+        title: item.whose ?? UNCONFIRMED,
         // A cause that came back says so: the row is no news otherwise.
         reason:
           item.state === "seen-again" && item.seen !== undefined

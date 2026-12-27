@@ -115,7 +115,7 @@ const item = (about: Entry["about"], over: Partial<Entry> = {}): HealthItem => {
     state: "open",
     open: true,
     title: of.title,
-    subject: about === "orca" ? "Orca itself" : "your project",
+    whose: about === "orca" ? "Orca itself" : "your project",
     about,
     dir: `${ROOT}/.orca/pi/health`,
     entry: of,
@@ -435,9 +435,9 @@ describe("what a notice says", () => {
       ],
     } as never);
     expect(drifted).toEqual([
-      "info checks: The checks may be out of date",
-      "info setup: The setup script may be out of date",
-      "info locks: An older Orca left a lock on 20261225-100000-checkout-retries: its build cannot start",
+      "info your project: The checks may be out of date",
+      "info your project: The setup script may be out of date",
+      "info your project: An older Orca left a lock on 20261225-100000-checkout-retries: its build cannot start",
       "info Orca itself: Fix phases lost the end of long problem descriptions",
       "info your project: The lint check reads a stale cache",
     ]);
@@ -447,8 +447,8 @@ describe("what a notice says", () => {
       locks: [],
     } as never);
     expect(absent.slice(0, 2)).toEqual([
-      "needs checks: No checks yet: a build cannot start",
-      "info setup: No setup script yet: new worktrees get only the files git tracks",
+      "needs your project: No checks yet: a build cannot start",
+      "info your project: No setup script yet: new worktrees get only the files git tracks",
     ]);
     for (const row of [...drifted, ...absent]) {
       expect(row).not.toMatch(INTERNAL);

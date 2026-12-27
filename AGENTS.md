@@ -809,7 +809,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   read again when a stat says a record or one of the setup's files was written, and git is
   asked only for the latter, never on the tick, and again at the next read while a look at
   git has not come through whole (`owed`). The `h` mode and the `health` source of the
-  notifications (`healthNotifications`: every open item, by its `subject` and its cause, until
+  notifications (`healthNotifications`: every open item, by whose it is (`whose`) and its cause, until
   it is open no more) read that and nothing else; whoever changes a record calls the `look`
   that `registerHealth` returns. A row is dismissed by the line `/health dismiss` and no other way.
 - The doctor (`runDoctor`, a `DoctorRequest`) is the only thing that acts on a health item:
@@ -844,7 +844,15 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   text is a model's, so it is drawn through `plainText`. `itemKeys` (`panel.ts`) says which
   key does something for an item, for the list and its details alike, and `parts` what is
   said of one, of which the preview beside the list is the beginning: what names the record
-  (id, dates, version, path) comes last. An item the user hid that still stops a build
+  (id, dates, version, path) comes last. Whose an item is to fix has one set of words, `WHOSE`
+  in `health-view.ts`, and an item has its own as `whose`: the list's column after the state,
+  the preview, the details and the notification's title say it by that and by nothing else. A
+  live issue is the project's. A signal has none, since nobody confirmed it: its `about` is only
+  what the record needs, and is never shown as a fact; the list has a dash for it and the rest
+  says `UNCONFIRMED`. The column is the first thing the list gives up, before the states'
+  words: where the titles would keep fewer than `TITLE_KEEPS` columns, and on a narrow screen
+  (under `BESIDE` columns) as soon as a title would be cut beside it; nor is it there where two
+  titles would read alike for it. An item the user hid that still stops a build
   (`hiddenBlocker`) is said to do so wherever it shows: never count on `open` alone for
   whether nothing is wrong.
 - `noteSetupFailure` (`health-provision.ts`) wraps every `provisionWorktree` of the
