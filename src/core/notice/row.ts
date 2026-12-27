@@ -7,7 +7,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { plainText, wordsWithin } from "../layout/api.ts";
+import { pathWithin, plainText, wordsWithin } from "../layout/api.ts";
 import { type ModeColor, paint, themeColor } from "../theme/api.ts";
 
 /**
@@ -34,6 +34,8 @@ export interface RowText {
   mark?: RowMark;
   /** More lines to say under it even while it is closed, of a row that is marked `look` or `failed`. */
   under?: readonly string[];
+  /** The text is a path: where it does not fit, its end stays. */
+  file?: boolean;
   /** Something that changed nothing: drawn dim. */
   quiet?: boolean;
 }
@@ -59,12 +61,12 @@ const DREW = Symbol.for("orca.pi/drew-row");
 
 /**
  * What a component drew: a closed row of the log, which its neighbours of
- * the same kind touch, or anything else, which stands apart.
+ * the same kind touch; anything else, which stands apart; or no row at all.
  */
-export type Drew = "closed" | "apart";
+export type Drew = "closed" | "apart" | "nothing";
 
-/** Has `component` say what it drew; nothing at all where it drew no row. */
-export function drew(component: object, what: Drew | undefined): void {
+/** Has `component` say what it drew. */
+export function drew(component: object, what: Drew): void {
   (component as { [DREW]?: Drew })[DREW] = what;
 }
 
@@ -216,6 +218,7 @@ export function closedRow(
     return wrapped(theme, source, row, pad, width);
   const { margin, lead, room } = rowFit(theme, source, row.mark, pad, width);
   const { text, details } = flatRow(row);
+  const within = row.file ? pathWithin : wordsWithin;
   let used = visibleWidth(text);
   const shown: string[] = [];
   for (const detail of details) {
@@ -224,7 +227,7 @@ export function closedRow(
     shown.push(detail);
   }
   return clipRows(
-    [margin + lead + styled(theme, row, wordsWithin(text, room), shown)],
+    [margin + lead + styled(theme, row, within(text, room), shown)],
     width,
   );
 }

@@ -1,233 +1,171 @@
-import type {
-  Theme,
-  ToolRenderResultOptions,
-} from "@earendil-works/pi-coding-agent";
-import type {
-  Component,
-  TuiMouseEvent,
-  TuiMouseEventResult,
-} from "@earendil-works/pi-tui";
-import { plainText } from "../layout/api.ts";
+import type { Component } from "@earendil-works/pi-tui";
+import { plainText, wordsCapped } from "../layout/api.ts";
+import { Lines, type RowSource } from "../notice/api.ts";
+import { TOOL_COLOR } from "../theme/api.ts";
 import {
-  BOX_PADDING,
-  type BoxState,
-  boxRows,
-  ChipLines,
-  chip,
-  type NoticeSource,
-} from "../notice/api.ts";
-import { ONE_DARK } from "../theme/api.ts";
-import type { CallGroup, CallGroups } from "./groups.ts";
-import { replyLine } from "./line.ts";
+  type Call,
+  type CallRow,
+  callRenderers,
+  type Renderers,
+  soFar,
+} from "./call.ts";
+import { whyFailed } from "./failure.ts";
+import type { CallGroups } from "./groups.ts";
 
-/** The voice of the model's shell calls, in the shell mode's color. */
-const SHELL: NoticeSource = {
-  name: "shell",
-  color: { hue: ONE_DARK.yellow, fallback: "warning" },
-};
+/** Pi's shell tools: which of them a session has goes by the system it runs on. */
+export const isShell = (name: string): boolean =>
+  name === "bash" || name === "powershell";
 
-/** How a tool draws, whatever its arguments, details and state are. */
-interface Renderers {
-  renderShell?: "default" | "self";
-  // biome-ignore lint/suspicious/noExplicitAny: a caller's tool has its own types.
-  renderCall?(args: any, theme: Theme, context: any): Component;
-  renderResult?(
-    // biome-ignore lint/suspicious/noExplicitAny: a caller's tool has its own types.
-    result: any,
-    options: ToolRenderResultOptions,
-    theme: Theme,
-    // biome-ignore lint/suspicious/noExplicitAny: a caller's tool has its own types.
-    context: any,
-  ): Component;
-}
+/** The voice of the model's shell calls. */
+const SHELL: RowSource = { name: "Shell", color: TOOL_COLOR };
 
-/** What both parts of a call's row know of it, as Pi last told them. */
-interface Row extends BoxState {
-  theme: Theme;
-  callId: string;
-  groups: CallGroups | undefined;
-  expanded: boolean;
-  /** Pi's state of the row, where the result's part says that it is there. */
-  state: { shellResult?: boolean } | undefined;
-}
+/** The most characters of a command that a failed call's row says, which is wrapped and never cut. */
+const FAILED_CHARS = 240;
 
 /**
- * Whether the call draws itself whole: its own row is expanded, or one of its
- * reply's is, which is how a click on the one visible row opens them all.
+ * How the last line of what a command printed, which Pi's shell tools add
+ * to a call that failed, says how it ended: in words of the row, and where
+ * the output before it ends.
  */
-const open = (row: Row): boolean =>
-  row.expanded || row.groups?.of(row.callId)?.open === true;
+const ENDINGS: readonly [RegExp, (match: RegExpExecArray) => string][] = [
+  [
+    /(?:^|\n\n)Command exited with code (-?\d+)\s*$/,
+    ([, code]) => `exit ${code}`,
+  ],
+  [
+    /(?:^|\n\n)Command timed out after ([\d.]+) seconds\. The shell exited with code (-?\d+) after ([\d.]+) seconds[^\n]*$/,
+    ([, seconds, code, ended]) =>
+      `exit ${code} after ${ended} s, but what it started ran on until the timeout of ${seconds} s`,
+  ],
+  [
+    /(?:^|\n\n)Command timed out after ([\d.]+) seconds[^\n]*$/,
+    ([, seconds]) => `timed out after ${seconds} s`,
+  ],
+  [/(?:^|\n\n)Command aborted\s*$/, () => "stopped"],
+  [
+    /(?:^|\n\n)Command terminated without an exit code\s*$/,
+    () => "ended without an exit code",
+  ],
+];
 
-/**
- * The call's part of its row. It reads where the call stands among its
- * reply's when it is drawn, which Pi does each frame: a call that another
- * followed draws nothing from then on, without anybody telling it.
- */
-class CallRow implements Component {
-  constructor(
-    private readonly row: Row,
-    private readonly lines: readonly string[],
-    private readonly timeout: string,
-  ) {}
-
-  private kept: { key: string; lines: string[] } | undefined;
-
-  invalidate(): void {
-    this.kept = undefined;
+/** How a failed call ended, and its output without the line that says so. */
+export function endingOf(text: string): { how?: string; output: string } {
+  for (const [ending, says] of ENDINGS) {
+    const match = ending.exec(text);
+    if (match) return { how: says(match), output: text.slice(0, match.index) };
   }
+  return { output: text };
+}
 
-  /** Drawn anew only when the width or where the call stands is another. */
-  render(width: number): string[] {
-    const { row } = this;
-    const group = row.groups?.of(row.callId);
-    if (!group && row.groups?.dropped?.(row.callId)) return [];
-    const key = `${width} ${row.state?.shellResult === true} ${JSON.stringify(group)}`;
-    if (this.kept?.key !== key)
-      this.kept = { key, lines: this.draw(width, group) };
-    return this.kept.lines;
-  }
+/** The lines of the command a call runs, safe to draw. */
+function commandOf({ args }: Call): string[] {
+  // Pi runs a number or a truth value as the text it makes.
+  const given: unknown = args.command;
+  const command =
+    typeof given === "string"
+      ? given
+      : typeof given === "number" || typeof given === "boolean"
+        ? String(given)
+        : "";
+  return plainText(command.trim().replace(/\t/g, "  ")).split("\n");
+}
 
-  private draw(width: number, group: CallGroup | undefined): string[] {
-    const row = this.row;
-    const lines = this.lines;
-    const { theme } = row;
-    if (row.expanded || group?.open) {
-      const mark = row.failed ? `${theme.fg("error", "✕")} ` : "";
-      const [first = "", ...rest] = lines.map((line) =>
-        theme.fg("toolTitle", line),
-      );
-      return boxRows(
-        theme,
-        row,
-        [
-          BOX_PADDING,
-          new ChipLines(
-            `${chip(theme, SHELL)} ${mark}`,
-            first + this.timeout,
-            rest,
-          ),
-          ...(row.state?.shellResult ? [] : [BOX_PADDING]),
+/** How long a command ran, as its tool's renderer says it: nothing under a second. */
+function ranFor(timer: Component | undefined): string[] {
+  const said = plainText((timer?.render(80) ?? []).join(" "));
+  const time = /(?:Took|Elapsed) (\S.*\S)/.exec(said)?.[1];
+  return time === undefined || /^0\.\ds$/.test(time) ? [] : [time];
+}
+
+/** The clock of an opened call, by what its rows share. */
+const timers = new WeakMap<Call, Component | undefined>();
+
+const row = (tool: string, base: Renderers): CallRow => ({
+  tool,
+  source: SHELL,
+  one(call, opened) {
+    const [first = "", ...rest] = commandOf(call);
+    const said = call.state === "failed" ? (call.result?.text ?? "") : "";
+    const { how } = endingOf(said);
+    // One that never ran has no output to open for why.
+    const ended =
+      how !== undefined
+        ? [how]
+        : call.refused && !opened
+          ? whyFailed(said)
+          : [];
+    if (!opened)
+      return {
+        text:
+          call.state === "failed" ? wordsCapped(first, FAILED_CHARS) : first,
+        details: [
+          ...ended,
+          ...(rest.length
+            ? [`${rest.length} more line${rest.length === 1 ? "" : "s"}`]
+            : []),
         ],
-        width,
-      );
-    }
-    const [first = "", ...rest] = lines;
-    return replyLine(theme, SHELL, row, width, group, {
-      text: first,
-      more: rest.length
-        ? ` +${rest.length} line${rest.length === 1 ? "" : "s"}`
-        : "",
-      all: (count) => `${count} commands`,
-    });
-  }
-}
-
-/** The result's part: what the tool's own renderer shows of it, once the call is open. */
-class OutputRows implements Component {
-  constructor(
-    private readonly row: Row,
-    private readonly output: Component | undefined,
-  ) {}
-
-  private kept: { width: number; lines: string[] } | undefined;
-
-  invalidate(): void {
-    this.kept = undefined;
-    this.output?.invalidate();
-  }
-
-  /** A click on what the tool's renderer drew goes on to it, at its place in the box. */
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    const { row, output } = this;
-    if (!output?.handleMouse || !open(row)) return undefined;
-    const x = event.x - row.pad;
-    const width = Math.max(1, event.width - 2 * row.pad);
-    if (x < 0 || x >= width) return undefined;
-    const result = output.handleMouse({ ...event, x, width });
-    // It may draw another thing now.
-    this.kept = undefined;
-    return result;
-  }
-
-  /** A long output is laid out once per width, not once per frame. */
-  render(width: number): string[] {
-    const { row } = this;
-    if (!open(row) || row.groups?.dropped?.(row.callId)) return [];
-    if (this.kept?.width !== width)
-      this.kept = {
-        width,
-        lines: boxRows(
-          this.row.theme,
-          this.row,
-          [...(this.output ? [this.output] : []), BOX_PADDING],
-          width,
-        ),
       };
-    return this.kept.lines;
-  }
-}
+    const { timeout } = call.args;
+    return {
+      text: first,
+      details: [
+        ...ended,
+        ...ranFor(timers.get(call)),
+        ...(timeout ? [`timeout ${timeout}s`] : []),
+      ],
+    };
+  },
+  several(group, call) {
+    if (!group.working)
+      return {
+        text: `${group.count} commands`,
+        details: group.failed ? [`${group.failed} failed`] : [],
+      };
+    const [first = ""] = commandOf(call);
+    return { text: soFar(group.count, "commands", first) };
+  },
+  // Its drawing is dropped, but it starts the row's clock.
+  call(args, theme, context, call) {
+    base.renderCall?.(args, theme, context);
+    const [, ...rest] = commandOf(call);
+    return rest.length
+      ? new Lines(rest.map((line) => theme.fg("text", line)))
+      : undefined;
+  },
+  result(result, options, theme, context, call) {
+    // It ends the row's clock, and is asked for no more than what that says:
+    // the time goes with the command, not under its output.
+    timers.set(
+      call,
+      base.renderResult?.(
+        { content: [], details: undefined },
+        options,
+        theme,
+        context,
+      ),
+    );
+    const failed = context.isError === true;
+    const text = endingOf(call.result?.text ?? "").output;
+    return () =>
+      base.renderResult?.(
+        failed ? { ...result, content: [{ type: "text", text }] } : result,
+        options,
+        theme,
+        { ...context, state: {}, durationMs: undefined },
+      );
+  },
+});
 
 /**
- * How a shell tool draws. A reply's calls are one row (`groups` says which
- * are one reply's; without it every call is alone): the last of them carries
- * it, the others draw nothing and take no space, which only a row that draws
- * itself can (`renderShell: "self"`). The row is the chip and one line, with
- * no box: the command when it is the only one, `7 · command` while the reply
- * goes on, a dim `7 commands · 1 failed` after it. Open, every call is the
- * whole command and what `base` shows of the result, in Pi's box.
- *
- * `base` is asked for the call even though its drawing is dropped, since it
- * starts and stops the row's timer, and always for the expanded result, the
- * only one shown. It gets no component back to reuse, as the last one was not
- * its own, and no `context` is kept, which leads to every row drawn before.
+ * How a shell tool draws: the model's commands, in the chat's one grammar
+ * (`call.ts`). A reply's are one row: the command when it is the only one,
+ * `3 commands so far · command` while the reply goes on, `7 commands ·
+ * 1 failed` after it. Opened, every call is its whole command and what
+ * `base` shows of the output. `base` is asked for every call even though
+ * little of it is drawn, since it starts and stops the row's timer.
  */
-export function shellRenderers<R extends Renderers>(
+export const shellRenderers = <R extends Renderers>(
+  name: string,
   base: R,
   groups?: CallGroups,
-): R {
-  // biome-ignore lint/suspicious/noExplicitAny: Pi's context, whatever the tool's types.
-  const rowOf = (theme: Theme, context: any): Row => ({
-    theme,
-    callId: String(context.toolCallId ?? ""),
-    groups,
-    expanded: context.expanded === true,
-    state: context.state,
-    pad: typeof context.outputPad === "number" ? context.outputPad : 0,
-    partial: context.isPartial === true,
-    failed: context.isError === true,
-  });
-  const drawn: Renderers = {
-    renderCall: (args, theme, context) => {
-      base.renderCall?.(args, theme, { ...context, lastComponent: undefined });
-      const row = rowOf(theme, context);
-      groups?.drawn?.(row.callId, {
-        expanded: row.expanded,
-        waiting: row.partial,
-      });
-      // Pi runs a number or a truth value as the text it makes.
-      const given: unknown = args?.command;
-      const command =
-        typeof given === "string"
-          ? given
-          : typeof given === "number" || typeof given === "boolean"
-            ? String(given)
-            : "";
-      const lines = plainText(command.trim().replace(/\t/g, "  ")).split("\n");
-      const timeout = args?.timeout
-        ? theme.fg("muted", ` (timeout ${args.timeout}s)`)
-        : "";
-      return new CallRow(row, lines, timeout);
-    },
-    renderResult: (result, options, theme, context) => {
-      const output = base.renderResult?.(
-        result,
-        { ...options, expanded: true },
-        theme,
-        { ...context, expanded: true, lastComponent: undefined },
-      );
-      if (context.state) context.state.shellResult = true;
-      return new OutputRows(rowOf(theme, context), output);
-    },
-  };
-  return { ...base, ...drawn, renderShell: "self" };
-}
+): R => ({ ...base, ...callRenderers(row(name, base), groups) });

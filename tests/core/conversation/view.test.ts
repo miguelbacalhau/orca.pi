@@ -246,7 +246,7 @@ describe("the view of a conversation", () => {
       "[skill] review",
       "Also this",
       "Title red",
-      " SHELL  ls red",
+      " Shell    ls red",
       "OWN CALL",
       "constructor",
       "$ echo red",
@@ -722,7 +722,7 @@ describe("the view of a conversation", () => {
     const shell = (view: ConversationView, height = 60) =>
       plain(view.render(80, height, theme))
         .map((row) => row.trim())
-        .filter((row) => row.startsWith("SHELL"));
+        .filter((row) => row.startsWith("Shell"));
 
     it("are one row that counts them, over text and other rows, and one per reply", async () => {
       const s = new FakeSession();
@@ -732,17 +732,17 @@ describe("the view of a conversation", () => {
       s.user("Go");
       s.run(true);
       ran(s, "c1", "git status");
-      expect(shell(view)).toEqual(["SHELL  git status"]);
+      expect(shell(view)).toEqual(["Shell    git status"]);
       s.reply("Looking on");
       ran(s, "c2", "false", true);
       s.reply("", ["o1", "own", {}]);
       s.result("o1", "own", "Own result");
       ran(s, "c3", "git log");
-      expect(shell(view)).toEqual(["SHELL  3 · git log"]);
+      expect(shell(view)).toEqual(["Shell  … 3 commands so far · git log"]);
       // The calls that draw nothing take no space either: two rows less each.
       const height = () =>
         plain(view.render(80, 200, theme)).findLastIndex((row) =>
-          row.includes("SHELL"),
+          row.includes("Shell "),
         );
       expect(height()).toBeGreaterThan(0);
       const before = height();
@@ -750,7 +750,7 @@ describe("the view of a conversation", () => {
       expect(height()).toBe(before);
       s.run(false);
       await settle();
-      expect(shell(view)).toEqual(["SHELL  4 commands · 1 failed"]);
+      expect(shell(view)).toEqual(["Shell    4 commands · 1 failed"]);
       // A message in the middle of a reply parts it, shown or not.
       s.user("And");
       ran(s, "c4", "ls");
@@ -763,9 +763,9 @@ describe("the view of a conversation", () => {
       ran(s, "c5", "pwd");
       ran(s, "c6", "date");
       expect(shell(view)).toEqual([
-        "SHELL  4 commands · 1 failed",
-        "SHELL  ls",
-        "SHELL  2 commands",
+        "Shell    4 commands · 1 failed",
+        "Shell    ls",
+        "Shell    2 commands",
       ]);
       // Read later, it is the same.
       const fresh = new Conversation({ cwd: c.cwd, onChange: () => {} });
@@ -800,7 +800,7 @@ describe("the view of a conversation", () => {
         stopReason: "aborted",
       });
       const rows = text(view);
-      expect(rows).toContain("SHELL  2 commands");
+      expect(rows).toContain("Shell    2 commands");
       expect(rows).toContain("bash");
       // Nor one whose arguments the tool cannot take, on the first frame that has it.
       const other = new FakeSession();
@@ -811,7 +811,7 @@ describe("the view of a conversation", () => {
       ran(other, "c2", "git log");
       ran(other, "c3", "bad");
       other.reply("", ["c4", "bash", { command: "bad", timeout: "oops" }]);
-      expect(shell(viewOf(d, { renderers }))).toEqual(["SHELL  3 commands"]);
+      expect(shell(viewOf(d, { renderers }))).toEqual(["Shell    3 commands"]);
     });
 
     it("take a call as Pi does before it runs: a number as text, a null for what was left out", async () => {
@@ -825,7 +825,7 @@ describe("the view of a conversation", () => {
       s.result("c2", "bash", "ok");
       s.reply("", ["c3", "bash", { command: "pwd", timeout: "30" }]);
       s.result("c3", "bash", "ok");
-      expect(shell(view)).toEqual(["SHELL  3 commands"]);
+      expect(shell(view)).toEqual(["Shell    3 commands"]);
     });
 
     it("count a call that streams before its command is there", async () => {
@@ -837,18 +837,18 @@ describe("the view of a conversation", () => {
       s.run(true);
       ran(s, "c1", "a");
       ran(s, "c2", "b");
-      expect(shell(view)).toEqual(["SHELL  2 · b"]);
+      expect(shell(view)).toEqual(["Shell  … 2 commands so far · b"]);
       const reply = s.assistant("", ["c3", "bash", { command: "c" }]);
       s.emit("message_start", { message: { ...reply, content: [] } });
       s.delta("toolcall_start", 0, { id: "c3", toolName: "bash" });
       // One row on every frame, never a second one without a command.
-      expect(shell(view)).toEqual(["SHELL  3 ·"]);
+      expect(shell(view)).toEqual(["Shell  … 3 commands so far"]);
       s.delta("toolcall_delta", 0, { delta: '{"command":"c"}' });
       expect(shell(view)).toHaveLength(1);
       s.delta("toolcall_end", 0, { toolCall: (reply.content as object[])[0] });
-      expect(shell(view)).toEqual(["SHELL  3 · c"]);
+      expect(shell(view)).toEqual(["Shell  … 3 commands so far · c"]);
       s.end(reply);
-      expect(shell(view)).toEqual(["SHELL  3 · c"]);
+      expect(shell(view)).toEqual(["Shell  … 3 commands so far · c"]);
     });
 
     it("make no rows for the calls of a long reply that draw nothing", async () => {
@@ -860,7 +860,7 @@ describe("the view of a conversation", () => {
       const made = vi.spyOn(ToolExecutionComponent.prototype, "updateResult");
       const view = viewOf(c, { renderers });
       const rows = plain(view.render(80, 40, theme)).join("\n");
-      expect(rows).toContain("SHELL  50 commands");
+      expect(rows).toContain("Shell    50 commands");
       expect(made.mock.calls.length).toBeLessThan(5);
       // Scrolled up too, where the rows are measured from where the reader is.
       view.scrollBy(-1);
@@ -884,7 +884,7 @@ describe("the view of a conversation", () => {
       const rows = () =>
         plain(view.render(80, 60, theme))
           .map((row) => row.trim())
-          .filter((row) => /^(SHELL|READ|SKILL)/.test(row));
+          .filter((row) => /^(Shell|Read|Skill)/.test(row));
       const read = (id: string, path: string) => {
         s.reply("", [id, "read", { path }]);
         s.result(id, "read", `text of ${path}`);
@@ -897,20 +897,20 @@ describe("the view of a conversation", () => {
       read("r3", "src/b.ts");
       ran(s, "c2", "pwd");
       expect(rows()).toEqual([
-        "SKILL  trk",
-        "READ  2 · src/b.ts",
-        "SHELL  2 · pwd",
+        "Skill    Loaded trk",
+        "Read   … 2 reads so far · src/b.ts",
+        "Shell  … 2 commands so far · pwd",
       ]);
       s.run(false);
       await settle();
       expect(rows()).toEqual([
-        "SKILL  trk",
-        "READ  2 files read",
-        "SHELL  2 commands",
+        "Skill    Loaded trk",
+        "Read     2 reads",
+        "Shell    2 commands",
       ]);
       s.user("And");
       read("r4", "notes.md");
-      expect(rows().slice(-1)).toEqual(["READ  notes.md"]);
+      expect(rows().slice(-1)).toEqual(["Read     notes.md"]);
       view.setToolsExpanded(true);
       const open = text(view, 80, 300);
       for (const file of ["src/a.ts", "src/b.ts", "notes.md"])

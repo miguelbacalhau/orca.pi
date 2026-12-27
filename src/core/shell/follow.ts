@@ -1,4 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Renderers } from "./call.ts";
+import type { CallGroups } from "./groups.ts";
 import { type CallKind, SessionCalls } from "./session.ts";
 
 /**
@@ -17,4 +19,21 @@ export function followCalls(
   pi.on("agent_start", () => calls.setRunning(true));
   pi.on("agent_end", () => calls.setRunning(false));
   return calls;
+}
+
+/**
+ * Draws the calls of some tools, with those that `kind` counts as one row for
+ * a reply. Another extension may draw a tool, or some of its calls: each call
+ * is its reply's only while its own row is drawn here (`ReplyCalls`).
+ */
+export function drawCalls(
+  pi: Pick<ExtensionAPI, "on" | "registerToolRenderer">,
+  kind: CallKind,
+  draw: <R extends Renderers>(name: string, base: R, groups: CallGroups) => R,
+): void {
+  const calls = followCalls(pi, kind);
+  pi.registerToolRenderer((name, next) => {
+    const base = next();
+    return base && draw(name, base, calls);
+  });
 }

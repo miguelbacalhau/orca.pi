@@ -24,8 +24,9 @@ import { skillReadRenderers } from "../../../src/core/skills/api.ts";
 import skillsExtension from "../../../src/core/skills/index.ts";
 import { readsFile } from "../../../src/core/skills/render.ts";
 import { plain, theme as plainTheme } from "../conversation/fixture.ts";
+import { drawnCall } from "../shell/drawn.ts";
 
-/** The fixture's, with what a chip in a hue of its own draws through. */
+/** The fixture's, with what a hue of our own draws through. */
 const theme = Object.assign(Object.create(plainTheme), {
   style: (text: string) => text,
   inverse: (text: string) => text,
@@ -82,7 +83,7 @@ describe("Claude Code's skills", () => {
   });
 });
 
-describe("the SKILL chip", () => {
+describe("the rows of a read", () => {
   /** A read's row as Pi's chat draws it. */
   const row = (
     definition: unknown,
@@ -111,115 +112,95 @@ describe("the SKILL chip", () => {
     ...args: Parameters<typeof row> extends [unknown, ...infer R] ? R : never
   ) => plain(row(read(), ...args).render(60)).map((line) => line.trimEnd());
 
-  it("leads a read that loads a skill, on one line and no other", () => {
+  it("say of one that loads a skill which, on one line", () => {
     const args = { path: ".claude/skills/trk/SKILL.md" };
-    const line = ["", "  SKILL  trk"];
-    expect(draw(args)).toEqual(line);
-    expect(draw(args, { result: false })).toEqual(line);
-    expect(draw(args, { partial: true })).toEqual(line);
-    // Opened or failed, in a box with what Pi shows of the result.
-    const open = ["", "", "  SKILL  trk", "", " the body", ""];
-    expect(draw(args, { expanded: true })).toEqual(open);
-    expect(draw(args, { isError: true })).toEqual(open);
-    expect(draw(args, { expanded: true, result: false })).toEqual([
+    expect(draw(args)).toEqual(["", " Skill    Loaded trk"]);
+    // It loaded only once it did.
+    const loading = ["", " Skill  … Loading trk"];
+    expect(draw(args, { result: false })).toEqual(loading);
+    expect(draw(args, { partial: true })).toEqual(loading);
+    expect(draw(args, { isError: true })).toEqual([
       "",
-      "",
-      "  SKILL  trk",
-      "",
+      " Skill  ✕ trk could not be read · the body",
     ]);
-    expect(draw({ path: "notes.md" }).join("\n")).toContain("read notes.md");
-    for (const width of [1, 2, 5, 9])
+    const refused = row(read(), args, { isError: true, expanded: true });
+    refused.updateResult({
+      content: [
+        {
+          type: "text",
+          text: 'Validation failed for tool "read":\n  - path: missing\n\nReceived arguments:\n{\n  "limit": 1\n}',
+        },
+      ],
+      isError: true,
+    });
+    const said = plain(refused.render(60)).join("\n");
+    expect(said).toContain("- path: missing");
+    expect(said).not.toContain("Received");
+    // Opened, what it says is under it.
+    expect(draw(args, { expanded: true })).toEqual([
+      "",
+      " Skill    Loaded trk",
+      "          the body",
+    ]);
+    expect(draw(args, { expanded: true, isError: true })).toEqual([
+      "",
+      " Skill  ✕ trk could not be read",
+      "          the body",
+    ]);
+    for (const width of [1, 2, 5, 9, 24])
       for (const drawn of row(read(), args).render(width))
         expect(visibleWidth(drawn)).toBeLessThanOrEqual(width);
-    // A long name is cut, not wrapped: the row stays one.
-    const long = { path: ".claude/skills/review-pull-request/SKILL.md" };
-    expect(draw(long)).toEqual(["", "  SKILL  review-pull-request"]);
-    for (const width of [9, 16, 24]) {
-      const rows = row(read(), long).render(width);
-      expect(rows).toHaveLength(2);
-      expect(visibleWidth(rows[1] ?? "")).toBeLessThanOrEqual(width);
-    }
-    expect(plain(row(read(), long).render(24))[1]).toMatch(
-      /SKILL {2}review-pu.*…/,
-    );
   });
 
   it("keeps a skill's name on one row whatever its directory is called", () => {
     const rows = row(read(), { path: "a/foo\nbar/SKILL.md" }).render(60);
     expect(plain(rows).map((line) => line.trimEnd())).toEqual([
       "",
-      "  SKILL  foo bar",
+      " Skill    Loaded foo bar",
     ]);
   });
 
-  it("leaves another extension's read rows to it, clicks included", () => {
-    const clicks: number[] = [];
-    const theirs = (self: boolean) => ({
+  it("leave to another extension what draws its rows itself", () => {
+    const theirs = {
       ...createReadToolDefinition("/r"),
-      ...(self ? { renderShell: "self" as const } : {}),
-      renderCall: () => ({ render: () => ["their call"], invalidate() {} }),
-      renderResult: () => ({
-        render: () => ["their result", "second"],
-        invalidate() {},
-        handleMouse: (event: { y: number }) => {
-          clicks.push(event.y);
-          return { handled: true };
-        },
-      }),
-    });
-    const click = (component: ToolExecutionComponent, y: number) =>
-      component.handleMouse({
-        type: "click",
-        button: "left",
-        x: 3,
-        y,
-        screenX: 3,
-        screenY: y,
-        width: 60,
-        height: 9,
-        shift: false,
-        alt: false,
-        ctrl: false,
-      });
-    // One that draws itself keeps its rows as they are.
-    const self = row(skillReadRenderers(theirs(true)), { path: "notes.md" });
-    expect(plain(self.render(60))).toEqual([
-      "",
-      "their call",
-      "their result",
-      "second",
-    ]);
-    click(self, 3);
-    expect(clicks).toEqual([1]);
-    // In our box its result is found where it was drawn.
-    const boxed = row(skillReadRenderers(theirs(false)), { path: "notes.md" });
-    const rows = plain(boxed.render(60)).map((line) => line.trimEnd());
-    click(boxed, rows.indexOf(" second"));
-    expect(clicks).toEqual([1, 1]);
+      renderShell: "self" as const,
+    };
+    expect(skillReadRenderers(theirs)).toBe(theirs);
   });
 
-  it("draws any other read as the box Pi puts around its own renderers", () => {
-    const states = (definition: unknown) =>
-      ["notes.md", "src/a.ts", "AGENTS.md"].flatMap((file) =>
-        [undefined, true, false].flatMap((partial) =>
-          [false, true].flatMap((isError) =>
-            [false, true].flatMap((expanded) => {
-              const component = row(
-                definition,
-                { path: file },
-                {
-                  result: partial !== undefined,
-                  partial: partial === true,
-                  isError,
-                  expanded,
-                },
-              );
-              return [component.render(60), component.render(9)];
-            }),
-          ),
-        ),
-      );
-    expect(states(read())).toEqual(states(createReadToolDefinition("/r")));
+  it("name the file from where the session works, and why it was not read", () => {
+    expect(draw({ path: "/r/src/a.ts" })).toEqual(["", " Read     src/a.ts"]);
+    expect(draw({ path: path.join(dir, "home", "b.md") })).toEqual([
+      "",
+      " Read     ~/b.md",
+    ]);
+    // Its end says which file it is, so that stays where it is narrow.
+    const deep = row(read(), { path: "packages/core/src/shell/groups.ts" });
+    expect(plain(deep.render(36))).toEqual([
+      "",
+      " Read     …/src/shell/groups.ts",
+    ]);
+    const gone = row(read(), { path: "gone.md" }, { result: false });
+    gone.updateResult({
+      content: [
+        {
+          type: "text",
+          text: "ENOENT: no such file or directory, access '/r/gone.md'",
+        },
+      ],
+      isError: true,
+    });
+    expect(plain(gone.render(60))).toEqual([
+      "",
+      " Read   ✕ gone.md · there is no such file",
+    ]);
+    // Opened, its own words are under it and not said twice.
+    gone.setExpanded(true);
+    expect(plain(gone.render(80)).map((line) => line.trimEnd())).toEqual([
+      "",
+      " Read   ✕ gone.md",
+      "          ENOENT: no such file or directory, access '/r/gone.md'",
+    ]);
   });
 
   it("counts a file among its reply's reads, but no skill and no picture", () => {
@@ -244,6 +225,30 @@ describe("the SKILL chip", () => {
       toolCallId: "f",
     } as never);
     expect(told).toEqual(["f"]);
+  });
+
+  it("keeps the empty lines that a file begins with, once opened", () => {
+    const read = skillReadRenderers(createReadToolDefinition("/r"));
+    expect(
+      drawnCall(
+        read,
+        { text: "\n#!/bin/sh\necho ok\n" },
+        { args: { path: "s.sh" }, expanded: true },
+      ),
+    ).toEqual([
+      "",
+      " Read     s.sh",
+      "",
+      "          #!/bin/sh",
+      "          echo ok",
+    ]);
+  });
+
+  it("does not say of a skill that it loads, once nobody knows", () => {
+    const read = skillReadRenderers(createReadToolDefinition("/r"));
+    expect(
+      drawnCall(read, "lost", { args: { path: "/r/trk/SKILL.md" } }),
+    ).toEqual(["", " Skill  ! trk · without a result"]);
   });
 
   it("draws the files a reply read as one row, until one is opened", () => {
@@ -271,50 +276,39 @@ describe("the SKILL chip", () => {
         isError,
       });
       if (isError) replies.fail(id);
+      else replies.came(id);
       return component;
     };
     const drawn = (component: ToolExecutionComponent) =>
       plain(component.render(60)).map((line) => line.trimEnd());
     const a = made("a", { path: "src/a.ts", offset: 40 });
-    expect(drawn(a)).toEqual(["", "  READ  src/a.ts:40"]);
+    expect(drawn(a)).toEqual(["", " Read     src/a.ts:40"]);
     // A skill is none of them, and keeps its own line.
     const skill = made("s", { path: ".claude/skills/trk/SKILL.md" });
     const b = made("b", { path: "src/b.ts" }, true);
     const c = made("c", { path: "notes.md" });
     expect(drawn(a)).toEqual([]);
     expect(drawn(b)).toEqual([]);
-    expect(drawn(skill)).toEqual(["", "  SKILL  trk"]);
-    expect(drawn(c)).toEqual(["", "  READ  3 · notes.md"]);
+    expect(drawn(skill)).toEqual(["", " Skill    Loaded trk"]);
+    expect(drawn(c)).toEqual(["", " Read   … 3 reads so far · notes.md"]);
     running = false;
-    expect(drawn(c)).toEqual(["", "  READ  3 files read · 1 failed"]);
+    expect(drawn(c)).toEqual(["", " Read     3 reads · 1 failed"]);
     for (const width of [1, 5, 12])
       for (const line of c.render(width))
         expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-    // Opened, each is the box Pi draws for an opened read, whichever was clicked.
+    // Opened, each is there with what it read, whichever was clicked.
     c.setExpanded(true);
-    const pis = (args: object) => {
-      const component = new ToolExecutionComponent(
-        "read",
-        "x",
-        args,
-        {},
-        createReadToolDefinition("/r") as never,
-        { requestRender: () => {} } as never,
-        "/r",
-      );
-      component.updateResult({
-        content: [{ type: "text", text: "the body" }],
-        isError: false,
-      });
-      component.setExpanded(true);
-      return component.render(60);
-    };
-    expect(a.render(60)).toEqual(pis({ path: "src/a.ts", offset: 40 }));
-    expect(c.render(60)).toEqual(pis({ path: "notes.md" }));
+    expect(drawn(a)).toEqual([
+      "",
+      " Read     src/a.ts:40",
+      "          the body",
+    ]);
+    expect(drawn(b)[1]).toBe(" Read   ✕ src/b.ts");
+    expect(drawn(c)).toEqual(["", " Read     notes.md", "          the body"]);
     // One that failed alone says so.
     replies.part();
     const d = made("d", { path: "gone.md" }, true);
-    expect(drawn(d)).toEqual(["", "  READ  ✕ gone.md"]);
+    expect(drawn(d)).toEqual(["", " Read   ✕ gone.md · the body"]);
   });
 
   it("takes the place of pi's label on a /skill:name block, however often it loads", () => {

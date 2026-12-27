@@ -457,7 +457,7 @@ export function toolPresentation(
     renderResult: (output, _options, theme, context) => {
       const groups = groupsOf(context.args);
       if (!context.isPartial && !context.isError)
-        groups?.noted?.(context.toolCallId, output.details);
+        groups?.noted?.(context.toolCallId, output.details, context.args);
       const state = context.state as RowState | undefined;
       const details = output.details as ToolDetails | undefined;
       if (state) {

@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { followCalls } from "../shell/api.ts";
+import { drawCalls } from "../shell/api.ts";
 import { worktreeDirectories } from "../subagents/api.ts";
 import { claudeSkills } from "./discover.ts";
 import { chipSkillBlocks, readsFile, skillReadRenderers } from "./render.ts";
@@ -13,20 +13,15 @@ import { chipSkillBlocks, readsFile, skillReadRenderers } from "./render.ts";
  * project's are left out while the user does not trust it, as pi leaves out
  * its own kind.
  *
- * Skills also draw here: loaded by the model or by `/skill:name`, they wear
- * the SKILL chip. So does every other `read`, whose renderer this wraps
- * anyway: the files a reply read are one READ row.
+ * Skills also draw here: loaded by the model or by `/skill:name`, they are a
+ * row of their own, `Skill`. So does every other `read`, whose renderer this
+ * wraps anyway: the files a reply read are one row, `Read`.
  */
 export default function skillsExtension(pi: ExtensionAPI): void {
   // A reply's reads of files are one row, as its shell commands are.
-  const reads = followCalls(pi, { counts: readsFile });
-  pi.registerToolRenderer((toolName, next) => {
-    const base = next();
-    // One that draws only a part of its row keeps Pi's own for the other.
-    return toolName === "read" && base?.renderCall && base.renderResult
-      ? skillReadRenderers(base, reads)
-      : base;
-  });
+  drawCalls(pi, { counts: readsFile }, (name, base, reads) =>
+    name === "read" ? skillReadRenderers(base, reads) : base,
+  );
 
   pi.on("resources_discover", (event, ctx) => {
     if (ctx.mode === "tui") chipSkillBlocks(ctx.ui.theme);

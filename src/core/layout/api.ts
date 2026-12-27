@@ -56,7 +56,23 @@ export function wordsWithin(text: string, columns: number): string {
 }
 
 /**
- * The same by characters, for a text of any length that is kept: at most
+ * `file`, a path with or without a line after it, on at most `columns` of a
+ * row: what goes is its beginning, a directory at a time, since its end says
+ * which file it is.
+ */
+export function pathWithin(file: string, columns: number): string {
+  if (visibleWidth(file) <= columns) return file;
+  const parts = file.split("/");
+  while (parts.length > 1) {
+    parts.shift();
+    const rest = `…/${parts.join("/")}`;
+    if (visibleWidth(rest) <= columns) return rest;
+  }
+  return wordsWithin(parts.join("/"), columns);
+}
+
+/**
+ * `wordsWithin` by characters, for a text of any length that is kept: at most
  * `limit` of them, the `…` included, and only its beginning is looked at.
  */
 export function wordsCapped(text: string, limit: number): string {

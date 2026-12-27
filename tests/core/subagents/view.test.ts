@@ -90,18 +90,19 @@ describe("transcript view reconciliation", () => {
     const live = plain(view.render(80, 200, theme)).join("\n");
 
     expect(live).toContain("I'll read the file, then run a command.");
-    expect(live).toContain(" SHELL  printf 'one\\ntwo\\n'");
+    expect(live).toContain(" Shell    printf 'one\\ntwo\\n'");
     // The edit is drawn from its recorded diff: the cwd has no notes.txt.
-    expect(live).toContain("-1 hello world");
-    expect(live).toContain("+1 hello — ✓ world");
+    expect(live).toContain(" Write    notes.txt · +1 −1");
     expect(live).not.toMatch(/not found|ENOENT|Could not/i);
     expect(live).toContain("Done: edited the file.");
-    // What a command printed shows once expanded.
+    // What a command printed shows once expanded, and the change.
     expect(live).not.toMatch(/one\s*\n\s*two/);
+    expect(live).not.toContain("hello world");
     view.setToolsExpanded(true);
-    expect(plain(view.render(80, 200, theme)).join("\n")).toMatch(
-      /one\s*\n\s*two/,
-    );
+    const opened = plain(view.render(80, 200, theme)).join("\n");
+    expect(opened).toMatch(/one\s*\n\s*two/);
+    expect(opened).toContain("-1 hello world");
+    expect(opened).toContain("+1 hello — ✓ world");
     view.setToolsExpanded(false);
 
     // A view opened afterwards draws the same transcript.
@@ -109,7 +110,7 @@ describe("transcript view reconciliation", () => {
       requestRender: () => {},
     });
     const hydrated = plain(late.render(80, 200, theme)).join("\n");
-    for (const text of ["read notes.txt", "Done: edited the file."])
+    for (const text of [" Read     notes.txt", "Done: edited the file."])
       expect(hydrated).toContain(text);
   });
 
@@ -145,6 +146,7 @@ describe("transcript view reconciliation", () => {
     const requestRender = vi.fn();
     const view = createTranscriptView(liveAgent(reducer, cwd), {
       requestRender,
+      toolsExpanded: true,
     });
     const editEnd = all.findIndex(
       (e) =>
@@ -157,9 +159,12 @@ describe("transcript view reconciliation", () => {
     view.render(80, 200, theme);
     // The preview reads the file and then asks for a frame to show it.
     await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
-    expect(plain(view.render(80, 200, theme)).join("\n")).toContain(
-      "hello — ✓ world",
-    );
+    const drawn = () => plain(view.render(80, 200, theme)).join("\n");
+    expect(drawn()).toContain("hello — ✓ world");
+    // It is what will be: the row says that it still runs, and no change.
+    expect(drawn()).toMatch(/Write {2}… notes\.txt *\n/);
+    view.setToolsExpanded(false);
+    expect(drawn()).not.toContain("hello — ✓ world");
   });
 
   it("marks a tool the agent never finished", () => {
@@ -283,7 +288,7 @@ describe("transcript view of another harness's tools", () => {
     expect(out).toContain("/repo/src/claude-shaped.ts");
     expect(out).toContain("body of c1");
     // Pi's renderer shows its own call line, without the argument names.
-    expect(out).toContain("read pi-shaped.ts");
+    expect(out).toContain(" Read     pi-shaped.ts");
     expect(out).not.toContain('"path"');
     expect(out).toContain("body of c2");
   });
@@ -478,9 +483,9 @@ describe("an agent's shell calls", () => {
       reducer.apply({ type: "message_end", message });
     }
     const rows = plain(view.render(80, 40, theme)).map((row) => row.trim());
-    expect(rows.filter((row) => row.startsWith("SHELL"))).toEqual([
-      "SHELL  c1",
-      "SHELL  c2",
+    expect(rows.filter((row) => row.startsWith("Shell"))).toEqual([
+      "Shell  … c1",
+      "Shell  … c2",
     ]);
     view.dispose();
   });

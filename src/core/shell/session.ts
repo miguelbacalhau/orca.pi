@@ -8,8 +8,8 @@ export type { CallSession };
 export interface CallKind {
   /** Whether a call of tool `name` with these arguments is one of them. */
   counts(name: string, args: unknown): boolean;
-  /** What a result's `details` say of the call, for the row they share. */
-  note?(details: unknown): string | undefined;
+  /** What a result's `details` and the call's arguments say of it, for the row they share. */
+  note?(details: unknown, args: unknown): string | undefined;
 }
 
 /**
@@ -22,19 +22,21 @@ export interface CallKind {
  * streams, which its row tells of, and whether the session runs.
  */
 export class SessionCalls implements CallGroups {
-  private readonly replies = new ReplyCalls();
+  private readonly replies = new ReplyCalls(true);
 
   constructor(private readonly kind: CallKind) {}
 
   private readonly feed = new EntryFeed({
     restart: (entries) => this.restart(entries),
-    next: (entry) => this.apply(entry, true),
+    next: (entry) => this.apply(entry),
   });
   private running = false;
+  /** Whether the session was read yet: Pi may have made its rows before. */
+  private begun = false;
   /** The calls a row told of that no entry has yet: those of the message that streams. */
   private readonly heard = new Set<string>();
-  /** Saved calls that no row told of yet, with whether they failed or their reply was cut off. */
-  private readonly unclaimed = new Map<string, boolean>();
+  /** What the saved calls that have no result yet were given, for their notes. */
+  private readonly args = new Map<string, unknown>();
   /** Calls a row told of that their message did not have in the end. */
   private readonly gone = new Set<string>();
 
@@ -44,9 +46,9 @@ export class SessionCalls implements CallGroups {
    */
   attach(session: CallSession): void {
     this.feed.attach(session);
+    this.begun = false;
     this.running = false;
     this.heard.clear();
-    this.unclaimed.clear();
     this.gone.clear();
   }
 
@@ -57,7 +59,6 @@ export class SessionCalls implements CallGroups {
   reread(): void {
     this.feed.reread();
     this.heard.clear();
-    this.unclaimed.clear();
     this.gone.clear();
   }
 
@@ -67,7 +68,21 @@ export class SessionCalls implements CallGroups {
 
   /** The model works on a reply, or no longer. */
   setRunning(running: boolean): void {
+    if (running && !this.running) {
+      this.sync();
+      this.replies.begin();
+    }
     this.running = running;
+  }
+
+  /** Whether the session ended before the call had a result: also while it works on another reply since. */
+  lost(callId: string): boolean {
+    this.sync();
+    return this.replies.lost(callId, this.running);
+  }
+
+  toggle(callId: string): boolean {
+    return this.replies.toggle(callId);
   }
 
   of(callId: string): CallGroup | undefined {
@@ -76,31 +91,24 @@ export class SessionCalls implements CallGroups {
   }
 
   /** A result's note as its row gets it, before the entry that holds it is read. */
-  noted(callId: string, details: unknown): void {
-    this.replies.note(callId, this.noteOf(details));
+  noted(callId: string, details: unknown, args: unknown): void {
+    this.replies.came(callId);
+    this.replies.note(callId, this.noteOf(details, args));
   }
 
   /** What a result that came says of its call: at least that it came, where notes are kept. */
-  private noteOf(details: unknown): string | undefined {
+  private noteOf(details: unknown, args: unknown): string | undefined {
     const { note } = this.kind;
-    return note ? (note(details) ?? "") : undefined;
+    return note ? (note(details, args) ?? "") : undefined;
   }
 
   drawn(callId: string, row: { expanded: boolean; waiting: boolean }): void {
-    this.replies.expand(callId, row.expanded);
     // Every row waits for its result as Pi makes it, one of a chat it
     // rebuilds too: only while a reply runs can it be a call that streams,
     // and then the entries are read first, which have all the others.
     this.sync();
-    // A saved call whose shell row Pi makes only now, as it runs or as the
-    // chat is made anew: it is the reply's for good.
-    const cut = this.unclaimed.get(callId);
-    if (cut !== undefined) {
-      this.unclaimed.delete(callId);
-      this.replies.call(callId);
-      if (cut) this.replies.fail(callId);
-      return;
-    }
+    this.replies.expand(callId, row.expanded);
+    this.replies.row(callId, row.waiting);
     // One that was dropped stays so, however often its row is drawn again.
     if (!this.running || !row.waiting || this.gone.has(callId)) return;
     if (this.replies.has(callId)) return;
@@ -126,34 +134,32 @@ export class SessionCalls implements CallGroups {
 
   /** The chat as it is shown, read whole: nothing of it streamed. */
   private restart(entries: readonly SessionEntry[]): void {
-    this.unclaimed.clear();
+    this.args.clear();
+    // Pi makes its rows anew after `/tree` and a compaction.
+    if (this.begun) this.replies.renew();
+    this.begun = true;
     const shown = new Set<string>();
     for (const entry of entries)
-      for (const callId of this.callsOf(entry)) shown.add(callId);
+      for (const { id } of this.callsOf(entry)) shown.add(id);
     this.replies.clear((callId) => shown.has(callId) || this.heard.has(callId));
-    for (const entry of entries) this.apply(entry, false);
+    for (const entry of entries) this.apply(entry);
     // What streams comes after all that is saved.
     for (const callId of this.heard) this.replies.call(callId);
   }
 
-  /** `live`: the entry was saved since the last read, so its rows were made as it streamed. */
-  private apply(entry: SessionEntry, live: boolean): void {
+  private apply(entry: SessionEntry): void {
     if (parts(entry)) this.replies.part();
     if (entry.type !== "message") return;
     const { message } = entry;
     if (message.role === "assistant") {
-      const saved = this.callsOf(entry);
+      const calls = this.callsOf(entry);
+      const saved = calls.map(({ id }) => id);
+      if (this.kind.note)
+        for (const call of calls) this.args.set(call.id, call.arguments);
       // Pi draws the calls of a reply that was cut off as failed.
       const cut =
         message.stopReason === "aborted" || message.stopReason === "error";
       for (const callId of saved) {
-        // A call no shell row told of as it streamed has another row, made
-        // before its tool's name came: it cannot carry the reply's.
-        // Unless Pi makes that row only now, when the call runs.
-        if (live && !this.replies.has(callId)) {
-          this.unclaimed.set(callId, cut);
-          continue;
-        }
         this.replies.call(callId);
         if (cut) this.replies.fail(callId);
       }
@@ -171,14 +177,20 @@ export class SessionCalls implements CallGroups {
       const callId = message.toolCallId;
       // Of a call that is none of these, all of this does nothing.
       if (message.isError) {
-        if (this.unclaimed.has(callId)) this.unclaimed.set(callId, true);
         this.replies.fail(callId);
-      } else this.replies.note(callId, this.noteOf(message.details));
+      } else {
+        this.replies.came(callId);
+        this.replies.note(
+          callId,
+          this.noteOf(message.details, this.args.get(callId)),
+        );
+      }
+      this.args.delete(callId);
     }
   }
 
   /** The calls of this kind a saved reply makes; an old one may have no content. */
-  private callsOf(entry: SessionEntry): string[] {
+  private callsOf(entry: SessionEntry): { id: string; arguments: unknown }[] {
     if (entry.type !== "message" || entry.message.role !== "assistant")
       return [];
     const content: unknown = entry.message.content;
@@ -188,7 +200,7 @@ export class SessionCalls implements CallGroups {
       typeof block.id === "string" &&
       typeof block.name === "string" &&
       this.kind.counts(block.name, block.arguments)
-        ? [block.id]
+        ? [block]
         : [],
     );
   }

@@ -158,7 +158,10 @@ export const CLAUDE_CALLS: ReadonlyMap<string, ClaudeCall> = new Map([
       args: ({ file_path }, cwd) => ({ file_path: near(file_path, cwd) }),
       result: (result, args) => ({
         ...result,
-        details: { diff: replacementDiff(args) },
+        details: {
+          diff: replacementDiff(args),
+          ...(args.replace_all === true ? { every: true } : {}),
+        },
       }),
     },
   ],

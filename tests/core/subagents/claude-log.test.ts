@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ToolCallBlock } from "../../../src/core/subagents/events.ts";
 import { createTranscript } from "../../../src/core/subagents/transcript.ts";
 import {
@@ -106,18 +106,23 @@ describe("Claude's calls in an agent's log", () => {
       { file_path: `${CWD}/src/table.txt`, offset: 9, limit: 3 },
       "     9→7\tseven\n    10→  eight\n    11→\n<note>12\tkept</note>",
     );
-    expect(folded).toBe("read src/table.txt:9-11");
+    expect(folded).toBe("Read     src/table.txt:9");
     expect(expanded).toBe(
-      "read src/table.txt:9-11\n7   seven\neight\n<note>12   kept</note>",
+      "Read     src/table.txt:9-11\n7   seven\neight\n<note>12   kept</note>",
     );
     // Numbers that do not count up are the file's own.
     expect(
       drawn("Read", { file_path: "/else/a.txt" }, "1\tone\n5\tfive").expanded,
-    ).toBe("read /else/a.txt\none\n5   five");
-    // An error is shown folded too, and as it is.
-    expect(
-      drawn("Read", { file_path: "a.txt" }, "1\tno such file", true).folded,
-    ).toContain("1   no such file");
+    ).toBe("Read     /else/a.txt\none\n5   five");
+    // An error is said folded too, and opened it is as it was.
+    const failed = drawn(
+      "Read",
+      { file_path: "a.txt" },
+      "1\tno such file",
+      true,
+    );
+    expect(failed.folded).toBe("Read   ✕ a.txt · 1 no such file");
+    expect(failed.expanded).toContain("1   no such file");
   });
 
   it("searches as Pi does", () => {
@@ -134,23 +139,24 @@ describe("Claude's calls in an agent's log", () => {
       },
       Array.from({ length: 30 }, (_, i) => `a.ts:${i}:foo`).join("\n"),
     );
-    expect(folded).toContain("grep /foo/ in src (*.ts, type ts, -i) limit 30");
-    expect(folded).toContain("a.ts:14:foo");
-    expect(folded).not.toContain("a.ts:15:foo");
-    expect(expanded).toContain("a.ts:29:foo");
-    expect(drawn("Glob", { pattern: "**/*.ts" }, "a.ts\nb.ts").folded).toBe(
-      "find **/*.ts in .\na.ts\nb.ts",
+    expect(folded).toBe("Grep     /foo/ in src · *.ts, type ts, -i");
+    expect(expanded).toMatch(
+      /^Grep {5}\/foo\/ in src · \*\.ts, type ts, -i · at most 30\n/,
     );
+    expect(expanded).toContain("a.ts:29:foo");
+    const found = drawn("Glob", { pattern: "**/*.ts" }, "a.ts\nb.ts");
+    expect(found.folded).toBe("Find     **/*.ts in .");
+    expect(found.expanded).toBe("Find     **/*.ts in .\na.ts\nb.ts");
   });
 
-  it("runs a command under the SHELL chip, its timeout in seconds", () => {
+  it("runs a command under the shell's label, its timeout in seconds", () => {
     const { folded, expanded } = drawn(
       "Bash",
       { command: "make\nmake test", timeout: 5000, description: "Build" },
       "built",
     );
-    expect(folded).toBe("SHELL  make +1 line");
-    expect(expanded).toContain("make (timeout 5s)");
+    expect(folded).toBe("Shell    make · 1 more line");
+    expect(expanded).toContain("make · timeout 5s\nmake test");
     expect(expanded).toContain("built");
     expect(drawn("Bash", { command: "false" }, "", true).folded).toContain(
       "✕ false",
@@ -170,11 +176,14 @@ describe("Claude's calls in an agent's log", () => {
         replace_all: true,
       };
       const id = one.call("Edit", args);
-      expect(one.text()).toBe("edit a.txt");
+      expect(one.text()).toBe("Write  … a.txt");
       one.result(id, "Edit", "The file has been updated.");
+      // How often is not said, so no lines are counted.
+      expect(one.text()).toBe("Write    a.txt · every occurrence");
+      one.view.setToolsExpanded(true);
       const rows = one.text().split("\n");
       expect(rows).toEqual([
-        "edit a.txt",
+        "Write    a.txt · every occurrence",
         "keep",
         "-    old line",
         "+    new line",
@@ -188,7 +197,7 @@ describe("Claude's calls in an agent's log", () => {
 
   it("draws the whole of an edit whose recorded arguments were cut", () => {
     const same = "same line\n".repeat(2000);
-    const { folded } = drawn(
+    const { expanded } = drawn(
       "Edit",
       {
         file_path: "a.txt",
@@ -197,8 +206,8 @@ describe("Claude's calls in an agent's log", () => {
       },
       "ok",
     );
-    expect(folded).toContain("- before\n+ after");
-    expect(folded).not.toContain("truncated");
+    expect(expanded).toContain("- before\n+ after");
+    expect(expanded).not.toContain("truncated");
   });
 
   it("draws a huge edit without working out a diff", () => {
@@ -212,39 +221,40 @@ describe("Claude's calls in an agent's log", () => {
       [apart("aa"), apart("bb")],
     ] as const) {
       const start = performance.now();
-      const one = log();
+      const one = log({ toolsExpanded: true });
       const args = { file_path: "a.txt", old_string, new_string };
       one.result(one.call("Edit", args), "Edit", "ok");
-      const folded = one.text(20_000);
+      const expanded = one.text(20_000);
       expect(performance.now() - start).toBeLessThan(1000);
-      expect(folded).toMatch(/^edit a\.txt\n- aa/);
-      expect(folded).toContain("bb");
-      expect(folded.lastIndexOf("aa")).toBeLessThan(folded.indexOf("bb"));
+      expect(expanded).toMatch(/^Write {4}a\.txt · \+\d+ −\d+\n- aa/);
+      expect(expanded).toContain("bb");
+      expect(expanded.lastIndexOf("aa")).toBeLessThan(expanded.indexOf("bb"));
     }
   });
 
   it("shows a failed edit's error and no diff", () => {
-    const { folded } = drawn(
+    const { folded, expanded } = drawn(
       "Edit",
       { file_path: "a.txt", old_string: "x", new_string: "y" },
       "String to replace not found",
       true,
     );
-    expect(folded).toBe("edit a.txt\nString to replace not found");
+    expect(folded).toBe("Write  ✕ a.txt · the text to replace is not there");
+    expect(expanded).toBe("Write  ✕ a.txt\nString to replace not found");
   });
 
-  it("writes as Pi does, and loads a skill under the SKILL chip", () => {
+  it("writes as Pi does, and loads a skill under its label", () => {
     const content = Array.from({ length: 12 }, (_, i) => `row ${i}`).join("\n");
     const { folded, expanded } = drawn(
       "Write",
       { file_path: `${CWD}/a.txt`, content },
       "File created",
     );
-    expect(folded).toContain("write a.txt\nrow 0");
-    expect(folded).not.toContain("row 11");
-    expect(expanded).toContain("row 11");
+    expect(folded).toBe("Write    a.txt · 12 lines");
+    expect(expanded).toMatch(/^Write {4}a\.txt · 12 lines\nrow 0\n/);
+    expect(expanded).toMatch(/\nrow 11$/);
     expect(drawn("Skill", { skill: "orca:run" }, "Launching").folded).toBe(
-      "SKILL  orca:run",
+      "Skill    Loaded orca:run",
     );
   });
 
@@ -269,15 +279,15 @@ describe("Claude's calls in an agent's log", () => {
   it("takes a null for an argument a model left out", () => {
     expect(
       drawn("read", { path: "a.ts", offset: null, limit: null }, "x").folded,
-    ).toBe("read a.ts");
+    ).toBe("Read     a.ts");
   });
 
   it("draws a call with the arguments it was checked with", () => {
     expect(
       drawn("grep", { pattern: "x", path: null, limit: null }, "a:1:x").folded,
-    ).toBe("grep /x/ in .\na:1:x");
+    ).toBe("Grep     /x/ in .");
     expect(drawn("find", { pattern: "x", limit: null }, "a").folded).toBe(
-      "find x in .\na",
+      "Find     x in .",
     );
   });
 
@@ -291,7 +301,7 @@ describe("Claude's calls in an agent's log", () => {
 
   it("times a command only while it is seen to run", () => {
     expect(drawn("Bash", { command: "sleep 60" }, "ok").expanded).toBe(
-      "SHELL  sleep 60\nok",
+      "Shell    sleep 60\nok",
     );
     // Drawn before it started, and next when it was over.
     const one = log({ toolsExpanded: true });
@@ -303,12 +313,15 @@ describe("Claude's calls in an agent's log", () => {
     });
     one.text();
     one.result(one.call("Bash", { command: "ls" }), "Bash", "ok");
-    expect(one.text()).toBe("SHELL  ls\nok");
+    expect(one.text()).toBe("Shell    ls\nok");
     const live = log({ toolsExpanded: true });
     const id = live.call("Bash", { command: "ls" });
     live.text();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 4000);
     live.result(id, "Bash", "ok");
-    expect(live.text()).toContain("Took ");
+    expect(live.text()).toMatch(/^Shell {4}ls · 4\.\ds\nok$/);
+    clock.mockRestore();
   });
 
   it("draws nothing of a control sequence in a call or its result", () => {

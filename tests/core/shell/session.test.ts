@@ -15,6 +15,8 @@ class Session implements CallSession {
   /** How often everything was read, and how many entries were looked up. */
   whole = 0;
   looked = 0;
+  /** Who hears of a result, for the rows that a chat has. */
+  chats: ((callId: string) => void)[] = [];
   private n = 0;
 
   getLeafId() {
@@ -48,6 +50,11 @@ class Session implements CallSession {
   }
   /** A reply that calls these tools: `id` or `[id, name]`. */
   reply(calls: (string | [string, string])[], stopReason = "toolUse"): string {
+    // Pi has the calls of one that was cut off fail, each in its row.
+    if (stopReason === "aborted")
+      for (const call of calls)
+        for (const told of this.chats)
+          told(typeof call === "string" ? call : call[0]);
     return this.message({
       role: "assistant",
       stopReason,
@@ -61,6 +68,8 @@ class Session implements CallSession {
     });
   }
   result(toolCallId: string, isError = false, toolName = "bash"): string {
+    // Pi hands it to the call's row first.
+    for (const told of this.chats) told(toolCallId);
     return this.message({
       role: "toolResult",
       toolCallId,
@@ -90,9 +99,44 @@ class Session implements CallSession {
 const streamed = (groups: SessionCalls, ...ids: string[]) => {
   for (const id of ids) groups.drawn(id, { expanded: false, waiting: true });
 };
+/** The rows Pi makes of saved calls as it makes a chat anew: each waits until it is told its result. */
+const remade = (groups: SessionCalls, ids: string[], expanded = false) => {
+  for (const id of ids)
+    for (const waiting of [true, false])
+      groups.drawn(id, { expanded, waiting });
+};
+/** The chat of a session, with a row for each call that is saved, as Pi makes them. */
 const attached = (session: Session) => {
   const groups = new SessionCalls({ counts: (name) => name === "bash" });
   groups.attach(session);
+  const drawn = groups.drawn.bind(groups);
+  const rows = new Map<string, boolean>();
+  groups.drawn = (id, row) => {
+    rows.set(id, row.expanded);
+    drawn(id, row);
+  };
+  session.chats.push((id) => {
+    const expanded = rows.get(id);
+    if (expanded !== undefined) groups.drawn(id, { expanded, waiting: false });
+  });
+  const messages = session.entries.flatMap((entry) =>
+    entry.type === "message" ? [entry.message] : [],
+  );
+  const ended = new Set(
+    messages.flatMap((message) =>
+      message.role === "toolResult" ? [message.toolCallId] : [],
+    ),
+  );
+  for (const message of messages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content))
+      continue;
+    for (const block of message.content)
+      if (block?.type === "toolCall" && block.id)
+        groups.drawn(block.id, {
+          expanded: false,
+          waiting: !ended.has(block.id) && message.stopReason !== "aborted",
+        });
+  }
   return groups;
 };
 /** Every call's standing, as `count/failed` with `*` on the one that carries the row. */
@@ -161,9 +205,10 @@ describe("the shell calls of Pi's chat, by reply", () => {
     for (const [index, step] of steps.entries()) {
       streamed(followed, ...(streams[index] ?? []));
       step();
-      const later = attached(session);
-      later.setRunning(true);
-      expect(standing(followed, ids)).toEqual(standing(later, ids));
+      // But for which works: nobody reads a chat anew while one does.
+      expect(standing(followed, ids).map((of) => of.replace("w", ""))).toEqual(
+        standing(attached(session), ids),
+      );
     }
     expect(standing(followed, ids)).toEqual(["3/1", "3/1", "3/1*", "1/1*w"]);
     // Once whole, then entry by entry; a frame that nothing changed for reads nothing.
@@ -183,13 +228,18 @@ describe("the shell calls of Pi's chat, by reply", () => {
     session.reply(["a"]);
     const groups = attached(session);
     expect(standing(groups, ["a"])).toEqual(["1/0*"]);
+    // Before the message that this run is for is saved, and as it is tried
+    // again, what was done is not going on: it is once there is more of it.
     groups.setRunning(true);
-    expect(standing(groups, ["a"])).toEqual(["1/0*w"]);
-    session.user("Stop");
     expect(standing(groups, ["a"])).toEqual(["1/0*"]);
+    streamed(groups, "b");
+    expect(standing(groups, ["a", "b"])).toEqual(["2/0w", "2/0*w"]);
+    session.reply(["b"]);
+    session.user("Stop");
+    expect(standing(groups, ["a", "b"])).toEqual(["2/0", "2/0*"]);
     groups.setRunning(false);
     groups.attach(session);
-    expect(standing(groups, ["a"])).toEqual(["1/0*"]);
+    expect(standing(groups, ["a", "b"])).toEqual(["2/0", "2/0*"]);
   });
 
   it("takes a call that still streams into the running reply, and keeps it there once saved", () => {
@@ -239,6 +289,7 @@ describe("the shell calls of Pi's chat, by reply", () => {
     // `/tree` back to the first reply, and on from there.
     session.leaf = first;
     expect(standing(groups, ["a", "b"])).toEqual(["1/0*", "-"]);
+    remade(groups, ["a"]);
     session.result("a", true);
     groups.setRunning(true);
     streamed(groups, "c");
@@ -248,10 +299,12 @@ describe("the shell calls of Pi's chat, by reply", () => {
     // And to the other branch again, where a compaction then cuts the first call off.
     session.leaf = kept;
     session.result("b");
+    remade(groups, ["a", "b"]);
     expect(standing(groups, ["a", "b", "c"])).toEqual(["2/0", "2/0*", "-"]);
     groups.drawn("a", { expanded: true, waiting: false });
     groups.drawn("b", { expanded: true, waiting: false });
     session.compact(kept);
+    remade(groups, ["b"], true);
     groups.setRunning(true);
     streamed(groups, "d");
     session.reply(["d"]);
@@ -367,11 +420,7 @@ describe("the shell calls of Pi's chat, by reply", () => {
     groups.drawn("gone", { expanded: true, waiting: true });
     groups.drawn("gone", { expanded: false, waiting: true });
     expect(groups.dropped("gone")).toBe(true);
-    expect(standing(groups, ["a", "gone", "b"])).toEqual([
-      "2/1w",
-      "-",
-      "2/1*w",
-    ]);
+    expect(standing(groups, ["a", "gone", "b"])).toEqual(["2/1", "-", "2/1*"]);
   });
 
   it("takes in a saved call whose row is made while nothing runs, as when the chat is made anew", () => {
@@ -418,6 +467,84 @@ describe("the shell calls of Pi's chat, by reply", () => {
     expect(groups.dropped("b")).toBe(false);
   });
 
+  it("lets go of a call that another extension came to draw, whose row says no more", () => {
+    const session = new Session();
+    session.user();
+    const groups = attached(session);
+    groups.setRunning(true);
+    streamed(groups, "a", "theirs");
+    session.reply(["a", "theirs"]);
+    session.result("a", true);
+    // It drew the call as its arguments came: Orca's row hears of no result.
+    session.chats = [];
+    session.result("theirs");
+    expect(standing(groups, ["a", "theirs"])).toEqual(["1/1*w", "-"]);
+  });
+
+  it("has each reply's rows to itself once the chat is made anew", () => {
+    const session = new Session();
+    session.user();
+    session.reply(["a", "theirs"]);
+    session.result("a", true);
+    const tip = session.result("theirs");
+    const groups = attached(session);
+    expect(standing(groups, ["a", "theirs"])).toEqual(["2/1", "2/1*"]);
+    // `/tree`: from now on another extension draws the second.
+    session.leaf = tip;
+    groups.reread();
+    expect(standing(groups, ["a", "theirs"])).toEqual(["2/1", "2/1*"]);
+    remade(groups, ["a"]);
+    expect(standing(groups, ["a", "theirs"])).toEqual(["1/1*", "-"]);
+    // Asked for as it is made or exported alone, it is still the other's.
+    groups.drawn("theirs", { expanded: false, waiting: true });
+    expect(standing(groups, ["a", "theirs"])).toEqual(["1/1*", "-"]);
+  });
+
+  it("takes no row for gone that is asked for again, as an export does", () => {
+    const session = new Session();
+    session.user();
+    session.reply(["a", "b"]);
+    session.result("a");
+    session.result("b");
+    const groups = attached(session);
+    for (const id of ["a", "b"])
+      groups.drawn(id, { expanded: false, waiting: true });
+    expect(standing(groups, ["a", "b"])).toEqual(["2/0", "2/0*"]);
+  });
+
+  it("keeps a reply open that a click opened, through a compaction", () => {
+    const session = new Session();
+    session.user();
+    const kept = session.reply(["a", "b"]);
+    session.result("a");
+    session.result("b");
+    const groups = attached(session);
+    groups.toggle("a");
+    expect(groups.of("b")?.open).toBe(true);
+    session.compact(kept);
+    remade(groups, ["a", "b"]);
+    expect(groups.of("a")?.open).toBe(true);
+    expect(groups.of("b")).toMatchObject({ open: true, last: true, count: 2 });
+  });
+
+  it("knows what the session ended before, whatever runs since", () => {
+    const session = new Session();
+    session.user();
+    session.reply(["a", "b"]);
+    session.result("a");
+    const groups = attached(session);
+    const lost = () => ["a", "b", "c"].map((id) => groups.lost(id));
+    expect(lost()).toEqual([false, true, false]);
+    // Before the message is saved that the new run is for, and after.
+    groups.setRunning(true);
+    expect(lost()).toEqual([false, true, false]);
+    session.user("Go on");
+    session.reply(["c"]);
+    expect(lost()).toEqual([false, true, false]);
+    groups.setRunning(false);
+    expect(lost()).toEqual([false, true, true]);
+  });
+
   it("reads the chat anew when /tree goes on to entries it had not shown", () => {
     const session = new Session();
     session.user();
@@ -434,6 +561,7 @@ describe("the shell calls of Pi's chat, by reply", () => {
     // Forward again: entries below the one read, and none of them streamed.
     session.leaf = tip;
     groups.reread();
+    remade(groups, ["a", "b", "c"]);
     expect(standing(groups, ["a", "b", "c"])).toEqual(["3/0", "3/0", "3/0*"]);
   });
 
@@ -474,7 +602,7 @@ describe("the shell calls of Pi's chat, by reply", () => {
     late.setRunning(true);
     late.attach(session);
     late.setRunning(true);
-    streamed(late, "b");
+    streamed(late, "a", "b");
     expect(standing(late, ["a", "b"])).toEqual(["2/0w", "2/0*w"]);
   });
 });

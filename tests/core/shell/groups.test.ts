@@ -38,6 +38,27 @@ describe("the shell calls of a conversation, by reply", () => {
     expect(replies.of("b", false)?.notes).toBeUndefined();
   });
 
+  it("says the same by the same object, and anew after every change", () => {
+    const replies = new ReplyCalls();
+    replies.call("a");
+    let last = replies.of("a", true);
+    expect(replies.of("a", true)).toBe(last);
+    for (const change of [
+      () => replies.call("b"),
+      () => replies.fail("b"),
+      () => replies.note("a", "A"),
+      () => replies.expand("b", true),
+      () => replies.remove("b"),
+    ]) {
+      change();
+      const now = replies.of("a", true);
+      expect(now).not.toBe(last);
+      expect(replies.of("a", true)).toBe(now);
+      last = now;
+    }
+    expect(replies.of("a", false)).toMatchObject({ working: false });
+  });
+
   it("begins another row after a message, and only the last reply works", () => {
     const replies = new ReplyCalls();
     replies.call("a");

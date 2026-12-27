@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
+import { fileRenderers, writesFile, writtenFile } from "../files/api.ts";
 import { plainText } from "../layout/api.ts";
 import { clipRows } from "../notice/api.ts";
 import {
@@ -164,12 +165,12 @@ function builtinDefinitions(
 ): Record<string, ToolDefinition> {
   return {
     read: skillReadRenderers(createReadToolDefinition(cwd), groups),
-    bash: shellRenderers(createBashToolDefinition(cwd), groups),
-    edit: createEditToolDefinition(cwd),
-    write: createWriteToolDefinition(cwd),
-    grep: createGrepToolDefinition(cwd),
-    find: createFindToolDefinition(cwd),
-    ls: createLsToolDefinition(cwd),
+    bash: shellRenderers("bash", createBashToolDefinition(cwd), groups),
+    edit: fileRenderers("edit", createEditToolDefinition(cwd), groups),
+    write: fileRenderers("write", createWriteToolDefinition(cwd), groups),
+    grep: fileRenderers("grep", createGrepToolDefinition(cwd)),
+    find: fileRenderers("find", createFindToolDefinition(cwd)),
+    ls: fileRenderers("ls", createLsToolDefinition(cwd)),
   };
 }
 
@@ -942,7 +943,9 @@ export function createTranscriptView<Own extends OwnEntry = never>(
             ? readsFile(entry.name, entry.args) && has("path")
               ? "read"
               : undefined
-            : undefined;
+            : writesFile(entry.name)
+              ? "write"
+              : undefined;
     kindRows.set(entry.id, { entry, rev: entry.rev, kind });
     return kind;
   }
@@ -999,14 +1002,18 @@ export function createTranscriptView<Own extends OwnEntry = never>(
           (entry.result?.isError && !entry.partial)
         )
           calls.fail(entry.callId);
-        else if (entry.result && !entry.partial)
+        else if (entry.result && !entry.partial) {
+          calls.came(entry.callId);
           // At least that it came: an old result may have lost its details.
           calls.note(
             entry.callId,
-            renderers?.grouped?.note
-              ? (renderers.grouped.note(entry.result.details) ?? "")
-              : undefined,
+            kind === "write"
+              ? writtenFile(entry.result.details, entry.args)
+              : renderers?.grouped?.note
+                ? (renderers.grouped.note(entry.result.details) ?? "")
+                : undefined,
           );
+        }
       }
       if (
         renderers?.hidden?.(entry.args) &&
