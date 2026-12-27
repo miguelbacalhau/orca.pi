@@ -6,11 +6,33 @@ import type {
 import {
   Box,
   type Component,
-  truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { type ModeColor, paint, themeColor } from "../theme/api.ts";
+import { clipRows } from "./row.ts";
+
+export {
+  ChatRow,
+  clipRows,
+  closedRow,
+  type Drew,
+  drew,
+  drewOf,
+  FileText,
+  Hung,
+  isImage,
+  Lines,
+  openedRow,
+  type RowContent,
+  type RowFit,
+  type RowMark,
+  type RowSource,
+  type RowText,
+  rowFit,
+  rowPad,
+  setRowPad,
+} from "./row.ts";
 
 /**
  * What a caught `error` says, for a line the user reads: an `Error`'s
@@ -113,14 +135,6 @@ export function chipFit(
     hang: margin + " ".repeat(visibleWidth(shown)),
     room: inner - visibleWidth(shown),
   };
-}
-
-/** `rows` cut to `width` columns, for the odd row wrapping cannot fit. */
-export function clipRows(rows: string[], width: number): string[] {
-  const limit = Math.max(0, width);
-  return rows.map((row) =>
-    visibleWidth(row) > limit ? truncateToWidth(row, limit, "") : row,
-  );
 }
 
 /**

@@ -5,13 +5,19 @@
  */
 import type { ThemeColor, ThemeStyle } from "@earendil-works/pi-coding-agent";
 import type { Color } from "@earendil-works/pi-tui";
-import { ONE_DARK } from "../../../src/core/theme/api.ts";
+import {
+  AGENT_COLOR,
+  ONE_DARK,
+  TOOL_COLOR,
+} from "../../../src/core/theme/api.ts";
 
-/** A pi key as is, a One Dark hue by its palette name. */
+/** A pi key as is, a One Dark hue by its palette name, the rows' own as `tool` and `darkpink`. */
 export function inkName(ink: ThemeColor | Color): string {
   if (typeof ink === "string") return ink;
+  if (ink === TOOL_COLOR.hue || ink === TOOL_COLOR.fallback) return "tool";
+  if (ink === AGENT_COLOR.fallback) return "darkpink";
   const named = Object.entries(ONE_DARK).find(([, hue]) => hue === ink);
-  if (named === undefined) throw new Error("not a One Dark hue");
+  if (named === undefined) throw new Error("not a hue of ours");
   return named[0];
 }
 

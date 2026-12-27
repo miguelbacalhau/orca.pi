@@ -1,9 +1,12 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { type Color, colorToRgb } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AGENT_COLOR,
   GIT_COLOR,
   ONE_DARK,
   paint,
+  TOOL_COLOR,
   themeColor,
 } from "../../../src/core/theme/api.ts";
 
@@ -30,6 +33,25 @@ describe("themeColor", () => {
         fallback: "customMessageLabel",
       }),
     ).toBe("customMessageLabel");
+  });
+});
+
+describe("the rows' own colors", () => {
+  /** The contrast of `color` on white, by WCAG 2. */
+  const onWhite = (color: Color) => {
+    const { r, g, b } = colorToRgb(color);
+    const [red, green, blue] = [r, g, b].map((part) => {
+      const share = part / 255;
+      return share <= 0.03928
+        ? share / 12.92
+        : ((share + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 1.05 / (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05);
+  };
+
+  it("read as text on a light terminal, where a label has no box around it", () => {
+    for (const color of [TOOL_COLOR, AGENT_COLOR])
+      expect(onWhite(color.fallback as Color)).toBeGreaterThanOrEqual(4.5);
   });
 });
 

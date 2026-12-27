@@ -27,12 +27,13 @@ export const ONE_DARK = {
 /**
  * A mode's own color, beyond pi's closed `ThemeColor` set: `hue` under a
  * dark theme, so each mode reads apart without borrowing a key pi paints
- * something else with, and `fallback`, a pi key every theme defines, under a
- * light theme, where One Dark's hues are too pale to read.
+ * something else with, and `fallback` under a light theme, where One Dark's
+ * hues are too pale to read: a pi key every theme defines, or a darker hue
+ * where no key is both readable and free.
  */
 export interface CustomModeColor {
   hue: Color;
-  fallback: ThemeColor;
+  fallback: Ink;
 }
 
 /** A pi theme key, or a mode's own hue with its fallback. */
@@ -68,6 +69,32 @@ export const HEALTH_COLOR: CustomModeColor = {
 export const GUIDANCE_COLOR: CustomModeColor = {
   hue: ONE_DARK.mint,
   fallback: "syntaxType",
+};
+
+/** The user's own color in the chat, which is insert mode's: blue, else pi's link color. */
+export const USER_COLOR: CustomModeColor = {
+  hue: ONE_DARK.blue,
+  fallback: "mdLink",
+};
+
+/**
+ * The color of the agent's everyday tools in the chat (`Read`, `Write`,
+ * `Shell`, `Skill`, `Rule`, `File`): a blue-grey that stays behind what the
+ * user said and what came of the work. No mode's own.
+ */
+export const TOOL_COLOR: CustomModeColor = {
+  hue: parseColor("#7f91ab"),
+  fallback: parseColor("#5b6b82"),
+};
+
+/**
+ * The color of an agent's rows in the chat (`Agent`, `Web`): the agents
+ * mode's pink, and under a light theme a dark one, since the key that mode
+ * falls back to is too pale for a label without a box around it.
+ */
+export const AGENT_COLOR: CustomModeColor = {
+  hue: ONE_DARK.pink,
+  fallback: parseColor("#a82e6b"),
 };
 
 /**
