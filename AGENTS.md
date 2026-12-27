@@ -929,9 +929,17 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   line knows too (`/hub`, `/abort`, `/quit`). Its buffer never holds that first `/`: one typed or
   pasted at the start of the open line is the one that opened it. A name in its registry runs
   from there and is never sent to the model.
-- A view is opened by its key in normal mode, by a notification that the user opens, and by a
-  command they typed bare, through `openMode` (`core/modal/room.ts`, the editor's host as for
-  `quitPi`). It says whether it opened, and opens nothing without a terminal, over a question,
+- A view is opened by its key in normal mode and in any other view, by a notification that the
+  user opens, and by a command they typed bare, through `openMode` (`core/modal/room.ts`, the
+  editor's host as for `quitPi`). The key in a view is one rule of the editor's (`switchView`),
+  for every mode that draws a screen and has an entry key (`isView` in `registry.ts`): on
+  whatever screen of a view, the `?` screen included, it leaves that view as `esc` does and
+  enters the other at its first screen, by the room's rules as in normal mode. Nothing keeps
+  where the user came from, so `esc` in a view never goes to another, and a view's own key does
+  nothing there. So no screen of a mode declares or reads a view's entry key, and no key that
+  every screen has is one (`home`, not `g`): the editor takes it first.
+  `tests/modes/keys.test.ts` reads the sources for it. A mode that draws no screen (`i`, `d`)
+  opens from normal mode only. It says whether it opened, and opens nothing without a terminal, over a question,
   or over a line half typed in the command or shell line. No tool calls it: an agent never
   opens a view. Every view has the command of its name: `/obj` and `/health` are the
   workflow's, whose bare form opens the view and says the status where there is no
@@ -975,8 +983,9 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   takes a paste too.
 - A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
   chat. Without one those scroll the chat beneath, unseen: every screen of a mode has one. The
-  keys are one set for every screen, in `core/modal/scroll.ts`, and a list's cursor moves by
-  `moveCursor` alone, which stops at the ends.
+  keys are one set for every screen, in `core/modal/scroll.ts` (`home` and `end` for the ends,
+  and `G`; never a letter that opens a view), and a list's cursor moves by `moveCursor` alone,
+  which stops at the ends.
 - The full-screen modes (`o`, `g`, `a`, `h`, `n`) have one look and one set of keys (`README.md`,
   A modal editor). A screen is boxes over a hint row, drawn with `core/layout` and nothing of
   its own: `listBox` (the `›`, the bar while the box has the focus, the asides on its last rows),
@@ -986,7 +995,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   box has the mode's accent, and loading, empty, failed and gone are said in the box. A screen
   declares its keys once (`Screen.keys`, `core/modal/keys.ts`): `runKey` calls them,
   `screenHints` offers those that do something for the selected row (`on`), and `?` lists them
-  all (`createScreenMode`), with which Orca runs on its last row (`versionLine`) and nowhere
+  all (`createScreenMode`), after the keys of every screen, the letters that open the views
+  (`viewModes`) among them, with which Orca runs on its last row (`versionLine`) and nowhere
   else on a mode's screen. So a key is added there, never as a branch beside it, a hint
   never names a key the screen does not declare, and a key that is not offered does nothing
   (`runKey` skips it): one that only answers why it cannot act has no `hint` instead. A key
@@ -1021,7 +1031,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
 - Nothing of ours takes the input to ask (Words on screen, rule 7). `pick`, `confirm` and `input`
   of `core/modal` are for the relay alone: a hub that shows what a hosted session's Pi asks
   (`objective-visits.ts`), with its `kind` and `objective`. `ctx.ui.select`, `confirm`, `input`
-  and `editor` are called nowhere but in `core/modal`, that relay and the git mode's `a`;
+  and `editor` are called nowhere but in `core/modal`, that relay and the git mode's `+`;
   `tests/prompts.test.ts` reads the sources for both. They are the one
   place where the terminal and a client over RPC (`ctx.mode` is `rpc`) part: there the question
   goes out as Pi's own request, with a `core/questions` record right before it, and waits in the

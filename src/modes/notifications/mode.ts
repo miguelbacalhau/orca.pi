@@ -39,7 +39,7 @@ const session: NotificationsSource = {
 };
 
 /**
- * The `notifications` mode: entered with `n` from normal mode, it fills the
+ * The `notifications` mode: entered with `n` from normal mode or another view, it fills the
  * screen with what waits for the user, what they have not seen first. It decides
  * nothing and knows no source: `enter` opens the selected one as its
  * source opens it, `x` dismisses it through what its source has for that,

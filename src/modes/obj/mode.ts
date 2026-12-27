@@ -259,7 +259,7 @@ async function readObjective(
 const REST_MS = 120;
 
 /**
- * The `obj` mode: entered with `o` from normal mode, in the hub or in an
+ * The `obj` mode: entered with `o` from normal mode or another view, in the hub or in an
  * objective, it fills the screen with every objective and the status of the
  * one under the cursor, and `v` with that one in detail; a Pi started in an
  * objective's worktree starts on its own.

@@ -12,7 +12,7 @@ const SRC = path.resolve(import.meta.dirname, "../src");
 
 /** A hub relays what a hosted session's Pi asks: the one user of the modal questions. */
 const RELAY = "workflows/orca/objective-visits.ts";
-/** The git mode's `a` keeps its box for a branch name. */
+/** The git mode's `+` keeps its box for a branch name. */
 const GIT_ADD = "modes/git/mode.ts";
 
 const sources = fs

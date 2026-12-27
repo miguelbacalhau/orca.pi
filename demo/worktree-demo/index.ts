@@ -10,7 +10,7 @@ const WALKTHROUGH = [
   "Worktree demo — pi started at the bare root and landed in the default worktree (main).",
   "The line under the editor is this harness reading the worktree snapshot through api.ts.",
   "",
-  "0. g (from normal mode), or /git      git mode: j/k over the worktrees, enter switches, d/a/x/c act, r refreshes",
+  "0. g (from normal mode), or /git      git mode: j/k over the worktrees, enter switches, d/+/X/c act, r refreshes",
   "1. /git worktree                      picker; choose feature-greeting and watch the footer cwd change",
   "2. /git worktree switch main          the same command, with its verb",
   "3. /git worktree add topic/demo from main then /git worktree switch topic-demo",

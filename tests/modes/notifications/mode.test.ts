@@ -635,7 +635,7 @@ describe("the notifications mode", () => {
     expect(cursor(f.render())).toMatch(/^› · health checks/);
     f.def.screens.current.scroll?.({ rows: -1 });
     expect(cursor(f.render())).toMatch(/^› ✕ agent/);
-    f.send("g");
+    f.send("\x1b[H");
     expect(cursor(f.render())).toMatch(/^› ! objective Gear/);
   });
 

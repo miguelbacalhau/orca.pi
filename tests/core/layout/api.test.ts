@@ -294,7 +294,7 @@ describe("the hint row", () => {
   it("always says escape, at every width that has room for the word", () => {
     for (let width = 3; width <= 140; width++) {
       const row = text(
-        ["enter open", "x hide", "a archive", "c config"],
+        ["enter open", "x hide", "A archive", "c config"],
         width,
       );
       expect(visibleWidth(row)).toBe(width);

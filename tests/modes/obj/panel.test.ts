@@ -259,7 +259,7 @@ describe("objective screens", () => {
     expect(text).toMatch(/P4 +Create d +✕ blocked on D7/);
     expect(text).not.toContain("›");
     expect(text.split("\n").at(-1)).toMatch(
-      /^ tab agents · o go in · a archive +\? keys · esc back $/,
+      /^ tab agents · i go in · A archive +\? keys · esc back $/,
     );
   });
 
@@ -285,7 +285,7 @@ describe("objective screens", () => {
       );
       expect(rows.at(-2)).toMatch(/^└─+┘└─+┘$/);
       expect(rows.at(-1)).toMatch(
-        /^ enter open the transcript · tab phases · o go in · a archive +\? keys · esc back $/,
+        /^ enter open the transcript · tab phases · i go in · A archive +\? keys · esc back $/,
       );
     },
   );
@@ -466,8 +466,8 @@ describe("objective screens", () => {
       );
       expect(lines.at(-1)).toMatch(
         width === 80
-          ? /^ enter go in · v details · X close session · a archive +\? keys · esc close $/
-          : /^ enter go in · v details · X close session · a archive · c config +\? keys · esc close $/,
+          ? /^ enter go in · v details · X close session · A archive +\? keys · esc close $/
+          : /^ enter go in · v details · X close session · A archive · c config +\? keys · esc close $/,
       );
     },
   );
@@ -802,12 +802,12 @@ describe("at every size", () => {
     expect(
       hint(objectiveList(), { ...list, selectedObjective: RETRY_KEY }),
     ).toMatch(
-      /^enter go in · v details · X close session · a archive · c config +\? keys · esc close$/,
+      /^enter go in · v details · X close session · A archive · c config +\? keys · esc close$/,
     );
     const idle = objectiveList().objectives?.objectives[2];
     expect(
       hint(objectiveList(), { ...list, selectedObjective: idle?.key }),
-    ).toMatch(/^enter go in · v details · a archive · c config +\? keys/);
+    ).toMatch(/^enter go in · v details · A archive · c config +\? keys/);
     expect(hint(objectiveList(), list)).toMatch(/^c config +\? keys/);
     expect(hint(undefined, overview)).toBe("? keys · esc close");
   });

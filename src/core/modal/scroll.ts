@@ -21,8 +21,9 @@ export function scrollKey(data: string): Scroll | undefined {
   if (data === "j" || matchesKey(data, "down")) return { rows: 1 };
   if (matchesKey(data, "ctrl+u")) return { pages: -0.5 };
   if (matchesKey(data, "ctrl+d")) return { pages: 0.5 };
-  if (data === "g") return "start";
-  if (data === "G") return "end";
+  // No letter that opens a view (`viewModes`) is one of them: `home`, not `g`.
+  if (matchesKey(data, "home")) return "start";
+  if (data === "G" || matchesKey(data, "end")) return "end";
   return undefined;
 }
 

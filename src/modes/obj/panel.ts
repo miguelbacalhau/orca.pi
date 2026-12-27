@@ -1004,7 +1004,7 @@ const config = (
   ],
 });
 
-/** What `X` and `a` do, wherever an objective is shown. */
+/** What `X` and `A` do, wherever an objective is shown. */
 const ends = (
   hosted: boolean,
   on: boolean,
@@ -1019,7 +1019,7 @@ const ends = (
     ...(acts ? { run: acts.close } : {}),
   },
   {
-    keys: ["a"],
+    keys: ["A"],
     does: "archive it, when all of it has landed",
     hint: "archive",
     on,
@@ -1115,7 +1115,7 @@ export function detailKeys(facts: DetailFacts, acts?: DetailActs): KeyGroup[] {
       title: "The objective",
       keys: [
         {
-          keys: ["o"],
+          keys: ["i"],
           does: "go into its conversation",
           hint: "go in",
           on,

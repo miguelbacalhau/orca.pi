@@ -3,7 +3,7 @@ import { type KeyId, matchesKey } from "@earendil-works/pi-tui";
 import { grid, hintRow, screenOf, shape, textBox } from "../layout/api.ts";
 import { type ModeColor, paint, themeColor } from "../theme/api.ts";
 import { type Scroll, scrollKey, scrollRows } from "./scroll.ts";
-import type { ModeContext, Offered, Screen } from "./types.ts";
+import type { ModeContext, ModeDefinition, Offered, Screen } from "./types.ts";
 
 /**
  * One key of a screen, declared once: the `?` screen lists it, the hint row
@@ -123,25 +123,49 @@ const EVERYWHERE: readonly (readonly [string, string])[] = [
     "move the cursor of a list, or scroll a text; a list stops at its ends",
   ],
   ["ctrl+u/d  pgup/pgdn", "half a page, a whole page"],
-  ["g/G", "the first and the last row, the top and the end"],
+  ["home/end  G", "the first and the last row, the top and the end"],
   ["tab  shift+tab", "the next and the previous box"],
   ["enter", "open the selected row"],
   ["r", "read again"],
-  ["esc", "one step back; from the first screen, close"],
+  [
+    "esc",
+    "one step back; from the first screen, close: never back to another view",
+  ],
 ];
 
-/** The rows of the `?` screen: the keys of every mode, then those of `groups`. */
+/** The row of the keys that open the `views`, from any of them. */
+const switching = (
+  views: readonly ModeDefinition[],
+): (readonly [string, string])[] =>
+  views.length < 2
+    ? []
+    : [
+        [
+          views.map((view) => view.entryKey).join("  "),
+          `go straight to that view: ${views.map((view) => view.name).join(", ")}`,
+        ],
+      ];
+
+/**
+ * The rows of the `?` screen: the keys of every mode, with those that open
+ * the `views` from here, then those of `groups`.
+ */
 export function keyRows(
   groups: readonly KeyGroup[],
   color: ModeColor,
   theme: Theme,
+  views: readonly ModeDefinition[] = [],
 ): string[] {
   const ink = themeColor(theme, color);
   const table = (rows: readonly (readonly [string, string])[]): string[] =>
     grid(rows.map(([key, does]) => [`  ${paint(theme, ink, key)}`, does]));
   return [
     theme.bold("In every mode"),
-    ...table(EVERYWHERE),
+    ...table([
+      ...EVERYWHERE.slice(0, -1),
+      ...switching(views),
+      ...EVERYWHERE.slice(-1),
+    ]),
     ...groups
       .map(({ title, keys }) => ({
         title,
@@ -159,13 +183,14 @@ export function keyRows(
 /**
  * The `?` screen of a mode: every key of the screen it was opened from,
  * and on its last row which Orca runs, where somebody says. A text that
- * scrolls; `esc` is the one way back.
+ * scrolls; `esc` is the one way back to that screen.
  */
 export function keysScreen(
   title: string,
   color: ModeColor,
   groups: readonly KeyGroup[],
   about: string | undefined,
+  views: readonly ModeDefinition[] = [],
 ): Screen {
   let offset = 0;
   /** The rows the last frame gave the text. */
@@ -188,7 +213,7 @@ export function keysScreen(
       const [columns, rows] = shape(width, height);
       const frame = textBox(
         `${title} · keys`,
-        keyRows(groups, color, theme),
+        keyRows(groups, color, theme, views),
         offset,
         theme,
         {

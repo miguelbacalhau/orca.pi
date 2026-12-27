@@ -156,6 +156,23 @@ export function modeByEntryKey(key: string): ModeDefinition | undefined {
   return undefined;
 }
 
+/**
+ * Whether `def` is a view: a mode that fills the screen and has a key that
+ * opens it. Insert and the modes like it type in the input, and are none.
+ */
+export function isView(def: ModeDefinition): boolean {
+  return (
+    def.entryKey !== undefined &&
+    def.renderScreen !== undefined &&
+    def.textInput !== true
+  );
+}
+
+/** The registered views, in registration order: see `isView`. */
+export function viewModes(): ModeDefinition[] {
+  return [...modalRegistry().modes.values()].filter(isView);
+}
+
 /** The registered command named `name` (no `:` prefix), or undefined. */
 export function commandByName(name: string): CommandDefinition | undefined {
   return modalRegistry().commands.get(name);

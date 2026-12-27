@@ -695,7 +695,7 @@ describe("the health mode", () => {
     expect(cursor(f.render())).toContain("✓ done The test suite");
     f.send("j");
     expect(cursor(f.render())).toContain("✓ done The test suite");
-    f.send("g");
+    f.send("\x1b[H");
     expect(cursor(f.render())).toContain("No checks yet");
     // The wheel and Pi's page keys move it too: the chat beneath never scrolls.
     const scroll = f.def.scroller?.();
@@ -900,7 +900,7 @@ describe("the health mode", () => {
     const f = open();
     f.set(undefined);
     expect(f.render(60, 6).join("\n")).toContain("being read");
-    for (const key of ["j", "k", "g", "G", "\r", "f", "d"]) f.send(key);
+    for (const key of ["j", "k", "\x1b[H", "G", "\r", "f", "d"]) f.send(key);
     expect(f.acted()).toEqual([]);
   });
 

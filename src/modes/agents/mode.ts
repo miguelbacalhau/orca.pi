@@ -73,7 +73,7 @@ interface Pane {
 type Region = "roster" | "panes";
 
 /**
- * The `agents` mode: entered with `a` from normal mode, it tiles the live
+ * The `agents` mode: entered with `a` from normal mode or another view, it tiles the live
  * transcripts of every subagent this session is running, each drawn with
  * pi's chat components, beside a roster of them. The roster lists every
  * agent the registry still holds, settled ones included. Running agents and

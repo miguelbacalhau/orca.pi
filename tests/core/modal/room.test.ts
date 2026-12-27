@@ -29,6 +29,7 @@ import {
   modalEditorFactory,
 } from "../../../src/core/modal/editor.ts";
 import { dropHeld, holdHubUI, hubWaits } from "../../../src/core/modal/held.ts";
+import { runKey } from "../../../src/core/modal/keys.ts";
 import { createPickMode, pick } from "../../../src/core/modal/pick.ts";
 import {
   modalRegistry,
@@ -45,6 +46,7 @@ import {
   reloadPi,
   type Sent,
 } from "../../../src/core/modal/room.ts";
+import { createScreenMode } from "../../../src/core/modal/screen.ts";
 import {
   type Presentation,
   type Presents,
@@ -2038,6 +2040,201 @@ describe("what there is to read beside a conversation", () => {
     const a = fakeRoom("a");
     enterRoom({ ...a.room, presents: inside.presents });
     expect(over(100)).not.toContain("Title of a-q1");
+    h.send(ESC);
+    expect(currentRoom()).toBeUndefined();
+  });
+});
+
+describe("a view's key, pressed in another view", () => {
+  /**
+   * A view as the modes make them: a list whose `X` acts on what its last
+   * frame offered, `v` for its details, and whatever else is pressed
+   * written down as it reaches the screen.
+   */
+  function view(name: string, entryKey: string, log: string[], inRoom = true) {
+    const keys = () => [
+      {
+        title: "A row",
+        keys: [
+          {
+            keys: ["X"],
+            does: "end it",
+            hint: "end",
+            run: () => void log.push(`${name}: ended`),
+          },
+        ],
+      },
+    ];
+    const def = createScreenMode({
+      name,
+      entryKey,
+      inRoom,
+      root: () => ({
+        keys,
+        onExit: () => void log.push(`${name}: list left`),
+        handleInput(data, mode) {
+          if (data === "v")
+            def.screens.push(
+              {
+                keys: () => [],
+                onExit: () => void log.push(`${name}: details left`),
+                handleInput: (key) => void log.push(`${name} details: ${key}`),
+                render: () => [`details of ${name}`],
+              },
+              mode,
+            );
+          else if (!runKey(keys(), data, mode, def.screens.offered))
+            log.push(`${name}: ${data}`);
+        },
+        render: () => [`list of ${name}`],
+      }),
+      onEnter: () => void log.push(`${name}: entered`),
+      onExit: () => void log.push(`${name}: exited`),
+    });
+    registerMode(def);
+    return def;
+  }
+
+  it("opens that view from the list, the details and the keys, and leaves the first as esc does", () => {
+    const log: string[] = [];
+    view("obj", "o", log);
+    view("notes", "n", log);
+    // What leaving by esc does, from the details: the measure of a switch.
+    h.send("o", "v", ESC, ESC);
+    const byEsc = log.splice(0);
+    expect(byEsc).toEqual([
+      "obj: entered",
+      "obj: details left",
+      "obj: list left",
+      "obj: exited",
+    ]);
+    expect(h.screen()).toContain("NORMAL");
+
+    h.send("o", "v", "n");
+    expect(log).toEqual([...byEsc, "notes: entered"]);
+    expect(h.screen()).toContain("list of notes");
+    // Back in the first view it is at its list, as on any entry.
+    log.length = 0;
+    h.send("o");
+    expect(log).toEqual(["notes: list left", "notes: exited", "obj: entered"]);
+    expect(h.screen()).toContain("list of obj");
+    expect(h.screen()).not.toContain("details of obj");
+
+    // From the keys of a screen too, which are a screen over it.
+    h.send("v", "?");
+    expect(h.screen()).toContain("Obj · keys");
+    log.length = 0;
+    h.send("n");
+    expect(log).toEqual([
+      "obj: details left",
+      "obj: list left",
+      "obj: exited",
+      "notes: entered",
+    ]);
+    expect(h.screen()).toContain("list of notes");
+  });
+
+  it("goes to normal mode on esc, never back to the view before", () => {
+    const log: string[] = [];
+    view("obj", "o", log);
+    view("notes", "n", log);
+    h.send("o", "n", ESC);
+    const screen = h.screen();
+    expect(screen).toContain("NORMAL");
+    expect(screen).not.toContain("list of");
+    // Inside a view esc stays one step back.
+    h.send("o", "n", "v", ESC);
+    expect(h.screen()).toContain("list of notes");
+    h.send(ESC);
+    expect(h.screen()).toContain("NORMAL");
+  });
+
+  it("does nothing for the view's own key, and gives the screen every key that opens no view", () => {
+    const log: string[] = [];
+    view("obj", "o", log);
+    view("notes", "n", log);
+    h.send("o");
+    log.length = 0;
+    h.send("o");
+    expect(log).toEqual([]);
+    expect(h.screen()).toContain("list of obj");
+    // Insert's key, and that of a mode that draws no screen: only normal mode opens those.
+    h.send("i", "g", "x");
+    expect(log).toEqual(["obj: i", "obj: g", "obj: x"]);
+    h.send("v", "o", "i");
+    expect(log.slice(3)).toEqual(["obj details: i"]);
+    expect(h.screen()).toContain("details of obj");
+  });
+
+  it("is no key of a mode that is no view: what is typed there stays typed", () => {
+    const log: string[] = [];
+    view("obj", "o", log);
+    h.send("i", ..."no");
+    expect(h.editor.getText()).toBe("no");
+    expect(log).toEqual([]);
+    h.send(ESC, "/", ..."on");
+    expect(h.screen()).not.toContain("list of obj");
+    expect(log).toEqual([]);
+  });
+
+  it("acts in the view it opened on nothing that no frame of it drew", () => {
+    const log: string[] = [];
+    view("obj", "o", log);
+    view("notes", "n", log);
+    h.send("o");
+    h.screen();
+    h.send("X");
+    expect(log).toContain("obj: ended");
+    // The frame on screen is still the first view's: `X` is offered there, not here.
+    log.length = 0;
+    h.send("n", "X");
+    expect(log).not.toContain("notes: ended");
+    h.screen();
+    h.send("X");
+    expect(log).toContain("notes: ended");
+    // Nor on what a frame of an earlier visit drew: back in the first view,
+    // which has drawn and offered `X` before, nothing is offered until it draws again.
+    log.length = 0;
+    h.send("o", "X");
+    expect(log).not.toContain("obj: ended");
+    h.screen();
+    h.send("X");
+    expect(log).toContain("obj: ended");
+  });
+
+  it("follows the room's rules, as the key does in normal mode", () => {
+    const log: string[] = [];
+    view("obj", "o", log);
+    view("hubs", "u", log, false);
+    view("notes", "n", log);
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send("o");
+    expect(h.screen()).toContain("list of obj");
+    // A view that heeds rooms opens from another, there as in the hub, and the room stays.
+    log.length = 0;
+    h.send("n");
+    expect(log).toEqual(["obj: list left", "obj: exited", "notes: entered"]);
+    expect(h.screen()).toContain("list of notes");
+    expect(a.said).toEqual([]);
+    expect(currentRoom()?.id).toBe("a");
+    h.send("o");
+    expect(h.screen()).toContain("list of obj");
+    log.length = 0;
+    h.send("u");
+    // The way to the hub is said from where they are: esc here closes the view.
+    expect(a.said).toEqual([
+      "warning: HUBS mode is about the hub: esc closes this view, and from normal mode it goes there",
+    ]);
+    expect(log).toEqual([]);
+    expect(h.screen()).toContain("list of obj");
+    // Out of the view it is the room again, not the hub, and there the key says the short way.
+    h.send(ESC);
+    expect(currentRoom()?.id).toBe("a");
+    h.send("u");
+    expect(a.said[1]).toBe(
+      "warning: HUBS mode is about the hub: esc goes there",
+    );
     h.send(ESC);
     expect(currentRoom()).toBeUndefined();
   });

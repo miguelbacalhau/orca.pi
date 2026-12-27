@@ -245,7 +245,7 @@ export function overviewKeys(
     ...run(!inWorktrees, acts?.review),
   };
   const browse: Key = {
-    keys: ["o"],
+    keys: ["b"],
     does: "open it in the browser",
     hint: "open in the browser",
     on: !inWorktrees && pr !== undefined && facts.browsable,
@@ -264,7 +264,7 @@ export function overviewKeys(
     ...run(true, acts?.commit),
   };
   const add: Key = {
-    keys: ["a"],
+    keys: ["+"],
     does: "add a worktree",
     ...said("add"),
     on: facts.lists,
@@ -332,7 +332,7 @@ export function reviewKeys(
       title: "A review",
       keys: [
         {
-          keys: ["o"],
+          keys: ["b"],
           does: "open the pull request in the browser",
           hint: "open in the browser",
           on: pr !== undefined && open,
@@ -1109,7 +1109,7 @@ export function renderReview(
           theme.fg(
             "muted",
             browsable(panel)
-              ? "GitHub has more than one page shows · o opens it in the browser"
+              ? "GitHub has more than one page shows · b opens it in the browser"
               : "GitHub has more than one page shows",
           ),
         ]

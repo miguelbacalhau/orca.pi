@@ -36,7 +36,7 @@ import {
   pickTakesKeys,
   syncPicks,
 } from "./pick.ts";
-import { modeByEntryKey, modeByName } from "./registry.ts";
+import { isView, modeByEntryKey, modeByName } from "./registry.ts";
 import {
   attachRoomHost,
   currentRoom,
@@ -1704,14 +1704,8 @@ class ModalEditor extends CustomEditor {
         return;
       }
       const action = routeNormal(data, modeByEntryKey);
-      if (action.kind === "enter") {
-        if (currentRoom() && !modeByName(action.mode)?.inRoom)
-          this.ctx.ui.notify(
-            `${action.mode.toUpperCase()} mode is about the hub: esc goes there`,
-            "warning",
-          );
-        else this.switchTo(action.mode);
-      } else if (action.kind === "passthrough") {
+      if (action.kind === "enter") this.enterByKey(action.mode);
+      else if (action.kind === "passthrough") {
         this.passthroughNormal(data);
       }
       return;
@@ -1727,12 +1721,51 @@ class ModalEditor extends CustomEditor {
       this.route(data);
       return;
     }
+    if (this.switchView(def, data)) return;
     const scroll = def.scroller?.();
     const by = scroll && this.scrollOf(data);
     if (by) {
       scroll(by);
       this.tui.requestRender();
     } else def.handleInput(data, this.modeContext);
+  }
+
+  /**
+   * Enters the mode `name` for its key, pressed in normal mode or in a view:
+   * in a room only one that heeds rooms, and the user is told of any other,
+   * with the way to the hub from where they are: `esc` in a view only
+   * closes a screen of it.
+   */
+  private enterByKey(name: string): void {
+    if (currentRoom() && !modeByName(name)?.inRoom)
+      this.ctx.ui.notify(
+        `${name.toUpperCase()} mode is about the hub: ${
+          this.modeName === NORMAL
+            ? "esc goes there"
+            : "esc closes this view, and from normal mode it goes there"
+        }`,
+        "warning",
+      );
+    else this.switchTo(name);
+  }
+
+  /**
+   * The one rule by which a view is left for another: in a view (`isView`),
+   * on whatever screen of it, the key that opens a view from normal mode
+   * opens it from there, and the view's own does nothing. It is a switch
+   * like any other: the view that is left unwinds as for `esc`, the other
+   * begins at its first screen, and nothing remembers where the user came
+   * from, so `esc` there is normal mode. The key never reaches the screen,
+   * which therefore declares none of these letters. True when `data` was
+   * such a key.
+   */
+  private switchView(from: ModeDefinition, data: string): boolean {
+    if (!isView(from)) return false;
+    const to = modeByEntryKey(data);
+    if (to === undefined || !isView(to)) return false;
+    if (to.name !== from.name) this.enterByKey(to.name);
+    this.tui.requestRender();
+    return true;
   }
 
   /**

@@ -147,7 +147,7 @@ describe("git focus and actions", () => {
     expect(t.render()).toContain("› main");
     t.send("\x1b[B");
     expect(t.render()).toContain("› feature-x");
-    t.send("g");
+    t.send("\x1b[H");
     expect(t.render()).toContain("› main");
     t.send("G");
     expect(t.render()).toContain("› feature-x");
@@ -205,7 +205,7 @@ describe("git focus and actions", () => {
     await t.enter();
     t.send("k");
     expect(t.hint()).toBe(
-      "enter switch · c commit · a add · d default ? keys · esc close",
+      "enter switch · c commit · + add · d default ? keys · esc close",
     );
     t.send("X");
     expect(t.dispatch).not.toHaveBeenCalled();
@@ -225,7 +225,7 @@ describe("git focus and actions", () => {
     await stuck.enter();
     stuck.send("k");
     expect(stuck.hint()).toBe(
-      "enter switch · c commit · a add · d default ? keys · esc close",
+      "enter switch · c commit · + add · d default ? keys · esc close",
     );
     for (const key of ["X", "m"]) stuck.send(key);
     expect(stuck.dispatch).not.toHaveBeenCalled();
@@ -266,7 +266,7 @@ describe("git focus and actions", () => {
     t.send("\t");
     // Six columns: the cursor and `#`, no number.
     t.render(6, 12);
-    for (const key of ["o", "\r", "v"]) t.fast(key);
+    for (const key of ["b", "\r", "v"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
     t.render(10, 12);
@@ -276,7 +276,7 @@ describe("git focus and actions", () => {
     // One row, the keys': no list is drawn, and nothing of them is offered.
     const row = t.render(120, 1);
     expect(row).toMatch(/^ +\? keys · esc close $/);
-    for (const key of ["c", "a"]) t.fast(key);
+    for (const key of ["c", "+"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.input).not.toHaveBeenCalled();
   });
@@ -297,8 +297,8 @@ describe("git focus and actions", () => {
       // Nor a commit where no worktree is active to commit in.
       expect(t.hint()).toBe(
         snap.active === undefined
-          ? "enter review · a add · tab worktrees ? keys · esc close"
-          : "enter review · c commit · a add · tab worktrees ? keys · esc close",
+          ? "enter review · + add · tab worktrees ? keys · esc close"
+          : "enter review · c commit · + add · tab worktrees ? keys · esc close",
       );
       t.send("c");
       if (snap.active === undefined) expect(t.dispatch).not.toHaveBeenCalled();
@@ -309,13 +309,13 @@ describe("git focus and actions", () => {
         await flush();
         t.send("\t");
       }
-      t.send("o");
+      t.send("b");
       expect(t.dispatch).not.toHaveBeenCalled();
       t.send("\r");
       await flush();
       expect(t.render()).toContain("┌ #128");
       expect(t.hint()).not.toContain("browser");
-      t.send("o");
+      t.send("b");
       expect(t.dispatch).not.toHaveBeenCalled();
     }
   });
@@ -337,13 +337,13 @@ describe("git focus and actions", () => {
     const t = setup();
     await t.enter();
     // The active worktree: nothing to switch to or to remove.
-    expect(t.hint()).toBe("c commit · a add · d default ? keys · esc close");
+    expect(t.hint()).toBe("c commit · + add · d default ? keys · esc close");
     t.readPanel.mockResolvedValue(loose);
     t.send("r");
     await flush();
     t.send("k");
     expect(t.hint()).toBe(
-      "enter switch · c commit · a add · d default · X remove ? keys · esc close",
+      "enter switch · c commit · + add · d default · X remove ? keys · esc close",
     );
   });
 
@@ -353,7 +353,7 @@ describe("git focus and actions", () => {
     t.send("c");
     expect(t.dispatch).toHaveBeenCalledWith("/git commit");
     await t.enter();
-    t.send("a");
+    t.send("+");
     await flush();
     expect(t.input).toHaveBeenCalledWith("Add worktree", "branch name");
     expect(t.dispatch).toHaveBeenCalledWith("/git worktree add topic/new");
@@ -445,18 +445,18 @@ describe("a key acts only on what a frame drew", () => {
     t.send("\t");
     expect(shown()).toContain(`› #${pullRequest.number}`);
     t.fast("j");
-    for (const key of ["\r", "o", "v"]) t.fast(key);
+    for (const key of ["\r", "b", "v"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
     expect(shown()).toContain("› #7");
-    t.fast("o");
+    t.fast("b");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #7 web");
   });
 
   it("acts on nothing before the first frame, nor on a row a frame had no room for", async () => {
     const t = setup(index());
     await t.enter();
-    for (const key of ["k", "\r", "X", "o", "v", "d", "m"]) t.fast(key);
+    for (const key of ["k", "\r", "X", "b", "v", "d", "m"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
     // Two rows: the keys, and no row of any list.
@@ -479,7 +479,7 @@ describe("a key acts only on what a frame drew", () => {
     const small = stripTerminalSequences(t.render(100, 4));
     expect(small).not.toContain("Pull requests");
     t.fast("\t");
-    for (const key of ["\r", "o", "v"]) t.fast(key);
+    for (const key of ["\r", "b", "v"]) t.fast(key);
     expect(t.def.screens.depth).toBe(1);
     expect(t.dispatch).not.toHaveBeenCalled();
     // The keys are still in the worktrees.
@@ -548,13 +548,13 @@ describe("refresh and lifecycle", () => {
     t.readPanel.mockReturnValueOnce(pending.promise);
     t.send("r");
     expect(t.render()).toContain("Reading the worktrees…");
-    for (const key of ["j", "k", "d", "X", "c", "a", "\r"]) t.send(key);
+    for (const key of ["j", "k", "d", "X", "c", "+", "\r"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.input).not.toHaveBeenCalled();
     pending.resolve(panel);
     await flush();
     // It is read, and not drawn yet: the frame on screen offered no key.
-    for (const key of ["c", "a", "d", "X"]) t.fast(key);
+    for (const key of ["c", "+", "d", "X"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.input).not.toHaveBeenCalled();
     // Navigation while unavailable left the selection where it was.
@@ -615,7 +615,7 @@ describe("refresh and lifecycle", () => {
     // Nothing closes by itself, and no toast says it a second time.
     expect(t.notify).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
-    for (const key of ["c", "a", "d", "\r", "X"]) t.send(key);
+    for (const key of ["c", "+", "d", "\r", "X"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.input).not.toHaveBeenCalled();
     t.send("r");
@@ -683,7 +683,7 @@ describe("pull requests", () => {
     expect(t.hint()).toContain("tab pull requests");
     t.send("\t");
     expect(t.hint()).toBe(
-      "enter review · o open in the browser · c commit · a add · tab worktrees ? keys · esc close",
+      "enter review · b open in the browser · c commit · + add · tab worktrees ? keys · esc close",
     );
     t.send("j");
     expect(row(t, "#128")).toContain("› #128");
@@ -700,7 +700,7 @@ describe("pull requests", () => {
     expect(row(t, "#128")).toContain("› #128");
     t.send("\t");
     t.send("k");
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #9 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     // Enter reviews it here, and opens no browser.
@@ -742,10 +742,10 @@ describe("pull requests", () => {
     expect(t.readDetail).not.toHaveBeenCalled();
     expect(t.notify).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
-    // With nothing to list, tab goes nowhere and is not offered, and o and v do nothing.
+    // With nothing to list, tab goes nowhere and is not offered, and b and v do nothing.
     expect(t.hint()).not.toContain("tab");
     t.send("\t");
-    t.send("o");
+    t.send("b");
     t.send("v");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
@@ -773,7 +773,7 @@ describe("pull requests", () => {
       expect(t.render()).not.toContain("#128");
       expect(t.render()).not.toContain("Pull requests");
       // The keys went back to the list that is left.
-      expect(t.hint()).toBe("c commit · a add · d default ? keys · esc close");
+      expect(t.hint()).toBe("c commit · + add · d default ? keys · esc close");
       t.send("k");
       expect(row(t, "main")).toContain("› main");
       expect(t.notify).not.toHaveBeenCalled();
@@ -871,7 +871,7 @@ describe("pull requests", () => {
     await open(t);
     expect(t.render()).toContain("Log of feature-x");
     expect(t.hint()).toBe(
-      "v review · c commit · a add · d default · tab pull requests ? keys · esc close",
+      "v review · c commit · + add · d default · tab pull requests ? keys · esc close",
     );
     // The review fetches as soon as it opens, without the cursor debounce.
     expect(t.readDetail).not.toHaveBeenCalled();
@@ -886,13 +886,13 @@ describe("pull requests", () => {
     expect(review).not.toContain("Log of");
     expect(review).not.toContain("Worktrees");
     expect(t.hint()).toBe(
-      "o open in the browser · A show resolved and bots too ? keys · esc back",
+      "b open in the browser · A show resolved and bots too ? keys · esc back",
     );
     t.send("A");
     expect(t.render()).toContain("1 thread in all");
     expect(t.hint()).toContain("A leave out resolved and bots");
     // The browser, from the review too.
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #128 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     await open(t);
@@ -903,8 +903,8 @@ describe("pull requests", () => {
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Log of feature-x");
-    // o is the browser for a pull request's row, not for a worktree's.
-    t.send("o");
+    // b is the browser for a pull request's row, not for a worktree's.
+    t.send("b");
     expect(t.dispatch).toHaveBeenCalledTimes(1);
   });
 
@@ -928,7 +928,7 @@ describe("pull requests", () => {
     t.send("G");
     expect(shown()).toContain("line 29  bob");
     expect(shown()).not.toContain("more below");
-    t.send("g");
+    t.send("\x1b[H");
     expect(shown()).toContain("line 0  bob");
     for (let i = 0; i < 6; i++) t.send("j");
     expect(shown()).not.toContain("line 0  bob");
@@ -961,7 +961,7 @@ describe("pull requests", () => {
     expect(t.hint()).not.toContain("v review");
     t.send("v");
     expect(t.def.screens.depth).toBe(1);
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).not.toHaveBeenCalled();
     t.send("j");
     t.send("v");
@@ -987,7 +987,7 @@ describe("pull requests", () => {
     expect(t.render()).toContain(
       "This pull request is not among the open ones GitHub lists any more.",
     );
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).toContain("No open pull requests.");
@@ -1013,12 +1013,12 @@ describe("pull requests", () => {
       "This pull request is not among the open ones GitHub lists any more.",
     );
     expect(t.render()).not.toContain("#9");
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).not.toHaveBeenCalled();
     // Back at the list its cursor is where a list that lost its row puts it: on the first.
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     // The frame on screen is still the review's: a key is for nothing in the list yet.
-    for (const key of ["\r", "o"]) t.fast(key);
+    for (const key of ["\r", "b"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
     expect(row(t, "#9")).toContain("› #9");
@@ -1060,7 +1060,7 @@ describe("pull requests", () => {
     await settle();
     expect(t.render()).toContain("┌ #128 feat: add auth");
     expect(t.render()).not.toContain("#9");
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/git pr #128 web");
   });
 
@@ -1108,7 +1108,7 @@ describe("pull requests", () => {
       "│ The pull requests could not be read: no network",
     );
     expect(t.render()).not.toContain("not among the open ones");
-    t.send("o");
+    t.send("b");
     expect(t.dispatch).not.toHaveBeenCalled();
     t.send("r");
     await settle();
@@ -1307,7 +1307,7 @@ describe("the git screen inside an objective", () => {
     expect(t.readPanel).toHaveBeenCalledWith("/r/feature-o", true);
     t.send("c");
     await t.enter();
-    t.send("a");
+    t.send("+");
     expect(vi.mocked(t.mode.target.deliver).mock.calls).toEqual([
       ["/git commit"],
       ["/git worktree add"],

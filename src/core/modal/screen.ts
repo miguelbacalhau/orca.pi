@@ -1,5 +1,6 @@
 import type { ModeColor } from "../theme/api.ts";
 import { keysScreen, offeredBy } from "./keys.ts";
+import { viewModes } from "./registry.ts";
 import type {
   ModeContext,
   ModeDefinition,
@@ -121,6 +122,7 @@ export function createScreenMode(
             spec.color ?? "accent",
             screen.keys(),
             spec.about?.(),
+            viewModes(),
           ),
           mode,
         );

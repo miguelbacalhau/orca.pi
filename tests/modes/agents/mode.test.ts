@@ -624,7 +624,7 @@ describe("agents mode layout", () => {
     expect(at()).toBe("a3");
     view.send("j", PAGE_DOWN);
     expect(at()).toBe("a3");
-    view.send("g");
+    view.send("\x1b[H");
     expect(at()).toBe("a1");
     view.send(CTRL_D);
     expect(at()).not.toBe("a1");
@@ -726,7 +726,7 @@ describe("agents mode pane keys", () => {
     expect(view.text()).toContain("scrolled");
     view.send("j", "j");
     expect(seen(view.text(), "plan")[0]).toBe(first - 1);
-    view.send("g");
+    view.send("\x1b[H");
     expect(seen(view.text(), "plan")[0]).toBe(0);
     view.send(PAGE_DOWN);
     const [paged = 0] = seen(view.text(), "plan");
@@ -746,7 +746,7 @@ describe("agents mode pane keys", () => {
     // The frame has plan's pane focused: tab and the keys after it come before another.
     view.send(PAGE_UP);
     expect(view.text()).toMatch(/plan · scrolled/);
-    view.fast(TAB, "g", PAGE_UP, "k");
+    view.fast(TAB, "\x1b[H", PAGE_UP, "k");
     expect(view.text()).not.toMatch(/review · scrolled/);
     view.fast(PAGE_UP);
     expect(view.text()).toMatch(/review · scrolled/);
@@ -767,7 +767,7 @@ describe("agents mode pane keys", () => {
     const view = mount(source, 160, 21);
     view.send("a");
     view.screen();
-    view.send("j", "k", PAGE_UP, CTRL_U, "g");
+    view.send("j", "k", PAGE_UP, CTRL_U, "\x1b[H");
     expect(view.text()).not.toContain("scrolled");
     view.send(TAB, PAGE_UP);
     expect(view.text()).toMatch(/plan · scrolled/);

@@ -58,7 +58,7 @@ const session: HealthSource = {
 };
 
 /**
- * The `health` mode: entered with `h` from normal mode, it fills the screen
+ * The `health` mode: entered with `h` from normal mode or another view, it fills the screen
  * with what is wrong, the worst first, and `enter` shows one item whole. It
  * decides nothing: a key that acts gives a `/health` line with the
  * item's id to the conversation, and the verb refuses what may not be. A

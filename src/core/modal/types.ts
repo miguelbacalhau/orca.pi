@@ -56,7 +56,12 @@ export interface ModeDefinition {
   name: string;
   /** What the indicator renders instead, for a name its box cannot center. */
   label?: string;
-  /** Single printable char that enters this mode from normal mode. */
+  /**
+   * Single printable char that enters this mode from normal mode. Where the
+   * mode draws a screen (`renderScreen`) it is a view, and the char enters
+   * it from every other view too: there it never reaches `handleInput`, so
+   * no view has a view's entry key for anything else.
+   */
   entryKey?: string;
   /** It works in a room too (`room.ts`): it acts on the conversation the input
    *  talks to. Any other mode is about the hub, and refused in a room. */

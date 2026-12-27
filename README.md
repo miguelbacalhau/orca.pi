@@ -125,17 +125,25 @@ about the whole list, and the answer to a key that could do nothing, is the last
 list's box. The last row of the screen has the keys that do something for the selected row, and
 at its right end, always, `? keys` and what `esc` does.
 
+The letter that opens a view opens it from every other view too, whatever screen of it you are
+on, its details and its keys included: `n` in the objectives goes straight to the
+notifications. That view starts as it does from normal mode, and its `esc` closes it to normal
+mode: no view remembers the one you came from. A view's own letter does nothing in it.
+So none of these five letters is a key of any view for anything else. `d` and `i` open only
+from normal mode.
+
 | Key | In every one of them |
 |---|---|
 | `j` / `k`, `↓` / `↑` | Move the cursor of a list, or scroll a text. A list stops at its ends |
 | `ctrl+u` / `ctrl+d`, `pgup` / `pgdn` | Half a page, a whole page |
-| `g` / `G` | The first and the last row; the top and the end of a text |
+| `home` / `end`, `G` | The first and the last row; the top and the end of a text |
 | wheel | The same, in the box under the pointer |
 | `tab` / `shift+tab` | The next and the previous box |
 | `enter` | Open the selected row |
 | `r` | Read again |
 | `?` | Every key of the screen you are on, and on its last line which Orca runs |
-| `esc` | One step back; from the first screen, close |
+| `o` `g` `a` `h` `n` | Go straight to that view |
+| `esc` | One step back; from the first screen, close: to normal mode, never to another view |
 
 `x` only ever takes a row off a list. What ends something is a capital: `X` closes an
 objective's session and removes a worktree. A key acts on the row that the screen showed
@@ -246,21 +254,21 @@ whose they are.
 | `tab` / `shift+tab` | Move between the worktree and pull request lists; each keeps its cursor |
 | `enter` | Switch to the selected worktree, or review the selected pull request here |
 | `v` | Review the pull request of the selected worktree, or the selected pull request |
-| `o` | Open the selected pull request in the browser |
+| `b` | Open the selected pull request in the browser |
 | `d` / `X` | Make the selected worktree the default, remove it |
-| `a` / `c` | Add a worktree, commit |
+| `+` / `c` | Add a worktree, commit |
 | `r` | Read everything again: the worktrees, the status and log, and GitHub |
 | `esc` | From a review back to the lists; from the lists, close |
 
 The last row offers what does something for the selected row: on the active worktree there is
 nothing to switch to or to remove, and `v` is there only for a worktree that has a
 pull request. A key is not offered, and does nothing, where its command would only refuse: `X`
-on the default worktree or a locked one, `o` while the session is at the bare root or on a
+on the default worktree or a locked one, `b` while the session is at the bare root or on a
 detached HEAD, `c` with no active worktree to commit in.
 Inside an objective the keys that change the worktrees are not on the last row: the objective
 answers each with why it does not run it. A review is one box with every unresolved thread whole, by file, and the
 submitted reviews; `j` / `k` and the page keys scroll it, and its bottom border says how much
-is below. There, `o` opens the browser and `A` shows resolved threads and those of bots too.
+is below. There, `b` opens the browser and `A` shows resolved threads and those of bots too.
 What could not be read is said in the box, and `r` reads again; threads that could not be read
 again stay, under a line that says they are the read before.
 
@@ -278,7 +286,7 @@ they move its cursor, or a transcript, which they scroll.
 | Key | Action |
 |---|---|
 | `tab` / `shift+tab` | The next or previous box: the list, then each transcript; with one agent zoomed, the next or previous agent |
-| `j` / `k`, `ctrl+u` / `ctrl+d`, `pgup` / `pgdn`, `g` / `G` | In the list, move the cursor; in a transcript, scroll it, to the end where it follows again |
+| `j` / `k`, `ctrl+u` / `ctrl+d`, `pgup` / `pgdn`, `home` / `end`, `G` | In the list, move the cursor; in a transcript, scroll it, to the end where it follows again |
 | wheel | The box under the pointer |
 | `enter` | Zoom: give the selected agent's transcript the room of them all, beside the list; `esc` is back at all of them. Not offered where it has that room already |
 | `space` | Hide or show the selected agent |
@@ -436,7 +444,7 @@ with. The drafters of `/git commit` and `/git pr create` get none.
 ### Notifications on `n`
 
 Whatever comes up by itself and is yours to look at is in one list, and in no chat. The footer
-says its head, and `n` in normal mode shows all of it: what you have not seen first, then what
+says its head, and `n`, in normal mode or in any other view, shows all of it: what you have not seen first, then what
 you have, each the newest first.
 
 ```
@@ -1430,9 +1438,9 @@ checks.
 ### The `o` view
 
 A screen in place of the chat with every objective of the repository, whoever runs it, archived ones
-counted on the last row of the list. `o` opens it from normal mode, in the hub and inside an
-objective, where it is the way straight to another one. `esc` closes it and leaves you where you
-were, your draft untouched.
+counted on the last row of the list. `o` opens it from normal mode and from any other view, in
+the hub and inside an objective, where it is the way straight to another one. `esc` closes it and
+leaves you in the conversation you were in, your draft untouched.
 
 Each row has the title (`◆` marks the one you are in), what its session does, its
 [state](#objective-states) and how many phases are done:
@@ -1486,15 +1494,16 @@ screen too short for all three has the two lists, and one shorter still the list
 |---|---|---|
 | `enter` | go into it, starting its session when none runs | open the phase or the agent's transcript the cursor is on |
 | `v` | show its details | |
-| `o` | | go into it |
+| `i` | | go into it |
 | `tab` / `shift+tab` | | the keys go to the agents, or back to the phases; in a transcript, the next and the previous agent |
 | `X` | close its session (`/obj close`), unless something runs there. Offered only where this Pi runs one | the same |
-| `a` | archive it (`/obj archive`) | the same |
+| `A` | archive it (`/obj archive`) | the same |
 | `c` | `/orca config` | the same |
 | `t` / `ctrl+o` | | in a transcript: show or hide the thinking, open or close the tool rows |
 | `esc` | close the view | back to the list; from a phase or a transcript, back to the details |
 
-The keys that move, `r` and `?` are [the same in every mode](#a-modal-editor). What cannot be
+The keys that move, `r`, `?` and the letters that go to another view are
+[the same in every mode](#a-modal-editor). What cannot be
 read is said in its box, with `r` to read it again; the view never closes by itself.
 
 ### Stopping and recovery

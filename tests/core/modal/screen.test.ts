@@ -7,11 +7,24 @@ import {
   runKey,
   screenHints,
 } from "../../../src/core/modal/keys.ts";
+import {
+  modalRegistry,
+  registerMode,
+  viewModes,
+} from "../../../src/core/modal/registry.ts";
 import { createScreenMode } from "../../../src/core/modal/screen.ts";
-import { moveCursor } from "../../../src/core/modal/scroll.ts";
+import { moveCursor, scrollKey } from "../../../src/core/modal/scroll.ts";
 import type { ModeContext, Screen } from "../../../src/core/modal/types.ts";
 
 const theme = {} as unknown as Theme;
+/** A theme that draws text as it is. */
+const plainTheme = () =>
+  ({
+    fg: (_: string, text: string) => text,
+    bg: (_: string, text: string) => text,
+    bold: (text: string) => text,
+    style: (text: string) => text,
+  }) as unknown as Theme;
 
 function modeContext(): ModeContext & { renders: () => number } {
   const requestRender = vi.fn();
@@ -328,6 +341,9 @@ describe("the keys of a screen", () => {
     expect(lines[0]).toMatch(/^┌ Git · keys ─+┐$/);
     expect(text).toContain("In every mode");
     expect(text).toMatch(/j\/k {2}↓\/↑ +move the cursor of a list/);
+    expect(text).toMatch(/home\/end {2}G +the first and the last row/);
+    // No view is registered here, so no row says how to go to one.
+    expect(text).not.toContain("go straight to");
     expect(text).toContain("A row");
     expect(text).toMatch(/enter {2}v +open it here/);
     expect(text).toMatch(/X +remove it/);
@@ -358,7 +374,7 @@ describe("the keys of a screen", () => {
     expect(first()).toContain("j/k");
     def.scroller?.()?.("end");
     expect(def.renderScreen?.(60, 8, drawTheme)?.join("\n")).toContain("tab");
-    def.handleInput("g", mode);
+    def.handleInput("\x1b[H", mode);
     expect(first()).toContain("In every mode");
     for (const [width, height] of [
       [120, 30],
@@ -459,6 +475,54 @@ describe("the keys of a screen", () => {
     def.handleInput("?", mode);
     expect(def.screens.depth).toBe(1);
     expect(log).toContain("root1:?");
+  });
+});
+
+describe("the keys every screen has", () => {
+  it("lists the keys that open the views among them, from the registry", () => {
+    const registered = modalRegistry().modes;
+    const before = new Map(registered);
+    registered.clear();
+    try {
+      const view = (name: string, entryKey: string) =>
+        createScreenMode({
+          name,
+          entryKey,
+          root: () => ({ ...screen(name, []), keys: () => [] }),
+        });
+      const obj = view("obj", "o");
+      for (const def of [obj, view("git", "g"), view("health", "h")])
+        registerMode(def);
+      // Neither opens a view: one draws no screen, the other has no key.
+      registerMode({ name: "insert", entryKey: "i", handleInput() {} });
+      registerMode(
+        createScreenMode({ name: "bare", root: () => screen("b", []) }),
+      );
+      expect(viewModes().map((def) => def.name)).toEqual([
+        "obj",
+        "git",
+        "health",
+      ]);
+      const mode = modeContext();
+      obj.onEnter?.(mode);
+      obj.handleInput("?", mode);
+      const text = (obj.renderScreen?.(100, 30, plainTheme()) ?? []).join("\n");
+      expect(text).toMatch(
+        /o {2}g {2}h +go straight to that view: obj, git, health/,
+      );
+      expect(text).toMatch(/esc +one step back; .*never back to another view/);
+    } finally {
+      registered.clear();
+      for (const [name, def] of before) registered.set(name, def);
+    }
+  });
+
+  it("scrolls to the ends by home, end and G, and by no key that opens a view", () => {
+    expect(scrollKey("\x1b[H")).toBe("start");
+    expect(scrollKey("\x1b[F")).toBe("end");
+    expect(scrollKey("G")).toBe("end");
+    for (const key of ["g", "o", "a", "h", "n"])
+      expect(scrollKey(key)).toBeUndefined();
   });
 });
 

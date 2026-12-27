@@ -113,7 +113,7 @@ describe("git sections", () => {
     expect(fg).toHaveBeenCalledWith("orange", "feature/x");
     // The keys are the last row, and Escape is at its end.
     expect(words(lines.at(-1))).toBe(
-      "c commit · a add · d default ? keys · esc close",
+      "c commit · + add · d default ? keys · esc close",
     );
   });
 
@@ -139,7 +139,7 @@ describe("git sections", () => {
     ]);
     expect(words(lines[22])).toBe("└┘");
     expect(words(lines[23])).toBe(
-      "c commit · a add · d default · tab pull requests ? keys · esc close",
+      "c commit · + add · d default · tab pull requests ? keys · esc close",
     );
   });
 
@@ -173,7 +173,7 @@ describe("git sections", () => {
       words(renderPanel(over, view, width, theme).at(-1));
     // The active worktree: nothing to switch to or to remove, and no pull request.
     expect(hint({ ...overview, prs: index(), selectedPr: 128 })).toBe(
-      "c commit · a add · d default · tab pull requests ? keys · esc close",
+      "c commit · + add · d default · tab pull requests ? keys · esc close",
     );
     // Another one, with a pull request.
     expect(
@@ -184,21 +184,21 @@ describe("git sections", () => {
         selectedPr: 128,
       }),
     ).toBe(
-      "enter switch · v review · c commit · a add · d default · X remove · tab pull requests ? keys · esc close",
+      "enter switch · v review · c commit · + add · d default · X remove · tab pull requests ? keys · esc close",
     );
     // The same without GitHub: no review, and no other list to go to.
     expect(hint({ focus: "worktrees", selectedPath: "/r/feature" })).toBe(
-      "enter switch · c commit · a add · d default · X remove ? keys · esc close",
+      "enter switch · c commit · + add · d default · X remove ? keys · esc close",
     );
     // In the pull requests.
     expect(
       hint({ ...overview, focus: "prs", prs: index(), selectedPr: 128 }),
     ).toBe(
-      "enter review · o open in the browser · c commit · a add · tab worktrees ? keys · esc close",
+      "enter review · b open in the browser · c commit · + add · tab worktrees ? keys · esc close",
     );
     // A cursor whose row is gone has nothing to act on.
     expect(hint({ focus: "worktrees", selectedPath: "/r/gone" })).toBe(
-      "c commit · a add ? keys · esc close",
+      "c commit · + add ? keys · esc close",
     );
     // A narrow row drops what acts, whole and from the end, never the way out.
     expect(
@@ -834,7 +834,7 @@ describe("the review screen", () => {
         const top = stripTerminalSequences(drawn.lines[0] ?? "");
         const last = stripTerminalSequences(drawn.lines.at(-1) ?? "");
         if (drawn.subject === undefined)
-          expect(last).not.toMatch(/o open|A show/);
+          expect(last).not.toMatch(/b open|A show/);
         else expect(top).toContain("#128");
         // From nine columns the number has room: `┌ #128… ─┐`.
         if (width >= 9) expect(drawn.subject).toBe(128);
@@ -867,7 +867,7 @@ describe("the review screen", () => {
       "The review could not be read: gh: timed out",
       "r reads it again",
       "└┘",
-      "o open in the browser ? keys · esc back",
+      "b open in the browser ? keys · esc back",
     ]);
     // Another one's failure is not this one's.
     expect(
@@ -960,7 +960,7 @@ describe("the review screen", () => {
       "Reviews",
       "bob asked for changes",
       "└┘",
-      "o open in the browser · A show resolved and bots too ? keys · esc back",
+      "b open in the browser · A show resolved and bots too ? keys · esc back",
     ]);
     expect(lines.join("\n")).toContain("│   line 42  bob");
     expect(lines.join("\n")).toContain("│     Handle the null case here.");
@@ -1017,9 +1017,9 @@ describe("the review screen", () => {
       detail: detail({ truncated: true }),
     }).map(words);
     expect(more.at(-3)).toBe(
-      "GitHub has more than one page shows · o opens it in the browser",
+      "GitHub has more than one page shows · b opens it in the browser",
     );
-    // Not where `o` does nothing: at the bare root the browser is not offered.
+    // Not where `b` does nothing: at the bare root the browser is not offered.
     const bare = review(
       {
         ...panel,
@@ -1150,7 +1150,7 @@ describe("the review screen", () => {
     expect(quiet[0]).toBe("┌ #128 feat: add auth · no thread is shown ┐");
     expect(quiet.at(-3)).toBe("2 resolved or from bots · A shows them");
     expect(quiet.at(-1)).toBe(
-      "o open in the browser · A show resolved and bots too ? keys · esc back",
+      "b open in the browser · A show resolved and bots too ? keys · esc back",
     );
     const loud = renderReview(
       panel,
@@ -1166,7 +1166,7 @@ describe("the review screen", () => {
     expect(loud.join("\n")).toContain("src/auth.ts");
     expect(loud.join("\n")).not.toContain("A shows them");
     expect(loud.at(-1)).toBe(
-      "o open in the browser · A leave out resolved and bots ? keys · esc back",
+      "b open in the browser · A leave out resolved and bots ? keys · esc back",
     );
   });
 });

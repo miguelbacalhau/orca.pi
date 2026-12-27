@@ -335,7 +335,8 @@ describe("obj mode cursor and screens", () => {
     expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx, undefined);
     expect(t.subscribe).toHaveBeenCalledOnce();
     // Retired keys and ones that never were do nothing.
-    for (const key of ["q", "z", "d", "l", "i", "x", "w"]) t.send(key);
+    for (const key of ["q", "z", "d", "l", "o", "a", "g", "x", "w"])
+      t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
@@ -352,7 +353,7 @@ describe("obj mode cursor and screens", () => {
     t.send("j");
     t.send("\x1b[B");
     expect(at()).toEqual(["P4", "implement"]);
-    t.send("g");
+    t.send("\x1b[H");
     t.send("k");
     t.send("\x1b[A");
     expect(at()).toEqual(["P1", "implement"]);
@@ -525,7 +526,7 @@ describe("obj mode cursor and screens", () => {
       t.send("j");
       t.send("j");
       expect(t.render()).toContain(`${title} ─`);
-      t.send("g");
+      t.send("\x1b[H");
       expect(t.render()).toContain(`${word} 0.`);
       t.def.scroller?.()?.({ rows: 4 }, { x: 0, y: 0 });
       expect(t.render()).not.toContain(`${word} 0.`);
@@ -556,12 +557,12 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).toContain("one 59.");
     // The frame shows the first: tab and the keys after it come before another.
     t.fast("\t");
-    t.fast("g");
+    t.fast("\x1b[H");
     t.fast("\x1b[5~");
     t.def.scroller?.()?.({ rows: -4 });
     expect(t.render()).toContain("two 59.");
     expect(t.render()).not.toContain("scrolled");
-    t.fast("g");
+    t.fast("\x1b[H");
     expect(t.render()).toContain("two 0.");
   });
 
@@ -573,7 +574,7 @@ describe("obj mode cursor and screens", () => {
     t.send("\r");
     await flush();
     t.render();
-    t.send("g");
+    t.send("\x1b[H");
     const top = t.render();
     expect(top).toContain("old 0.");
     t.replay.mockImplementation(async (file) => replayed(file, long("new")));
@@ -613,7 +614,7 @@ describe("obj mode cursor and screens", () => {
     );
     t.signal();
     await flush();
-    t.send("g");
+    t.send("\x1b[H");
     land?.(replayed(implementFile, long("late")));
     await flush();
     expect(t.render()).toContain("old 0.");
@@ -721,10 +722,10 @@ describe("obj mode cursor and screens", () => {
     t.send("G");
     expect(t.render()).toContain("detail 99.");
     expect(lines().at(-2)).toMatch(/^└─+┘$/);
-    t.send("g");
+    t.send("\x1b[H");
     expect(t.render()).toContain("detail 0.");
     // No key of the objective acts from here.
-    for (const key of ["a", "X", "o", "\r"]) t.send(key);
+    for (const key of ["A", "X", "i", "\r"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     // Read again, its title is what the phase does by now, and an older read never lands over a newer.
     const slow = deferred<string[]>();
@@ -838,7 +839,7 @@ describe("actions", () => {
     const t = setup(objectiveList());
     for (const [key, line] of [
       ["\r", `/obj open ${RETRY_KEY}`],
-      ["a", `/obj archive ${RETRY_KEY}`],
+      ["A", `/obj archive ${RETRY_KEY}`],
       ["c", "/orca config"],
     ] as const) {
       await t.enter();
@@ -849,7 +850,7 @@ describe("actions", () => {
     expect(t.dispatch).toHaveBeenCalledTimes(3);
     const detail = setup(objectivePanel({ loaded: false }));
     await detail.enter();
-    detail.send("a");
+    detail.send("A");
     expect(detail.dispatch).toHaveBeenLastCalledWith(
       `/obj archive ${OBJECTIVE_KEY}`,
     );
@@ -857,14 +858,14 @@ describe("actions", () => {
     detail.send("c");
     expect(detail.dispatch).toHaveBeenLastCalledWith("/orca config");
     await detail.enter();
-    detail.send("o");
+    detail.send("i");
     expect(detail.dispatch).toHaveBeenLastCalledWith(
       `/obj open ${OBJECTIVE_KEY}`,
     );
     // This Pi's own is no session to go into: the view just closes.
     const own = setup(objectivePanel());
     await own.enter();
-    own.send("o");
+    own.send("i");
     expect(own.dispatch).not.toHaveBeenCalled();
     expect(own.mode.switchTo).toHaveBeenLastCalledWith("normal");
   });
@@ -877,12 +878,12 @@ describe("actions", () => {
     t.send("G");
     expect(titles(t.render())[2]).toBe("› Idle");
     expect(hint()).toMatch(
-      /^ enter go in · v details · a archive · c config +\? keys · esc close$/,
+      /^ enter go in · v details · A archive · c config +\? keys · esc close$/,
     );
     t.send("X");
     expect(t.dispatch).not.toHaveBeenCalled();
     t.send("k");
-    expect(hint()).toContain("v details · X close session · a archive");
+    expect(hint()).toContain("v details · X close session · A archive");
     // A small x only ever takes a row off a list, and here there is none to take.
     t.send("x");
     expect(t.dispatch).not.toHaveBeenCalled();
@@ -908,7 +909,7 @@ describe("actions", () => {
       Object.assign(t.mode, {
         target: targetOf(undefined, () => ran.push("Pi's queue")),
       });
-      for (const key of ["\r", "a", "X"]) {
+      for (const key of ["\r", "A", "X"]) {
         await t.enter();
         inRoom(() => {
           t.send(key);
@@ -938,7 +939,7 @@ describe("actions", () => {
     await flush();
     expect(titles(t.render())).toEqual(["  Retry", "  Idle"]);
     const reads = t.readPanel.mock.calls.length;
-    for (const key of ["X", "a", "\r", "v"]) t.send(key);
+    for (const key of ["X", "A", "\r", "v"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.readPanel).toHaveBeenCalledTimes(reads);
     expect(t.render().split("\n").at(-1)).toMatch(/^ c config +\? keys/);
@@ -954,7 +955,7 @@ describe("actions", () => {
   });
 
   it("acts on no objective the cursor moved to since the last frame", async () => {
-    for (const key of ["X", "a", "\r", "v"]) {
+    for (const key of ["X", "A", "\r", "v"]) {
       const t = setup(objectiveList());
       await t.enter();
       expect(titles(t.render())[0]).toBe("› Retry");
@@ -976,7 +977,7 @@ describe("actions", () => {
     if (two.objective) two.objective.view.loaded = false;
     const t = setup(two);
     await t.enter();
-    for (const key of ["X", "a", "o", "\r", "\t"]) t.fast(key);
+    for (const key of ["X", "A", "i", "\r", "\t"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
     t.render();
@@ -1005,11 +1006,11 @@ describe("actions", () => {
     await flush();
     // The keys stay with the agents, of which there is none: it opens no phase either.
     expect(t.render()).toContain("No agents yet.");
-    expect(t.render().split("\n").at(-1)).toMatch(/^ tab phases · o go in/);
+    expect(t.render().split("\n").at(-1)).toMatch(/^ tab phases · i go in/);
     t.send("\r");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
-    t.send("o");
+    t.send("i");
     expect(t.dispatch).toHaveBeenCalledWith(`/obj open ${OBJECTIVE_KEY}`);
   });
 
@@ -1019,7 +1020,7 @@ describe("actions", () => {
     await t.enter();
     t.readPanel.mockReturnValueOnce(opened.promise);
     t.send("v");
-    for (const key of ["j", "\r", "X", "a", "c", "r"]) t.send(key);
+    for (const key of ["j", "\r", "X", "A", "c", "r"]) t.send(key);
     expect(titles(t.render())[0]).toBe("› Retry");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
     opened.resolve(objectivePanel({ key: RETRY_KEY, title: "Retry" }));
@@ -1029,7 +1030,7 @@ describe("actions", () => {
     const back = deferred();
     t.readPanel.mockReturnValueOnce(back.promise);
     expect(t.def.onEscape?.(t.mode)).toBe(true);
-    for (const key of ["X", "\r", "o", "a"]) t.send(key);
+    for (const key of ["X", "\r", "i", "A"]) t.send(key);
     back.resolve(objectiveList());
     await flush();
     expect(titles(t.render())[0]).toBe("› Retry");
@@ -1045,13 +1046,13 @@ describe("actions", () => {
         t.def.renderScreen?.(80, height, theme) ?? [];
       // Three rows are a box of two borders and the hint row.
       expect(draw(3).join("\n")).not.toContain("›");
-      for (const key of ["\r", "X", "a", "o", "v", "\t"]) t.fast(key);
+      for (const key of ["\r", "X", "A", "i", "v", "\t"]) t.fast(key);
       expect(t.dispatch).not.toHaveBeenCalled();
       expect(t.def.screens.depth).toBe(1);
       expect(t.readPanel).toHaveBeenCalledTimes(1);
       // With one row more the row is there, and its keys with it.
       expect(draw(4).join("\n")).toContain("›");
-      t.fast("a");
+      t.fast("A");
       expect(t.dispatch).toHaveBeenCalledOnce();
     }
   });
@@ -1071,13 +1072,13 @@ describe("actions", () => {
       "the settings",
     ])
       expect(keys).toContain(says);
-    for (const key of ["a", "X", "\r", "v"]) t.send(key);
+    for (const key of ["A", "X", "\r", "v"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     // The list is not on screen again yet: the key is for nothing the user sees.
-    t.fast("a");
+    t.fast("A");
     expect(t.dispatch).not.toHaveBeenCalled();
-    t.send("a");
+    t.send("A");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
       `/obj archive ${RETRY_KEY}`,
     );
@@ -1092,11 +1093,11 @@ describe("actions", () => {
       expect(t.def.screens.depth).toBe(2);
       t.render();
       expect(t.def.onEscape?.(t.mode)).toBe(true);
-      for (const key of ["a", "X", "o", "\r"]) t.fast(key);
+      for (const key of ["A", "X", "i", "\r"]) t.fast(key);
       expect(t.dispatch).not.toHaveBeenCalled();
       expect(t.def.screens.depth).toBe(1);
     }
-    t.send("a");
+    t.send("A");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
       `/obj archive ${OBJECTIVE_KEY}`,
     );
@@ -1143,7 +1144,7 @@ describe("actions", () => {
     const t = setup(lone);
     await t.enter();
     const hint = () => t.render().split("\n").at(-1) ?? "";
-    expect(hint()).toMatch(/^ enter open the phase · o go in/);
+    expect(hint()).toMatch(/^ enter open the phase · i go in/);
     expect(hint()).not.toContain("tab");
     t.send("\t");
     t.send("\r");
@@ -1156,7 +1157,7 @@ describe("actions", () => {
     t.readPanel.mockReturnValueOnce(pending.promise);
     t.def.onEnter?.(t.mode);
     t.send("\r");
-    t.send("o");
+    t.send("i");
     t.send("v");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.render()).toContain("Reading the objectives…");
@@ -1354,7 +1355,7 @@ describe("empty state and lifecycle", () => {
     expect(t.render()).toContain("│ r reads them again");
     expect(drawn.at(-1)).toMatch(/^ +\? keys · esc close$/);
     // No other key does anything there.
-    for (const key of ["\r", "a", "X", "v", "c", "j"]) t.send(key);
+    for (const key of ["\r", "A", "X", "v", "c", "j"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.readPanel).toHaveBeenCalledTimes(1);
     t.send("r");
@@ -1600,7 +1601,7 @@ describe("objectives", () => {
     expect(t.render()).toContain("┌ Objectives · keys");
     // No key acts on the details before they are drawn.
     expect(t.def.onEscape?.(t.mode)).toBe(true);
-    for (const key of ["a", "X", "\r"]) t.fast(key);
+    for (const key of ["A", "X", "\r"]) t.fast(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("┌ Two files · phases");
@@ -1685,7 +1686,7 @@ describe("objectives", () => {
     expect(t.render()).toContain("│ r reads it again");
     expect(t.render()).not.toContain("Reading the objective");
     // No scroll key moves the transcript that is not on screen.
-    for (const key of ["g", "k", "\x1b[5~"]) t.send(key);
+    for (const key of ["\x1b[H", "k", "\x1b[5~"]) t.send(key);
     t.send("r");
     await flush();
     expect(t.render()).not.toContain("could not be read");
@@ -1865,7 +1866,7 @@ describe("the status of the objective under the cursor", () => {
     for (const [key, line] of [
       ["\r", `/obj open ${OBJECTIVE_KEY}`],
       ["X", `/obj close ${OBJECTIVE_KEY}`],
-      ["a", `/obj archive ${OBJECTIVE_KEY}`],
+      ["A", `/obj archive ${OBJECTIVE_KEY}`],
     ] as const) {
       const t = await opened();
       t.status.mockReturnValue(new Promise(() => {}));

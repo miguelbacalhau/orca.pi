@@ -214,7 +214,7 @@ export async function readPullRequests(
 }
 
 /**
- * The `git` mode: entered with `g` from normal mode, it fills the screen
+ * The `git` mode: entered with `g` from normal mode or another view, it fills the screen
  * with the worktrees, the open pull requests, and the active checkout's
  * status and log, and turns keys into `/git worktree …` and `/git pr …` dispatches.
  * The cursor is on the active worktree from the first frame. `v`, and
@@ -342,7 +342,7 @@ export function createGitMode(
       ? seen
       : { ...seen, detailFailed: { number, says } };
   };
-  /** The pull request `v` and `o` act on; see `subjectPullRequest`. */
+  /** The pull request `v` and `b` act on; see `subjectPullRequest`. */
   const subjectPr = () => subjectPullRequest(panel?.snapshot, view());
   /** Whether the cursor is where the last frame drew it. */
   const cursorDrawn = (): boolean =>
