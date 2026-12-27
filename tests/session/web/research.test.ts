@@ -21,10 +21,10 @@ import {
   type SubagentResult,
 } from "../../../src/core/subagents/api.ts";
 import { logRoot, refreshLogRoot } from "../../../src/session/agents/api.ts";
+import { DATA_NOTE } from "../../../src/session/web/render.ts";
 import {
   ANSWER_LIMIT,
   countLinks,
-  DATA_NOTE,
   FAILURE_LIMIT,
   QUESTION_LIMIT,
   type WebDeps,
@@ -116,7 +116,7 @@ function ask(
   const updates: WebDetails[] = [];
   const result = tool.execute(
     "call-1",
-    { question },
+    { title: "A look", question },
     signal,
     (update) => updates.push(update.details),
     ctx as Parameters<typeof tool.execute>[4],
@@ -363,7 +363,7 @@ describe("web_research", () => {
     await expect(
       tool.execute(
         "call-1",
-        { question: "A question" },
+        { title: "A look", question: "A question" },
         undefined,
         undefined,
         ctx as Parameters<typeof tool.execute>[4],
@@ -430,7 +430,7 @@ describe("web_research", () => {
     expect(tool.name).toBe("web_research");
     expect(tool.parameters).toMatchObject({
       additionalProperties: false,
-      required: ["question"],
+      required: ["title", "question"],
       properties: { question: { minLength: 1, maxLength: QUESTION_LIMIT } },
     });
   });

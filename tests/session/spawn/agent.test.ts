@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  initTheme,
+  ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
 import {
   afterAll,
@@ -34,6 +36,7 @@ import {
   spawnTool,
   TIME_LIMIT_MS,
 } from "../../../src/session/spawn/agent.ts";
+import { plain } from "../../core/conversation/fixture.ts";
 import { spawnScripted } from "../../core/subagents/fixtures/children.ts";
 import {
   type ConventionalRepo,
@@ -44,6 +47,7 @@ import {
 // One repository for the file: only its log root is used, and one test records there.
 let repo: ConventionalRepo;
 beforeAll(async () => {
+  initTheme("dark");
   repo = createConventionalRepo();
   await refreshLogRoot(exec, repo.root);
 });
@@ -120,7 +124,10 @@ function made(deps: Partial<SpawnDeps>) {
     ...deps,
   });
   const call = (
-    params: Params = { prompt: "Read src/a.ts and say what it exports." },
+    params: Params = {
+      title: "A look",
+      prompt: "Read src/a.ts and say what it exports.",
+    },
     signal?: AbortSignal,
     ctx = session(),
   ) => {
@@ -163,6 +170,24 @@ function validated(tool: Tool, params: Record<string, unknown>): Params {
 
 const RUNS = "openai/gpt, high thinking";
 
+/** The rows of a call that ended with `output`, as Pi's chat draws them. */
+function rowsOf(tool: object, output: object, expanded = false): string[] {
+  const component = new ToolExecutionComponent(
+    "spawn_agent",
+    "c1",
+    { title: "A look", prompt: "A task" },
+    {},
+    tool as never,
+    { requestRender: () => {} } as never,
+    "/r",
+  );
+  component.setExpanded(expanded);
+  component.updateResult({ isError: false, ...output } as never);
+  const [blank, ...rows] = plain(component.render(200));
+  expect(blank).toBe("");
+  return rows.map((row) => row.trimEnd());
+}
+
 describe("spawn_agent", () => {
   it("starts one agent that only reads, in the session's directory, on the default row, and returns its answer as data", async () => {
     const all = agents();
@@ -198,6 +223,7 @@ describe("spawn_agent", () => {
   it("runs on the model, harness and thinking level the call names", async () => {
     const all = agents();
     const { result } = made({ spawn: all.spawn }).call({
+      title: "A look",
       prompt: "A task",
       model: "claude-opus-5-6",
       thinking: "low",
@@ -241,6 +267,7 @@ describe("spawn_agent", () => {
   it("runs, and says, the thinking level that pi makes of the default for a model that takes no other", async () => {
     const all = agents();
     const { result, updates } = made({ spawn: all.spawn }).call({
+      title: "A look",
       prompt: "A task",
       model: "openai/plain",
     });
@@ -257,6 +284,7 @@ describe("spawn_agent", () => {
   it("starts nothing for a thinking level the model does not take", async () => {
     const all = agents();
     const { result } = made({ spawn: all.spawn }).call({
+      title: "A look",
       prompt: "A task",
       model: "openai/plain",
       thinking: "high",
@@ -274,6 +302,7 @@ describe("spawn_agent", () => {
   it("starts nothing for a model that is not offered, and names some that are", async () => {
     const all = agents();
     const { result, updates } = made({ spawn: all.spawn }).call({
+      title: "A look",
       prompt: "A task",
       model: "openai/gpt-9",
     });
@@ -293,6 +322,7 @@ describe("spawn_agent", () => {
   it("starts nothing for a model of blanks", async () => {
     const all = agents();
     const { result } = made({ spawn: all.spawn }).call({
+      title: "A look",
       prompt: "A task",
       model: " ",
     });
@@ -312,6 +342,7 @@ describe("spawn_agent", () => {
   ])("narrows the tools to %j", async (asked, tools) => {
     const all = agents();
     const { result } = made({ spawn: all.spawn }).call({
+      title: "A look",
       prompt: "A task",
       tools: asked,
     });
@@ -340,11 +371,11 @@ describe("spawn_agent", () => {
       'No agent was started: there is no harness called "codex". The harnesses are: pi, claude. Leave `harness` out unless the user named one.',
     ],
     [
-      { prompt: "x".repeat(PROMPT_LIMIT + 1) },
+      { title: "A look", prompt: "x".repeat(PROMPT_LIMIT + 1) },
       `No agent was started: its task is too long. It has ${PROMPT_LIMIT + 1} characters, and ${PROMPT_LIMIT} are the most. Name the files to read rather than quote them.`,
     ],
     [
-      { prompt: " \n\t" },
+      { title: "A look", prompt: " \n\t" },
       "No agent was started: it was given no task. Say in `prompt` what it is to do.",
     ],
   ])(
@@ -352,7 +383,9 @@ describe("spawn_agent", () => {
     async (params, said) => {
       const all = agents();
       const { tool, call } = made({ spawn: all.spawn });
-      const { result } = call(validated(tool, { prompt: "A task", ...params }));
+      const { result } = call(
+        validated(tool, { title: "A look", prompt: "A task", ...params }),
+      );
       const { text, details } = await failed(result);
       expect(text).toBe(said);
       expect(said.startsWith(`${details?.failed} `)).toBe(true);
@@ -364,14 +397,20 @@ describe("spawn_agent", () => {
     const { tool } = made({});
     // Pi names one choice of a list and repeats every argument, a long task too.
     for (const params of [
-      { prompt: "x".repeat(PROMPT_LIMIT * 2) },
-      { prompt: "A task", thinking: "max", harness: "codex", tools: ["bash"] },
+      { title: "A look", prompt: "x".repeat(PROMPT_LIMIT * 2) },
+      {
+        title: "A look",
+        prompt: "A task",
+        thinking: "max",
+        harness: "codex",
+        tools: ["bash"],
+      },
     ])
       expect(validated(tool, params)).toEqual(params);
     // What is no call of this tool at all is still Pi's to refuse.
-    expect(() => validated(tool, { prompt: "A task", bash: true })).toThrow(
-      /^Validation failed for tool "spawn_agent"/,
-    );
+    expect(() =>
+      validated(tool, { title: "A look", prompt: "A task", bash: true }),
+    ).toThrow(/^Validation failed for tool "spawn_agent"/);
     expect(() => validated(tool, {})).toThrow(/prompt/);
   });
 
@@ -385,6 +424,7 @@ describe("spawn_agent", () => {
       "model",
       "prompt",
       "thinking",
+      "title",
       "tools",
     ]);
     expect(properties.tools?.description).toContain("read, grep, find, ls");
@@ -399,8 +439,16 @@ describe("spawn_agent", () => {
     expect(made({}).tool).not.toHaveProperty("executionMode");
     const all = agents();
     const { call } = made({ spawn: all.spawn });
-    const first = call({ prompt: "One", model: "google/gemini" });
-    const second = call({ prompt: "Two", model: "claude-haiku-5-5" });
+    const first = call({
+      title: "A look",
+      prompt: "One",
+      model: "google/gemini",
+    });
+    const second = call({
+      title: "A look",
+      prompt: "Two",
+      model: "claude-haiku-5-5",
+    });
     await vi.waitFor(() => expect(all.spawned).toHaveLength(2));
     // Each looks the default row up by itself, so either may start first.
     const two = all.spawned.findIndex(([, , opts]) =>
@@ -425,7 +473,7 @@ describe("spawn_agent", () => {
         ...spawnScripted(parent, definition, opts, { output: "An answer." }),
         kill: () => {},
       }),
-    }).call({ prompt: "A task", model: "google/gemini" });
+    }).call({ title: "A look", prompt: "A task", model: "google/gemini" });
     expect((await result).details?.answer).toBe("An answer.");
     const root = logRoot();
     // Beside Pi's sessions, as every recording of the session is.
@@ -500,23 +548,17 @@ describe("spawn_agent", () => {
       expect(part?.type === "text" && part.text).toBe(
         `The agent failed. It was asked for on openai/gpt, high thinking, and its harness said: ${errorMessage}`,
       );
-      const theme = { fg: (_: string, said: string) => said } as never;
-      const rows = (expanded: boolean) =>
-        tool
-          .renderResult?.(output, { isPartial: false, expanded }, theme, {
-            isError: true,
-          } as never)
-          .render(200)
-          .map((row) => row.trimEnd()) ?? [];
+      const rows = (expanded: boolean) => rowsOf(tool, output, expanded);
       const [reason = ""] = errorMessage.split("\n");
-      const line = `The agent failed: ${reason} · asked for openai/gpt, high thinking`;
-      expect(rows(false)).toEqual(["", line]);
+      expect(rows(false)).toEqual([` Agent  ✕ A look · ${reason} · gpt`]);
       // Opened: the reason once, then what else the harness said, and no advice to the model.
       const others = errorMessage.split("\n").slice(1);
       expect(rows(true)).toEqual([
-        "",
-        line,
-        ...(others.length > 0 ? ["", ...others] : []),
+        ` Agent  ✕ A look · ${reason} · asked for openai/gpt on Pi, high thinking`,
+        "          A task",
+        ...(others.length > 0
+          ? ["", ...others.map((line) => `          ${line}`)]
+          : []),
       ]);
       expect(rows(true).join("\n")).not.toMatch(/ran on|It was asked/);
     },
@@ -543,7 +585,7 @@ describe("spawn_agent", () => {
             }),
         };
       },
-    }).call({ prompt: "A task" }, controller.signal);
+    }).call({ title: "A look", prompt: "A task" }, controller.signal);
     await vi.waitFor(() => expect(spawned).toHaveBeenCalled());
     controller.abort();
     expect(await failed(result)).toEqual({
@@ -572,19 +614,12 @@ describe("spawn_agent", () => {
         "No agent was started: the model stored as the repository's default is not offered any more.",
     });
     const output = await call({
+      title: "A look",
       prompt: "A task",
       model: "no\n\n\n\nsuch\n\nmodel",
     }).result;
-    const theme = { fg: (_: string, said: string) => said } as never;
-    const rows = tool
-      .renderResult?.(output, { isPartial: false, expanded: false }, theme, {
-        isError: true,
-      } as never)
-      .render(80)
-      .map((row) => row.trimEnd());
-    expect(rows).toEqual([
-      "",
-      'No agent was started: nothing offers a model called "no such model".',
+    expect(rowsOf(tool, output)).toEqual([
+      ' Agent  ✕ A look · No agent was started: nothing offers a model called "no such model"',
     ]);
     expect(spawn).not.toHaveBeenCalled();
   });
@@ -609,16 +644,8 @@ describe("spawn_agent", () => {
     expect(text.length).toBeLessThanOrEqual(FAILURE_LIMIT);
     expect(text).toMatch(/^git config failed \(exit 128\):\nfatal: bad config/);
     // As its row draws it, closed.
-    const theme = { fg: (_: string, said: string) => said } as never;
-    const rows = tool
-      .renderResult?.(output, { isPartial: false, expanded: false }, theme, {
-        isError: true,
-      } as never)
-      .render(70)
-      .map((row) => row.trimEnd());
-    expect(rows).toEqual([
-      "",
-      "The call failed: git config failed (exit 128):",
+    expect(rowsOf(tool, output)).toEqual([
+      " Agent  ✕ A look · git config failed (exit 128)",
     ]);
     // One endless line is cut between words.
     const long = made({
@@ -634,13 +661,21 @@ describe("spawn_agent", () => {
   it("says what Claude Code needs after a failure there that is no outage", async () => {
     const all = agents();
     const { call } = made({ spawn: all.spawn });
-    const signedOut = call({ prompt: "A task", harness: "claude" });
+    const signedOut = call({
+      title: "A look",
+      prompt: "A task",
+      harness: "claude",
+    });
     await vi.waitFor(() => expect(all.spawned).toHaveLength(1));
     all.fail({ errorMessage: "Not logged in · Please run /login" });
     expect((await failed(signedOut.result)).text).toBe(
       "The agent failed. It was asked for on claude-opus-5-5 on Claude Code, high thinking, and its harness said: Not logged in · Please run /login\nThis agent runs on Claude Code: `claude` must be installed and signed in. To sign in, run `claude` in a terminal, then ask again: Pi's /login is another login.",
     );
-    const overloaded = call({ prompt: "A task", harness: "claude" });
+    const overloaded = call({
+      title: "A look",
+      prompt: "A task",
+      harness: "claude",
+    });
     await vi.waitFor(() => expect(all.spawned).toHaveLength(2));
     all.fail({ errorMessage: "API Error: 529", outage: "certain" }, 1);
     expect((await failed(overloaded.result)).text).toMatch(
@@ -663,7 +698,7 @@ describe("spawn_agent", () => {
     const all = agents();
     const controller = new AbortController();
     const { result } = made({ spawn: all.spawn }).call(
-      { prompt: "A task" },
+      { title: "A look", prompt: "A task" },
       controller.signal,
     );
     await vi.waitFor(() => expect(all.spawned).toHaveLength(1));
@@ -681,7 +716,7 @@ describe("spawn_agent", () => {
       throw new Error("never asked");
     });
     const { result } = made({ spawn: all.spawn, base }).call(
-      { prompt: "A task" },
+      { title: "A look", prompt: "A task" },
       AbortSignal.abort(),
     );
     expect((await failed(result)).text).toBe("The agent was cancelled.");
@@ -699,7 +734,10 @@ describe("spawn_agent", () => {
         spawn: all.spawn,
         base: () => lookup.promise,
       });
-      const { result } = call({ prompt: "A task" }, controller.signal);
+      const { result } = call(
+        { title: "A look", prompt: "A task" },
+        controller.signal,
+      );
       if (how === "the call is cancelled") controller.abort();
       else await calls.stop();
       // The lookup has not answered, and the call has.

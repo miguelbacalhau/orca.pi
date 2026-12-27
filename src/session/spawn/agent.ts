@@ -18,6 +18,7 @@ import {
   ensureLogRoot,
   spawnOptions,
   thinkingLevels,
+  titleParameter,
 } from "../agents/api.ts";
 import { type Base, chosen, Refusal, runsOn } from "./choice.ts";
 import { SPAWN_AGENT, spawnPresentation } from "./render.ts";
@@ -113,6 +114,7 @@ function granted(asked: readonly string[] | undefined): string[] {
  */
 const parameters = Type.Object(
   {
+    title: titleParameter,
     prompt: Type.String({
       description: `The task, complete in itself, in ${PROMPT_LIMIT} characters at most: the agent sees nothing of this conversation. Say what to look at, by path where you know it, what to find out, and what the answer should contain.`,
     }),

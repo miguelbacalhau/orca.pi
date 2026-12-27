@@ -1,17 +1,15 @@
 /**
  * What a tool that runs one agent and holds its turn for the answer shares:
- * the wait, with everything that may end it early, and the title of its row.
+ * the wait, with everything that may end it early. How its row draws is in
+ * `call-row.ts`.
  */
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   onQuit,
   quitAtShutdown,
   quitOver,
   quitWait,
 } from "../../core/execution/api.ts";
-import { plainText, wordsCapped } from "../../core/layout/api.ts";
-import { ChipLines, chip } from "../../core/notice/api.ts";
 import {
   liveActivity,
   liveAgent,
@@ -20,7 +18,6 @@ import {
   spawnAgent,
   subscribeLiveAgents,
 } from "../../core/subagents/api.ts";
-import { AGENTS } from "./notice.ts";
 
 /** What a test stands in for; each defaults to the real thing. */
 export interface CallDeps {
@@ -215,56 +212,4 @@ export function endCallsWithSession(
     quitAtShutdown(event.reason);
     return quitWait(calls.stop());
   });
-}
-
-/** The most characters of a task that a row shows before it is opened. */
-const TASK_SHOWN = 160;
-
-/** A task in short: the start of its first line, and how many lines follow. */
-function inShort(task: string): string {
-  const [first = "", ...rest] = task.trim().split("\n");
-  const shown = wordsCapped(first, TASK_SHOWN);
-  return rest.length ? `${shown} +${rest.length}` : shown;
-}
-
-/**
- * The title of such a call's row: the chip of the mode that holds the
- * agent's transcript, what the tool is called, `aside` dimmed after it, and
- * under it the task the model gave, in short until the row is opened. The
- * task is drawn as plain text.
- */
-export class CallTitle implements Component {
-  constructor(
-    private readonly theme: Theme,
-    private readonly label: string,
-    private readonly aside: string,
-    private readonly task: string,
-    private readonly expanded: boolean,
-  ) {}
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    const theme = this.theme;
-    const task = plainText(this.task).replace(/\t/g, "  ");
-    const lines = this.expanded ? task.trim().split("\n") : [inShort(task)];
-    return new ChipLines(
-      `${chip(theme, AGENTS)} `,
-      theme.fg("toolTitle", theme.bold(this.label)) +
-        (this.aside && theme.fg("dim", ` · ${this.aside}`)),
-      lines.map((line) => theme.fg("muted", line)),
-    ).render(width);
-  }
-}
-
-/** What a call's result says as text, safe to draw. */
-export function resultText(output: {
-  content: readonly { type: string; text?: string }[];
-}): string {
-  return plainText(
-    output.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text ?? "")
-      .join("\n"),
-  ).trim();
 }

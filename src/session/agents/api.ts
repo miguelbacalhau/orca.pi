@@ -13,11 +13,16 @@ export {
   agentCalls,
   type CallDeps,
   CallEnded,
-  CallTitle,
   callDeps,
   endCallsWithSession,
-  resultText,
 } from "./call.ts";
+export {
+  type AgentRow,
+  agentRow,
+  type Ending,
+  spokenReason,
+  titleParameter,
+} from "./call-row.ts";
 export {
   type Cell,
   type CellChoices,

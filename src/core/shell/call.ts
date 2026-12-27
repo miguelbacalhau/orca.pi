@@ -98,6 +98,8 @@ export interface CallRow {
     context: any,
     call: Call,
   ): Part;
+  /** Whether an empty row parts what hangs of its result from what hangs of its arguments. */
+  parted?: boolean;
   /** What hangs under it of its result; the same goes for when it is called. */
   result?(
     // biome-ignore lint/suspicious/noExplicitAny: a caller's tool has its own types.
@@ -164,6 +166,7 @@ class CallPart implements Component {
       }
     | undefined;
   private hung: Hung | undefined;
+  /** The rows before what hangs here. */
   private head = 0;
 
   constructor(
@@ -257,9 +260,13 @@ class CallPart implements Component {
   private draw(width: number, group: CallGroup | undefined): string[] {
     const { row, call, theme } = this.shown;
     const { source } = this;
-    if (this.part === "result")
-      return this.open(group) ? [...(this.body?.render(width) ?? [])] : [];
     this.head = 0;
+    if (this.part === "result") {
+      const lines = this.open(group) ? (this.body?.render(width) ?? []) : [];
+      if (!row.parted || lines.length === 0) return [...lines];
+      this.head = 1;
+      return ["", ...lines];
+    }
     if (this.open(group)) {
       const lines = openedRow(theme, source, this.alone(true), call.pad, width);
       this.head = lines.length;
@@ -307,7 +314,7 @@ class CallPart implements Component {
 
   private onHung(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (!this.hung || !this.open(this.group())) return undefined;
-    const y = event.y - (this.part === "call" ? this.head : 0);
+    const y = event.y - this.head;
     if (y < 0) return undefined;
     const result = this.hung.handleMouse({ ...event, y });
     if (result) this.kept = undefined;
