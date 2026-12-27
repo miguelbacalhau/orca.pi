@@ -197,7 +197,7 @@ const draft = (): NoticeData => {
   return posted as NoticeData;
 };
 
-/** Every main notice of the fixture, by the chip it wears. */
+/** Every main notice of the fixture, by whose it is. */
 const notices: [string, RowSource, NoticeData][] = [
   [
     "/health status",

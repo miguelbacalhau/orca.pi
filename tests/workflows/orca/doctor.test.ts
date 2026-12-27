@@ -158,7 +158,7 @@ async function setup(ui: Partial<ExtensionContext["ui"]> = {}) {
       .mocked(f.pi.appendEntry)
       .mock.calls.filter(([kind]) => kind === type)
       .map(([, data]) => data as T);
-  /** What the doctor said in the chat, as lasting notices under health's chip. */
+  /** What the doctor said in the chat, as lasting notices of health's. */
   const said = () =>
     entries<{ text: string; level: string; closed?: string }>("health:notice");
   const notices = () => said().map((notice) => notice.text);

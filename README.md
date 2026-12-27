@@ -237,7 +237,7 @@ works: "Discuss only: talk this through and make no code changes."
 - The mode you press `enter` in decides, not the one you typed in. As from insert, sending goes back
   to normal mode: `d` again for the next one, or `i` for a plain one. Nothing stays on.
 - It works on the conversation you are in, the hub's or an objective's.
-- The chat shows a `DISCUSS` chip over the message instead of the sentence. A message you get back,
+- The chat shows `discuss ·` before the message instead of the sentence. A message you get back,
   as with `alt+up` and `/fork`, is what you typed.
 
 ### A git view on `g`
@@ -367,8 +367,9 @@ not list it: there the call's row and its recording are what is left of it.
 - **One model.** The agent runs on `claude-sonnet-5-6` at low effort. It is no row of
   `/orca config`: only the `claude` harness has web tools.
 
-In the chat a call is an `AGENTS` row with the question, what the agent does while it runs, and
-then how many pages the answer links and how long it took. `ctrl+o` shows the answer itself.
+In the chat a call is a `Web` row with a title the model gives it, what the agent does while it
+runs, and then how many pages the answer links and how long it took. Opened, it has the question and the start of the
+answer.
 
 ### An agent on a model you name
 
@@ -423,10 +424,10 @@ signing in (`apiKeyHelper` and the like) is Claude Code's own to run, as in any 
 started there. An agent on pi starts offline: a search tool that pi has not downloaded yet is
 not fetched for it.
 
-In the chat a call is an `AGENTS` row with the task, then the model that really runs with what
-the agent does, and once it answered how long it took. `ctrl+o` shows the answer itself. A call
-that came to nothing says why in a line, with the model it was asked for, and `ctrl+o` shows
-what its harness said.
+In the chat a call is an `Agent` row with a title the model gives it, then the model that really
+runs with what the agent does, and once it answered how long it took. Opened, it has the start of
+the task and of the answer; all of it is in the agent's log on `a`. A call that came to nothing says why, with the model it was asked for,
+and opened what its harness said.
 
 ### Claude Code's skills
 
@@ -509,7 +510,7 @@ for what is only to know.
   these rows.
 - **A failed agent** opens in the `a` view, on its transcript, also from inside an objective,
   and is seen by that; only `x` takes its row away, here or on the agent in `a`. An
-  objective's own session has no such list: its chat says it, in an `AGENTS` line.
+  objective's own session has no such list: its chat says it, in an `Agent` row.
 
 ### A status footer
 
@@ -572,35 +573,54 @@ status color: `⠋ orca P3 of 6 review`, `! orca needs you`, or
 `⠋ orca planning`, `⠋ orca researching`, `⠋ orca spike S1` (`⠋ orca 2 spikes`) and
 `⠋ 2 investigations`. Inside an objective these are its session's.
 
-### Chat lines that say who spoke
+### Chat rows that say who spoke
 
-What a mode leaves in the chat starts with a solid chip in that mode's color:
+Whatever is no prose of the model's is a row, and every row has one shape: who speaks, the state,
+then what happened and what else there is to say of it.
 
-- `OBJECTIVE` on an objective's context lines and its tool calls, a plan put to you or
-  installed, a phase done or blocked, a build's end, and an archive.
-- `HEALTH` on what sets the repository up and fixes it: the status, what a fix asks and
-  what came of it, `/orca init` included, and the model's own fixes and marks.
-- `ORCA` on a Pi that hosts objectives with an older Orca than the one that is loaded, and on
-  the setup's lines of a chat from before health had a chip.
-- `GIT` on a worktree added or removed, a commit, and a pull request opened or marked ready.
-- `AGENTS` on the model's [web research](#web-research) and [agents](#an-agent-on-a-model-you-name), and in an objective's chat when a
-  subagent of its session fails and no workflow owns it, unless its spawner reports the failure
-  itself. In the hub that is a [notification](#notifications-on-n). `/git commit` and `/git pr create` report a failed drafter once, in their
-  own error, with where its transcript is.
-- `SHELL` on the commands the model runs: one row for all of a reply, from your message to the end
-  of the model's work. While it works the row counts them and names the last,
-  `SHELL  7 · git branch -a`; after it, a dim `SHELL  7 commands · 1 failed`. A single command
-  is the command itself. Click the row, or press `ctrl+o` for every row, to see each command of
-  the reply in order, whole and with what it printed.
-- `READ` on the files the model reads, in the same way: `READ  5 · src/a.ts`, then
-  `READ  5 files read`, and each file once the row is opened.
-- `SKILL` on a skill the model loads or `/skill:name` hands it: one line with its name. Opened,
-  or when the read failed, it shows the file too.
-- `RULES` on a path-scoped rule of `.claude/rules/`, when a matching file brings it in.
+```
+ User     Look at @src/core/shell/groups.ts and ask astra for a second look.
 
-A `✓`, `!`, or `✕` after the chip gives the outcome. These lines are session entries, so they
-come back on `/resume` and never reach the model. Progress lines and replies to a query stay
-Pi's own transient lines.
+ File     src/core/shell/groups.ts · 158 lines
+ Read     5 reads
+ Shell    5 commands · 1 failed
+ Agent    Second look at how replies are grouped · gpt-6.3-astra
+ Git    ✓ Added orca-steer on fix/steer
+```
+
+A closed row is one line. On a narrow terminal its last details go first, then the end of its text,
+after a whole word; a very narrow one loses the labels. A row that needs you (`!`) or that failed
+(`✕`) wraps instead, so that it always says what to do. Rows that follow one another touch, and an
+empty line parts them from everything else. The other marks are `…` for what runs and `✓` for what
+an objective, git or health brought about; a tool that simply worked has none.
+
+Click a row to open it, or press `ctrl+o` for all of them: the same line, with the rest under it.
+
+- `User` is you: your messages, the commands you run with `!`, with the end of what they printed,
+  and `discuss ·` before a message sent from there.
+- `Read`, `Write` and `Shell` are the files the model reads, those it changes and the commands it
+  runs: one row for all of a reply, from your message to the end of the model's work. While it
+  works the row counts them and names the last, `Shell  … 3 commands so far · git branch -a`, and
+  after it `Shell    7 commands · 1 failed`. A single one is the command or the file itself.
+  Opened, it has each in order, whole and with what it printed or changed.
+- `File` is what you mentioned with `@`, `Skill` a skill the model loads or `/skill:name` hands it,
+  and `Rule` a path-scoped rule of `.claude/rules/`, when a matching file brings it in.
+- `Agent` and `Web` are the model's [agents](#an-agent-on-a-model-you-name) and
+  [web research](#web-research). In an objective's chat `Agent` also says when a subagent of its
+  session fails and no workflow owns it, unless its spawner reports the failure itself; in the hub
+  that is a [notification](#notifications-on-n). `/git commit` and `/git pr create` report a failed
+  drafter once, in their own error, with where its transcript is.
+- `Obj` is an objective: its context lines and tool calls, a plan put to you or installed, a phase
+  done or blocked, a build's end, and an archive. `Hub` is what the hub's model asks of one.
+- `Git` is a worktree added or removed, a commit, and a pull request opened or marked ready.
+- `Health` is what sets the repository up and fixes it: the status, what a fix asks and what came
+  of it, `/orca init` included, and the model's own fixes and marks.
+- `Orca` is a Pi that hosts objectives with an older Orca than the one that is loaded.
+- `Pi` is a compaction, or the summary of a branch you left.
+
+The tools of other extensions look as those extensions draw them. These rows are session entries,
+so they come back on `/resume`, and what they say never reaches the model. Progress lines and
+replies to a query stay Pi's own transient lines.
 
 A reply's row is worked out from the session whenever the chat is drawn, so it is the same after
 `/resume`, `/reload`, `/tree` and a compaction. A message put to the model in the middle of its
@@ -640,7 +660,7 @@ An objective's tool calls stay out of the way of the conversation:
   decisions that change behavior.
 - A row's title names a model only when the call ran an agent: the planner's, a spike's, an
   investigation's.
-- A write the model got wrong and repeats by itself is one dim line, `Update failed · …`, with
+- A write the model got wrong and repeats by itself is one row, `Update failed · …`, with
   the whole error on `ctrl+o`. What you act through (planning, a build's start and stop,
   research, an investigation, a spike) says its error in full.
 
@@ -1607,7 +1627,7 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
 - **What you see.** Nothing in any chat. What a validator confirmed is open, and whatever is
   open is a row of the [notifications](#notifications-on-n) until it is fixed, marked done or
   dismissed; `h` shows all of it. That a signal was taken up, was too early, could not be told
-  or is no problem is only in the list on `h`. The one `HEALTH` line about a signal says that
+  or is no problem is only in the list on `h`. The one `Health` row about a signal says that
   it could not be saved, so that nobody looks into it, in the chat that noted it.
 - **Where it is kept.** A signal is a file in `<root>/.orca/pi/health/signals/`. A confirmed
   problem of the project, the machine or your own choices is an entry in
@@ -1800,7 +1820,7 @@ A phase still carries its own acceptance commands.
 `themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it, and says
 it is a dark theme. Select it with `/settings` or `"theme": "onedark"` in `settings.json`.
 
-- It tints message and tool boxes.
+- It tints your messages and the boxes of other extensions' tools.
 - It draws tool output in a lighter gray than comments (`#9da5b4`), so the output stays
   readable on its box.
 - It draws `muted` text in `#7f848e` rather than the comment gray, so it still reads on a
@@ -1812,19 +1832,20 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 
 | Mode | Color | Under a light theme |
 |---|---|---|
-| insert (and the `INSERT` and `READ` chips) | blue | `mdLink` |
-| discuss (and the `DISCUSS` chip) | cyan | `syntaxVariable` |
+| insert (and the `User` rows) | blue | `mdLink` |
+| discuss | cyan | `syntaxVariable` |
 | cmd | red | `error` |
-| shell (and the `SHELL` chip) | yellow | `warning` |
-| git | orange | `syntaxString` |
-| obj (and the `OBJECTIVE` and `ORCA` chips) | purple | `customMessageLabel` |
+| shell | yellow | `warning` |
+| git (and the `Git` rows) | orange | `syntaxString` |
+| obj (and the `Obj`, `Hub` and `Orca` rows) | purple | `customMessageLabel` |
 | agents | pink | `thinkingMedium` |
 | notifications | the theme's `accent` | `accent` |
 | pick | yellow | `warning` |
-| no mode: the `SKILL` and `RULES` chips | mint | `syntaxType` |
+| no mode: the `Agent` and `Web` rows | pink | a dark pink |
+| no mode: the `File`, `Read`, `Write`, `Shell`, `Skill` and `Rule` rows | blue-gray | a darker one |
 
-The same colors tint each mode's chip in the chat. Every message you sent
-has the chip of the mode you sent it from over it, and says `user` where other rows name a model. Git's orange colors every branch name, in the
+In the chat only a row's label has its color, on no background; the band behind your own
+messages is the theme's. Git's orange colors every branch name, in the
 footer, the git view, and the `o` view. The command line draws a recognized command name in blue,
 or in Pi's `accent` under a light theme. Each light-theme key in the table is picked for its hue
 in Pi's built-in themes.

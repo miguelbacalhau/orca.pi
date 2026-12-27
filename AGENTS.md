@@ -83,7 +83,7 @@ any layer below it and none above, tests included; `agents/` is importable from 
    everything it reads as an argument: an `Exec`, paths, commits, a snapshot, a `signal`, a
    session id. It never reads a store, never takes an `ExtensionContext` or an `ExtensionAPI`
    beyond the `Exec` capability, and never touches `ctx.ui`. UI libraries (`picker`, `menu`,
-   `layout`, `subagents`' transcript view, `conversation`) may use pi's component types and theme. The
+   `layout`, `notice`, `chat`, `subagents`' transcript view, `conversation`) may use pi's component types and theme. The
    process-state registries anchored on `globalThis` (see Rules) are the documented exceptions.
 2. **`defineStore` is called only by** session modules (domain read models), workflows (their
    own runs), and modes (view state, if a mode ever needs a store).
@@ -101,12 +101,12 @@ A core module is one of two kinds:
 
 - A **registering module** registers something with Pi and has `core/<name>/index.ts`
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
-  and calls. These are the modal substrate (`modal`) and ten leaf registrars that hold no read
-  model (`footer`, `header`, `answers`, `mentions`, `rules`, `skills`, `shell`, `thinking`,
-  `claude-provider`, `notifications`).
+  and calls. These are the modal substrate (`modal`) and eleven leaf registrars that hold no
+  read model (`footer`, `header`, `answers`, `mentions`, `rules`, `skills`, `shell`, `files`,
+  `thinking`, `claude-provider`, `notifications`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `questions`, `rpc`, `state`,
-  `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
-  `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
+  `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `chat`,
+  `theme`, `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
 
 Across a module boundary, a module is consumed only through its `api.ts`, by relative path with an
@@ -420,9 +420,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `core/subagents`' transcript view, the one scrolled drawing of a session, and knows none of Orca's
   types: whatever a session of ours writes into its chat must have its renderer in
   `objectiveRenderers()` (`renderers.ts`) too, since Pi lets nobody ask for the registered ones.
-- A row of an `obj_*` or `hub_*` tool is drawn whole by `toolPresentation` (`renderShell: "self"`),
-  since the box Pi puts around a tool's renderers keeps an empty row where they draw nothing; a
-  test holds it equal to that box. `ROWS` in `renderers.ts` says which tool's calls leave no row
+- A row of an `obj_*` or `hub_*` tool is drawn by `toolPresentation`, through `callRenderers`
+  like every tool of ours. `ROWS` in `renderers.ts` says which tool's calls leave no row
   (`hidden`, by the arguments alone, so that one never shows while they stream in) and whose
   failure is one line (`brief`): a new tool that only reads, or whose errors the model answers by
   itself, is added there, and its summary stays one line. What a row shows is `details`, never
@@ -438,7 +437,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   returns. What the model does by itself parts no such run (`EntryJoin.across` in a room); what
   is put before the user does. A row that says less until it is opened keeps that in `closed`
   beside the whole `text`, which every other reader of a notice takes (`onNotice`, a room's
-  lines): the plan's row and the build's end (`endClosed`) do. Add what a row goes by as a field
+  lines): the plan's row and the build's end (`endClosed`) do. Without
+  it a closed row is the first line of the text, and of a warning or an error all of it. Add what a row goes by as a field
   of the notice, never by reading its text; an entry of an older session has none and draws as
   it did. Whatever a build decides is told by `tellDecision`, so that some closed row counts it;
   the end's row says the number only where the chat lacks one of them. A context message that only
@@ -772,12 +772,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   the one its id gives it. A mark's name has the version, since a live issue's id is the same
   in every one.
 - What the doctor and health say is in `doctor-words.ts`, from facts that somebody else read: the
-  finding and what to do first, the rest for whoever opens the row. It wears the `HEALTH` chip:
+  finding and what to do first, the rest for whoever opens the row. Its rows are labelled `Health`:
   the doctor's lines are `HEALTH_NOTICE` entries (`say` in `doctor.ts`, `/orca init` too), its
   question a document with the source `health`, and its tool's row is health's. An
   `ORCA_NOTICE` and a document without a source do not say whose they are, so what a chat has
-  from before keeps `ORCA`, as the stale host's line does (`tellStaleHost`). A short answer to a
-  command has no chip. What the doctor asks (what it
+  from before keeps `Orca`, as the stale host's line does (`tellStaleHost`). A short answer to a
+  command is no row. What the doctor asks (what it
   could not work out, or the setup and checks it proved and would install) is a record of the
   repository (`doctor-question.ts`) and an entry in the user's own chat, never in a hosted
   session's: `core/answers` shows it beside an objective's question (`ask`, `withdraw`; the one
@@ -915,16 +915,43 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   only at import scope. A store may instead hold a deliberately non-durable pointer to durable
   facts, which its owner resets in `session_start`, as Orca's loaded objective. Whoever changes
   what a read model mirrors calls its owner's refresh afterwards, in-process.
-- A reply's calls of one kind are one row in a chat: its shell commands (`SHELL`), its reads of
-  files (`READ`), an objective's writes. `core/shell` has the one rule (`ReplyCalls`: a reply is
-  what the model does between two messages put to it) and the one row (`replyLine`), and whoever
+- Whatever Orca draws into a chat is a row of `core/notice` (`row.ts`), ` Label  m text · detail`:
+  a label in a column of six, in its `RowSource`'s color and on no background, one cell for the
+  mark, then the text and its details. No module lays out one of its own or draws a box: a tool of
+  ours gets its renderers from `callRenderers` (`core/shell`), a notice or a document from
+  `renderNotice` or `ChatRow`. A closed row is one line, whose last detail gives way first, whole,
+  so put what matters most first; one marked `look` or `failed` wraps. A tool that simply worked
+  has no mark. What a component drew it says by `drew` (`closed`, `apart`, `nothing`), which is all
+  that decides whether two rows touch: `joinRows` (`core/chat`) in Pi's own chat, `rowsAt` of
+  `core/subagents`' view in a room and in an agent's log. Pi tells no renderer of an entry its
+  `outputPad`, so whoever draws a chat sets it first (`setRowPad`).
+- What Pi draws itself and lets nobody give a renderer for is changed in `core/chat` and nowhere
+  else. `dressPi` replaces the drawing of five of its components (the user's message, `!`, a skill
+  block and the two summaries) on their prototypes, and `joinRows` that of the one container that
+  is its chat. Pi's own drawing is kept on the prototype, so a reload replaces ours and never wraps
+  it. Each goes only by a shape it knows, and leaves the drawing to Pi where it finds another or
+  where ours throws. On a Pi upgrade, `tests/core/chat` says whether both still hold: it runs the
+  installed Pi's components and its interactive mode.
+- A reply's calls of one kind are one row in a chat: its shell commands (`Shell`), its reads of
+  files (`Read`), the files it changes (`Write`, `core/files`), an objective's writes. `core/shell`
+  has the one rule (`ReplyCalls`: a reply is what the model does between two messages put to it)
+  and the one row (`callRenderers`), and whoever
   knows a conversation feeds it: `followCalls` for Pi's own chat, from the session's entries
   (`EntryFeed`, read anew only when the leaf moved, so a frame costs one comparison, and whole
   after `/tree` or a compaction), and `core/subagents`' view for a room, on each walk over its
   entries (`grouped` for a caller's tool). Neither keeps a fact: both are made again from the
-  record. A row that draws nothing takes no space only when it draws itself
+  record. A row that draws nothing takes no space, since it draws itself
   (`renderShell: "self"`), and reads where it stands when it is drawn, since a later call changes
-  an earlier row. Only a chat groups: an agent's log keeps a row for each call. A call that
+  an earlier row. Another extension may draw a tool, or some of its calls, so in Pi's chat a call
+  is its reply's only while its own row is drawn by Orca (`ReplyCalls`, `byRow`): never go by the
+  tool's name for that, or a failure is left to a row that is another extension's. Which rows are
+  Orca's is asked anew when Pi makes its chat anew (`renew`). Where a call
+  stands is one `state` (`CallState`), decided in `callRenderers` alone for Pi's chat, a room and a
+  log: whatever draws a call of ours goes through it, and no renderer works it out from Pi's flags.
+  `lost` is one whose session ended before its result, which is neither running nor failed nor
+  done, and which no row may leave out: Pi's chat hears of it from the entries (`isLost`), a room
+  and a log hand the call a `lostResult`. Pi's refusal of a call is known by its whole text and
+  the tool it names (`refusalOf`), since a command prints what it likes. Only a chat groups: an agent's log keeps a row for each call. A call that
   streamed and was dropped by a retry draws nothing (`dropped`); only `tool_execution_start`
   says that a call was made. Pi's HTML export draws `bash` and `read` by itself, and asks an
   `obj_*` row's renderers with no sign that it is the export.
@@ -1063,7 +1090,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   process quits, Orca's table of held objective leases, and its host of
   objective sessions with the drafts typed to them. None of them is the only home of a fact: each
   holds running children or handles whose record is on disk, questions that a session declines as it
-  ends, or the current instance's `pi`, which each `session_start` replaces.
+  ends, or the current instance's `pi`, which each `session_start` replaces. Beside these,
+  `core/chat` keeps Pi's own drawing on the prototypes it dresses, under such a key.
 - Quitting closes Pi at once and asks nothing (`core/execution/quit.ts`). Every way to quit from
   the input goes through the editor's `quit`, which is Pi's own exit: `ctx.shutdown()` waits for
   the turn. `beginQuit` is called there, with the turn's abort, which comes before any stop, and
@@ -1207,7 +1235,9 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   each end it wherever it is, and no agent is launched after. An agent that failed as it was
   stopped is the runner's word that it may still run: `run` returns that, never the
   cancellation. It is `unowned`, in no journal,
-  and its row, whose title is `CallTitle`, draws in a room (`objectiveRenderers()`).
+  and its row (`agentRow`) draws in a room (`objectiveRenderers()`). The row is titled by the
+  call's `title` (`titleParameter`), which the model gives for the user alone: the agent is never
+  handed it, and a call without one, as an older chat has, is titled by its task's first words.
 - `session/version` alone says which Orca runs (`runningVersion`): the commit of the checkout the
   code was loaded from, read once per load of the extension and never again, since an update
   changes no code that runs. It is the session's status under `VERSION_STATUS`, which a hub hears
