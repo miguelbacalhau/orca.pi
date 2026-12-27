@@ -726,7 +726,7 @@ describe("/health status", () => {
     fs.rmSync(doctorQuestionFile(f.repo));
     expect(await askDoctorAgain(chat([]), { pi: f.pi }, f.repo)).toBe(false);
     expect(askedNow()).toBeUndefined();
-    expect(f.said().at(-1)).toEqual({
+    expect(f.said().at(-1)).toMatchObject({
       level: "quiet",
       text: expect.stringMatching(
         /^The proposed setup of \d{4}-\d\d-\d\d was dropped: the files it was made from changed on the main branch since\. \/health setup makes a new one\.$/,
@@ -817,6 +817,7 @@ describe("/health status", () => {
     expect(f.pi.appendEntry).toHaveBeenLastCalledWith("health:notice", {
       level: "quiet",
       text: "Declined: the proposed setup. Nothing was installed.",
+      closed: "Declined: the proposed setup. Nothing was installed.",
     });
     expect(
       vi
@@ -1640,7 +1641,7 @@ describe("/health status", () => {
       expect(fs.existsSync(checksFile(f.bare.root))).toBe(checksInstalled);
       // Checks that only run at a build's end start no build: no success line.
       if (checksInstalled)
-        expect(f.said().at(-1)).toEqual({
+        expect(f.said().at(-1)).toMatchObject({
           level: "warning",
           text: [
             "Installed 1 check (1 only at the end of a build). Builds still need a check that runs after each phase",

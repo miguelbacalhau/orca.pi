@@ -762,13 +762,10 @@ export async function runCommitCommand(
   const [subject = "", ...body] = message.split("\n");
   const headline = `Committed ${sha.slice(0, 7)} (${staged ? "what was staged" : "every pending change"}): ${subject}`;
   // A message nobody read before it was used is shown whole, with how to change it.
-  worktreeNotice(
-    pi,
-    drafted
-      ? [headline, ...body, "To change the message: git commit --amend"].join(
-          "\n",
-        )
-      : headline,
-    "success",
-  );
+  const says = drafted
+    ? [headline, ...body, "To change the message: git commit --amend"].join(
+        "\n",
+      )
+    : headline;
+  worktreeNotice(pi, says, "success", drafted ? { closed: says } : {});
 }

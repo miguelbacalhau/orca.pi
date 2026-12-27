@@ -1,15 +1,11 @@
 import {
   initTheme,
-  type ToolDefinition,
   ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createConversationView } from "../../../src/core/conversation/api.ts";
-import { ChipLines, chip } from "../../../src/core/notice/api.ts";
 import { type CallGroups, ReplyCalls } from "../../../src/core/shell/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
-import { OBJECTIVE } from "../../../src/workflows/orca/notice.ts";
 import {
   refusal,
   refusals,
@@ -22,6 +18,7 @@ import {
   objectivePresentation,
   registerHubRows,
   toolPresentation,
+  toolResult,
   writesLine,
 } from "../../../src/workflows/orca/renderers.ts";
 import {
@@ -30,6 +27,7 @@ import {
   plain,
   theme,
 } from "../../core/conversation/fixture.ts";
+import { drawnCall } from "../../core/shell/drawn.ts";
 
 beforeAll(() => initTheme("dark"));
 
@@ -38,7 +36,7 @@ function chatRow(
   renderers: unknown,
   args: unknown,
   result?: { text?: string; details?: unknown; isError?: boolean },
-  { partial = false, expanded = false } = {},
+  { partial = false, expanded = false, width = 60 } = {},
 ) {
   const component = new ToolExecutionComponent(
     "tool",
@@ -59,74 +57,68 @@ function chatRow(
       partial,
     );
   component.setExpanded(expanded);
-  return plain(component.render(60)).map((line) => line.trim());
+  // Without the empty row before it, which a row that is there has.
+  const [blank, ...rows] = plain(component.render(width));
+  expect(blank).toBe(rows.length ? "" : undefined);
+  return rows;
 }
 
 describe("an objective or hub tool's row", () => {
-  /** What the row says between its paddings. */
-  const row = (text: string, isError = false, isPartial = false) => {
-    const lines = chatRow(
-      toolPresentation("Look"),
-      {},
-      { text, isError },
-      { partial: isPartial },
-    );
-    // As Pi's own box: a row of spacing, then one of padding on either side.
-    expect([lines[0], lines[1], lines.at(-1)]).toEqual(["", "", ""]);
-    return lines.slice(2, -1);
-  };
-
-  it("has one empty row between its title and what came of it", () => {
-    const title = "OBJECTIVE  Look";
-    expect(row("Two objectives")).toEqual([title, "", "Two objectives"]);
-    expect(row("No such objective", true)).toEqual([
-      title,
-      "",
-      "No such objective",
-    ]);
-    expect(row("", false, true)).toEqual([title, "", "Working…"]);
-    expect(row("\n \nNo", true)).toEqual([title, "", "No"]);
-    expect(row(" \n", true)).toEqual([title]);
-    expect(row("")).toEqual([title]);
+  it("is there for a call that its session ended before, where another leaves none", () => {
+    // What it decided is said elsewhere once it did.
+    const settle = objectivePresentation("obj_settle");
+    const args = { id: "D1", answer: "yes" };
+    expect(drawnCall(settle, undefined, { args })).toEqual([]);
+    expect(drawnCall(settle, { details: {} }, { args })).toEqual([]);
+    for (const expanded of [false, true])
+      expect(drawnCall(settle, "lost", { args, expanded })).toEqual([
+        "",
+        " Obj    ! Settle · without a result",
+      ]);
   });
 
-  it("is the box Pi puts around a tool's renderers, colors and all", () => {
-    /** Every line as the terminal gets it, in each state a row goes through. */
-    const states = (definition: unknown) =>
-      [undefined, true, false].flatMap((partial) =>
-        [false, true].flatMap((isError) => {
-          const component = new ToolExecutionComponent(
-            "hub_look",
-            "1",
-            {},
-            {},
-            definition as never,
-            { requestRender: () => {} } as never,
-            "/r",
-          );
-          if (partial !== undefined)
-            component.updateResult(
-              { content: [{ type: "text", text: "Two\nobjectives" }], isError },
-              partial,
-            );
-          return [component.render(60), component.render(9)];
-        }),
-      );
-    // The same title and result in Pi's own shell, which only cannot draw nothing.
-    const boxed: Pick<ToolDefinition, "renderCall" | "renderResult"> = {
-      renderCall: (_args, theme) =>
-        new ChipLines(
-          `${chip(theme, OBJECTIVE)} `,
-          theme.fg("toolTitle", theme.bold("Look")),
-        ),
-      renderResult: (_output, { isPartial }, theme, context) =>
-        new Text(
-          `\n${theme.fg(context.isError ? "error" : "muted", context.isError || !isPartial ? "Two\nobjectives" : "Working…")}`,
-          0,
-          0,
-        ),
-    };
-    expect(states(toolPresentation("Look"))).toEqual(states(boxed));
+  it("is what came of the call, in one line, and only its label before that", () => {
+    const look = toolPresentation("obj_look", "Look");
+    const done = { details: { summary: "Two objectives\nOne is archived" } };
+    expect(chatRow(look, {})).toEqual([" Obj    … Look"]);
+    expect(chatRow(look, {}, {}, { partial: true })).toEqual([
+      " Obj    … Look",
+    ]);
+    expect(chatRow(look, {}, done)).toEqual([" Obj      Two objectives"]);
+    // Opened, whatever else it says.
+    expect(chatRow(look, {}, done, { expanded: true })).toEqual([
+      " Obj      Two objectives",
+      "          One is archived",
+    ]);
+    // What the model was told is never the row: an old result has only that.
+    expect(chatRow(look, {}, { text: "Saved" })).toEqual([" Obj      Look"]);
+  });
+
+  it("marks what the user has to see to, and says all of it", () => {
+    const { details } = toolResult(
+      {},
+      "Created · Two files · its session did not start: no model. To start it: /obj open two-files\nfeature/two-files",
+      { look: true },
+    );
+    expect(chatRow(hubPresentation("hub_new"), {}, { details })).toEqual([
+      " Obj    ! Created · Two files · its session did not start:",
+      "          no model. To start it: /obj open two-files",
+    ]);
+  });
+
+  it("says of a planning that was asked for no command in the row, which opened has it", () => {
+    const { details } = toolResult(
+      {},
+      "Planning Two files\nTo approve its plan: /obj open two-files",
+    );
+    const start = hubPresentation("hub_start");
+    expect(chatRow(start, {}, { details })).toEqual([
+      " Obj      Planning Two files",
+    ]);
+    expect(chatRow(start, {}, { details }, { expanded: true })).toEqual([
+      " Obj      Planning Two files",
+      "          To approve its plan: /obj open two-files",
+    ]);
   });
 
   it("keeps none of the rows drawn before it, and draws its result by itself too", () => {
@@ -154,54 +146,70 @@ describe("an objective or hub tool's row", () => {
       ),
     ).toEqual([]);
     expect(JSON.stringify(row)).not.toContain("lastComponent");
-    // As an export asks for it: the call first, drawn at once, then the result.
-    const plainest = {
-      ...theme,
-      style: (text: string) => text,
-      inverse: (text: string) => text,
-    } as unknown as typeof theme;
-    const context = {
-      state: {},
-      args: { write: {} },
-      outputPad: 1,
-      isPartial: false,
-      isError: false,
-      expanded: false,
-    };
-    const lines = (part?: { render(width: number): readonly string[] }) =>
-      plain(part?.render(60) ?? []).map((line) => line.trim());
-    expect(
-      lines(
-        tools.obj_update?.renderCall?.({} as never, plainest, context as never),
-      ),
-    ).toEqual(["", "OBJECTIVE  Update", ""]);
-    expect(
-      lines(
-        tools.obj_update?.renderResult?.(
-          { content: [], details: { summary: "Spec · R1 added" } },
-          { expanded: false, isPartial: false },
-          plainest,
-          context as never,
-        ),
-      ),
-    ).toEqual(["", "Spec · R1 added", ""]);
   });
 
-  it("is drawn before its result, and names the agents' models alone", () => {
-    expect(chatRow(toolPresentation("Look"), {})).toEqual([
-      "",
-      "",
-      "OBJECTIVE  Look",
-      "",
-    ]);
+  it("names the agents' models alone, and gives them up first", () => {
     const { tools } = objectiveRenderers();
-    const started = { summary: "Planning started", models: ["a/opus"] };
-    expect(chatRow(tools.obj_plan, {}, { details: started })[2]).toBe(
-      "OBJECTIVE  Plan · opus",
-    );
+    const details = { summary: "Planning started", models: ["a/opus"] };
+    const row = (width?: number) =>
+      chatRow(tools.obj_plan, {}, { details }, width ? { width } : {});
+    expect(row()).toEqual([" Obj      Planning started · opus"]);
+    expect(row(30)).toEqual([" Obj      Planning started"]);
     expect(
-      chatRow(tools.obj_plan, {}, { details: { summary: "Nothing planned" } }),
-    ).toEqual(["", "", "OBJECTIVE  Plan", "", "Nothing planned", ""]);
+      chatRow(
+        tools.obj_research,
+        {},
+        { details: { models: ["a/opus"] } },
+        { partial: true },
+      ),
+    ).toEqual([" Obj    … Research · opus"]);
+  });
+});
+
+describe("a message that carries the objective's context", () => {
+  const context = (details: object, expanded: boolean) => {
+    const message = objectiveRenderers().messages.get("orca:context");
+    const component = message?.(
+      { customType: "orca:context", details } as never,
+      { expanded, outputPad: 1 } as never,
+      theme,
+    );
+    return plain(component?.render(60) ?? []);
+  };
+
+  it("is one line until it is opened, but for a warning", () => {
+    const summary =
+      "Investigation 2 completed · Does /reload reset the settings of the terminal?";
+    expect(context({ summary }, false)).toEqual([
+      " Obj      Investigation 2 completed · Does /reload reset…",
+    ]);
+    expect(context({ summary }, true)).toHaveLength(2);
+    const failed = {
+      summary: "Audit failed",
+      more: "Is it all there?",
+      level: "warning",
+    };
+    expect(context(failed, false)).toEqual([" Obj    ! Audit failed"]);
+    expect(context(failed, true)).toEqual([
+      " Obj    ! Audit failed",
+      "          Is it all there?",
+    ]);
+  });
+
+  it("has the question of an older investigation, and no older instructions", () => {
+    const old = (summary: string) =>
+      context({ summary, request: "Does it reset?" }, true);
+    expect(old("Investigation 2 completed")).toEqual([
+      " Obj      Investigation 2 completed",
+      "          Does it reset?",
+    ]);
+    expect(old("Loaded · Two files")).toEqual([" Obj      Loaded · Two files"]);
+    // One that failed keeps all that it says, closed too.
+    const summary =
+      "Planning failed: the planner's plan broke the rules of a plan twice, so there is none. /obj start tries again.";
+    const failed = context({ summary, request: "Tell the user." }, false);
+    expect(failed[0]).toMatch(/^ Obj {4}! Planning failed/);
+    expect(failed.join(" ")).toMatch(/\/obj\s+start tries again\./);
   });
 });
 
@@ -237,10 +245,10 @@ describe("a row that only read or loaded instructions", () => {
     // One that approved nothing, and one that failed.
     expect(
       chatRow(tools.obj_start, {}, { details: { summary: "Build started" } }),
-    ).toEqual(["", "", "OBJECTIVE  Start", "", "Build started", ""]);
+    ).toEqual([" Obj      Build started"]);
     expect(
       chatRow(tools.obj_start, {}, { text: "No plan waits", isError: true }),
-    ).toEqual(["", "", "OBJECTIVE  Start", "", "No plan waits", ""]);
+    ).toEqual([" Obj    ✕ Start failed · No plan waits"]);
   });
 
   it("draws no row of a health signal, whose receipt is the model's", () => {
@@ -269,7 +277,9 @@ describe("a row that only read or loaded instructions", () => {
       {},
       { text: refusals.planUnseen.model, isError: true },
       { expanded: true },
-    ).join(" ");
+    )
+      .map((line) => line.trim())
+      .join(" ");
     expect(lines).toContain("your message was not sent with this plan");
     expect(lines).not.toContain("Do not try again");
     expect(lines).not.toContain("obj_start");
@@ -286,27 +296,39 @@ describe("a row that only read or loaded instructions", () => {
         healthToolPresentation("health_answer"),
         { reply: "install-both" },
         { text: refusals.doctorUnseen.model, isError: true },
-      ).slice(2, -1),
+      ),
     ).toEqual([
-      "HEALTH  Answer",
-      "",
-      "Nothing was installed: your message was not sent with the",
-      "proposed setup in front of you. Look at it in the chat,",
-      "then reply again.",
+      " Health ✕ Answer failed · Nothing was installed: your",
+      "          message was not sent with the proposed setup in",
+      "          front of you. Look at it in the chat, then reply",
+      "          again.",
     ]);
     // A look leaves no row, a fix and a mark one each.
     expect(
       chatRow(healthToolPresentation("health_look"), {}, { text: "{}" }),
     ).toEqual([]);
     expect(
-      chatRow(healthToolPresentation("health_fix"), { id: "setup" })[2],
-    ).toBe("HEALTH  Fix");
+      chatRow(healthToolPresentation("health_fix"), { id: "setup" }),
+    ).toEqual([" Health … Fix"]);
     expect(
       chatRow(healthToolPresentation("health_mark"), {
         mark: "done",
         id: "H-1",
-      })[2],
-    ).toBe("HEALTH  Mark");
+      }),
+    ).toEqual([" Health … Mark"]);
+  });
+
+  it("says all of a refusal that tells the user what to type, closed too", () => {
+    const text =
+      "P1 cannot resume: it moved.\ngit -C /w/two-files reset --soft abc\nThen /obj start goes on. Nothing was changed.";
+    for (const width of [100, 60])
+      expect(
+        chatRow(tools.obj_start, {}, { text, isError: true }, { width }),
+      ).toEqual([
+        " Obj    ✕ Start failed · P1 cannot resume: it moved.",
+        "          git -C /w/two-files reset --soft abc",
+        "          Then /obj start goes on. Nothing was changed.",
+      ]);
   });
 
   it("shows a write once its arguments name one, and never before", () => {
@@ -314,61 +336,57 @@ describe("a row that only read or loaded instructions", () => {
     expect(chatRow(tools.obj_update, {})).toEqual([]);
     expect(chatRow(tools.obj_update, { objective: "main:two" })).toEqual([]);
     expect(chatRow(tools.obj_update, { write: {} })).toEqual([
-      "",
-      "",
-      "OBJECTIVE  Update",
-      "",
+      " Obj    … Update",
     ]);
     const details = { summary: "Spec · R3, R4 added · G1 changed" };
     expect(
       chatRow(tools.obj_update, { write: { title: "T" } }, { details }),
-    ).toEqual(["", "", "OBJECTIVE  Update", "", details.summary, ""]);
-    // A saved row without details keeps what the model was told.
-    expect(
-      chatRow(tools.obj_update, { write: {} }, { text: "Saved" }).slice(2, -1),
-    ).toEqual(["OBJECTIVE  Update", "", "Saved"]);
-    expect(
-      chatRow(tools.obj_decide, {}, { text: "Saved", details: {} }).slice(
-        2,
-        -1,
-      ),
-    ).toEqual(["OBJECTIVE  Decision", "", "Saved"]);
+    ).toEqual([` Obj      ${details.summary}`]);
   });
 
-  it("says a failure in one line, and the whole error only when expanded", () => {
+  it("says a failure in its first sentence, and the whole error only when expanded", () => {
     const text =
       'Nothing was saved: requirements changed since you read it. Read again with obj_update {read: "objective"}, apply your change.\nThen write.';
     const failed = { text, isError: true };
     for (const args of [{ write: {} }, { read: "objective" }])
       expect(chatRow(tools.obj_update, args, failed)).toEqual([
-        "",
-        "Update failed · Nothing was saved: requirements changed",
-        "since you read it",
+        " Obj    ✕ Update failed · Nothing was saved: requirements",
+        "          changed since you read it",
       ]);
-    const open = chatRow(tools.obj_update, {}, failed, { expanded: true });
-    expect(open.slice(0, 3)).toEqual(chatRow(tools.obj_update, {}, failed));
-    expect(open.slice(3).join(" ")).toBe(text.replace("\n", " "));
-    expect(chatRow(tools.obj_decide, {}, failed)[1]).toMatch(
-      /^Decision failed · Nothing was saved/,
+    // What the model is to do about it is not for the user, opened neither.
+    expect(chatRow(tools.obj_update, {}, failed, { expanded: true })).toEqual([
+      " Obj    ✕ Update failed",
+      "          Nothing was saved: requirements changed since you",
+      "          read it.",
+    ]);
+    const long = "Not possible: P1 is built. P2 is not.\nChoose another.";
+    const open = chatRow(
+      tools.obj_update,
+      {},
+      { text: long, isError: true },
+      { expanded: true },
     );
+    expect(open[0]).toBe(" Obj    ✕ Update failed");
+    expect(
+      open
+        .slice(1)
+        .map((line) => line.trim())
+        .join(" "),
+    ).toBe(long.replace("\n", " "));
     expect(
       chatRow(tools.obj_context, {}, { text: "No objective", isError: true }),
-    ).toEqual(["", "Context failed · No objective"]);
+    ).toEqual([" Obj    ✕ Context failed · No objective"]);
     expect(chatRow(tools.obj_settle, {}, { text: " ", isError: true })).toEqual(
-      ["", "Settle failed"],
+      [" Obj    ✕ Settle failed"],
     );
-    const long = chatRow(
-      tools.obj_decide,
-      {},
-      { text: "x".repeat(400), isError: true },
+    // What the user acts through says all of its first line.
+    expect(
+      chatRow(tools.obj_start, {}, failed)
+        .map((line) => line.trim())
+        .join(" "),
+    ).toBe(
+      "Obj    ✕ Start failed · Nothing was saved: requirements changed since you read it.",
     );
-    expect(long.join("")).toMatch(/^Decision failed ·\s?x{99}…$/);
-    // What the user acts through says its error in full.
-    expect(chatRow(tools.obj_start, {}, failed).slice(2, 5)).toEqual([
-      "OBJECTIVE  Start",
-      "",
-      "Nothing was saved: requirements changed since you read it.",
-    ]);
   });
 });
 
@@ -382,13 +400,12 @@ describe("the hub's tools", () => {
     expect(chatRow(look, {}, found, { expanded: true })).toEqual([]);
     const failed = { text: "No objective nope. More.", isError: true };
     expect(chatRow(look, {}, failed)).toEqual([
-      "",
-      "Look failed · No objective nope",
+      " Obj    ✕ Look failed · No objective nope",
     ]);
     // What acts keeps its row.
-    expect(chatRow(hubPresentation("hub_send"), {})[2]).toBe(
-      "OBJECTIVE  Message",
-    );
+    expect(chatRow(hubPresentation("hub_send"), {})).toEqual([
+      " Obj    … Message",
+    ]);
   });
 
   it("draw in a chat Pi made before the session registered them", () => {
@@ -402,13 +419,13 @@ describe("the hub's tools", () => {
     expect(chatRow(resolver?.("hub_look", none), {}, { text: "{}" })).toEqual(
       [],
     );
-    expect(chatRow(resolver?.("hub_start", none), {})[2]).toBe(
-      "OBJECTIVE  Start",
-    );
-    // What a chat from before the reply's tool was renamed has of it draws as it did.
+    expect(chatRow(resolver?.("hub_start", none), {})).toEqual([
+      " Obj    … Start",
+    ]);
+    // What a chat from before the reply's tool was renamed has of it.
     expect(
-      chatRow(resolver?.("orca_doctor", none), { reply: "decline" })[2],
-    ).toBe("ORCA  Doctor");
+      chatRow(resolver?.("orca_doctor", none), { reply: "decline" }),
+    ).toEqual([" Orca   … Doctor"]);
     // Another tool, and one that is registered, are left alone.
     expect(resolver?.("bash", none)).toBeUndefined();
     const own = {};
@@ -418,85 +435,17 @@ describe("the hub's tools", () => {
 
 describe("objective calls in a row", () => {
   const { tools } = objectiveRenderers();
-  const result = (summary: string, model = "a/opus") => ({
-    content: [{ type: "text" as const, text: "{}" }],
-    details: { summary, models: [model] },
-    isError: false,
-  });
-
-  it("join as one row with a line each", () => {
-    expect(
-      tools.obj_investigate?.join?.([result("One"), result("Two")]),
-    ).toMatchObject({ details: { summary: "One\nTwo", models: ["a/opus"] } });
-    expect(tools.obj_context?.join).toBeUndefined();
-    // What writes the objective shares a row per reply instead.
-    for (const name of ["obj_decide", "obj_update"]) {
-      expect(tools[name]?.join).toBeUndefined();
+  it("share a row where they write the objective, and only there", () => {
+    for (const name of ["obj_decide", "obj_update"])
       expect(tools[name]?.grouped?.kind).toBe("objective writes");
-    }
     expect(tools.obj_update?.grouped?.counts({ read: "objective" })).toBe(
       false,
     );
     expect(tools.obj_update?.grouped?.counts({ write: {} })).toBe(true);
+    expect(tools.obj_investigate?.grouped).toBeUndefined();
   });
 
-  it("stay apart when another model made one", () => {
-    expect(
-      tools.obj_investigate?.join?.([result("One"), result("Two", "a/fable")]),
-    ).toBeUndefined();
-  });
-
-  it("keep a reader in place, under one title and one empty row", async () => {
-    // From each row of the second call, which is about to join the first:
-    // until its result is there, it is the row of a call that was cut off.
-    for (const down of [0, 1]) {
-      const session = new FakeSession();
-      const c = follow(session);
-      await c.attach(session);
-      const view = createConversationView(c, {
-        requestRender: () => {},
-        renderers: objectiveRenderers(),
-      });
-      const seen = (height = 12) =>
-        plain(view.render(60, height, theme)).map((line) => line.trim());
-      const decided = (toolCallId: string, summary: string) =>
-        session.message({
-          role: "toolResult",
-          toolCallId,
-          toolName: "obj_investigate",
-          ...result(summary),
-        });
-      session.reply("", ["c1", "obj_investigate", {}]);
-      decided("c1", "One");
-      session.reply("", ["c2", "obj_investigate", {}]);
-      session.emit("message_start", {
-        message: { role: "assistant", content: [] },
-      });
-      session.delta("text_start", 0);
-      const lines = Array.from({ length: 50 }, (_, i) => `a${i}`);
-      session.delta("text_delta", 0, { delta: lines.join("\n\n") });
-      seen();
-      view.toStart();
-      // Past the first call: its spacing, paddings, title, empty row and line.
-      view.scrollBy(6 + down);
-      const at = seen().indexOf("a0");
-      expect(at).toBe(7 - down);
-      decided("c2", "Two");
-      expect(seen().indexOf("a0")).toBe(at);
-      expect(view.following).toBe(false);
-      view.toStart();
-      expect(seen().slice(2, 7)).toEqual([
-        "OBJECTIVE  Investigate · opus",
-        "",
-        "One",
-        "Two",
-        "",
-      ]);
-      view.dispose();
-    }
-  });
-
-  it("join over a call between them that draws nothing, which leaves no row", async () => {
+  it("share it over a call between them that draws nothing, which leaves no row", async () => {
     type Call = [
       id: string,
       name: string,
@@ -567,14 +516,14 @@ describe("objective calls in a row", () => {
     // Row for row what the two writes alone leave.
     expect(quiet).toEqual(await shown([first, second]));
     // One line for both, with no box around it.
-    const at = quiet.indexOf("OBJECTIVE  Spec · R1 added · G1 changed");
+    const at = quiet.indexOf("Obj      Spec · R1 added · G1 changed");
     expect(quiet.slice(at - 1, at + 3)).toEqual([
       "",
-      "OBJECTIVE  Spec · R1 added · G1 changed",
+      "Obj      Spec · R1 added · G1 changed",
       "",
       "Done",
     ]);
-    expect(quiet.filter((row) => row.includes("OBJECTIVE"))).toHaveLength(1);
+    expect(quiet.filter((row) => row.startsWith("Obj"))).toHaveLength(1);
     expect(await shown([])).toEqual(
       await shown([["c0", "obj_interview", {}, "Interview · the whole spec"]]),
     );
@@ -586,15 +535,15 @@ describe("objective calls in a row", () => {
     );
     expect(
       await shown([["c0", "obj_start", {}, "Build started · P1"]]),
-    ).toEqual(
-      expect.arrayContaining(["OBJECTIVE  Start", "Build started · P1"]),
-    );
+    ).toContain("Obj      Build started · P1");
     const failed = await shown([first], true);
-    const line = failed.indexOf("Update failed · Objective two is archived");
+    const line = failed.indexOf(
+      "Obj    ✕ Update failed · Objective two is archived",
+    );
     expect(failed.slice(line - 2, line + 3)).toEqual([
-      "OBJECTIVE  Spec · R1 added",
+      "Obj      Spec · R1 added",
       "",
-      "Update failed · Objective two is archived",
+      "Obj    ✕ Update failed · Objective two is archived",
       "",
       "Done",
     ]);
@@ -611,9 +560,7 @@ describe("objective calls in a row", () => {
     const rows = () =>
       plain(view.render(100, 60, theme))
         .map((line) => line.trim())
-        .filter(
-          (line) => line.includes("OBJECTIVE") || line.includes("failed"),
-        );
+        .filter((line) => line.startsWith("Obj"));
     const wrote = (
       id: string,
       name: string,
@@ -635,7 +582,7 @@ describe("objective calls in a row", () => {
     session.user("Go");
     // One alone keeps saying what was decided.
     wrote("c1", "obj_decide", "D2 decided · Keep the old flag");
-    expect(rows()).toEqual(["OBJECTIVE  D2 decided · Keep the old flag"]);
+    expect(rows()).toEqual(["Obj      D2 decided · Keep the old flag"]);
     session.reply("Then the others.");
     wrote("c2", "obj_decide", "D3 decided · No");
     wrote("c3", "obj_update", "Spec · R4 added · G1 changed");
@@ -644,14 +591,14 @@ describe("objective calls in a row", () => {
     wrote("c6", "obj_update", "Spec · R5 added · title changed");
     wrote("c7", "obj_decide", "", true);
     expect(rows()).toEqual([
-      "OBJECTIVE  D2, D3, D4 decided · D6 open · R4, R5 added · G1 changed · title changed · 1 failed",
+      "Obj      D2, D3, D4 decided · D6 open · 1 failed · R4, R5 added · G1 changed · title changed",
     ]);
     // The next reply has its own row; one that failed alone says why.
     session.user("And");
     wrote("c8", "obj_decide", "", true);
     expect(rows()).toEqual([
-      "OBJECTIVE  D2, D3, D4 decided · D6 open · R4, R5 added · G1 changed · title changed · 1 failed",
-      "Decision failed · Refused",
+      "Obj      D2, D3, D4 decided · D6 open · 1 failed · R4, R5 added · G1 changed · title changed",
+      "Obj    ✕ Decision failed · Refused",
     ]);
     // Opened, every one is there in full.
     view.setToolsExpanded(true);
@@ -714,14 +661,17 @@ describe("what several writes of a reply came to", () => {
 describe("the writes of a reply in Pi's own chat", () => {
   it("share the row of the last, and hear each result as its row gets it", () => {
     const replies = new ReplyCalls();
+    let running = true;
     const groups: CallGroups = {
-      of: (id) => replies.of(id, false),
+      of: (id) => replies.of(id, running),
       drawn: (id, row) => {
         replies.expand(id, row.expanded);
         replies.call(id);
       },
-      noted: (id, details) =>
-        replies.note(id, (details as { summary: string }).summary),
+      noted: (id, details) => {
+        replies.came(id);
+        replies.note(id, (details as { summary: string }).summary);
+      },
     };
     const made = (id: string, summary: string, waiting: string) => {
       const component = new ToolExecutionComponent(
@@ -742,23 +692,24 @@ describe("the writes of a reply in Pi's own chat", () => {
       });
       return { component, drawn };
     };
-    const first = made("1", "D1 decided · Yes", "OBJECTIVE  Decision…");
-    expect(first.drawn()).toEqual(["", "OBJECTIVE  D1 decided · Yes"]);
+    const first = made("1", "D1 decided · Yes", "Obj    … Decision");
+    expect(first.drawn()).toEqual(["", "Obj      D1 decided · Yes"]);
     // While the next one runs, the row says what the reply wrote so far.
-    const second = made("2", "D2 open · Which?", "OBJECTIVE  D1 decided · Yes");
+    const second = made("2", "D2 open · Which?", "Obj    … D1 decided · Yes");
     expect(first.drawn()).toEqual([]);
-    expect(second.drawn()).toEqual(["", "OBJECTIVE  D1 decided · D2 open"]);
+    running = false;
+    expect(second.drawn()).toEqual(["", "Obj      D1 decided · D2 open"]);
     // A click on the row opens them all.
     second.component.setExpanded(true);
     expect(first.drawn().join("\n")).toContain("D1 decided · Yes");
     expect(second.drawn().join("\n")).toContain("D2 open · Which?");
-    // Without anybody who groups them, each is the row it was.
+    // Without anybody who groups them, each is a row.
     expect(
       chatRow(
         objectivePresentation("obj_decide"),
         {},
         { details: { summary: "D1 decided · Yes" } },
-      ).slice(2, 5),
-    ).toEqual(["OBJECTIVE  Decision", "", "D1 decided · Yes"]);
+      ),
+    ).toEqual([" Obj      D1 decided · Yes"]);
   });
 });

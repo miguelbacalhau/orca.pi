@@ -479,14 +479,16 @@ describe("a build's last message", () => {
       own(1, "finding", { behavior: true }),
       own(2, "round"),
     ]);
-    expect(closed(now, "completed")).toEqual(["Finished · Two files"]);
+    expect(closed(now, "completed")).toEqual([
+      "Finished, verified · Two files",
+    ]);
     // Only where the chat lacks the row of one of them is their number said.
     expect(closed(now, "completed", false)).toEqual([
-      "Finished · Two files",
+      "Finished, verified · Two files",
       "Decided for you: 1, and 1 more round of fixes",
     ]);
     expect(closed(records([done(1)], passed), "completed", false)).toEqual([
-      "Finished · Two files",
+      "Finished, verified · Two files",
     ]);
   });
   it("keeps what is wrong in the closed row: what is unverified and how to run it again, why it stopped", () => {

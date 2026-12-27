@@ -1,20 +1,27 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { announce, type NoticeSource } from "../../core/notice/api.ts";
+import { announce, type RowSource } from "../../core/notice/api.ts";
 import {
   type NotificationSource,
   selectIn,
 } from "../../core/notifications/api.ts";
 import type { LiveAgent } from "../../core/subagents/api.ts";
-import { ONE_DARK } from "../../core/theme/api.ts";
+import { AGENT_COLOR, type ModeColor, ONE_DARK } from "../../core/theme/api.ts";
 import { type AgentsSource, liveSource } from "./source.ts";
 
 /**
- * The agents voice: pink, else pi's periwinkle. The agents mode draws its box in the same color, so a
- * row of the notifications reads as the mode that holds the transcript.
+ * The color of the agents mode, else pi's periwinkle: of its box, and of what
+ * the notifications say of an agent, which so reads as the mode that holds
+ * its transcript.
  */
-export const AGENTS: NoticeSource = {
-  name: "agents",
-  color: { hue: ONE_DARK.pink, fallback: "thinkingMedium" },
+export const AGENTS_COLOR: ModeColor = {
+  hue: ONE_DARK.pink,
+  fallback: "thinkingMedium",
+};
+
+/** Who says in the chat that an agent failed. */
+export const AGENTS: RowSource = {
+  name: "Agent",
+  color: AGENT_COLOR,
 };
 
 /** The entry type of a failed subagent's line in the transcript. */
@@ -64,7 +71,7 @@ export function failures(
   let last = "";
   return {
     name: "agent",
-    color: AGENTS.color,
+    color: AGENTS_COLOR,
     list: () => {
       const agents = failed();
       last = ids(agents);

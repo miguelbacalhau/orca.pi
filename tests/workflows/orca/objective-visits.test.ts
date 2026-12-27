@@ -2509,7 +2509,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   launch.pi = PI;
   visits.enter(f.repo, a);
   await vi.waitFor(
-    () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
+    () => expect(screen()).toMatch(/Created · from the hub[\s\S]*ok/),
     { interval: 50 },
   );
   await own.send(
@@ -2562,7 +2562,7 @@ describe("/obj in a hub", () => {
       await pi.runtime.session.reload();
       expect(room().id).toBe(id);
       await vi.waitFor(
-        () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
+        () => expect(screen()).toMatch(/Created · from the hub[\s\S]*ok/),
         { interval: 50 },
       );
       expect(pi.requests).toEqual([]);
@@ -3308,7 +3308,7 @@ describe("/obj in a hub", () => {
       for (const slug of ["cache-answers", "retry-uploads"]) {
         await pi.say(`/obj open ${slug}`);
         await vi.waitFor(
-          () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
+          () => expect(screen()).toMatch(/Created · from the hub[\s\S]*ok/),
           { interval: 50 },
         );
       }

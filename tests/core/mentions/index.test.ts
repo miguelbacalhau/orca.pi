@@ -9,7 +9,6 @@ import type {
   InputEvent,
   InputEventResult,
   MessageRenderer,
-  Theme,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -19,6 +18,7 @@ import {
   showQuestion,
 } from "../../../src/core/answers/api.ts";
 import mentionsExtension from "../../../src/core/mentions/index.ts";
+import { theme } from "../conversation/fixture.ts";
 
 let cwd: string;
 
@@ -189,47 +189,46 @@ describe("mentions wiring", () => {
     );
   });
 
-  it("renders one muted line per file, never the content", () => {
+  it("renders the files as one row, and never the content", () => {
     const { renderers } = wired();
-    const fg = vi.fn((_color: string, text: string) => text);
-    const theme = { fg } as unknown as Theme;
-
-    const component = renderers.get("mentions")?.(
-      {
-        role: "custom",
-        customType: "mentions",
-        content: "<file>secret</file>",
-        display: true,
-        timestamp: 0,
-        details: {
-          files: [
-            {
-              path: "src/index.ts",
-              kind: "text",
-              lines: 212,
-              truncated: false,
-            },
-            { path: "big.log", kind: "text", lines: 2000, truncated: true },
-            { path: "src/", kind: "directory", lines: 1, truncated: false },
-            { path: "shot.png", kind: "image", lines: 0, truncated: false },
-          ],
-        },
-      },
-      { expanded: true, outputPad: 2, keyText: () => "", keyHint: () => "" },
-      theme,
-    );
-
+    const text = (path: string, lines: number, more: object = {}) => ({
+      ...{ path, kind: "text", lines, truncated: false },
+      ...more,
+    });
+    const rows = (files: object[], expanded = false) =>
+      renderers
+        .get("mentions")?.(
+          {
+            role: "custom",
+            customType: "mentions",
+            content: "<file>secret</file>",
+            display: true,
+            timestamp: 0,
+            details: { files },
+          },
+          { expanded, outputPad: 2, keyText: () => "", keyHint: () => "" },
+          theme,
+        )
+        ?.render(80);
     // Indented by pi's own output padding.
-    const lines = component?.render(80).map((line) => line.trimEnd());
-    expect(lines).toEqual([
-      "  ⎿ loaded src/index.ts (212 lines)",
-      "  ⎿ loaded big.log (2000 lines) (truncated)",
-      "  ⎿ loaded src/ (1 entry)",
-      "  ⎿ loaded shot.png (image)",
+    expect(rows([text("src/index.ts", 212)])).toEqual([
+      "  File     src/index.ts · 212 lines",
     ]);
-    expect(fg).toHaveBeenCalledWith(
-      "muted",
-      expect.stringContaining("⎿ loaded"),
-    );
+    const files = [
+      text("src/index.ts", 212),
+      text("big.log", 2000, { truncated: true }),
+      text("src/", 1, { kind: "directory" }),
+      text("shot.png", 0, { kind: "image" }),
+    ];
+    expect(rows(files)).toEqual([
+      "  File     4 files · index.ts, big.log, src, 1 more",
+    ]);
+    expect(rows(files, true)).toEqual([
+      "  File     4 files",
+      "           src/index.ts · 212 lines",
+      "           big.log · 2000 lines · only its start was loaded",
+      "           src/ · 1 entry",
+      "           shot.png · image",
+    ]);
   });
 });

@@ -15,7 +15,6 @@ const theme = {
   italic: plain,
   underline: plain,
   strikethrough: plain,
-  inverse: plain,
   style: plain,
 } as unknown as Theme;
 const details = Array.from(
@@ -24,13 +23,13 @@ const details = Array.from(
 ).join("\n");
 
 describe("document entry", () => {
-  it("hangs the Markdown under an Orca-chip title and fits the width", () => {
+  it("hangs the Markdown right under an Orca title and fits the width", () => {
     const rows = renderDocument(
       theme,
       { title: "Approve and run Orca", summary: "## Title\n\nSome **bold**" },
       false,
     ).render(40);
-    expect(rows[0]).toContain("ORCA");
+    expect(rows[0]).toMatch(/^ Orca {2}/);
     expect(rows[0]).toContain("Approve and run Orca");
     const text = rows.join("\n");
     expect(text).toContain("Some bold");
@@ -40,22 +39,22 @@ describe("document entry", () => {
     expect(rows.every((row) => visibleWidth(row) <= 40)).toBe(true);
   });
 
-  it("wears the OBJECTIVE chip for an objective's document, and ORCA otherwise", () => {
+  it("is the objective's for an objective's document, and Orca's otherwise", () => {
     const head = (source?: "orca" | "objective" | "health") =>
       renderDocument(
         theme,
         { title: "Plan", summary: "Body", ...(source ? { source } : {}) },
         false,
       ).render(80)[0];
-    expect(head("objective")).toContain("OBJECTIVE");
-    expect(head("orca")).toContain("ORCA");
-    expect(head("orca")).not.toContain("OBJECTIVE");
-    // A question of the setup, and one asked before health had its chip.
-    expect(head("health")).toContain("HEALTH");
-    expect(head("health")).not.toContain("ORCA");
+    expect(head("objective")).toMatch(/^ Obj {2}/);
+    expect(head("orca")).toMatch(/^ Orca {2}/);
+    expect(head("orca")).not.toMatch(/^ Obj {2}/);
+    // A question of the setup, and one asked before health had a voice.
+    expect(head("health")).toMatch(/^ Health /);
+    expect(head("health")).not.toMatch(/^ Orca {2}/);
   });
 
-  it("renders an old entry without a source with the ORCA chip", () => {
+  it("renders an old entry without a source as Orca's", () => {
     const registerEntryRenderer = vi.fn();
     registerDocuments({ registerEntryRenderer } as unknown as ExtensionAPI);
     const [, render] = registerEntryRenderer.mock.calls[0];
@@ -64,8 +63,8 @@ describe("document entry", () => {
       { expanded: false },
       theme,
     ).render(80);
-    expect(rows[0]).toContain("ORCA");
-    expect(rows[0]).not.toContain("OBJECTIVE");
+    expect(rows[0]).toMatch(/^ Orca {2}/);
+    expect(rows[0]).not.toMatch(/^ Obj {2}/);
     for (const source of ["elsewhere", ["health"], { toString: null }, 1])
       expect(
         render(
@@ -76,7 +75,7 @@ describe("document entry", () => {
       ).toBeUndefined();
   });
 
-  it("fits every row to widths below the chip's own", () => {
+  it("fits every row to widths below the label's own", () => {
     for (const expanded of [false, true])
       for (let width = 0; width < 16; width++) {
         const rows = renderDocument(
@@ -97,7 +96,7 @@ describe("document entry", () => {
     const data = { title: "Spec", summary: "Short summary", details };
     const collapsed = renderDocument(theme, data, false).render(80).join("\n");
     expect(collapsed).toContain("Short summary");
-    expect(collapsed).toContain("ctrl+o expands the full document");
+    expect(collapsed).toContain("ctrl+o shows all of it");
     expect(collapsed).not.toContain("Requirement 1");
     const expanded = renderDocument(theme, data, true).render(80).join("\n");
     expect(expanded).toContain("Requirement 50");
@@ -125,7 +124,7 @@ describe("document entry", () => {
       false,
     ).render(80);
     expect(rows.map((row) => row.trim()).filter(Boolean)).toEqual([
-      "ORCA  Plan",
+      "Orca     Plan",
       ...titles.map((title, n) => `P${n + 1} ${title}`),
     ]);
   });
@@ -143,19 +142,18 @@ describe("document entry", () => {
       false,
     ).render(80);
     expect(rows.map((row) => row.trimEnd())).toEqual([
-      "  OBJECTIVE  Plan for Two files",
+      " Obj      Plan for Two files",
+      "          P1 Create a",
+      "          P2 Create b",
       "",
-      "             P1 Create a",
-      "             P2 Create b",
-      "",
-      "             Build it, or tell me what to change.",
+      "          Build it, or tell me what to change.",
     ]);
     // Any other document says how to read the rest of it.
     expect(
       renderDocument(theme, { title: "Spec", summary: "Short", details }, false)
         .render(80)
         .join("\n"),
-    ).toContain("ctrl+o expands the full document");
+    ).toContain("ctrl+o shows all of it");
   });
 
   it("registers a renderer that skips malformed data", () => {

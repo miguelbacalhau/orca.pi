@@ -2,10 +2,10 @@ import type {
   ExtensionAPI,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { plainText } from "../../core/layout/api.ts";
-import { type NoticeLevel, renderNotice } from "../../core/notice/api.ts";
+import { Lines, type RowMark, rowParts } from "../../core/notice/api.ts";
+import { type Call, callRenderers } from "../../core/shell/api.ts";
 import { resolveScratch, resolveWorktree } from "../../core/worktree/api.ts";
 import { userBehind } from "../origin/api.ts";
 import { runWorktreeCommand } from "./commands.ts";
@@ -16,48 +16,67 @@ import { refreshWorktrees } from "./store.ts";
 /** The tool by which the hub's model adds or removes a worktree, on the user's word. */
 export const WORKTREE_TOOL = "git_worktree";
 
-/** A row that draws nothing, and so takes no space. */
-const NOTHING: Component = { render: () => [], invalidate() {} };
+/** The mark of what a git tool says for the user. */
+const MARKS: Record<string, RowMark> = {
+  success: "done",
+  warning: "look",
+  error: "failed",
+};
 
 /**
- * How a call of a git tool draws: nothing while it runs or where the command
- * it ran said what came of it in the chat, else one row in git's voice with
- * what the user is to know. `failed` begins the row of a call that threw.
- * What the model is told is never the row.
+ * How a call of the git tool `tool` draws: nothing while it runs or where the
+ * command it ran said what came of it in the chat, else one row in git's voice
+ * with what the user is to know. `label` names what it is about, and `failed`
+ * begins the row of a call that threw. What the model is told is never the row.
  */
 export function gitToolPresentation(
+  tool: string,
+  label: string,
   failed: string,
 ): Pick<ToolDefinition, "renderShell" | "renderCall" | "renderResult"> {
-  return {
-    renderShell: "self",
-    renderCall: () => NOTHING,
-    renderResult: (output, { isPartial }, theme, context) => {
-      if (isPartial) return NOTHING;
-      const details = output.details as
-        | { user?: unknown; level?: unknown; told?: unknown }
-        | undefined;
-      if (context?.isError)
-        return renderNotice(theme, GIT, {
-          level: "error",
-          text: `${failed}: ${plainText(
-            output.content
-              .map((part) => (part.type === "text" ? part.text : ""))
-              .join("\n"),
-          ).trim()}`,
-        });
-      if (details?.told === true || typeof details?.user !== "string")
-        return NOTHING;
-      return renderNotice(theme, GIT, {
-        level: (details.level as NoticeLevel | undefined) ?? "info",
-        text: plainText(details.user),
-      });
-    },
+  const said = ({ state, result }: Call) => {
+    const { user, level, told } = (result?.details ?? {}) as {
+      user?: unknown;
+      level?: unknown;
+      told?: unknown;
+    };
+    const text =
+      state === "failed"
+        ? `${failed}: ${result?.text}`
+        : told !== true && typeof user === "string"
+          ? user
+          : "";
+    const [first = "", ...rest] = plainText(text).trim().split("\n");
+    const mark = MARKS[state === "failed" ? "error" : String(level)];
+    return { first, rest, mark: mark && { mark } };
   };
+  return callRenderers({
+    tool,
+    source: GIT,
+    hidden: (call) =>
+      call.state === "runs" || (call.state === "came" && !said(call).first),
+    one(call, opened) {
+      if (call.state === "lost")
+        return { text: label, details: ["check with /git"] };
+      const { first, rest, mark } = said(call);
+      return {
+        ...rowParts(first),
+        ...mark,
+        ...(opened ? {} : { under: rest }),
+      };
+    },
+    result: (_result, _options, theme, _context, call) =>
+      new Lines(said(call).rest.map((line) => theme.fg("muted", line))),
+  });
 }
 
 /** How a `git_worktree` call draws. */
 export const worktreeToolPresentation = () =>
-  gitToolPresentation("Adding or removing the worktree failed");
+  gitToolPresentation(
+    WORKTREE_TOOL,
+    "Worktree",
+    "Adding or removing the worktree failed",
+  );
 
 /** A refusal: what the model is told, and what the user's row says. */
 const refused = (model: string, user: string) => ({

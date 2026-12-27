@@ -7,19 +7,20 @@ import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
   announce,
-  ChipLines,
   chip,
   errorMessage,
-  type NoticeSource,
+  type NoticeLevel,
+  type RowSource,
   registerNotices,
+  renderList,
   renderNotice,
   shownNotice,
 } from "../../../src/core/notice/api.ts";
 import { ONE_DARK } from "../../../src/core/theme/api.ts";
 import { styleThrough } from "../theme/stub.ts";
 
-const ORCA: NoticeSource = {
-  name: "orca",
+const ORCA: RowSource = {
+  name: "Orca",
   color: { hue: ONE_DARK.magenta, fallback: "customMessageLabel" },
 };
 
@@ -57,76 +58,68 @@ describe("chip", () => {
   });
 });
 
-describe("ChipLines", () => {
-  it("hangs wraps and detail under the headline's first column", () => {
-    const lines = new ChipLines("[ORCA] ", "one two three", ["detail"], 1);
-    expect(lines.render(16)).toEqual([
-      " [ORCA] one two",
-      "        three",
-      "        detail",
-    ]);
-  });
-
-  it("drops the pad, then the lead, rather than draw past a narrow width", () => {
-    const lines = new ChipLines("[ORCA] ", "one two three", ["detail"], 1);
-    expect(lines.render(12)).toEqual([" one two", " three", " detail"]);
-    expect(lines.render(2)).toEqual([
-      "on",
-      "e",
-      "tw",
-      "o",
-      "th",
-      "re",
-      "e",
-      "de",
-      "ta",
-      "il",
-    ]);
-    for (let width = 0; width < 16; width++)
-      for (const row of lines.render(width))
-        expect(visibleWidth(row)).toBeLessThanOrEqual(width);
-  });
-});
-
 describe("renderNotice", () => {
-  it("leads with the chip, then the level's glyph, and dims the detail", () => {
-    const rows = renderNotice(tagged, ORCA, {
-      level: "error",
-      text: "Recovery required\nlock held",
-    }).render(200);
-    expect(rows).toEqual([
-      " *[<magenta> ORCA </>]* <error>✕</> <error>Recovery required</>",
-      `${" ".repeat(36)}<muted>lock held</>`,
+  const rows = (
+    data: Parameters<typeof renderNotice>[2],
+    expanded = false,
+    width = 100,
+    theme = plain,
+  ) => [...renderNotice(theme, ORCA, data, expanded).render(width)];
+
+  it("is a row of its source with the level's mark, and what may give way muted", () => {
+    const styled = (level: NoticeLevel) =>
+      rows({ level, text: "Opened #41 · Rows · draft" }, false, 200, tagged);
+    const label = " *<magenta>Orca</>*   ";
+    const said = "<text>Opened #41 · Rows</><muted> · draft</>";
+    expect(styled("info")).toEqual([`${label}  ${said}`]);
+    expect(styled("success")).toEqual([`${label}<success>✓</> ${said}`]);
+    expect(styled("warning")).toEqual([`${label}<warning>!</> ${said}`]);
+    expect(styled("error")).toEqual([`${label}<error>✕</> ${said}`]);
+    expect(styled("quiet")).toEqual([
+      `${label}  <dim>Opened #41 · Rows</><dim> · draft</>`,
     ]);
   });
 
-  it("gives info no glyph and success a green check over plain text", () => {
-    expect(
-      renderNotice(tagged, ORCA, {
-        level: "info",
-        text: "Run selected",
-      }).render(200),
-    ).toEqual([" *[<magenta> ORCA </>]* <text>Run selected</>"]);
-    expect(
-      renderNotice(tagged, ORCA, {
-        level: "success",
-        text: "Run complete",
-      }).render(200),
-    ).toEqual([" *[<magenta> ORCA </>]* <success>✓</> <text>Run complete</>"]);
+  it("is one line of an outcome until it is opened, and then all of it", () => {
+    const data = {
+      level: "success",
+      text: "Removed one and its saved sessions of it\nThe branch is kept",
+    } as const;
+    expect(rows(data)).toEqual([
+      " Orca   ✓ Removed one and its saved sessions of it",
+    ]);
+    expect(rows(data, false, 40)).toEqual([
+      " Orca   ✓ Removed one and its saved…",
+    ]);
+    expect(rows(data, true, 40)).toEqual([
+      " Orca   ✓ Removed one and its saved",
+      "          sessions of it",
+      "          The branch is kept",
+    ]);
   });
 
-  it("draws a quiet notice dim and without a glyph", () => {
+  it("is all of what went wrong, and of what its owner has read whole", () => {
     expect(
-      renderNotice(tagged, ORCA, {
-        level: "quiet",
-        text: "Declined: Install worktree provisioning",
-      }).render(200),
+      rows({ level: "warning", text: "Run blocked\nSee report.md" }),
+    ).toEqual([" Orca   ! Run blocked", "          See report.md"]);
+    expect(
+      rows(
+        {
+          level: "info",
+          text: "Open it as shown, with all of this?\nThe whole body",
+          closed: "Open it as shown, with all of this?\nReply to open it",
+        },
+        false,
+        40,
+      ),
     ).toEqual([
-      " *[<magenta> ORCA </>]* <dim>Declined: Install worktree provisioning</>",
+      " Orca     Open it as shown, with all of",
+      "          this?",
+      "          Reply to open it",
     ]);
   });
 
-  it("fits every row to widths below the chip's own", () => {
+  it("fits every row to widths below the label's own", () => {
     for (const level of [
       "info",
       "success",
@@ -135,19 +128,40 @@ describe("renderNotice", () => {
       "quiet",
     ] as const)
       for (let width = 0; width < 16; width++)
-        for (const row of renderNotice(plain, ORCA, {
-          level,
-          text: "Recovery required\nlock held by pid 42",
-        }).render(width))
+        for (const row of rows(
+          { level, text: "Recovery required\nlock held by pid 42" },
+          true,
+          width,
+        ))
           expect(visibleWidth(row)).toBeLessThanOrEqual(width);
   });
+});
 
-  it("aligns the detail under the headline past the glyph", () => {
-    const rows = renderNotice(plain, ORCA, {
-      level: "warning",
-      text: "Run blocked\nreport.md",
-    }).render(80);
-    expect(rows).toEqual(["  ORCA  ! Run blocked", "          report.md"]);
+describe("renderList", () => {
+  const files = ["src/a.ts", "src/b.ts", "c.md", "d.md"].map((text) => ({
+    text,
+    details: ["2 lines"],
+  }));
+  const rows = (count: number, expanded = false, width = 100) => [
+    ...renderList(
+      plain,
+      { ...ORCA, name: "File" },
+      files.slice(0, count),
+      "files",
+      expanded,
+    ).render(width),
+  ];
+
+  it("says one by itself, several by their count and names, and each once it is opened", () => {
+    expect(rows(1)).toEqual([" File     src/a.ts · 2 lines"]);
+    expect(rows(4)).toEqual([" File     4 files · a.ts, b.ts, c.md, 1 more"]);
+    expect(rows(4, false, 30)).toEqual([" File     4 files"]);
+    expect(rows(3, true)).toEqual([
+      " File     3 files",
+      "          src/a.ts · 2 lines",
+      "          src/b.ts · 2 lines",
+      "          c.md · 2 lines",
+    ]);
   });
 });
 
@@ -188,7 +202,7 @@ describe("registerNotices and announce", () => {
         { expanded: false },
         tagged,
       )?.render(200),
-    ).toEqual([" *[<magenta> ORCA </>]* <success>✓</> <text>Run complete</>"]);
+    ).toEqual([" *<magenta>Orca</>*   <success>✓</> <text>Run complete</>"]);
   });
 
   it("says only what a notice has for its closed row until that is opened, and keeps what else its owner gives it", () => {
@@ -212,10 +226,11 @@ describe("registerNotices and announce", () => {
     expect(rows(false)).toHaveLength(1);
     expect(rows(true)).toHaveLength(2);
     expect(shownNotice(data, false).text).toBe("Done");
-    // One without it is whole either way.
-    expect(shownNotice({ level: "info", text: "A\nB" }, false).text).toBe(
-      "A\nB",
-    );
+    // One without it is its finding, or whole where something is wrong.
+    const text = "A\nB";
+    expect(shownNotice({ level: "info", text }, false).text).toBe("A");
+    expect(shownNotice({ level: "info", text }, true).text).toBe(text);
+    expect(shownNotice({ level: "error", text }, false).text).toBe(text);
   });
 
   it("defaults to info and draws nothing for data it did not write", () => {

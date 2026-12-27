@@ -9,7 +9,9 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerRulesRenderer } from "../../../src/core/rules/api.ts";
 import rulesExtension from "../../../src/core/rules/index.ts";
+import { theme } from "../conversation/fixture.ts";
 
 let dir: string;
 let repo: string;
@@ -188,6 +190,25 @@ describe("rules wiring", () => {
     await result("read", "src/b.ts");
     expect(appendEntry.mock.calls).toEqual([
       ["rules:notice", { level: "info", text: "ts.md · src/**/*.ts" }],
+    ]);
+  });
+
+  it("draws the rules that came in at once as one row, with a line for each once it is opened", () => {
+    const register = vi.fn();
+    registerRulesRenderer({ registerEntryRenderer: register });
+    const [type, render] = register.mock.calls[0] ?? [];
+    expect(type).toBe("rules:notice");
+    const rows = (text: string, expanded = false) =>
+      render({ data: { level: "info", text } }, { expanded }, theme).render(80);
+    const one = "testing.md · tests/**/*.ts";
+    expect(rows(one)).toEqual([` Rule     ${one}`]);
+    expect(rows(`${one}\nts.md · src/**/*.ts`)).toEqual([
+      " Rule     2 rules · testing.md, ts.md",
+    ]);
+    expect(rows(`${one}\nts.md · src/**/*.ts`, true)).toEqual([
+      " Rule     2 rules",
+      `          ${one}`,
+      "          ts.md · src/**/*.ts",
     ]);
   });
 

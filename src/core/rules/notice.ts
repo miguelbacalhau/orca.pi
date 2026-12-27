@@ -1,20 +1,37 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
 import {
+  isNoticeData,
   type NoticeData,
-  type NoticeSource,
-  registerNotices,
+  type RowSource,
+  renderList,
 } from "../notice/api.ts";
-import { GUIDANCE_COLOR } from "../theme/api.ts";
+import { TOOL_COLOR } from "../theme/api.ts";
 import type { Match } from "./render.ts";
 
-const RULES: NoticeSource = { name: "rules", color: GUIDANCE_COLOR };
+const RULES: RowSource = { name: "Rule", color: TOOL_COLOR };
 const RULES_NOTICE = "rules:notice";
 
 /** Registers how the line about attached rules draws. */
 export function registerRulesRenderer(
   pi: Pick<ExtensionAPI, "registerEntryRenderer">,
 ): void {
-  registerNotices(pi, RULES_NOTICE, RULES);
+  pi.registerEntryRenderer<NoticeData>(
+    RULES_NOTICE,
+    ({ data }, { expanded }, theme): Component | undefined =>
+      isNoticeData(data)
+        ? renderList(
+            theme,
+            RULES,
+            data.text.split("\n").map((line) => {
+              const [text = "", ...glob] = line.split(" · ");
+              return { text, details: [glob.join(" · ")] };
+            }),
+            "rules",
+            expanded,
+          )
+        : undefined,
+  );
 }
 
 /** A rule's path below its `.claude/rules/`. */

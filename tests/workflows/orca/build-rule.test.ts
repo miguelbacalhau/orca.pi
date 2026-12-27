@@ -23,6 +23,7 @@ import {
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
+  advice,
   shownError,
   refusals as words,
 } from "../../../src/workflows/orca/refusals.ts";
@@ -219,6 +220,12 @@ describe("archiving with obj_archive", () => {
     pi.script(call("obj_archive"), say());
     await trigger();
     expect(last()).toContain(words.archiveNotAsked.model);
+    expect(shownError(`No objective typo${advice.whichObjectives}`)).toBe(
+      "No objective typo.",
+    );
+    expect(
+      shownError(`park-this is archived${advice.restore} with \`undo\``),
+    ).toBe("park-this is archived. /obj archive --undo brings it back.");
     expect(shownError(words.archiveNotAsked.model)).toBe(
       words.archiveNotAsked.user,
     );

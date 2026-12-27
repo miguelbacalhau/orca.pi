@@ -60,7 +60,7 @@ import {
   notRunning,
   parseLoop,
 } from "./loop.ts";
-import { objNotice } from "./notice.ts";
+import { type ContextDetails, objectiveLines, objNotice } from "./notice.ts";
 import { type Objective, saveFailure, spikeLine } from "./objective.ts";
 import {
   type Archived,
@@ -119,7 +119,7 @@ export interface OrcaCommandDeps {
     repo: Repository,
     request: string,
     triggerTurn: boolean | { asked: number },
-    summary?: string,
+    said?: string | ContextDetails,
   ): void | Promise<void>;
   /**
    * Provision a new objective's worktree in the background, where research
@@ -455,7 +455,9 @@ export function createObjCommand(
       throw new Error(`Orca could not restore it: ${errorMessage(error)}`);
     }
     const says = `Restored ${title} · ${branch}\n/obj open ${slug} adds its worktree back`;
-    objNotice(pi, says, "success");
+    objNotice(pi, says, "success", undefined, {
+      closed: `Restored ${title}\n/obj open ${slug} adds its worktree back`,
+    });
     return says;
   };
   /**
@@ -587,6 +589,7 @@ export function createObjCommand(
       );
       return undefined;
     }
+    objNotice(pi, objectiveLines.created(objective));
     const why = await goIn(ctx, repo, objective, from, {
       told: `Objective created · ${objective.branch}`,
     });
@@ -626,7 +629,9 @@ export function createObjCommand(
         customType: "orca:context",
         content: request,
         display: true,
-        details: { summary: "New objective · from this conversation", request },
+        details: {
+          summary: "New objective · from this conversation",
+        } satisfies ContextDetails,
       }),
       { triggerTurn: true, deliverAs: "followUp" },
     );
@@ -763,7 +768,7 @@ export function createObjCommand(
         repo,
         "Orca objective loaded. Continue where it stands; loading does not authorize planning or execution.",
         false,
-        `Objective loaded · ${records.objective.title}`,
+        `Loaded · ${records.objective.title}`,
       );
       ctx.ui.notify(digest, "info");
       if (readOnly !== undefined) ctx.ui.notify(readOnly, "warning");
@@ -895,7 +900,7 @@ export function createObjCommand(
                 : ""
           } Do not start it again unless they ask.`,
           false,
-          `Spike ${id} ended`,
+          `${id} ended`,
         );
         return;
       }
@@ -935,7 +940,7 @@ export function createObjCommand(
           : `The user stopped spike ${id} before it had an answer: its question is still open.`
       }${code}${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
       false,
-      `Spike ${id} stopped`,
+      `${id} stopped`,
     );
   };
   const status: Verb<ObjContext> = {

@@ -329,6 +329,8 @@ export class Conversation {
   private lasting: OwnItem | undefined;
   /** Undefined until the session said. */
   private running: boolean | undefined;
+  /** The last row as the session began to work: what is there is over, until more comes. */
+  private before: Item | undefined;
   /** Undefined until the session said. */
   private compacting: boolean | undefined;
   private retry: Extract<Activity, { kind: "retrying" }> | undefined;
@@ -417,6 +419,11 @@ export class Conversation {
         return thought();
       },
     };
+  }
+
+  /** Whether the session works on its last reply; undefined until it said whether it runs. */
+  get replying(): boolean | undefined {
+    return this.running && this.items.at(-1) !== this.before;
   }
 
   /** The last thought of the reply that goes on: none of one before it. */
@@ -797,7 +804,12 @@ export class Conversation {
       ...this.live.map(({ kept }) => kept),
       ...(this.streaming ? [this.streaming.kept] : []),
     ]) {
-      if (rows[0]?.kind === "assistant") {
+      const [head] = rows;
+      // Whatever comes next, the model goes on only once it has its results.
+      if (
+        head?.kind === "assistant" ||
+        (head?.kind === "own" && TURNS.has(head.shown.type))
+      ) {
         cut();
         open = new Map();
       }
@@ -816,10 +828,10 @@ export class Conversation {
       open.get(callId)?.stand({ started: true, result, partial: !over });
       open.delete(callId);
     }
-    if (this.running === false) cut();
+    this.items = items;
+    if (this.replying === false) cut();
     else for (const call of open.values()) call.stand({});
 
-    this.items = items;
     const there = new Set(items);
     this.notes = this.notes.filter(({ item }) => there.has(item));
   }
@@ -875,6 +887,7 @@ export class Conversation {
     switch (record.type) {
       case "agent_start":
         this.running = true;
+        this.before = this.items.at(-1);
         this.retry = undefined;
         return true;
       case "turn_end":

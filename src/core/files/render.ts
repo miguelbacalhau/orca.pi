@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import {
   createEditToolDefinition,
   createFindToolDefinition,
@@ -10,7 +9,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { plainText } from "../layout/api.ts";
-import { FileText, Lines, type RowSource } from "../notice/api.ts";
+import { FileText, Lines, namedFiles, type RowSource } from "../notice/api.ts";
 import {
   type Call,
   type CallGroup,
@@ -29,9 +28,6 @@ import { TOOL_COLOR } from "../theme/api.ts";
 /** The voice of what the model writes, and that of each way it looks for something. */
 const source = (name: string): RowSource => ({ name, color: TOOL_COLOR });
 const WRITE = source("Write");
-
-/** How many files a reply's row names before it counts the rest. */
-const NAMED = 3;
 
 const text = (value: unknown): string =>
   typeof value === "string"
@@ -117,14 +113,9 @@ function severalWritten(group: CallGroup, call: Call) {
         ...failed,
       ],
     };
-  const names = files.slice(0, NAMED).map((file) => path.basename(file));
-  const more = files.length - names.length;
   return {
     text: `${files.length} files`,
-    details: [
-      ...failed,
-      [...names, ...(more ? [`${more} more`] : [])].join(", "),
-    ],
+    details: [...failed, namedFiles(files)],
   };
 }
 

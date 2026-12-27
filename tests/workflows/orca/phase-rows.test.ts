@@ -9,7 +9,6 @@ import { createConversationView } from "../../../src/core/conversation/api.ts";
 import { EntryFeed } from "../../../src/core/shell/api.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/api.ts";
 import {
-  headlineOnly,
   OBJ_NOTICE,
   objectiveLines,
 } from "../../../src/workflows/orca/notice.ts";
@@ -24,11 +23,10 @@ import {
   plain,
 } from "../../core/conversation/fixture.ts";
 
-/** The fixture's theme, with the one more thing a chip asks of it. */
+/** The fixture's theme, with what a row's label asks of it. */
 const theme = {
   ...bare,
   style: (text: string) => text,
-  inverse: (text: string) => text,
 } as unknown as Theme;
 
 beforeAll(() => initTheme("dark"));
@@ -123,21 +121,18 @@ describe("a build's finished phases in Pi's chat", () => {
   it("are one row that grows where it stands, and take no other space", () => {
     const c = chat();
     c.notice(done(2));
-    expect(c.drawn()).toEqual([
-      "",
-      "  OBJECTIVE  ✓ P2 done · c0ffee2 · Phase 2",
-    ]);
+    expect(c.drawn()).toEqual(["", " Obj    ✓ P2 done · Phase 2"]);
     c.notice(done(3));
     c.record();
     c.notice(done(4));
-    expect(c.drawn()).toEqual(["", "  OBJECTIVE  ✓ P2–P4 done"]);
+    expect(c.drawn()).toEqual(["", " Obj    ✓ P2–P4 done"]);
     // Opened, each is there with its commit.
     expect(c.drawn(true)).toEqual([
       "",
-      "  OBJECTIVE  ✓ P2–P4 done",
-      "               P2 done · c0ffee2 · Phase 2",
-      "               P3 done · c0ffee3 · Phase 3",
-      "               P4 done · c0ffee4 · Phase 4",
+      " Obj    ✓ P2–P4 done",
+      "          P2 done · c0ffee2 · Phase 2",
+      "          P3 done · c0ffee3 · Phase 3",
+      "          P4 done · c0ffee4 · Phase 4",
     ]);
     // Made anew, it is the same chat.
     expect(c.again()).toEqual(c.drawn());
@@ -157,16 +152,16 @@ describe("a build's finished phases in Pi's chat", () => {
     c.notice(done(11));
     c.notice("Pull request opened", "success", "github:notice");
     c.notice(done(10));
-    const rows = c.drawn().filter((row) => row.includes("OBJECTIVE"));
+    const rows = c.drawn().filter((row) => row.includes("Obj "));
     expect(rows).toEqual([
-      "  OBJECTIVE  ✓ P2–P3 done",
-      "  OBJECTIVE  ! P5 blocked on D3 · Phase 5",
-      "  OBJECTIVE  ✓ P6, P8 done",
-      "  OBJECTIVE  ✓ P9 done · c0ffee9 · Phase 9",
-      "  OBJECTIVE  ✓ P11 done · c0ffee11 · Phase 11",
+      " Obj    ✓ P2–P3 done",
+      " Obj    ! P5 blocked on D3 · Phase 5",
+      " Obj    ✓ P6, P8 done",
+      " Obj    ✓ P9 done · Phase 9",
+      " Obj    ✓ P11 done · Phase 11",
       // Another's notice, which this chat draws with the one renderer it has.
-      "  OBJECTIVE  ✓ Pull request opened",
-      "  OBJECTIVE  ✓ P10 done · c0ffee10 · Phase 10",
+      " Obj    ✓ Pull request opened",
+      " Obj    ✓ P10 done · Phase 10",
     ]);
     expect(c.again()).toEqual(c.drawn());
   });
@@ -209,15 +204,15 @@ describe("a build's decisions in Pi's chat", () => {
     c.reply();
     c.notice(done(3));
     c.decided("D5", "D5: Final acceptance after P3 failed → Add a fix phase");
-    expect(c.drawn()).toEqual(["", "  OBJECTIVE  ✓ P1–P3 done · 2 decided"]);
+    expect(c.drawn()).toEqual(["", " Obj    ✓ P1–P3 done · 2 decided"]);
     expect(c.drawn(true)).toEqual([
       "",
-      "  OBJECTIVE  ✓ P1–P3 done · 2 decided",
-      "               P1 done · c0ffee1 · Phase 1",
-      "               P2 done · c0ffee2 · Phase 2",
-      "               D4 · P1: Repair once more · A round is left",
-      "               P3 done · c0ffee3 · Phase 3",
-      "               D5: Final acceptance after P3 failed → Add a fix phase",
+      " Obj    ✓ P1–P3 done · 2 decided",
+      "          P1 done · c0ffee1 · Phase 1",
+      "          P2 done · c0ffee2 · Phase 2",
+      "          D4 · P1: Repair once more · A round is left",
+      "          P3 done · c0ffee3 · Phase 3",
+      "          D5: Final acceptance after P3 failed → Add a fix phase",
     ]);
     expect(c.again()).toEqual(c.drawn());
   });
@@ -225,16 +220,16 @@ describe("a build's decisions in Pi's chat", () => {
   it("are a row of their own before the first finished phase, which then joins it", () => {
     const c = chat();
     c.decided("D4");
-    expect(c.drawn()).toEqual(["", "  OBJECTIVE  1 decided"]);
+    expect(c.drawn()).toEqual(["", " Obj      1 decided"]);
     expect(c.drawn(true)).toEqual([
       "",
-      "  OBJECTIVE  1 decided",
-      "             D4 · P1: Repair once more · A round is left",
+      " Obj      1 decided",
+      "          D4 · P1: Repair once more · A round is left",
     ]);
     c.decided("D5");
-    expect(c.drawn()).toEqual(["", "  OBJECTIVE  2 decided"]);
+    expect(c.drawn()).toEqual(["", " Obj      2 decided"]);
     c.notice(done(1));
-    expect(c.drawn()).toEqual(["", "  OBJECTIVE  ✓ P1 done · 2 decided"]);
+    expect(c.drawn()).toEqual(["", " Obj    ✓ P1 done · 2 decided"]);
     expect(c.again()).toEqual(c.drawn());
   });
 
@@ -250,12 +245,12 @@ describe("a build's decisions in Pi's chat", () => {
     c.notice(done(3));
     c.notice(blocked, "warning");
     c.decided("D6");
-    expect(c.drawn().filter((row) => row.includes("OBJECTIVE"))).toEqual([
-      "  OBJECTIVE  ✓ P1 done · 1 decided",
-      "  OBJECTIVE  ✓ P2 done · 1 decided",
-      "  OBJECTIVE  ✓ P3 done · c0ffee3 · Phase 3",
-      "  OBJECTIVE  ! P5 blocked on D3 · Phase 5",
-      "  OBJECTIVE  1 decided",
+    expect(c.drawn().filter((row) => row.includes("Obj "))).toEqual([
+      " Obj    ✓ P1 done · 1 decided",
+      " Obj    ✓ P2 done · 1 decided",
+      " Obj    ✓ P3 done · Phase 3",
+      " Obj    ! P5 blocked on D3 · Phase 5",
+      " Obj      1 decided",
     ]);
     expect(c.again()).toEqual(c.drawn());
   });
@@ -265,39 +260,36 @@ describe("a build's decisions in Pi's chat", () => {
     c.notice(done(1));
     c.notice("D4 · P1: Repair once more · A round is left", "info");
     c.notice(done(2));
-    expect(c.drawn().filter((row) => row.includes("OBJECTIVE"))).toEqual([
-      "  OBJECTIVE  ✓ P1 done · c0ffee1 · Phase 1",
-      "  OBJECTIVE  D4 · P1: Repair once more · A round is left",
-      "  OBJECTIVE  ✓ P2 done · c0ffee2 · Phase 2",
+    expect(c.drawn().filter((row) => row.includes("Obj "))).toEqual([
+      " Obj    ✓ P1 done · Phase 1",
+      " Obj      D4 · P1: Repair once more · A round is left",
+      " Obj    ✓ P2 done · Phase 2",
     ]);
   });
 });
 
 describe("a notice that says less until it is opened", () => {
-  it("is its first line for a plan, with the phases when opened, and whole in an older session", () => {
+  it("is its first line for a plan, with the phases when opened, in an older session too", () => {
     const c = chat();
     const plan = objectiveLines.planBuilding("Two files", 2, [
       { id: "P1", title: "Create a" },
       { id: "P2", title: "Create b" },
     ]);
-    c.notice(plan, "success", OBJ_NOTICE, headlineOnly(plan));
-    expect(c.drawn()).toEqual([
-      "",
-      "  OBJECTIVE  ✓ Building plan 2 · 2 phases · Two files",
-    ]);
+    c.notice(plan, "info");
+    expect(c.drawn()).toEqual(["", " Obj      Building plan 2 · 2 phases"]);
     expect(c.drawn(true)).toEqual([
       "",
-      "  OBJECTIVE  ✓ Building plan 2 · 2 phases · Two files",
-      "               P1 Create a · P2 Create b",
+      " Obj      Building plan 2 · 2 phases",
+      "          Two files",
+      "          P1 Create a",
+      "          P2 Create b",
     ]);
-    // One of a session from before rows closed, which has no `closed`.
+    // One of an older session.
     const saved = "Plan 1 installed · 1 phase · Two files\nP1 Create a";
-    expect(headlineOnly("One line")).toEqual({});
     c.notice(saved);
     expect(c.drawn().slice(2)).toEqual([
       "",
-      "  OBJECTIVE  ✓ Plan 1 installed · 1 phase · Two files",
-      "               P1 Create a",
+      " Obj    ✓ Plan 1 installed · 1 phase · Two files",
     ]);
   });
 });
@@ -319,11 +311,11 @@ describe("a build's finished phases in an objective's room", () => {
     const rows = () =>
       plain(view.render(80, 30, theme))
         .map((row) => row.trim())
-        .filter((row) => row.includes("OBJECTIVE"));
+        .filter((row) => row.includes("Obj "));
     session.user("Go");
     notice(done(1));
     await c.refresh();
-    expect(rows()).toEqual(["OBJECTIVE  ✓ P1 done · c0ffee1 · Phase 1"]);
+    expect(rows()).toEqual(["Obj    ✓ P1 done · Phase 1"]);
     notice(done(2));
     session.save("custom", { customType: "x:state", data: {} });
     notice(done(3));
@@ -331,17 +323,17 @@ describe("a build's finished phases in an objective's room", () => {
     notice(done(6));
     await c.refresh();
     expect(rows()).toEqual([
-      "OBJECTIVE  ✓ P1–P3 done",
-      "OBJECTIVE  ! P5 blocked on D3 · Phase 5",
-      "OBJECTIVE  ✓ P6 done · c0ffee6 · Phase 6",
+      "Obj    ✓ P1–P3 done",
+      "Obj    ! P5 blocked on D3 · Phase 5",
+      "Obj    ✓ P6 done · Phase 6",
     ]);
     // No row is kept for those that draw nothing.
     const all = plain(view.render(80, 30, theme)).map((row) => row.trim());
-    const at = all.indexOf("OBJECTIVE  ✓ P1–P3 done");
+    const at = all.indexOf("Obj    ✓ P1–P3 done");
     expect(all.slice(at, at + 3)).toEqual([
-      "OBJECTIVE  ✓ P1–P3 done",
+      "Obj    ✓ P1–P3 done",
       "",
-      "OBJECTIVE  ! P5 blocked on D3 · Phase 5",
+      "Obj    ! P5 blocked on D3 · Phase 5",
     ]);
     view.setToolsExpanded(true);
     const open = plain(view.render(80, 30, theme)).join("\n");
@@ -367,12 +359,12 @@ describe("a build's finished phases in an objective's room", () => {
     const rows = () =>
       plain(view.render(80, 40, theme))
         .map((row) => row.trim())
-        .filter((row) => row.includes("OBJECTIVE"));
+        .filter((row) => row.includes("Obj "));
     session.user("Go");
     decided("D1");
     await c.refresh();
     // Alone it says only that something was decided.
-    expect(rows()).toEqual(["OBJECTIVE  1 decided"]);
+    expect(rows()).toEqual(["Obj      1 decided"]);
     notice(done(1));
     // A message put to the model that shows nothing, and its turn.
     session.message({
@@ -387,15 +379,15 @@ describe("a build's finished phases in an objective's room", () => {
     session.reply("Decided.");
     notice(done(2));
     await c.refresh();
-    expect(rows()).toEqual(["OBJECTIVE  ✓ P1–P2 done · 2 decided"]);
+    expect(rows()).toEqual(["Obj    ✓ P1–P2 done · 2 decided"]);
     // What is put before the user begins another.
     session.user("How far is it?");
     notice(done(3));
     decided("D3");
     await c.refresh();
     expect(rows()).toEqual([
-      "OBJECTIVE  ✓ P1–P2 done · 2 decided",
-      "OBJECTIVE  ✓ P3 done · 1 decided",
+      "Obj    ✓ P1–P2 done · 2 decided",
+      "Obj    ✓ P3 done · 1 decided",
     ]);
     view.setToolsExpanded(true);
     const open = plain(view.render(80, 60, theme)).join("\n");

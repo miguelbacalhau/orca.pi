@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { wordsCapped } from "../../core/layout/api.ts";
 import {
   constraintId,
   type Decision,
@@ -24,6 +25,7 @@ import {
   updateObjective,
   withRecords,
 } from "./objective-store.ts";
+import { advice } from "./refusals.ts";
 import { digest, type Repository } from "./store.ts";
 
 /**
@@ -212,7 +214,7 @@ export function writeObjective(
     );
     if (stale.length)
       throw new Error(
-        `Nothing was saved: ${stale.join(", ")}. Read again with obj_update {read: "objective"}, apply your change to the lists it returns, and write them with its \`revisions\``,
+        `Nothing was saved: ${stale.join(", ")}${advice.readAgain}, apply your change to the lists it returns, and write them with its \`revisions\``,
       );
     return updateObjective(repo, key, change);
   });
@@ -223,9 +225,7 @@ const ROW_CHARS = 160;
 /** `text` on one line, cut to what a row shows. */
 const rowText = (text: string): string => {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > ROW_CHARS
-    ? `${flat.slice(0, ROW_CHARS - 1).trimEnd()}…`
-    : flat;
+  return wordsCapped(flat, ROW_CHARS);
 };
 
 const LISTS = {

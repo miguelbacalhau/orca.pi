@@ -111,131 +111,42 @@ describe("the view of a conversation", () => {
     expect(drawn).not.toContain("and more");
   });
 
-  it("draws calls in a row that join as one, until something comes between", async () => {
+  it("claims no failure of a call that its session ended before", async () => {
     const s = new FakeSession();
+    s.user("Go");
+    const write = (path: string) => ({ path, content: "x" });
+    s.reply("", ["c1", "write", write("a.ts")], ["c2", "write", write("b.ts")]);
+    s.result("c1", "write", "ok");
+    s.reply("", ["c3", "find", { pattern: "*.ts" }]);
     const c = follow(s);
     await c.attach(s);
-    let n = 0;
-    const call = (text: string, said = "", isError = false) => {
-      const id = `c${++n}`;
-      s.reply(said, [id, "own", {}]);
-      const content = [{ type: "text", text }];
-      const result = { toolCallId: id, toolName: "own", isError, content };
-      s.message({ role: "toolResult", ...result });
-    };
-    const view = viewOf(c, {
-      renderers: collectRenderers(() => {}, {
-        own: {
-          renderCall: () => new Text("CALL", 0, 0),
-          renderResult: ({ content }) =>
-            new Text(
-              content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
-              0,
-              0,
-            ),
-          join: (results) =>
-            results.some(({ content }) => content[0]?.text === "alone")
-              ? undefined
-              : {
-                  content: results.flatMap(({ content }) => content),
-                  isError: false,
-                },
-        },
-      }),
-    });
-    const rows = () =>
-      text(view)
-        .split("\n")
-        .map((row) => row.trim())
-        .filter(Boolean);
-    call("one");
-    expect(rows()).toEqual(["CALL", "one"]);
-    call("two");
-    call("three");
-    expect(rows()).toEqual(["CALL", "one", "two", "three"]);
-    call("bad", "", true);
-    call("four");
-    call("five", "Said between");
-    call("six");
-    call("alone");
-    const all = [
-      ...["CALL", "one", "two", "three", "CALL", "bad", "CALL", "four"],
-      ...["Said between", "CALL", "five", "six", "CALL", "alone"],
-    ];
-    expect(rows()).toEqual(all);
-    // Read later, it is the same.
+    const view = viewOf(c);
+    const drawn = (width: number) =>
+      text(view, width).replace(/\s+/g, " ").trim();
+    for (const width of [100, 60, 20]) {
+      expect(drawn(width)).toContain(
+        "Write ! a.ts · 1 change · 1 without a result",
+      );
+      expect(drawn(width)).toContain("Find ! *.ts in . · without a result");
+    }
+    // Nor does it run again, as the model works on something else.
+    s.run(true);
+    expect(drawn(100)).toContain(
+      "Write ! a.ts · 1 change · 1 without a result",
+    );
+    expect(drawn(100)).toContain("Find ! *.ts in . · without a result");
+    s.user("Something else");
     await c.refresh();
-    expect(rows()).toEqual(all);
-  });
-
-  /** Calls of `own` in a row join, their results one after the other. */
-  const joins = {
-    renderers: collectRenderers(() => {}, {
-      own: {
-        renderCall: () => new Text("CALL", 0, 0),
-        renderResult: ({ content }) =>
-          new Text((content[0] as { text: string }).text, 0, 0),
-        join: (results) => ({
-          content: [
-            {
-              type: "text",
-              text: results
-                .map(({ content }) => (content[0] as { text: string }).text)
-                .join("\n"),
-            },
-          ],
-          details: undefined,
-          isError: false,
-        }),
-      },
-    }),
-  };
-
-  it("keeps a reader in place when the call at the top joins the one before", async () => {
-    const s = new FakeSession();
-    const c = follow(s);
-    await c.attach(s);
-    const view = viewOf(c, joins);
-    s.reply("", ["c1", "own", {}]);
-    s.result("c1", "own", "one\n".repeat(20).trim());
-    s.reply("", ["c2", "own", {}]);
-    s.emit("message_start", { message: { role: "assistant", content: [] } });
-    s.delta("text_start", 0);
-    const words = Array.from({ length: 50 }, (_, i) => `a${i}`);
-    s.delta("text_delta", 0, { delta: words.join("\n\n") });
-    const seen = () =>
-      plain(view.render(60, 12, theme)).map((row) => row.trim());
-    seen();
-    view.toStart();
-    seen();
-    // To where the second call is the top row.
-    while (!seen()[0].includes("CALL") || seen().includes("one"))
-      view.scrollBy(1);
-    const at = seen().indexOf("a0");
-    expect(at).toBeGreaterThan(0);
-    s.result("c2", "own", "two");
-    expect(seen().indexOf("a0")).toBe(at);
-    expect(seen()).toContain("two");
-    expect(view.following).toBe(false);
-  });
-
-  it("keeps a reader in place in a result that calls on both sides of it join at once", async () => {
-    const s = new FakeSession();
-    const c = follow(s);
-    await c.attach(s);
-    const view = viewOf(c, joins);
-    const rows = (name: string) =>
-      Array.from({ length: 20 }, (_, i) => `${name}${i}`).join("\n");
-    s.reply("", ["c1", "own", {}], ["c2", "own", {}], ["c3", "own", {}]);
-    s.result("c2", "own", rows("b"));
-    const seen = () =>
-      plain(view.render(60, 12, theme)).map((row) => row.trim());
-    seen();
-    view.toStart();
-    while (seen()[0] !== "b5") view.scrollBy(1);
-    s.result("c1", "own", rows("a"));
-    s.result("c3", "own", rows("c"));
-    expect(seen()[0]).toBe("b5");
+    expect(drawn(100)).toContain("Find ! *.ts in . · without a result");
+    // Also for whoever comes in only then.
+    const later = follow(s);
+    await later.attach(s);
+    expect(text(viewOf(later), 100).replace(/\s+/g, " ")).toContain(
+      "Find ! *.ts in . · without a result",
+    );
+    view.setToolsExpanded(true);
+    expect(drawn(100)).toContain("Write ! b.ts · without a result");
+    expect(drawn(100)).not.toMatch(/✕|interrupted/);
   });
 
   it("draws one of everything", async () => {

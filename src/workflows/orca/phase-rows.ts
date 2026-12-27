@@ -6,10 +6,11 @@ import type {
 import type { Component } from "@earendil-works/pi-tui";
 import type { EntryJoin } from "../../core/conversation/api.ts";
 import {
+  drew,
+  drewOf,
   isNoticeData,
   type NoticeData,
   renderNotice,
-  shownNotice,
 } from "../../core/notice/api.ts";
 import type { EntryFeed, EntryReader } from "../../core/shell/api.ts";
 import { ORCA_DOCUMENT } from "./approval.ts";
@@ -31,12 +32,12 @@ import { OBJ_NOTICE, OBJECTIVE, type ObjectiveNotice } from "./notice.ts";
  */
 
 /** A notice that a phase is done (`objectiveLines.phaseDone`), and its id. */
-const DONE = /^(P\d+) done · \S+ · /;
+const DONE = /^(P\d+ done) · \S+ · /;
 
 /** The phase a notice says is done, if it is that notice. */
 function phaseDone(data: NoticeData): string | undefined {
   if (data.level !== "success" || data.text.includes("\n")) return undefined;
-  return DONE.exec(data.text)?.[1];
+  return DONE.exec(data.text)?.[1]?.split(" ")[0];
 }
 
 /** Whether a notice tells a decision of a build (`ObjectiveNotice.decision`). */
@@ -96,7 +97,8 @@ function runNotice(parts: readonly NoticeData[]): RunData {
 
 /**
  * A notice as it is drawn. A run says each of its parts only when opened, and
- * so does a decision that stands alone; a phase that does is its own line.
+ * so does a decision that stands alone; a phase that does is its own line,
+ * which has its commit only when opened.
  */
 function drawn(data: NoticeData, expanded: boolean): NoticeData {
   const run = Array.isArray((data as Partial<RunData>).said)
@@ -104,11 +106,14 @@ function drawn(data: NoticeData, expanded: boolean): NoticeData {
     : decided(data)
       ? runNotice([data])
       : undefined;
-  if (!run) return shownNotice(data, expanded);
-  return {
-    level: run.level,
-    text: expanded ? [run.text, ...run.said].join("\n") : run.text,
-  };
+  if (run)
+    return {
+      level: run.level,
+      text: expanded ? [run.text, ...run.said].join("\n") : run.text,
+    };
+  return expanded || phaseDone(data) === undefined
+    ? data
+    : { ...data, text: data.text.replace(DONE, "$1 · ") };
 }
 
 /** How a conversation outside Pi's chat joins them (`ConversationRenderers.joins`). */
@@ -216,9 +221,12 @@ class PhaseRow implements Component {
           this.theme,
           OBJECTIVE,
           drawn(parts.length > 1 ? runNotice(parts) : this.data, this.expanded),
+          this.expanded,
         ),
       };
-    return this.kept.inner.render(width);
+    const rows = this.kept.inner.render(width);
+    drew(this, drewOf(this.kept.inner) ?? "apart");
+    return rows;
   }
 }
 
@@ -237,6 +245,7 @@ export const objectiveNotice =
         theme,
         OBJECTIVE,
         drawn(entry.data, options.expanded),
+        options.expanded,
       );
     if (parts.length === 0) return undefined;
     return new PhaseRow(

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { atWords } from "../../../src/core/layout/api.ts";
 import {
   type NoticeData,
-  type NoticeSource,
+  type RowSource,
   renderNotice,
   shownNotice,
 } from "../../../src/core/notice/api.ts";
@@ -198,7 +198,7 @@ const draft = (): NoticeData => {
 };
 
 /** Every main notice of the fixture, by the chip it wears. */
-const notices: [string, NoticeSource, NoticeData][] = [
+const notices: [string, RowSource, NoticeData][] = [
   [
     "/health status",
     HEALTH,
@@ -328,12 +328,12 @@ const INTERNAL =
   /\b(drifted|derived|unstamped|unignored|skipped-exists|skipped-error|rc|check_rc|generation|baseline unproven|fingerprint|live|FAILED|TIMED OUT|undrained|pr-drafter)\b|\b\w+=\S|\[[a-z-]+\]/;
 
 const rowsOf = (
-  source: NoticeSource,
+  source: RowSource,
   data: NoticeData,
   expanded: boolean,
   width: number,
 ) =>
-  renderNotice(plain, source, shownNotice(data, expanded))
+  renderNotice(plain, source, data, expanded)
     .render(width)
     .map((row) => row.trimEnd());
 
@@ -484,32 +484,32 @@ describe("what a notice says", () => {
       }),
     );
     expect(rowsOf(HEALTH, report, false, 100)).toEqual([
-      "  HEALTH  ! Setup script and checks may be out of date · builds still work",
-      "            7 files they were made from have changed, including Makefile and ci.yml.",
-      "            /health setup remakes both, tests them, and asks before installing.",
+      " Health ! Setup script and checks may be out of date · builds still work",
+      "          7 files they were made from have changed, including Makefile and ci.yml.",
+      "          /health setup remakes both, tests them, and asks before installing.",
       "",
-      "            1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
-      "            Fix phases lost the end of long problem descriptions.",
-      `            /health fix ${ID} shows it.`,
+      "          1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
+      "          Fix phases lost the end of long problem descriptions.",
+      `          /health fix ${ID} shows it.`,
     ]);
     expect(rowsOf(HEALTH, report, true, 100).slice(7)).toEqual([
       "",
-      "            Changed, and used for both:",
-      "              Makefile",
-      "              .github/workflows/ci.yml",
-      "            Changed, and used for the setup script:",
-      "              package.json",
-      "              bun.lock",
-      "              tools/bootstrap.sh",
-      "            Changed, and used for the checks:",
-      "              biome.json",
-      "              vitest.config.ts",
+      "          Changed, and used for both:",
+      "            Makefile",
+      "            .github/workflows/ci.yml",
+      "          Changed, and used for the setup script:",
+      "            package.json",
+      "            bun.lock",
+      "            tools/bootstrap.sh",
+      "          Changed, and used for the checks:",
+      "            biome.json",
+      "            vitest.config.ts",
       "",
-      "            Setup script: .orca/setup · 37 lines · tested 2026-12-20, which took 42 s",
-      "            Checks: .orca/checks.json · 2 checks (1 only at the end of a build) · made 2026-12-20",
-      "            Secrets folder: 2 files (.orca/secrets)",
-      "            Orca 110263d of 2026-12-25",
-      "            /Users/somebody/.pi/agent/git/github.com/somebody/orca.pi",
+      "          Setup script: .orca/setup · 37 lines · tested 2026-12-20, which took 42 s",
+      "          Checks: .orca/checks.json · 2 checks (1 only at the end of a build) · made 2026-12-20",
+      "          Secrets folder: 2 files (.orca/secrets)",
+      "          Orca 110263d of 2026-12-25",
+      "          /Users/somebody/.pi/agent/git/github.com/somebody/orca.pi",
     ]);
   });
 
@@ -585,9 +585,7 @@ describe("what a notice says", () => {
     };
     expect(
       rowsOf(HEALTH, doctorReport(facts([], current)), false, 100),
-    ).toEqual([
-      "  HEALTH  ✓ Setup and checks are up to date. No open problems.",
-    ]);
+    ).toEqual([" Health ✓ Setup and checks are up to date. No open problems."]);
     // What could not be read is no "up to date".
     const unread = doctorReport({
       ...facts([], undefined),
@@ -658,7 +656,7 @@ describe("the names of commands and tools", () => {
         .map((line) => `${name}: ${line.trim()}`),
     );
     expect(found).toEqual([
-      'workflows/orca/renderers.ts: toolPresentation("Doctor", { source: ORCA });',
+      'workflows/orca/renderers.ts: toolPresentation(OLD_ANSWER_TOOL, "Doctor", { source: ORCA });',
     ]);
   });
 });

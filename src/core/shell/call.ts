@@ -79,6 +79,8 @@ export interface CallRow {
   source: RowSource | ((call: Call) => RowSource);
   /** Whether a call shares its row with the others of its reply. Default: all do. */
   shares?(args: unknown): boolean;
+  /** Whether a call leaves no row at all, by what is known of it when it is drawn. */
+  hidden?(call: Call): boolean;
   /**
    * The call itself, in a line. Of one that is `opened` all of it, since
    * nothing is said again under it. Asked for when the row is drawn.
@@ -216,11 +218,12 @@ class CallPart implements Component {
   }
 
   render(width: number): string[] {
-    const { groups, call } = this.shown;
+    const { groups, call, row } = this.shown;
     const group = this.group();
     const state = this.settle(group);
+    const hidden = row.hidden?.(call) === true;
     // `groups` tells an open group's calls apart by nothing but this key.
-    const known = `${width} ${call.result === undefined} ${state} ${call.clicked}`;
+    const known = `${width} ${call.result === undefined} ${hidden} ${state} ${call.clicked}`;
     // One group is one object for as long as nothing of it changed
     // (`ReplyCalls`): what it says is only compared where it is another.
     if (this.kept?.known === known && this.kept.group === group)
@@ -231,7 +234,9 @@ class CallPart implements Component {
       return this.kept.lines;
     }
     const lines =
-      !group && groups?.dropped?.(call.id) ? [] : this.draw(width, group);
+      hidden || (!group && groups?.dropped?.(call.id))
+        ? []
+        : this.draw(width, group);
     drew(
       this,
       lines.length === 0

@@ -2,11 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import {
-  announceWorktreeAdded,
-  refreshWorktrees,
-  worktrees,
-} from "../../session/worktrees/api.ts";
+import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
 import { defaultBase } from "./config.ts";
 import type { Objective } from "./objective.ts";
 import { createObjectiveWorktree } from "./objective-session.ts";
@@ -16,7 +12,9 @@ import type { Repository } from "./store.ts";
  * Creates objective `idea` with its branch and worktree, for `/obj new` and the
  * hub's `hub_new`; `base` is the default worktree's branch unless named, and
  * `title` what it and its branch are called where the idea does not say.
- * `created` tells the host, for whenever its session starts.
+ * `created` tells the host, for whenever its session starts. Whoever calls it
+ * says in the chat that it was made (`objectiveLines.created`), its worktree
+ * included.
  */
 export async function newObjective(
   {
@@ -36,10 +34,6 @@ export async function newObjective(
     cwd: ctx.cwd,
   });
   created(repo, objective.key);
-  announceWorktreeAdded(pi, {
-    name: `orca-${objective.slug}`,
-    branch: objective.branch,
-  });
   await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
   return objective;
 }

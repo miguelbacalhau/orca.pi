@@ -434,8 +434,12 @@ export function endClosed(
   const [first = ""] = message.split("\n");
   const aside = (records.plan?.phases ?? []).some((p) => p.state === "blocked");
   const count = told ? undefined : decidedCount(byBuild(records)[0]);
+  const verified = records.verification.last?.passed === true;
   return [
-    first,
+    // The model is told no more than that it finished: it has the report.
+    verified && first.startsWith("Finished · ")
+      ? first.replace("Finished", "Finished, verified")
+      : first,
     // As `endMessage` says it: where it finished what it was to, the first line says all.
     ...(first.startsWith("Stopped") || aside ? [reason] : []),
     ...(isFinished(end) && records.verification.last?.passed === false

@@ -33,6 +33,7 @@ import {
   readyRepo,
   stubExec,
 } from "../../core/github/fixture.ts";
+import { drawnCall } from "../../core/shell/drawn.ts";
 import { resetGithubStore } from "./fixture.ts";
 
 /**
@@ -811,7 +812,7 @@ describe("runPrCommand", () => {
     ]);
     expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
       level: "success",
-      text: "Opened draft https://github.com/o/r/pull/129",
+      text: "Opened #129 · feat: add auth · draft\nhttps://github.com/o/r/pull/129",
       settles: draft.id,
     });
     expect(waitingDraft()).toBeUndefined();
@@ -869,6 +870,8 @@ describe("runPrCommand", () => {
     expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
       level: "quiet",
       text: "Pull request draft for feature/x dropped. Nothing was pushed or opened; /git pr create drafts a new one.",
+      closed:
+        "Pull request draft for feature/x dropped. Nothing was pushed or opened; /git pr create drafts a new one.",
       settles: draft.id,
     });
     expect(waitingDraft()).toBeUndefined();
@@ -992,33 +995,14 @@ describe("runPrCommand", () => {
   });
 
   it("draws what the user is to know of a reply, and never what the model was told", () => {
-    const theme = {
-      fg: (_color: string, text: string) => text,
-      bg: (_color: string, text: string) => text,
-      bold: (text: string) => text,
-      style: (text: string) => text,
-      inverse: (text: string) => text,
-    } as never;
-    const { renderCall, renderResult } = prPresentation();
-    const row = (details: object, isError = false) =>
-      renderResult?.(
-        { content: [{ type: "text", text: "For the model" }], details },
-        { isPartial: false, expanded: false },
-        theme,
-        { isError } as never,
-      )
-        ?.render(100)
-        .join("\n") ?? "";
-    expect(renderCall?.({}, theme, {} as never)?.render(100)).toEqual([]);
+    const row = (details?: object) =>
+      drawnCall(prPresentation(), details && { details });
+    expect(row()).toEqual([]);
     // A notice in the chat said it: the row adds nothing.
-    expect(row({ user: "", level: "success", told: true })).toBe("");
-    const refusal = row({
-      user: "Nothing opened: reply again.",
-      level: "warning",
-    });
-    expect(refusal).toContain("Nothing opened: reply again.");
-    expect(refusal).toContain("GIT");
-    expect(refusal).not.toContain("For the model");
+    expect(row({ user: "", level: "success", told: true })).toEqual([]);
+    expect(
+      row({ user: "Nothing opened: reply again.", level: "warning" }),
+    ).toEqual(["", " Git    ! Nothing opened: reply again."]);
   });
 
   it.each(["ready", "create --ready"])(

@@ -7,7 +7,6 @@ import type {
   ExtensionContext,
   ExtensionToolContext,
   MessageRenderer,
-  Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
@@ -72,6 +71,7 @@ import {
   indicatorColor,
   standingText,
 } from "../../../src/workflows/orca/status.ts";
+import { theme } from "../../core/conversation/fixture.ts";
 import { commitFile, git } from "../../core/worktree/fixture.ts";
 import { it } from "../../shard.ts";
 import {
@@ -911,7 +911,7 @@ describe("Orca commands and conversation tools", () => {
       });
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
       const [message, options] = h.sendMessage.mock.calls.at(-1) ?? [];
-      expect(message.details.summary).toBe("Spike S1 yes");
+      expect(message.details.summary).toBe("S1 yes · Streams?");
       expect(message.content).toContain("Spike S1 ended: yes: It streams");
       expect(message.content).toContain("Spikes: S1 yes");
       expect(options).toMatchObject({ triggerTurn: true });
@@ -990,7 +990,7 @@ describe("Orca commands and conversation tools", () => {
       });
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
       const [message, options] = h.sendMessage.mock.calls.at(-1) ?? [];
-      expect(message.details.summary).toBe("Spike S1 waits for you");
+      expect(message.details.summary).toBe("S1 waits for you · Reads well?");
       expect(message.content).toContain(
         "Spike S1 waits for your judgement (yes: The mock reads well)",
       );
@@ -1067,7 +1067,7 @@ describe("Orca commands and conversation tools", () => {
       await spike({ question: "And the other?", judge: true });
       await vi.waitFor(() =>
         expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
-          "Spike S2 waits for you",
+          "S2 waits for you · And the other?",
         ),
       );
       h.sendMessage.mockClear();
@@ -1075,10 +1075,12 @@ describe("Orca commands and conversation tools", () => {
       expect(last()).toBe("Spike S2 ended without a judgement");
       expect(loadSpikes(h.repo, key)[1]).toMatchObject({ state: "done" });
       expect(loadSpikes(h.repo, key)[1].judgement).toBeUndefined();
-      expect(h.sendMessage.mock.calls[0][0].details).toMatchObject({
-        summary: "Spike S2 ended",
-        request: expect.stringContaining("without judging it"),
+      expect(h.sendMessage.mock.calls[0][0].details).toEqual({
+        summary: "S2 ended",
       });
+      expect(h.sendMessage.mock.calls[0][0].content).toContain(
+        "without judging it",
+      );
       expect(h.sendMessage.mock.calls[0][1]).toMatchObject({
         triggerTurn: false,
       });
@@ -1205,9 +1207,9 @@ describe("Orca commands and conversation tools", () => {
       expect(h.sendMessage).toHaveBeenCalledTimes(1);
       const [message, options] = h.sendMessage.mock.calls[0];
       expect(message.details).toMatchObject({
-        summary: "Spike S1 stopped",
-        request: expect.stringContaining("its question is still open"),
+        summary: "S1 stopped",
       });
+      expect(message.content).toContain("its question is still open");
       expect(options).toMatchObject({ triggerTurn: false });
       expect(await offered("")).toEqual(["stop"]);
       expect(await offered("stop ")).toEqual(["S2"]);
@@ -1226,7 +1228,7 @@ describe("Orca commands and conversation tools", () => {
       drained();
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
       expect(h.sendMessage.mock.calls[0][0].details.summary).toBe(
-        "Spike S3 yes",
+        "S3 yes · Done?",
       );
       expect(states()).toEqual(["abandoned", "running", "done"]);
       // Another objective's spike is not the loaded one's to stop, nor the
@@ -1252,7 +1254,7 @@ describe("Orca commands and conversation tools", () => {
       });
       h.sendMessage.mockClear();
       await h.obj("spike", "stop S1");
-      expect(h.sendMessage.mock.calls[0][0].details.request).toContain(
+      expect(h.sendMessage.mock.calls[0][0].content).toContain(
         "Its end could not be fully recorded",
       );
       vi.mocked(objectiveStore.endSpike).mockRestore();
@@ -1363,16 +1365,8 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("speaks for the objective in the chat: an OBJECTIVE chip on its context lines, tool titles and notices, ORCA on the repository's", async () => {
+  it("speaks for the objective in the chat: Obj on its context lines, tool rows and notices, Orca on the repository's", async () => {
     const h = await harness();
-    // Only the chip is drawn visibly, so the rows read as plain text.
-    const theme = {
-      fg: (_color: string, text: string) => text,
-      bold: (text: string) => text,
-      inverse: (text: string) => `[${text}]`,
-      style: (text: string) => text,
-      bg: (_color: string, text: string) => text,
-    } as unknown as Theme;
     try {
       await h.begin("--base main Add retry backoff");
       const message = h.sendMessage.mock.calls.at(-1)?.[0];
@@ -1387,13 +1381,10 @@ describe("Orca commands and conversation tools", () => {
           { expanded, outputPad: 1, keyText: () => "", keyHint: () => "" },
           theme,
         )?.render(200);
-      expect(rows(false)).toEqual([
-        " [ OBJECTIVE ] Objective loaded · Add retry backoff",
-      ]);
-      expect(rows(true)).toEqual([
-        " [ OBJECTIVE ] Objective loaded · Add retry backoff",
-        "               Orca objective loaded. Continue where it stands; loading does not authorize planning or execution.",
-      ]);
+      const line = " Obj      Loaded · Add retry backoff";
+      expect(rows(false)).toEqual([line]);
+      // What the model was asked is not the user's to read, opened either.
+      expect(rows(true)).toEqual([line]);
       for (const [name, title] of [
         ["obj_plan", "Plan"],
         ["obj_update", "Update"],
@@ -1402,17 +1393,17 @@ describe("Orca commands and conversation tools", () => {
         expect(
           h.tools
             .get(name)
-            ?.renderCall?.({} as never, theme, {
+            ?.renderCall?.({ write: {} } as never, theme, {
               state: {},
               args: { write: {} },
-              outputPad: 0,
+              outputPad: 1,
               isPartial: true,
             } as never)
             .render(80)
             .map((line) => line.trimEnd()),
-        ).toEqual(["", `[ OBJECTIVE ] ${title}`, ""]);
-      // Notices: the objective's type wears OBJECTIVE, the repository's
-      // (and every entry an older session wrote) ORCA.
+        ).toEqual([` Obj    … ${title}`]);
+      // Notices: the objective's type is Obj's, the repository's
+      // (and every entry an older session wrote) Orca's.
       const entry = (type: string, data: unknown) => {
         const renderer = vi
           .mocked(h.pi.registerEntryRenderer)
@@ -1426,23 +1417,23 @@ describe("Orca commands and conversation tools", () => {
         )?.render(200)[0];
       };
       const notice = { level: "info", text: "Plan 1 installed" };
-      expect(entry("obj:notice", notice)).toContain("[ OBJECTIVE ]");
-      expect(entry("orca:notice", notice)).toContain("[ ORCA ]");
+      expect(entry("obj:notice", notice)).toMatch(/^ Obj {2}/);
+      expect(entry("orca:notice", notice)).toMatch(/^ Orca {2}/);
       // What sets the repository up and fixes it speaks as health.
-      expect(entry("health:notice", notice)).toContain("[ HEALTH ]");
+      expect(entry("health:notice", notice)).toMatch(/^ Health {2}/);
       expect(
         entry("orca:document", {
           title: "Plan",
           summary: "Body",
           source: "objective",
         }),
-      ).toContain("[ OBJECTIVE ]");
+      ).toMatch(/^ Obj {2}/);
       expect(
         entry("orca:document", {
           title: "Install worktree provisioning",
           summary: "Body",
         }),
-      ).toContain("[ ORCA ]");
+      ).toMatch(/^ Orca {2}/);
     } finally {
       await h.stop();
     }
@@ -1658,15 +1649,8 @@ describe("Orca commands and conversation tools", () => {
     }
   });
 
-  it("names on a tool's title row the models of the agents it ran, and none for the session's own work", async () => {
+  it("names in a tool's row the models of the agents it ran, and none for the session's own work", async () => {
     const h = await harness();
-    const theme = {
-      fg: (_color: string, text: string) => text,
-      bold: (text: string) => text,
-      inverse: (text: string) => `[${text}]`,
-      style: (text: string) => text,
-      bg: (_color: string, text: string) => text,
-    } as unknown as Theme;
     try {
       await h.orca("config", "research fake/other");
       const key = await h.begin("--base main Add retry backoff");
@@ -1701,26 +1685,28 @@ describe("Orca commands and conversation tools", () => {
         const context = {
           state: {},
           args,
-          outputPad: 0,
+          outputPad: 1,
           isPartial: false,
           isError: false,
           expanded: false,
         } as never;
-        const row = tool?.renderCall?.(args as never, theme, context);
-        tool?.renderResult?.(
-          result as never,
-          { expanded: false, isPartial: false },
-          theme,
-          context,
-        );
-        return row?.render(80).map((line) => line.trimEnd())[1];
+        const parts = [
+          tool?.renderCall?.(args as never, theme, context),
+          tool?.renderResult?.(
+            result as never,
+            { expanded: false, isPartial: false },
+            theme,
+            context,
+          ),
+        ];
+        return parts.flatMap((part) => part?.render(80) ?? []);
       };
-      expect(titled("obj_update", { write: {} }, updated)).toBe(
-        "[ OBJECTIVE ] Update",
-      );
-      expect(titled("obj_research", {}, researched)).toBe(
-        "[ OBJECTIVE ] Research · other",
-      );
+      expect(titled("obj_update", { write: {} }, updated)).toEqual([
+        " Obj      Spec · title changed",
+      ]);
+      expect(titled("obj_research", {}, researched)).toEqual([
+        " Obj      Research · 1 finding · other",
+      ]);
     } finally {
       await h.stop();
     }
@@ -1897,9 +1883,7 @@ describe("Orca objectives", () => {
       );
       const [message, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
       expect(message.content).toMatch(/^# Orca conversation: objectives/);
-      expect(message.details.summary).toBe(
-        "Objective loaded · Add retry backoff",
-      );
+      expect(message.details.summary).toBe("Loaded · Add retry backoff");
       expect(delivery).toEqual({ triggerTurn: false, deliverAs: "followUp" });
       expect(contextJson(message).objective).toMatchObject({
         key,
@@ -1907,9 +1891,9 @@ describe("Orca objectives", () => {
         research: null,
       });
       expect(h.appendEntry).toHaveBeenCalledWith(
-        "worktree:notice",
+        "obj:notice",
         expect.objectContaining({
-          text: "Added orca-add-retry-backoff on feature/add-retry-backoff",
+          text: "Created · Add retry backoff\nfeature/add-retry-backoff · worktree orca-add-retry-backoff",
         }),
       );
 
@@ -1967,7 +1951,7 @@ describe("Orca objectives", () => {
       expect(data(started).status).toBe("started");
       await vi.waitFor(() =>
         expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
-          "Investigation 1 completed",
+          "Investigation 1 completed · Where do retries live?",
         ),
       );
       const [{ content }] = h.sendMessage.mock.calls.at(-1) ?? [];
@@ -2034,9 +2018,7 @@ describe("Orca objectives", () => {
       await h.obj("open", "add-retry-backoff");
       expect(loadedObjective(h.repo)).toBe(key);
       const [opened, openedDelivery] = h.sendMessage.mock.calls.at(-1) ?? [];
-      expect(opened.details.summary).toBe(
-        "Objective loaded · Add retry backoff",
-      );
+      expect(opened.details.summary).toBe("Loaded · Add retry backoff");
       expect(openedDelivery.triggerTurn).toBe(false);
       expect(contextJson(opened).objective.research.status).toBe("completed");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
@@ -2099,12 +2081,10 @@ describe("Orca objectives", () => {
       );
       expect(h.posted()).toEqual([
         expect.objectContaining({
-          title: "Plan for Two files",
+          title: "Plan 1 · 2 phases · build it?",
           source: "objective",
-          summary: expect.stringMatching(
-            // Its phases, and nothing of the review or the uncited points.
-            /^P1 Create a\nP2 Create b\n\nBuild it, or tell me what to change\.\n$/,
-          ),
+          // Its phases, and nothing of the review or the uncited points.
+          summary: "P1 Create a\nP2 Create b",
           // Those are in the whole document.
           details: expect.stringMatching(
             /^# Proposed plan 1\n[\s\S]*\n## In the spec, in no phase\n[\s\S]*- G1: Endings\n[\s\S]*## Review\n[\s\S]*\n\nBuild it, or tell me what to change\.\n$/,
@@ -2257,8 +2237,7 @@ describe("Orca objectives", () => {
       idle = true;
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(1));
       expect(last()[0].details).toEqual({
-        summary: "Audit 1 completed",
-        request: "Is it sound?",
+        summary: "Audit 1 completed · Is it sound?",
       });
       expect(last()[0].content).toContain(findings.explanation);
       // The conversation has the instructions already.
@@ -2276,7 +2255,7 @@ describe("Orca objectives", () => {
       });
       answers[0]();
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(2));
-      expect(last()[0].details.summary).toBe("Investigation stopped");
+      expect(last()[0].details.summary).toMatch(/^Investigation stopped · /);
       expect(last()[1].triggerTurn).toBe(false);
       await vi.waitFor(() => expect(status()).toBeUndefined());
       expect(objectiveStore.loadInvestigations(h.repo, key)).toHaveLength(1);
@@ -2398,11 +2377,11 @@ describe("Orca objectives", () => {
       await vi.waitFor(() =>
         expect(
           h.sendMessage.mock.calls.flatMap(([message]) =>
-            /^Spike S\d /.test(message.details?.summary ?? "")
+            /^S\d yes /.test(message.details?.summary ?? "")
               ? [message.details.summary]
               : [],
           ),
-        ).toEqual(["Spike S1 yes", "Spike S2 yes"]),
+        ).toEqual(["S1 yes · Streams?", "S2 yes · And big?"]),
       );
 
       // An investigation has no lock: the session says that it is one, to
@@ -2466,7 +2445,7 @@ describe("Orca objectives", () => {
       const told = (request: RegExp) =>
         vi.waitFor(() => {
           const [message, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
-          expect(message.details.request).toMatch(request);
+          expect(message.content).toMatch(request);
           return delivery.triggerTurn;
         });
 
@@ -3589,9 +3568,8 @@ describe("Orca objectives", () => {
       ).toEqual([
         "obj:notice",
         {
-          level: "success",
-          text: "Building plan 1 · 2 phases · Two files\nP1 Create a · P2 Create b",
-          closed: "Building plan 1 · 2 phases · Two files",
+          level: "info",
+          text: "Building plan 1 · 2 phases\nTwo files\nP1 Create a\nP2 Create b",
         },
       ]);
     } finally {
@@ -3712,11 +3690,10 @@ describe("Orca objectives", () => {
     // What the chat has is the entry of an Orca that took a number.
     const entry = h.appendEntry.mock.calls.find(
       ([type]) => type === "orca:document",
-    )?.[1] as { summary: string };
-    entry.summary = entry.summary.replace(
-      "Build it, or tell me what to change.",
-      "**Build plan 1?** Write `1` build it, `2` just save it, or write what to change.",
-    );
+    )?.[1] as { title: string; summary: string };
+    entry.title = "Plan for Two files";
+    entry.summary +=
+      "\n\n**Build plan 1?** Write `1` build it, `2` just save it, or write what to change.\n";
     h.rewire();
     await h.start("resume");
     try {
@@ -3724,9 +3701,10 @@ describe("Orca objectives", () => {
         question,
         question,
       ]);
-      expect(h.posted()[1].summary).toMatch(
-        /\n\nBuild it, or tell me what to change\.\n$/,
-      );
+      expect(h.posted()[1]).toMatchObject({
+        title: "Plan 1 · 2 phases · build it?",
+        summary: "P1 Create a\nP2 Create b",
+      });
       // So it is where /tree leaves only what the chat had before.
       const { buildContextEntries } = h.ctx.sessionManager;
       h.ctx.sessionManager.buildContextEntries = () =>
@@ -3871,7 +3849,7 @@ describe("Orca objectives", () => {
       expect(stateOf("P2")).toBe("pending");
       const [ended, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
       expect(delivery.triggerTurn).toBe(false);
-      expect(ended.details.request).toBe(
+      expect(contextJson(ended).request).toBe(
         "The build ended: Finished P1, as asked. Stopped after P1 (--until)",
       );
       // The build's own notice said it in the chat: this one is the model's alone.
@@ -3910,7 +3888,7 @@ describe("Orca objectives", () => {
       );
       expect(small).toMatchObject({ phases: ["P3"], adHoc: "P3" });
       await vi.waitFor(() =>
-        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
+        expect(contextJson(h.sendMessage.mock.calls.at(-1)?.[0]).request).toBe(
           "The build ended: Finished P3, as asked. Stopped after P3 (--until)",
         ),
       );
@@ -3930,7 +3908,7 @@ describe("Orca objectives", () => {
       await h.obj("start", "--until P3 add a notes file");
       const [adHoc, adHocDelivery] = h.sendMessage.mock.calls.at(-1) ?? [];
       expect(adHocDelivery.triggerTurn).toBe(true);
-      expect(adHoc.details.request).toMatch(
+      expect(contextJson(adHoc).request).toMatch(
         /^The user ran \/obj start --until P3 with instructions: "add a notes file"\. .*obj_start.*until P3/,
       );
 
@@ -3949,7 +3927,7 @@ describe("Orca objectives", () => {
       );
       await vi.waitFor(() => expect(stateOf("P2")).toBe("done"));
       await vi.waitFor(() =>
-        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
+        expect(contextJson(h.sendMessage.mock.calls.at(-1)?.[0]).request).toBe(
           "The build ended: Finished. Every phase is done and final acceptance passed",
         ),
       );
@@ -4091,7 +4069,7 @@ describe("Orca objectives", () => {
       await h.start("resume");
       expect(loadedObjective(h.repo)).toBe(key);
       const [message, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
-      expect(message.details.summary).toBe("Objective loaded · Switch target");
+      expect(message.details.summary).toBe("Loaded · Switch target");
       expect(delivery).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
       expect(contextJson(message).objective.key).toBe(key);
     } finally {

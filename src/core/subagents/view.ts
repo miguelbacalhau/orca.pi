@@ -9,6 +9,7 @@ import {
   createFindToolDefinition,
   createGrepToolDefinition,
   createLsToolDefinition,
+  createPowerShellToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
   getMarkdownTheme,
@@ -20,10 +21,13 @@ import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { fileRenderers, writesFile, writtenFile } from "../files/api.ts";
 import { plainText } from "../layout/api.ts";
-import { clipRows } from "../notice/api.ts";
+import { clipRows, NOTHING } from "../notice/api.ts";
 import {
   type CallGroup,
   type CallGroups,
+  isRefusedCall,
+  isShell,
+  lostResult,
   ReplyCalls,
   shellRenderers,
 } from "../shell/api.ts";
@@ -125,16 +129,6 @@ export type ToolRenderers = Pick<
   "renderShell" | "renderCall" | "renderResult"
 > & {
   /**
-   * The results of calls that came one after the other, as the one result
-   * their single row shows; undefined keeps a row for each.
-   */
-  join?(results: readonly ToolResult[]): ToolResult | undefined;
-  /**
-   * Whether a call with these arguments draws nothing unless it failed. Such
-   * a call neither joins the calls around it nor parts them.
-   */
-  hidden?(args: unknown): boolean;
-  /**
    * In a chat: the tool's calls of one reply share a row, as its shell
    * commands do. `kind` names what is counted together, several tools' calls
    * if they name the same; `counts` says which calls, by their arguments;
@@ -156,8 +150,7 @@ export type ToolRenderers = Pick<
 
 /**
  * Pi's built-in tools, whose renderers a tool component no longer looks up
- * itself; any other tool draws with the generic renderer. No `powershell`:
- * stage agents are never allowed it.
+ * itself; any other tool draws with the generic renderer.
  */
 function builtinDefinitions(
   cwd: string,
@@ -166,6 +159,11 @@ function builtinDefinitions(
   return {
     read: skillReadRenderers(createReadToolDefinition(cwd), groups),
     bash: shellRenderers("bash", createBashToolDefinition(cwd), groups),
+    powershell: shellRenderers(
+      "powershell",
+      createPowerShellToolDefinition(cwd),
+      groups,
+    ),
     edit: fileRenderers("edit", createEditToolDefinition(cwd), groups),
     write: fileRenderers("write", createWriteToolDefinition(cwd), groups),
     grep: fileRenderers("grep", createGrepToolDefinition(cwd)),
@@ -175,7 +173,6 @@ function builtinDefinitions(
 }
 
 /** The built-in tools whose calls of one reply share a row in a chat. */
-const SHELL_TOOL = "bash";
 const READ_TOOL = "read";
 
 /** Pi's short row, for a call in a log that no renderer is for or can take. */
@@ -242,17 +239,6 @@ function writtenReply(reply: AssistantReply): AssistantReply | undefined {
   };
 }
 
-/** Whether an entry is a reply that only calls tools, which draws nothing. */
-const silent = (entry: Entry): boolean =>
-  entry.kind === "assistant" &&
-  !entry.streaming &&
-  entry.message.stopReason === "toolUse" &&
-  entry.message.content.every(
-    (block) =>
-      block.type === "toolCall" ||
-      !(block.type === "text" ? block.text : block.thinking).trim(),
-  );
-
 /** The least text a streaming reply is drawn from, however small the pane. */
 const STREAMING_MIN_CHARS = 2048;
 
@@ -275,8 +261,6 @@ const inks = (theme: Theme) =>
   theme.fg("mdHeading", ".") +
   theme.bg("userMessageBg", ".") +
   theme.bg("toolSuccessBg", ".");
-
-const NOTHING: Component = { render: () => [], invalidate() {} };
 
 /** What a tool slot last told its component. */
 interface ToolApplied {
@@ -393,20 +377,6 @@ function chatMessage(reply: AssistantReply): AssistantMessage {
   } as AssistantMessage;
 }
 
-/** A call the agent never finished, drawn as failed with what it had. */
-function interruptedResult(entry: ToolEntry): ToolResult {
-  return {
-    content: [
-      ...(entry.result?.content ?? []),
-      { type: "text", text: `[interrupted — ${entry.interrupted}]` },
-    ],
-    ...(entry.result?.details === undefined
-      ? {}
-      : { details: entry.result.details }),
-    isError: true,
-  };
-}
-
 export function createTranscriptView<Own extends OwnEntry = never>(
   agent: TranscriptSource<Own>,
   options: TranscriptViewOptions<Own>,
@@ -428,7 +398,13 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   /** The kind a call is counted with, if any, by the entry it was asked of. */
   const kindRows = new Map<
     number,
-    { entry: ToolEntry; rev: number; kind: string | undefined }
+    {
+      entry: ToolEntry;
+      rev: number;
+      kind: string | undefined;
+      /** What the row of its reply says of it (`noteOf`), once that was asked. */
+      note?: string | undefined;
+    }
   >();
   const definitions = builtinDefinitions(agent.cwd, groups);
   /** The renderers of the caller's tools, those that group told where a call stands. */
@@ -555,8 +531,13 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     entry: ToolEntry,
     generic: boolean,
   ): ToolResult | undefined {
-    const result =
-      entry.interrupted === undefined ? entry.result : interruptedResult(entry);
+    const { result } = entry;
+    // Whoever is not a row of ours draws it as a failure, with what it had.
+    if (entry.interrupted !== undefined)
+      return lostResult(options.chat ? result : plainValue(result), {
+        type: "text",
+        text: `[interrupted — ${entry.interrupted}]`,
+      });
     if (options.chat || result === undefined) return result;
     const call = generic || result.isError ? undefined : claudeCall(entry);
     return plainValue(call?.result?.(result, argsOf(entry)) ?? result);
@@ -579,15 +560,27 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     if (call !== undefined)
       return call.needs.some((name) => typeof fields(args)[name] !== "string");
     if (definition === undefined || !("parameters" in definition)) return false;
-    const { parameters } = definition;
+    // What Pi refused never ran, and its row says so without its arguments.
+    if (
+      entry.result?.isError &&
+      isRefusedCall(entry.result.content, entry.name)
+    )
+      return false;
+    const { parameters, prepareArguments } = definition;
     try {
       if (Check(parameters, args)) return false;
+      // Pi takes older shapes of an edit too, and changes what it is handed.
+      if (
+        prepareArguments &&
+        Check(parameters, prepareArguments(structuredClone(args)))
+      )
+        return false;
       // A chat's shell call or read is judged as Pi judges it before it
       // runs: it takes a number as text, and a null for what was left out.
       // Only those: their rows show such arguments as they are, another
       // tool's may not.
       if (!options.chat) return true;
-      if (entry.name !== SHELL_TOOL && entry.name !== READ_TOOL) return true;
+      if (!isShell(entry.name) && entry.name !== READ_TOOL) return true;
       validateToolArguments(
         { name: entry.name, description: "", parameters },
         {
@@ -602,6 +595,13 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       return true;
     }
   }
+
+  /** Whether a call that did not fit its tool's renderer does as a refused one. */
+  const fits = (entry: ToolEntry): boolean =>
+    entry.result?.isError === true &&
+    isRefusedCall(entry.result.content, entry.name) &&
+    definitions[entry.name] !== undefined &&
+    !misfit(entry);
 
   /**
    * Whether a log's call was over before it was first drawn as started. Told
@@ -750,10 +750,10 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       }
       if (entry.argsComplete) {
         applied.argsComplete = true;
-        // Live, as pi does it, unless the result already landed: then the
-        // file on disk is past the edit and the result's diff says it all.
-        const settled = entry.result !== undefined && !entry.partial;
-        if (!settled) component.setArgsComplete();
+        // Not for an edit, of which Pi would work out the change from the
+        // file as it is now: only its result says what it changed.
+        if ((claudeCall(entry)?.as ?? entry.name) !== "edit")
+          component.setArgsComplete();
       }
     }
     if (entry.started && !applied.started) {
@@ -816,6 +816,12 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       } else if (entry.kind === "tool" && slot.tool !== undefined) {
         if (!slot.generic && misfit(entry))
           Object.assign(slot, toolSlot(entry, true));
+        else if (
+          slot.generic &&
+          slot.tool.result !== entry.result &&
+          fits(entry)
+        )
+          Object.assign(slot, toolSlot(entry, false));
         else
           try {
             syncTool(
@@ -935,7 +941,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         : undefined
       : misfit(entry)
         ? undefined
-        : entry.name === SHELL_TOOL
+        : isShell(entry.name)
           ? has("command")
             ? "shell"
             : undefined
@@ -951,6 +957,23 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   }
 
   /**
+   * What is kept of a call that went well for the row of its reply, worked
+   * out once per change of it: each frame asks it of every call there is.
+   */
+  function noteOf(entry: ToolEntry, kind: string): string | undefined {
+    const known = kindRows.get(entry.id);
+    if (known && "note" in known) return known.note;
+    const grouped = options.tool?.(entry.name)?.grouped;
+    const details = entry.result?.details;
+    const note =
+      kind === "write"
+        ? writtenFile(details, entry.args)
+        : grouped?.note && (grouped.note(details) ?? "");
+    if (known) known.note = note;
+    return note;
+  }
+
+  /**
    * Whether an entry draws nothing and has no rows made yet: a call that
    * another of its kind followed in its reply. A reply of hundreds of
    * commands then makes one row, not one per command to learn that each is
@@ -963,102 +986,39 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     return standing !== undefined && !standing.last && !standing.open;
   }
 
-  /** Calls drawn as one, by the id of the first: `of` says which, as they were. */
-  let runs = new Map<number, { of: string; entry: ToolEntry }>();
-  /**
-   * The entry that draws another's result, by the other's id: as it is when
-   * the other is the last it draws, though calls after it may have joined too.
-   */
-  let drawnBy = new Map<number, ToolEntry>();
-
-  /** The source's entries, with calls in a row that join (`ToolRenderers.join`) as one. */
+  /** The source's entries, once it is known where each call stands in its reply. */
   function entries(): readonly Entry[] {
-    const out: Entry[] = [];
-    const nextRuns: typeof runs = new Map();
-    const nextDrawnBy: typeof drawnBy = new Map();
-    let run: { at: number; calls: ToolEntry[] } | undefined;
+    const list = agent.transcript.entries;
     const kinds = new Map<string, ReplyCalls>();
     const members: NonNullable<typeof replies> = new Map();
     const part = () => {
       for (const calls of kinds.values()) calls.part();
     };
-    for (const entry of agent.transcript.entries) {
+    for (const entry of list) {
       if (entry.kind !== "tool") {
         if (entry.kind === "user") part();
         else if (entry.kind === "own" && options.turn?.(entry as Own)) part();
-        if (!silent(entry)) run = undefined;
-        out.push(entry);
         continue;
       }
-      const renderers = options.tool?.(entry.name);
       const kind = groups && kindOf(entry);
       if (kind !== undefined) {
         const calls = kinds.get(kind) ?? new ReplyCalls();
         kinds.set(kind, calls);
         members.set(entry.callId, calls);
         calls.call(entry.callId);
-        if (
-          entry.interrupted !== undefined ||
-          (entry.result?.isError && !entry.partial)
-        )
-          calls.fail(entry.callId);
+        // One that was interrupted has no end that anybody knows.
+        if (entry.interrupted !== undefined) continue;
+        if (entry.result?.isError && !entry.partial) calls.fail(entry.callId);
         else if (entry.result && !entry.partial) {
           calls.came(entry.callId);
           // At least that it came: an old result may have lost its details.
-          calls.note(
-            entry.callId,
-            kind === "write"
-              ? writtenFile(entry.result.details, entry.args)
-              : renderers?.grouped?.note
-                ? (renderers.grouped.note(entry.result.details) ?? "")
-                : undefined,
-          );
+          calls.note(entry.callId, noteOf(entry, kind));
         }
       }
-      if (
-        renderers?.hidden?.(entry.args) &&
-        !entry.result?.isError &&
-        entry.interrupted === undefined
-      ) {
-        out.push(entry);
-        continue;
-      }
-      const join = renderers?.join;
-      if (!join || !succeeded(entry)) {
-        run = undefined;
-        out.push(entry);
-        continue;
-      }
-      const [first] = run?.calls ?? [];
-      if (run && first?.name === entry.name) {
-        const calls = [...run.calls, entry];
-        const of = calls.map(({ id, rev }) => `${id}:${rev}`).join();
-        const known = runs.get(first.id);
-        const result =
-          known?.of === of
-            ? known.entry.result
-            : join(calls.flatMap(({ result }) => result ?? []));
-        if (result) {
-          // Its arguments by name: a source's entry may compute them.
-          const joined =
-            known?.of === of
-              ? known.entry
-              : { ...first, args: first.args, result };
-          out[run.at] = joined;
-          nextRuns.set(first.id, { of, entry: joined });
-          nextDrawnBy.set(entry.id, joined);
-          run.calls = calls;
-          continue;
-        }
-      }
-      run = { at: out.length, calls: [entry] };
-      out.push(entry);
     }
-    runs = nextRuns;
-    drawnBy = nextDrawnBy;
     replies = groups && members;
     replying = groups !== undefined && (options.replying?.() ?? false);
-    return out;
+    return list;
   }
 
   /** The anchor of the top row while following, for a viewport `height` tall. */
@@ -1126,19 +1086,9 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     lastWidth = width;
     lastHeight = height;
     const list = entries();
-    const joined = anchor && drawnBy.get(anchor.entryId);
-    const drawn = anchor && slots.get(anchor.entryId)?.rows?.lines.length;
     sweep(list);
 
     if (anchor !== undefined) {
-      if (joined !== undefined) {
-        // Its call has since joined the one before it, whose row ends as its
-        // own did: as much of that as was in view keeps all below in place.
-        if (drawn !== undefined)
-          anchor.rowOffset += linesOf(hydrate(joined), width).length - drawn;
-        anchor.rowOffset = Math.max(0, anchor.rowOffset);
-        anchor.entryId = joined.id;
-      }
       const start = list.findIndex((entry) => entry.id === anchor?.entryId);
       if (start < 0) anchor = undefined;
       else {

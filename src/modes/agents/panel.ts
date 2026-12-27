@@ -12,14 +12,14 @@ import {
 import { formatUsage, type LiveAgent } from "../../core/subagents/api.ts";
 import { type ModeColor, paint, themeColor } from "../../core/theme/api.ts";
 import { isScratchName } from "../../core/worktree/api.ts";
-import { AGENTS, elapsed } from "../../session/agents/api.ts";
+import { AGENTS_COLOR, elapsed } from "../../session/agents/api.ts";
 
 /**
  * The agents mode's own accent, the color agents speak with in the chat:
  * pink, else pi's periwinkle, so the mode reads apart from every other mode
  * and from the warning color.
  */
-export const ACCENT: ModeColor = AGENTS.color;
+export const ACCENT: ModeColor = AGENTS_COLOR;
 
 /** The roster's width beside the panes, borders included. */
 export const ROSTER_WIDTH = 26;

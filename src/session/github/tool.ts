@@ -20,12 +20,16 @@ export const OLD_PR_TOOL = "pr_open";
 export const PR_ACT_TOOL = "git_pr";
 
 /** How a `git_pr_answer` call draws, and one under its old name in a chat from before. */
-export const prPresentation = () =>
-  gitToolPresentation("The pull request was not opened");
+export const prPresentation = (name = PR_TOOL) =>
+  gitToolPresentation(name, "Pull request", "The pull request was not opened");
 
 /** How a `git_pr` call draws. */
 export const prActPresentation = () =>
-  gitToolPresentation("Nothing was done about a pull request");
+  gitToolPresentation(
+    PR_ACT_TOOL,
+    "Pull request",
+    "Nothing was done about a pull request",
+  );
 
 /** One word of a command line that is no option: a ref. */
 const isName = (word: string) => /^[^\s-]\S*$/.test(word);
@@ -44,7 +48,7 @@ const isName = (word: string) => /^[^\s-]\S*$/.test(word);
 export function registerPrTool(pi: ExtensionAPI): void {
   pi.registerToolRenderer(
     (name, next) =>
-      next() ?? (name === OLD_PR_TOOL ? prPresentation() : undefined),
+      next() ?? (name === OLD_PR_TOOL ? prPresentation(name) : undefined),
   );
   pi.registerTool({
     name: PR_ACT_TOOL,

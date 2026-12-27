@@ -63,7 +63,7 @@ import {
 import type { ObjectivePanel, OrcaPanel } from "./mode.ts";
 
 /**
- * The objective chip's color, shared with every objective line in the chat,
+ * The objective's color, shared with every objective line in the chat,
  * so the mode reads apart from insert's blue and as the voice of objectives.
  */
 export const ACCENT: ModeColor = OBJECTIVE.color;

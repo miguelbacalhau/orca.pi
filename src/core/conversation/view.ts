@@ -317,7 +317,9 @@ export function createConversationView(
       chat: true,
       turn: ({ shown }) => TURNS.has(shown.type),
       // Not while it compacts or waits to retry: then no reply goes on.
-      replying: () => conversation.activity?.kind === "working",
+      replying: () =>
+        conversation.activity?.kind === "working" &&
+        conversation.replying === true,
       tool: (name) =>
         renderers && Object.hasOwn(renderers.tools, name)
           ? renderers.tools[name]

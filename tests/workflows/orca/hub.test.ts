@@ -357,8 +357,9 @@ describe("the hub's tools", () => {
     const key = made.objective;
     expect(made).toMatchObject({
       branch: "feature/cache-answers-please",
-      next: expect.stringContaining("/obj open cache-answers-please"),
     });
+    // How to go in is nothing to say: the user knows, and its row does not.
+    expect(made.next).not.toContain("/obj open");
     expect(loadObjective(f.repo, key)).toMatchObject({
       idea: "Cache the answers, please",
       title: "Cache answers",

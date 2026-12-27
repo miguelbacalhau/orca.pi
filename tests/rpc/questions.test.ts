@@ -162,7 +162,7 @@ describe("a question over RPC", () => {
         .map(({ data }) => data as { question: string; details: string });
     const [first] = await documents();
     expect(first).toMatchObject({
-      title: "Plan for Two files",
+      title: expect.stringMatching(/^Plan 1 · .* · build it\?$/),
       source: "objective",
       details: expect.stringMatching(
         /Create a[\s\S]*\n\nBuild it, or tell me what to change\.\n$/,

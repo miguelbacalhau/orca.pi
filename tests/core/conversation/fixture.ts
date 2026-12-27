@@ -13,6 +13,7 @@ export type Json = Record<string, unknown>;
 export const theme = {
   fg: (_color: string, text: string) => text,
   bg: (_color: string, text: string) => text,
+  style: (text: string) => text,
   bold: (text: string) => text,
   italic: (text: string) => text,
 } as unknown as Theme;

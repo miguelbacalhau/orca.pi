@@ -43,7 +43,7 @@ export type ModeColor = ThemeColor | CustomModeColor;
 export type Ink = ThemeColor | Color;
 
 /**
- * Git's color: the git mode's box and chip, and every branch name wherever
+ * Git's color: the git mode's box and its rows, and every branch name wherever
  * it is drawn — the footer, the git view, Orca's runs and items. Orange,
  * else pi's string color.
  */

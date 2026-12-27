@@ -41,7 +41,11 @@ import {
   viewerChanged,
   viewUsage,
 } from "../../core/modal/api.ts";
-import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
+import {
+  errorMessage,
+  type NoticeLevel,
+  rowFit,
+} from "../../core/notice/api.ts";
 import {
   followNotifications,
   NOTIFICATIONS_STATUS,
@@ -1309,7 +1313,9 @@ export class Visits {
     const { rank, symbol, word, color } = this.standing(visit);
     const state = theme.fg(color, rank === 0 ? `${symbol} ${word}` : word);
     const hub = hubWaits() ? theme.fg("warning", "! the hub needs you") : "";
-    const lead = ` ${chip(theme, OBJECTIVE)} `;
+    // As the rows under it begin.
+    const fit = rowFit(theme, OBJECTIVE, undefined, 1, width);
+    const lead = fit.margin + fit.lead;
     const tail = `${dim(" · ")}${state}`;
     const room =
       width - visibleWidth(lead) - visibleWidth(tail) - visibleWidth(hub) - 3;

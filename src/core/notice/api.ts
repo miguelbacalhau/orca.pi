@@ -1,17 +1,9 @@
-import type {
-  ExtensionAPI,
-  Theme,
-  ThemeColor,
-} from "@earendil-works/pi-coding-agent";
-import {
-  Box,
-  type Component,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
-import { type ModeColor, paint, themeColor } from "../theme/api.ts";
-import { clipRows } from "./row.ts";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
+import { paint, themeColor } from "../theme/api.ts";
+import { ChatRow, Lines, type RowMark, type RowSource } from "./row.ts";
 
+export { namedFiles, renderList } from "./list.ts";
 export {
   ChatRow,
   clipRows,
@@ -23,6 +15,7 @@ export {
   Hung,
   isImage,
   Lines,
+  NOTHING,
   openedRow,
   type RowContent,
   type RowFit,
@@ -51,17 +44,7 @@ export function withoutCredentials(text: string): string {
   return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1");
 }
 
-/**
- * Who speaks in the transcript: the name the chip shows uppercased, in the
- * color of the mode that owns it, so a line in the chat reads as the same
- * voice as the mode box in the editor.
- */
-export interface NoticeSource {
-  name: string;
-  color: ModeColor;
-}
-
-/** `quiet` is a decision that changed nothing: no glyph, drawn dim. */
+/** `quiet` is a decision that changed nothing: no mark, drawn dim. */
 export type NoticeLevel = "info" | "success" | "warning" | "error" | "quiet";
 
 /** What a notice entry persists: its owner's renderer supplies the source. */
@@ -72,35 +55,15 @@ export interface NoticeData {
   /** What it tells of, for who must look whether that was told. */
   id?: string;
   /**
-   * What its row says while it is closed, where that is less than `text`,
-   * which the opened row says whole. Whoever else reads a notice reads `text`.
+   * What its row says while it is closed, all of it and wrapped where it is
+   * long: for what the user has to read or may act on. Whoever else reads a
+   * notice reads `text`, which the opened row says whole.
    */
   closed?: string;
 }
 
-/** A notice as its row says it: `closed` until it is opened, where it has one. */
-export function shownNotice(data: NoticeData, expanded: boolean): NoticeData {
-  return {
-    level: data.level,
-    text:
-      !expanded && typeof data.closed === "string" ? data.closed : data.text,
-  };
-}
-
-/** Each level's glyph after the chip, and the color of the headline. */
-const LEVELS: Record<
-  NoticeLevel,
-  { glyph?: { text: string; color: ThemeColor }; headline: ThemeColor }
-> = {
-  info: { headline: "text" },
-  quiet: { headline: "dim" },
-  success: { glyph: { text: "✓", color: "success" }, headline: "text" },
-  warning: { glyph: { text: "!", color: "warning" }, headline: "warning" },
-  error: { glyph: { text: "✕", color: "error" }, headline: "error" },
-};
-
 /** The source's name as a solid chip in its color. */
-export function chip(theme: Theme, source: NoticeSource): string {
+export function chip(theme: Theme, source: RowSource): string {
   return theme.bold(
     theme.inverse(
       paint(
@@ -112,104 +75,71 @@ export function chip(theme: Theme, source: NoticeSource): string {
   );
 }
 
+/** The mark each level has in its row; a notice that only informs has none. */
+const MARKS: Record<NoticeLevel, RowMark | undefined> = {
+  info: undefined,
+  quiet: undefined,
+  success: "done",
+  warning: "look",
+  error: "failed",
+};
+
 /**
- * Where a chip-led block's text goes at `width`: the margin and lead before
- * its first row, the indent of every other row, and the columns left for
- * text. The pad goes when it leaves no column, and the lead when it would
- * leave the text fewer columns than it takes itself, so a narrow block is
- * its text alone.
+ * What a notice's row says: until it is opened `closed`, where it has one.
+ * One without it says all of a warning or a failure, which may hold what to
+ * do, and of anything else the first line, which is the finding, and which
+ * its row cuts to one line of the chat.
  */
-export function chipFit(
-  lead: string,
-  pad: number,
-  width: number,
-): { lead: string; margin: string; hang: string; room: number } {
-  const padding = width - 2 * pad >= 1 ? pad : 0;
-  const inner = Math.max(1, width - 2 * padding);
-  const indent = visibleWidth(lead);
-  const shown = inner - indent >= indent ? lead : "";
-  const margin = " ".repeat(padding);
+export function shownNotice(data: NoticeData, expanded: boolean): NoticeData {
+  const closed =
+    typeof data.closed === "string"
+      ? data.closed
+      : MARKS[data.level] === "look" || MARKS[data.level] === "failed"
+        ? data.text
+        : (data.text.split("\n")[0] ?? "");
+  return { level: data.level, text: expanded ? data.text : closed };
+}
+
+/** A line's parts, as its row takes them: the finding with what it is about, then what may give way. */
+export function rowParts(line: string): { text: string; details: string[] } {
+  const [finding = "", about, ...details] = line.split(" · ");
   return {
-    lead: shown,
-    margin,
-    hang: margin + " ".repeat(visibleWidth(shown)),
-    room: inner - visibleWidth(shown),
+    text: about === undefined ? finding : `${finding} · ${about}`,
+    details,
   };
 }
 
 /**
- * A chip-led block: `lead` before the headline's first row, and every other
- * row — the headline's wraps and each detail line — hung under the
- * headline's first column, so the chip stands alone in its column.
+ * One notice drawn, as it is shown closed or opened: its first line as a row
+ * with the level's mark, and what else it says then hung under that.
  */
-export class ChipLines implements Component {
-  constructor(
-    private readonly lead: string,
-    private readonly headline: string,
-    private readonly detail: readonly string[] = [],
-    private readonly pad = 0,
-  ) {}
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    const { lead, margin, hang, room } = chipFit(this.lead, this.pad, width);
-    const rows = wrapTextWithAnsi(this.headline, room).map(
-      (row, index) => (index === 0 ? margin + lead : hang) + row,
-    );
-    for (const line of this.detail)
-      for (const row of wrapTextWithAnsi(line, room)) rows.push(hang + row);
-    return clipRows(rows, width);
-  }
-}
-
-/** An empty row, as the padding of Pi's tool box. */
-export const BOX_PADDING: Component = { render: () => [""], invalidate() {} };
-
-/** The state Pi's tool box shows by its background. */
-export interface BoxState {
-  /** Pi's `outputPad` setting. */
-  pad: number;
-  partial: boolean;
-  failed: boolean;
-}
-
-/**
- * The rows of the box Pi puts around a tool's renderers, around `parts`: for
- * a row that draws itself (`renderShell: "self"`), since Pi's box keeps an
- * empty row where its renderers draw nothing. The box has no padding above
- * and below: a part that wants a row of it names `BOX_PADDING`.
- */
-export function boxRows(
-  theme: Theme,
-  { pad, partial, failed }: BoxState,
-  parts: readonly Component[],
-  width: number,
-): string[] {
-  const tone = partial
-    ? "toolPendingBg"
-    : failed
-      ? "toolErrorBg"
-      : "toolSuccessBg";
-  const box = new Box(pad, 0, (row) => theme.bg(tone, row));
-  for (const part of parts) box.addChild(part);
-  return box.render(width).slice();
-}
-
-/** One notice drawn: the chip, the level's glyph, the headline, then the detail dimmed. */
 export function renderNotice(
   theme: Theme,
-  source: NoticeSource,
+  source: RowSource,
   data: NoticeData,
-  pad = 1,
+  expanded = false,
+  pad?: number,
 ): Component {
-  const [headline = "", ...detail] = data.text.split("\n");
-  const { glyph, headline: color } = LEVELS[data.level];
-  const lead = `${chip(theme, source)} ${glyph === undefined ? "" : `${theme.fg(glyph.color, glyph.text)} `}`;
-  return new ChipLines(
-    lead,
-    theme.fg(color, headline),
-    detail.map((line) => theme.fg("muted", line)),
+  const [headline = "", ...rest] = shownNotice(data, expanded).text.split("\n");
+  const mark = MARKS[data.level];
+  return new ChatRow(
+    theme,
+    source,
+    {
+      row: {
+        ...rowParts(headline),
+        ...(mark ? { mark } : {}),
+        quiet: data.level === "quiet",
+      },
+      // What went well is one line, whatever it keeps for its opened row.
+      opened:
+        expanded ||
+        (data.closed !== undefined &&
+          (data.level !== "success" || rest.length > 0)),
+      body: rest.length
+        ? [new Lines(rest.map((line) => theme.fg("muted", line)))]
+        : [],
+    },
     pad,
   );
 }
@@ -220,7 +150,7 @@ export function isNoticeData(data: unknown): data is NoticeData {
   return (
     typeof candidate?.text === "string" &&
     typeof candidate.level === "string" &&
-    Object.hasOwn(LEVELS, candidate.level)
+    Object.hasOwn(MARKS, candidate.level)
   );
 }
 
@@ -232,11 +162,11 @@ export function isNoticeData(data: unknown): data is NoticeData {
 export function registerNotices(
   pi: Pick<ExtensionAPI, "registerEntryRenderer">,
   customType: string,
-  source: NoticeSource,
+  source: RowSource,
 ): void {
   pi.registerEntryRenderer<NoticeData>(customType, (entry, options, theme) =>
     isNoticeData(entry.data)
-      ? renderNotice(theme, source, shownNotice(entry.data, options.expanded))
+      ? renderNotice(theme, source, entry.data, options.expanded)
       : undefined,
   );
 }

@@ -1062,10 +1062,12 @@ export async function answerDraft(
         body: draftBody(draft),
         draft: !draft.ready,
       });
+      const number = /\/pull\/(\d+)/.exec(url)?.[1];
       settleDraft(
         pi,
         draft.id,
-        `Opened ${draft.ready ? "" : "draft "}${url}`,
+        // Where it is shows once the row is opened.
+        `Opened ${number ? `#${number}` : "the pull request"} · ${draft.title}${draft.ready ? "" : " · draft"}\n${url}`,
         "success",
       );
       await refreshIndex(pi, snapshot.commonDir, { force: true });

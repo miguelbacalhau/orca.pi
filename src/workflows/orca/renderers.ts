@@ -1,34 +1,30 @@
 import type {
   ExtensionAPI,
-  Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import {
-  type Component,
-  Text,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
 import {
   type ConversationRenderers,
   collectRenderers,
   type RendererRegistry,
 } from "../../core/conversation/api.ts";
+import { plainText, wordsCapped } from "../../core/layout/api.ts";
 import { registerMentionsRenderer } from "../../core/mentions/api.ts";
 import { markMessages } from "../../core/modal/api.ts";
 import {
-  boxRows,
-  ChipLines,
-  chip,
-  chipFit,
-  clipRows,
-  type NoticeSource,
-  BOX_PADDING as PADDING,
+  ChatRow,
+  Lines,
+  type RowSource,
   registerNotices,
+  renderNotice,
+  rowParts,
 } from "../../core/notice/api.ts";
 import { registerRulesRenderer } from "../../core/rules/api.ts";
-import type { CallGroups, CallKind } from "../../core/shell/api.ts";
-import type { ToolRenderers } from "../../core/subagents/api.ts";
+import {
+  type Call,
+  type CallGroups,
+  type CallKind,
+  callRenderers,
+} from "../../core/shell/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
 import {
   GITHUB_NOTICE,
@@ -48,7 +44,14 @@ import {
 } from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
 import { HEALTH, HEALTH_NOTICE, HEALTH_TOOL } from "./health-runner.ts";
-import { HUB, OBJ_NOTICE, OBJECTIVE, ORCA, ORCA_NOTICE } from "./notice.ts";
+import {
+  type ContextDetails,
+  HUB,
+  OBJ_NOTICE,
+  OBJECTIVE,
+  ORCA,
+  ORCA_NOTICE,
+} from "./notice.ts";
 import { HUB_MESSAGE } from "./objective-child.ts";
 import { objectiveNotice, PHASE_JOIN, type PhaseRows } from "./phase-rows.ts";
 import { shownError } from "./refusals.ts";
@@ -89,23 +92,33 @@ export type ObjectiveTool = keyof typeof TOOL_LABELS;
 /** What an objective tool's result carries for its rows. */
 export interface ToolDetails {
   summary?: string;
+  /** Whether the user has to see to something the summary says. */
+  look?: boolean;
   /** The models of the agents the call ran, `provider/id`: none when it ran none. */
   models?: string[];
   /** A notice in the chat says what the call did: once it ended, it leaves no row. */
   told?: boolean;
 }
 
-/** A tool's result: `value` for the model, `summary` for its row. */
-export const toolResult = (value: unknown, summary: string) => ({
+/**
+ * A tool's result: `value` for the model, `summary` for its row, whose first
+ * line is all of it until it is opened. `look` is for one that ended with
+ * something the user has to see to, which the row then marks and shows whole.
+ */
+export const toolResult = (
+  value: unknown,
+  summary: string,
+  { look = false }: Pick<ToolDetails, "look"> = {},
+) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
-  details: { summary },
+  details: { summary, ...(look ? { look } : {}) },
 });
 
 /** The models named as the footer names the session's: their ids alone. */
 const modelNames = (models: readonly string[]) =>
   models.map((model) => model.slice(model.indexOf("/") + 1)).join(", ");
 
-/** How a tool's rows differ from the usual: a title, an empty row, what came of it. */
+/** How a tool's row differs from the usual. */
 export interface RowOptions {
   /**
    * Whether a call with these arguments leaves nothing on screen while it
@@ -119,12 +132,12 @@ export interface RowOptions {
    */
   hidden?(args: unknown): boolean;
   /**
-   * A failure is one dim line, and the error only when expanded: it is
-   * written for the model, which goes on by itself.
+   * Of a failure the closed row says the first sentence alone: the model goes
+   * on by itself.
    */
   brief?: boolean;
-  /** Whose row it is, by its chip: the objective's unless it says so. */
-  source?: NoticeSource;
+  /** Whose row it is: the objective's unless it says so. */
+  source?: RowSource;
 }
 
 /** What differs for which tool of the conversation or the hub. */
@@ -242,233 +255,96 @@ function firstSentence(error: string): string {
   const flat = error.replace(/\s+/g, " ").trim();
   const [sentence = ""] = flat.split(/(?<=[.!?])\s/);
   const short = sentence.replace(/[.:]$/, "");
-  return short.length > REFUSAL_CHARS
-    ? `${short.slice(0, REFUSAL_CHARS - 1).trimEnd()}…`
-    : short;
+  return wordsCapped(short, REFUSAL_CHARS);
 }
 
-/** What the result's renderer leaves for the title, which Pi makes before it. */
-interface RowState {
-  /** The models that did the call's work. */
-  models?: string[];
-  /** Whether the call has a result, which then closes the box. */
-  result?: boolean;
-  /** Whether a notice says what it did, so that it leaves no row. */
-  told?: boolean;
-}
+/** What a failed call says of itself: in a line until it is opened, and then whole. */
+const errorOf = (call: Call): string =>
+  shownError(call.result?.text ?? "").trim();
 
-type RowContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
-type Output = Parameters<NonNullable<ToolDefinition["renderResult"]>>[0];
+const detailsOf = (call: Call) =>
+  call.result?.details as ToolDetails | undefined;
 
-/**
- * One of the two parts of a tool's row, which draws itself
- * (`renderShell: "self"`): the box Pi puts around a tool's renderers keeps an
- * empty row where they draw nothing. Together the parts are that box: the
- * chip, the tool's label and the models that did its work, then an empty row
- * and what came of it. Each is whole by itself too, as an export draws them.
- */
-class RowPart implements Component {
-  private drawn: { key: string; lines: string[] } | undefined;
-  private readonly callId: string;
-  private readonly state: RowState | undefined;
-  private readonly args: unknown;
-  private readonly failed: boolean;
-  private readonly partial: boolean;
-  private readonly expanded: boolean;
-  private readonly pad: number;
-
-  /** No more of `context` is kept: it leads to every row drawn before. */
-  constructor(
-    private readonly theme: Theme,
-    private readonly label: string,
-    private readonly options: RowOptions,
-    context: RowContext,
-    /** The result, in the part that draws it. */
-    private readonly output?: Output,
-    /** Who says which calls are one reply's and share a row. */
-    private readonly groups?: CallGroups,
-  ) {
-    this.callId = context.toolCallId;
-    this.state = context.state as RowState | undefined;
-    this.args = context.args;
-    this.failed = context.isError;
-    this.partial = context.isPartial;
-    this.expanded = context.expanded;
-    this.pad = context.outputPad;
-  }
-
-  invalidate(): void {
-    this.drawn = undefined;
-  }
-
-  /** Read as the row is drawn: the result's renderer ran since the title was made. */
-  render(width: number): string[] {
-    const group = this.groups?.of(this.callId);
-    if (!group && this.groups?.dropped?.(this.callId)) return [];
-    const key = `${width} ${this.state?.result === true} ${this.state?.told === true} ${JSON.stringify(group)}`;
-    if (this.drawn?.key !== key)
-      this.drawn = {
-        key,
-        lines: this.shared(width, group) ?? this.lines(width),
-      };
-    return this.drawn.lines;
-  }
-
-  /**
-   * The row a reply's writes share, drawn by the last of them: the chip and
-   * one line, without a box. Undefined for a call that draws itself: one
-   * that is in no group or open, and one that failed alone, whose one line
-   * says why.
-   */
-  private shared(
-    width: number,
-    group: ReturnType<CallGroups["of"]>,
-  ): string[] | undefined {
-    if (!group || this.expanded || group.open) return undefined;
-    if (group.count === 1 && group.failed) return undefined;
-    if (this.output !== undefined || !group.last) return [];
-    const theme = this.theme;
-    const notes = group.notes ?? [];
-    const settled =
-      notes.filter((note) => note !== undefined).length + group.failed;
-    const { lead, margin, room } = chipFit(
-      `${chip(theme, this.options.source ?? OBJECTIVE)} `,
-      this.pad,
-      width,
-    );
-    if (settled === 0)
-      return clipRows(
-        [
-          margin +
-            lead +
-            theme.fg("dim", truncateToWidth(`${this.label}…`, room, "…")),
-        ],
-        width,
-      );
-    // What failed is said whatever else there is room for.
-    const failed = group.failed ? `${group.failed} failed` : "";
-    const said = notes.some((note) => note !== undefined)
-      ? writesLine(notes)
-      : "";
-    const tail = failed && said ? ` · ${failed}` : failed;
-    const line =
-      truncateToWidth(said, Math.max(0, room - visibleWidth(tail)), "…") + tail;
-    return clipRows(
-      [margin + lead + theme.fg("muted", truncateToWidth(line, room, "…"))],
-      width,
-    );
-  }
-
-  private box(width: number, parts: Component[]): string[] {
-    return boxRows(
-      this.theme,
-      { pad: this.pad, partial: this.partial, failed: this.failed },
-      parts,
-      width,
-    );
-  }
-
-  private lines(width: number): string[] {
-    const theme = this.theme;
-    const output = this.output;
-    const brief = this.failed && this.options.brief;
-    if (!this.failed && this.options.hidden?.(this.args)) return [];
-    // What a notice says leaves no row: neither part, once it ended well.
-    const told =
-      this.state?.told ?? (output?.details as ToolDetails | undefined)?.told;
-    if (!this.failed && told) return [];
-    if (output === undefined) {
-      // A failure that is one line has no title.
-      if (brief && this.state?.result) return [];
-      const models = this.state?.models ?? [];
-      return this.box(width, [
-        PADDING,
-        new ChipLines(
-          `${chip(theme, this.options.source ?? OBJECTIVE)} `,
-          theme.fg("toolTitle", theme.bold(this.label)) +
-            (models.length ? theme.fg("dim", ` · ${modelNames(models)}`) : ""),
-        ),
-        ...(this.state?.result ? [] : [PADDING]),
-      ]);
-    }
-    const content = () =>
-      output.content
-        .flatMap((part) => (part.type === "text" ? [part.text] : []))
-        .join("\n");
-    // A refusal that tells the model what to do next has other words for the user.
-    const failure = () => shownError(content());
-    if (brief) {
-      const error = failure().trim();
-      const why = firstSentence(error);
-      const line = `${this.label} failed${why ? ` · ${why}` : ""}`;
-      return new Text(
-        theme.fg("dim", line) +
-          (this.expanded && error ? `\n${theme.fg("error", error)}` : ""),
-        this.pad,
-        0,
-      )
-        .render(width)
-        .slice();
-    }
-    const details = output.details as ToolDetails | undefined;
-    const text = (
-      this.failed
-        ? failure()
-        : this.partial
-          ? "Working…"
-          : typeof details?.summary === "string"
-            ? details.summary
-            : content()
-    ).replace(/^(?:[ \t]*\n)+|^\s+$/, "");
-    return this.box(width, [
-      ...(text
-        ? [
-            new Text(
-              `\n${theme.fg(this.failed ? "error" : "muted", text)}`,
-              0,
-              0,
-            ),
-          ]
-        : []),
-      PADDING,
-    ]);
-  }
-}
+/** What came of a call, a line each: the first is its row. */
+const summaryOf = (call: Call): string[] => {
+  const summary = detailsOf(call)?.summary;
+  return typeof summary === "string" ? summary.trim().split("\n") : [];
+};
 
 /** How the rows of an objective or hub tool draw. */
 export function toolPresentation(
+  tool: string,
   label: string,
   options: RowOptions = {},
   /** For a tool whose calls of one reply share a row: which of them do. */
   shared?: { groups: CallGroups; counts(args: unknown): boolean },
 ): Pick<ToolDefinition, "renderShell" | "renderCall" | "renderResult"> {
-  const groupsOf = (args: unknown) =>
-    shared?.counts(args) ? shared.groups : undefined;
-  return {
-    renderShell: "self",
-    renderCall: (args, theme, context) => {
-      const groups = groupsOf(args);
-      groups?.drawn?.(context.toolCallId, {
-        expanded: context.expanded,
-        waiting: context.isPartial,
-      });
-      return new RowPart(theme, label, options, context, undefined, groups);
+  return callRenderers(
+    {
+      tool,
+      source: options.source ?? OBJECTIVE,
+      shares: (args) => shared?.counts(args) ?? false,
+      // One that failed is never left out, nor one of which nobody knows
+      // whether what it did is told anywhere.
+      hidden: (call) =>
+        (call.state === "runs" || call.state === "came") &&
+        (options.hidden?.(call.args) === true ||
+          (call.state === "came" && detailsOf(call)?.told === true)),
+      one(call, opened) {
+        const models = detailsOf(call)?.models ?? [];
+        const ran = models.length ? [modelNames(models)] : [];
+        if (call.state === "failed") {
+          const [first = "", ...rest] = errorOf(call).split("\n");
+          if (opened) return { text: `${label} failed`, details: ran };
+          // What a call is retried by the model itself is said in short; of
+          // any other all of it, which may end in what the user is to type.
+          return options.brief
+            ? {
+                text: `${label} failed`,
+                details: [firstSentence(first), ...ran],
+              }
+            : {
+                text: `${label} failed`,
+                details: [first, ...ran],
+                under: rest,
+              };
+        }
+        const [came] = call.state === "came" ? summaryOf(call) : [];
+        if (!came) return { text: label, details: ran };
+        const { text, details } = rowParts(came);
+        return {
+          text,
+          details: [...details, ...ran],
+          ...(detailsOf(call)?.look ? { mark: "look" } : {}),
+        };
+      },
+      several(group) {
+        const notes = group.notes ?? [];
+        const failed = group.failed ? [`${group.failed} failed`] : [];
+        if (!notes.some((note) => note !== undefined)) {
+          if (group.working || !group.failed)
+            return { text: label, details: failed };
+          return group.failed === group.count
+            ? { text: `${group.count} writes failed` }
+            : { text: `${group.count} writes`, details: failed };
+        }
+        // What failed is said whatever else there is room for.
+        const { text, details } = rowParts(writesLine(notes));
+        return { text, details: [...failed, ...details] };
+      },
+      result: (_result, _options, theme, _context, call) => {
+        const failed = call.state === "failed";
+        const lines = failed
+          ? errorOf(call).split("\n")
+          : call.state === "came"
+            ? summaryOf(call).slice(1)
+            : [];
+        const color = failed ? "error" : "muted";
+        return new Lines(lines.map((line) => theme.fg(color, plainText(line))));
+      },
     },
-    renderResult: (output, _options, theme, context) => {
-      const groups = groupsOf(context.args);
-      if (!context.isPartial && !context.isError)
-        groups?.noted?.(context.toolCallId, output.details, context.args);
-      const state = context.state as RowState | undefined;
-      const details = output.details as ToolDetails | undefined;
-      if (state) {
-        if (Array.isArray(details?.models) && details.models.length)
-          state.models = details.models;
-        state.result = true;
-        state.told = !context.isPartial && details?.told === true;
-      }
-      return new RowPart(theme, label, options, context, output, groups);
-    },
-  };
+    shared?.groups,
+  );
 }
 
 /**
@@ -481,6 +357,7 @@ export const objectivePresentation = (
   writes?: CallGroups,
 ) =>
   toolPresentation(
+    name,
     TOOL_LABELS[name],
     ROWS[name],
     writes && { groups: writes, counts: (args) => WRITES.counts(name, args) },
@@ -502,16 +379,16 @@ export const healthToolLabel = (name: HealthTool): string =>
   HEALTH_TOOLS[name].label;
 export const healthToolPresentation = (name: HealthTool) => {
   const { label, ...options } = HEALTH_TOOLS[name];
-  return toolPresentation(label, { ...options, source: HEALTH });
+  return toolPresentation(name, label, { ...options, source: HEALTH });
 };
 
 /**
  * What `health_answer` was called before: no tool any more, but a chat from
- * then has its rows, which draw as they did, under Orca's chip.
+ * then has its rows, which draw as Orca's.
  */
 const OLD_ANSWER_TOOL = "orca_doctor";
 const oldAnswerPresentation = () =>
-  toolPresentation("Doctor", { source: ORCA });
+  toolPresentation(OLD_ANSWER_TOOL, "Doctor", { source: ORCA });
 
 /**
  * How a `health_signal` call draws: not at all. Its receipt is written for
@@ -519,7 +396,7 @@ const oldAnswerPresentation = () =>
  * not be saved is a `HEALTH` notice in the chat that noted it.
  */
 export const healthPresentation = () =>
-  toolPresentation("Health signal", {
+  toolPresentation(HEALTH_TOOL, "Health signal", {
     hidden: () => true,
     brief: true,
     source: HEALTH,
@@ -527,7 +404,7 @@ export const healthPresentation = () =>
 
 /** How the rows of the hub's tool `name` draw. */
 export const hubPresentation = (name: HubTool) =>
-  toolPresentation(HUB_TOOL_LABELS[name], ROWS[name]);
+  toolPresentation(name, HUB_TOOL_LABELS[name], ROWS[name]);
 
 /**
  * Says how the hub's tools draw as the extension loads. The tools themselves
@@ -551,29 +428,9 @@ export function registerHubRows(
   );
 }
 
-/**
- * Tools the discussion often calls several times in a row: such calls share
- * one row, a line each. Those that write the objective share one per reply
- * instead (`WRITES`).
- */
-const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>(["obj_investigate"]);
-
-/** The results of calls in a row as one, a line each, when the same models made them. */
-const joinResults: NonNullable<ToolRenderers["join"]> = (results) => {
-  const all = results.map(({ details }) => details as ToolDetails | undefined);
-  const [first] = all;
-  const models = first?.models ?? [];
-  if (
-    all.some(
-      (details) =>
-        typeof details?.summary !== "string" ||
-        (details.models ?? []).join() !== models.join(),
-    )
-  )
-    return undefined;
-  const summary = all.map((details) => details?.summary).join("\n");
-  return { content: [], details: { summary, models }, isError: false };
-};
+/** How the failures began that a message with the context told before it kept a `level`. */
+const OLD_FAILURE =
+  /^(?:(?:Planning|Spike \S+|(?:Investigation|Audit)(?: \d+)?) failed|Orca could not )/;
 
 /**
  * Registers how Orca's own messages and entries draw. `phases` says, in Pi's
@@ -583,30 +440,54 @@ export function registerRenderers(
   pi: RendererRegistry,
   phases?: PhaseRows,
 ): void {
-  // Padded as pi pads its own messages; expanded, it says what was asked.
-  pi.registerMessageRenderer<{ summary: string; request?: string }>(
+  pi.registerMessageRenderer<ContextDetails>(
     "orca:context",
-    (message, options, theme) =>
-      new ChipLines(
-        `${chip(theme, OBJECTIVE)} `,
-        theme.fg("text", message.details?.summary ?? "Context loaded"),
-        options.expanded && message.details?.request
-          ? [theme.fg("muted", message.details.request)]
-          : [],
+    ({ details }, options, theme) => {
+      const summary = details?.summary ?? "Context loaded";
+      // An older chat has the question of an investigation apart; of
+      // everything else that was the model's instructions.
+      const more =
+        details?.more ??
+        (/^(?:Investigation|Audit) /.test(summary)
+          ? (details as { request?: string }).request
+          : undefined);
+      // Nor does one from then say that it tells of a failure, but by its text.
+      const level =
+        details?.level ??
+        (details && "request" in details && OLD_FAILURE.test(summary)
+          ? "warning"
+          : "info");
+      return renderNotice(
+        theme,
+        OBJECTIVE,
+        {
+          level,
+          text: more ? `${summary}\n${more}` : summary,
+          // Without it a warning says all of its text until it is opened.
+          ...(level === "info" ? {} : { closed: summary }),
+        },
+        options.expanded,
         options.outputPad,
-      ),
+      );
+    },
   );
-  // What the hub said, without what the model is told of who said it.
+  // What the hub said, whole and without what the model is told of who said it.
   pi.registerMessageRenderer<{ summary: string }>(
     HUB_MESSAGE,
     (message, options, theme) => {
-      const [first = "", ...rest] = (
+      const [text = "", ...rest] = (
         message.details?.summary ?? "A message from the hub"
       ).split("\n");
-      return new ChipLines(
-        `${chip(theme, HUB)} `,
-        theme.fg("text", first),
-        rest.map((line) => theme.fg("text", line)),
+      return new ChatRow(
+        theme,
+        HUB,
+        {
+          row: { text },
+          opened: true,
+          body: [
+            new Lines(rest.map((line) => theme.fg("text", plainText(line)))),
+          ],
+        },
         options.outputPad,
       );
     },
@@ -635,8 +516,6 @@ export function objectiveRenderers(): ConversationRenderers {
           name,
           {
             ...objectivePresentation(name),
-            ...(ROWS[name]?.hidden ? { hidden: ROWS[name].hidden } : {}),
-            ...(JOINED.has(name) ? { join: joinResults } : {}),
             ...(WRITES.counts(name, { write: {} })
               ? {
                   grouped: {
@@ -653,20 +532,16 @@ export function objectiveRenderers(): ConversationRenderers {
       ),
       [WEB_RESEARCH]: webPresentation(),
       [SPAWN_AGENT]: spawnPresentation(),
-      // In a room it draws nothing either, by the view's own rule.
-      [HEALTH_TOOL]: { ...healthPresentation(), hidden: () => true },
+      [HEALTH_TOOL]: healthPresentation(),
       ...Object.fromEntries(
         (Object.keys(HEALTH_TOOLS) as HealthTool[]).map((name) => [
           name,
-          {
-            ...healthToolPresentation(name),
-            ...(name === "health_look" ? { hidden: () => true } : {}),
-          },
+          healthToolPresentation(name),
         ]),
       ),
       [OLD_ANSWER_TOOL]: oldAnswerPresentation(),
       [PR_TOOL]: prPresentation(),
-      [OLD_PR_TOOL]: prPresentation(),
+      [OLD_PR_TOOL]: prPresentation(OLD_PR_TOOL),
       [PR_ACT_TOOL]: prActPresentation(),
     },
     new Map([[OBJ_NOTICE, PHASE_JOIN]]),

@@ -5,12 +5,14 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
+import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { userAsked, userBehind } from "../../session/origin/api.ts";
 import { worktreeTool } from "../../session/worktrees/api.ts";
 import type { ObjActions } from "./commands.ts";
 import { type LastWords, lastWords } from "./last-words.ts";
 import { buildOf } from "./loop.ts";
+import { objectiveLines } from "./notice.ts";
 import { type Objective, phaseId } from "./objective.ts";
 import { namedArchive } from "./objective-archive.ts";
 import { newObjective } from "./objective-checkout.ts";
@@ -41,7 +43,7 @@ import {
   objectiveStanding,
 } from "./objective-view.ts";
 import { newsOf } from "./objective-visits.ts";
-import { refusal, refusals } from "./refusals.ts";
+import { advice, refusal, refusals } from "./refusals.ts";
 import {
   HUB_TOOL_LABELS,
   type HubTool,
@@ -99,6 +101,9 @@ export const line = (said: string, length: number) => {
   const flat = said.replace(/\s+/g, " ").trim();
   return flat.length > length ? `${flat.slice(0, length)}…` : flat;
 };
+/** A title as a row has it. */
+const titled = (title: string, length = 60) =>
+  wordsCapped(title.replace(/\s+/g, " ").trim(), length);
 const cut = (said: string, length: number) =>
   said.length > length ? `${said.slice(0, length)}…` : said;
 /** Why something failed, in a session's words or git's, which may be long. */
@@ -147,8 +152,7 @@ async function unless<T>(
 
 function find(repo: Repository, ref: string): Objective {
   const found = findObjective(repo, ref);
-  if (!found)
-    throw new Error(`No objective ${ref}. hub_look without one lists them`);
+  if (!found) throw new Error(`No objective ${ref}${advice.whichObjectives}`);
   return found;
 }
 
@@ -210,7 +214,7 @@ export function hubTools(
   ): Promise<ObjectiveSession> => {
     if (archive)
       throw new Error(
-        `${key} is archived. When the user asks for it back, hub_archive restores it with \`undo\`; ${goIn({ slug })} then adds its worktree back`,
+        `${key} is archived${advice.restore} with \`undo\`; ${goIn({ slug })} then adds its worktree back`,
       );
     let session = hostedSession(repo, key);
     if (!session) {
@@ -244,7 +248,7 @@ export function hubTools(
     return token ? { build: buildId(token) } : {};
   };
 
-  /** A tool of the hub's: its rows wear the OBJECTIVE chip. */
+  /** A tool of the hub's: its rows are the objective's. */
   const tool = <P extends TSchema>({
     execute,
     ...rest
@@ -320,7 +324,7 @@ export function hubTools(
                 }
               : { [read]: JSON.parse(whole) }),
           },
-          `${line(title, 60)} · ${read}`,
+          `${titled(title)} · ${read}`,
         );
       }
       const session = hostedSession(repo, key);
@@ -339,7 +343,7 @@ export function hubTools(
             ? "Archived: read-only"
             : `The user goes in with ${goIn(found)}`,
         },
-        `${line(title, 60)} · ${does}`,
+        `${titled(title)} · ${does}`,
       );
     },
   });
@@ -396,6 +400,8 @@ export function hubTools(
       );
       const { key, title, branch } = made;
       let unwritten: string | undefined;
+      /** What is still in its way, for the user. */
+      const open: string[] = [];
       try {
         // Before its session owns it: from then on that one writes.
         await deps.owner.during(repo, key, "hub_new", async () => {
@@ -417,6 +423,9 @@ export function hubTools(
         });
       } catch (error) {
         unwritten = `Not all of what was settled was written (${why(error)}): see hub_look, and send the rest with hub_send`;
+        open.push(
+          `not all of what was settled is in its spec: ${why(error)}. Say the rest in its session: ${goIn(made)}`,
+        );
       }
       follow(key);
       // It is made, whatever comes now: only its session may not run yet.
@@ -426,6 +435,10 @@ export function hubTools(
       } catch (error) {
         unstarted = why(error);
       }
+      if (unstarted !== undefined)
+        open.push(
+          `its session did not start: ${unstarted}. To start it: ${goIn(made)}`,
+        );
       return toolResult(
         {
           objective: key,
@@ -435,9 +448,16 @@ export function hubTools(
               ? "starting, with the research"
               : `not started: ${unstarted}`,
           ...(unwritten === undefined ? {} : { unwritten }),
-          next: `Tell the user to go in with ${goIn(made)} for its discussion`,
+          next: "The chat says that it was created, and the user knows how to open it: say neither again. What is not started or not written they have to hear of",
         },
-        `${line(spec.title ?? title, 60)} · ${goIn(made)} goes in`,
+        objectiveLines.created(
+          {
+            ...made,
+            title: titled(findObjective(repo, key)?.title ?? title, 200),
+          },
+          open,
+        ),
+        { look: open.length > 0 },
       );
     },
   });
@@ -472,7 +492,7 @@ export function hubTools(
             ? "Do not wait for the answer: hub_look shows it later"
             : `It reads the message once it is done with what it does. When it waits for the user, they go in with ${goIn(found)}`,
         },
-        `${read ? "Delivered to" : "Queued for"} ${line(title, 60)}`,
+        `${read ? "Delivered to" : "Queued for"} ${titled(title)}`,
       );
     },
   });
@@ -520,7 +540,7 @@ export function hubTools(
             session: standing(key),
             next: "Its session starts it once the worktree is set up, or says why not. Do not ask for it again",
           },
-          `Start of ${line(title, 60)} asked for`,
+          `Start of ${titled(title)} asked for`,
         );
       }
       if (!begun.value || !("build" in begun.value)) {
@@ -535,7 +555,8 @@ export function hubTools(
             session: standing(key),
             next: `The plan is posted in its session's chat and waits there for the user's approval, which you cannot give: they go in with ${goIn(found)} and say so there. Do not ask for it again`,
           },
-          `Planning ${line(title, 60)} · to approve its plan: ${goIn(found)}`,
+          // Its plan calls for the user by itself, as a notification.
+          `Planning ${titled(title)}\nTo approve its plan: ${goIn(found)}`,
         );
       }
       const { phases, build } = begun.value;
@@ -547,7 +568,7 @@ export function hubTools(
           build: buildId(build),
           next: `The user is told when it ends or needs them. hub_stop with this build ends it after its current phase`,
         },
-        `Build started · ${line(title, 60)} · ${phases.join(", ") || "final acceptance"}`,
+        `Build started · ${titled(title)} · ${phases.join(", ") || "final acceptance"}`,
       );
     },
   });
@@ -568,7 +589,7 @@ export function hubTools(
             status: "nothing stopped",
             reason: `Build ${meant} is over${other === undefined ? "" : `; build ${other} runs now, which this did not mean`}`,
           },
-          `Nothing stopped · that build of ${line(title, 60)} is over`,
+          `Nothing stopped · that build of ${titled(title)} is over`,
         );
       };
       const token = runningBuild(repo, key);
@@ -594,7 +615,7 @@ export function hubTools(
           after: after ?? "what it does now",
           next: `To cancel it at once the user goes in with ${goIn(found)} and runs /obj stop now`,
         },
-        `${line(title, 60)} stops after ${after ?? "what it does now"}`,
+        `${titled(title)} stops after ${after ?? "what it does now"}`,
       );
     },
   });
@@ -627,7 +648,7 @@ export function hubTools(
           says,
           next: "The user has read this in the chat: do not repeat it",
         },
-        `${line(found.title, 60)} ${status}`,
+        `${titled(found.title)} ${status}`,
       );
       // The notice says it.
       return { ...result, details: { ...result.details, told: true } };

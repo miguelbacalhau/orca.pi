@@ -74,6 +74,10 @@ export function drew(component: object, what: Drew): void {
 export const drewOf = (component: object): Drew | undefined =>
   (component as { [DREW]?: Drew })[DREW];
 
+/** A row that is not there, and takes no space. */
+export const NOTHING: Component = { render: () => [], invalidate() {} };
+drew(NOTHING, "nothing");
+
 /** `rows` cut to `width` columns, for the odd row wrapping cannot fit. */
 export function clipRows(rows: string[], width: number): string[] {
   const limit = Math.max(0, width);

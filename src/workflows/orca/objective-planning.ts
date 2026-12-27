@@ -357,7 +357,9 @@ export function presentedPlan(
   repo: Repository,
   key: string,
   presented: JournalPayload<"plan-presented">,
-): { title: string; summary: string; details: string } | undefined {
+):
+  | { title: string; asks: string; summary: string; details: string }
+  | undefined {
   const objective = loadObjective(repo, key);
   const proposal = shownProposal(repo, key, presented);
   if (!proposal) return undefined;
@@ -379,8 +381,14 @@ export function presentedPlan(
           (f) => f.severity === "critical" || f.severity === "high",
         ).length
       : 0;
+  const found = unresolved
+    ? ` · ! ${unresolved} unresolved serious finding${unresolved === 1 ? "" : "s"}`
+    : "";
+  const { length } = proposal.plan.phases;
   return {
-    title: `Plan for ${objective.title}${unresolved ? ` · ! ${unresolved} unresolved serious finding${unresolved === 1 ? "" : "s"}` : ""}`,
+    title: `Plan for ${objective.title}${found}`,
+    // In the objective's own chat, which knows what it is for.
+    asks: `Plan ${presented.proposal} · ${length} phase${length === 1 ? "" : "s"}${found} · build it?`,
     summary: approvalSummary(proposal),
     details,
   };

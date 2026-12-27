@@ -4,7 +4,7 @@ import {
   Markdown,
   type MarkdownTheme,
 } from "@earendil-works/pi-tui";
-import { ChipLines, chip, chipFit, clipRows } from "../../core/notice/api.ts";
+import { ChatRow, rowParts } from "../../core/notice/api.ts";
 import { HEALTH } from "./health-runner.ts";
 import { OBJECTIVE, ORCA } from "./notice.ts";
 
@@ -12,19 +12,18 @@ import { OBJECTIVE, ORCA } from "./notice.ts";
 export const ORCA_DOCUMENT = "orca:document";
 
 /**
- * Whose document it is: health's (what a setup asks or would install) wears
- * the HEALTH chip, an objective's (a proposed plan) the OBJECTIVE one, and
- * the repository's the ORCA one.
+ * Whose document it is: health's (what a setup asks or would install), an
+ * objective's (a proposed plan), or the repository's.
  */
 export type DocumentSource = "orca" | "objective" | "health";
 
-const CHIPS = { orca: ORCA, objective: OBJECTIVE, health: HEALTH } as const;
+const SOURCES = { orca: ORCA, objective: OBJECTIVE, health: HEALTH } as const;
 
 /**
  * What a document entry persists: the summary, the full text if any, and
  * whose it is. An entry without `source`, as every one written before it
  * existed, is the repository's: so is a question of the setup that was
- * asked before health had a chip of its own.
+ * asked before health had a voice of its own.
  */
 export interface DocumentData {
   title: string;
@@ -63,56 +62,47 @@ function isDocumentData(data: unknown): data is DocumentData {
       typeof candidate.details === "string") &&
     (candidate.source === undefined ||
       (typeof candidate.source === "string" &&
-        Object.hasOwn(CHIPS, candidate.source))) &&
+        Object.hasOwn(SOURCES, candidate.source))) &&
     (candidate.question === undefined || typeof candidate.question === "string")
   );
 }
 
 /**
- * A document in the chat: its source's chip (ORCA where it names none)
- * and its title, then the Markdown
- * hung under the title's first column. Collapsed it shows the summary and
- * says how to see the rest, but under a question; expanded, the full document.
+ * A document in the chat: its title as a row of its source's (Orca's where it
+ * names none), and the Markdown hung right under it. Collapsed it shows the
+ * summary and says how to see the rest, but under a question; expanded, the
+ * full document.
  */
 export function renderDocument(
   theme: Theme,
   data: DocumentData,
   expanded: boolean,
-  pad = 1,
+  pad?: number,
 ): Component {
-  const lead = `${chip(theme, CHIPS[data.source ?? "orca"])} `;
   // What asks a question shows only that: the key is the user's to know.
   const more =
     data.details !== undefined && !expanded && data.question === undefined;
-  const head = new ChipLines(
-    lead,
-    theme.fg("text", theme.bold(data.title)),
-    more ? [theme.fg("dim", "ctrl+o expands the full document")] : [],
+  const { text, details } = rowParts(data.title);
+  return new ChatRow(
+    theme,
+    SOURCES[data.source ?? "orca"],
+    {
+      row: {
+        text,
+        details: more ? [...details, "ctrl+o shows all of it"] : details,
+      },
+      opened: true,
+      body: [
+        new Markdown(
+          expanded && data.details !== undefined ? data.details : data.summary,
+          0,
+          0,
+          markdownTheme(theme),
+        ),
+      ],
+    },
     pad,
   );
-  const body = new Markdown(
-    expanded && data.details !== undefined ? data.details : data.summary,
-    0,
-    0,
-    markdownTheme(theme),
-  );
-  return {
-    render(width) {
-      const { hang, room } = chipFit(lead, pad, width);
-      return [
-        ...head.render(width),
-        "",
-        ...clipRows(
-          body.render(room).map((line) => hang + line),
-          width,
-        ),
-      ];
-    },
-    invalidate() {
-      head.invalidate();
-      body.invalidate();
-    },
-  };
 }
 
 /** Registers how document entries draw in the chat. */

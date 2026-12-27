@@ -20,6 +20,7 @@ import {
   worktreeTool,
   worktreeToolPresentation,
 } from "../../../src/session/worktrees/tool.ts";
+import { drawnCall } from "../../core/shell/drawn.ts";
 import {
   type BareRepo,
   createAgentDir,
@@ -216,34 +217,34 @@ describe("git_worktree", () => {
   });
 
   it("draws nothing where the command said it, and a failure in git's voice", () => {
-    const theme = {
-      fg: (_color: string, text: string) => text,
-      bg: (_color: string, text: string) => text,
-      bold: (text: string) => text,
-      italic: (text: string) => text,
-      style: (text: string) => text,
-      inverse: (text: string) => text,
-    } as never;
-    const { renderCall, renderResult } = worktreeToolPresentation();
-    const row = (details: object, isError = false) =>
-      renderResult?.(
-        { content: [{ type: "text", text: "For the model" }], details },
-        { isPartial: false, expanded: false },
-        theme,
-        { isError } as never,
-      )
-        ?.render(100)
-        .join("\n") ?? "";
-    expect(renderCall?.({}, theme, {} as never)?.render(100)).toEqual([]);
-    expect(row({ told: true })).toBe("");
-    const refusal = row({
-      user: "Not removed: you are in it.",
-      level: "warning",
-    });
-    expect(refusal).toContain("Not removed: you are in it.");
-    expect(refusal).not.toContain("For the model");
-    expect(row({}, true)).toContain(
-      "Adding or removing the worktree failed: For the model",
-    );
+    const row = (
+      result?: Parameters<typeof drawnCall>[1],
+      options?: Parameters<typeof drawnCall>[2],
+    ) => drawnCall(worktreeToolPresentation(), result, options);
+    expect(row()).toEqual([]);
+    expect(row({ details: { told: true } })).toEqual([]);
+    // Its session ended first: it may well have done it.
+    expect(row("lost")).toEqual([
+      "",
+      " Git    ! Worktree · without a result · check with /git",
+    ]);
+    // Pi's refusal of a call repeats all that it was given.
+    const text =
+      'Validation failed for tool "git_worktree":\n  - action: missing\n\nReceived arguments:\n{\n  "name": "foo"\n}';
+    for (const expanded of [false, true])
+      expect(row({ text, isError: true }, { expanded })).toEqual([
+        "",
+        " Git    ✕ Adding or removing the worktree failed: The model got the call wrong",
+        "            - action: missing",
+      ]);
+    expect(
+      row({
+        details: { user: "Not removed: you are in it.", level: "warning" },
+      }),
+    ).toEqual(["", " Git    ! Not removed: you are in it."]);
+    expect(row({ isError: true })).toEqual([
+      "",
+      " Git    ✕ Adding or removing the worktree failed: For the model",
+    ]);
   });
 });

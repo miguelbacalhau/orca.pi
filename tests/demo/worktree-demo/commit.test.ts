@@ -109,14 +109,17 @@ describe("the worktree demo's load graph", () => {
       "chore: drafted by the demo",
     );
     const sha = git(repo.main, "rev-parse", "--short=7", "HEAD");
+    const said = [
+      `Committed ${sha} (every pending change): chore: drafted by the demo`,
+      "",
+      "Why it was made.",
+      "To change the message: git commit --amend",
+    ].join("\n");
+    // All of it is there without opening the row.
     expect(appendEntry).toHaveBeenLastCalledWith("worktree:notice", {
       level: "success",
-      text: [
-        `Committed ${sha} (every pending change): chore: drafted by the demo`,
-        "",
-        "Why it was made.",
-        "To change the message: git commit --amend",
-      ].join("\n"),
+      text: said,
+      closed: said,
     });
     // The drafter was recorded where a wired session would have put it,
     // and the commit holds the edit alone.

@@ -363,7 +363,11 @@ export function settleDraft(
   text: string,
   level: NoticeLevel,
 ): void {
-  announce(pi, GITHUB_NOTICE, text, level, undefined, { settles: id });
+  announce(pi, GITHUB_NOTICE, text, level, undefined, {
+    settles: id,
+    // How to have one again is read whole, though nothing went wrong.
+    ...(level === "quiet" ? { closed: text } : {}),
+  });
   withdraw(id);
   if (waiting?.id !== id) return;
   waiting = undefined;

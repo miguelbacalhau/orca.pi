@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { type RowSource, renderList } from "../notice/api.ts";
+import { TOOL_COLOR } from "../theme/api.ts";
 import type { LoadedFile } from "./load.ts";
 
 /** The `customType` of the message that carries the loaded files. */
@@ -9,15 +10,23 @@ export interface MentionsDetails {
   files: LoadedFile[];
 }
 
-/** One transcript line for one loaded path; never its content. */
-function describeFile(file: LoadedFile): string {
+/** The voice of what a prompt brought in by naming it. */
+const FILE: RowSource = { name: "File", color: TOOL_COLOR };
+
+/** One loaded path as its row says it; never its content. */
+function describeFile(file: LoadedFile) {
   const size =
     file.kind === "image"
       ? "image"
       : file.kind === "directory"
         ? `${file.lines} ${file.lines === 1 ? "entry" : "entries"}`
         : `${file.lines} ${file.lines === 1 ? "line" : "lines"}`;
-  return `⎿ loaded ${file.path} (${size})${file.truncated ? " (truncated)" : ""}`;
+  return {
+    text: file.path,
+    file: true,
+    // Not all of a file that is cut reached the model.
+    details: file.truncated ? [size, "only its start was loaded"] : [size],
+  };
 }
 
 /** Registers how the message with the loaded files draws. */
@@ -26,15 +35,14 @@ export function registerMentionsRenderer(
 ): void {
   pi.registerMessageRenderer<MentionsDetails>(
     MENTIONS,
-    // Padded as pi pads its own messages, so the lines sit under the prompt.
     (message, options, theme) =>
-      new Text(
-        theme.fg(
-          "muted",
-          (message.details?.files ?? []).map(describeFile).join("\n"),
-        ),
+      renderList(
+        theme,
+        FILE,
+        (message.details?.files ?? []).map(describeFile),
+        "files",
+        options.expanded,
         options.outputPad,
-        0,
       ),
   );
 }

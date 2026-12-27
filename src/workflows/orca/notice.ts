@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -6,32 +7,33 @@ import {
   announce,
   type NoticeData,
   type NoticeLevel,
-  type NoticeSource,
+  type RowSource,
 } from "../../core/notice/api.ts";
 import { ONE_DARK } from "../../core/theme/api.ts";
+import type { Objective } from "./objective.ts";
 
 /**
  * Orca's voice: magenta, else pi's custom message purple, so the mode box
  * and every Orca line in the chat read as one.
  */
-export const ORCA: NoticeSource = {
-  name: "orca",
+export const ORCA: RowSource = {
+  name: "Orca",
   color: { hue: ONE_DARK.magenta, fallback: "customMessageLabel" },
 };
 
 /**
- * The objective's voice: what `/obj` and the `obj_*` tools say wears this
- * chip, in Orca's color, while `ORCA` stays with the repository: the stale
+ * The objective's voice: what `/obj` and the `obj_*` tools say has this
+ * label, in Orca's color, while `ORCA` stays with the repository: the stale
  * host, and what a chat already has. What sets a repository up and fixes it
  * speaks as `HEALTH` (`health-runner.ts`).
  */
-export const OBJECTIVE: NoticeSource = {
-  name: "objective",
+export const OBJECTIVE: RowSource = {
+  name: "Obj",
   color: ORCA.color,
 };
 
 /** The voice of the hub, in the conversation of an objective it writes to. */
-export const HUB: NoticeSource = { name: "hub", color: ORCA.color };
+export const HUB: RowSource = { name: "Hub", color: ORCA.color };
 
 /**
  * The entry type of Orca's repository-level outcomes in the transcript. Kept
@@ -51,6 +53,15 @@ export function orcaNotice(
   more: Pick<NoticeData, "closed"> = {},
 ): void {
   announce(pi, ORCA_NOTICE, text, level, undefined, more);
+}
+
+/** What a message that has a context loaded keeps for its row. */
+export interface ContextDetails {
+  summary: string;
+  /** What the row says besides once it is opened. */
+  more?: string;
+  /** Whether it tells of something that went wrong. */
+  level?: NoticeLevel;
 }
 
 /** The entry type of an objective's lasting outcomes in the transcript. */
@@ -79,10 +90,6 @@ export function objNotice(
 ): void {
   announce(pi, OBJ_NOTICE, text, level, id, more);
 }
-
-/** A notice whose row is its first line alone until it is opened. */
-export const headlineOnly = (text: string): { closed?: string } =>
-  text.includes("\n") ? { closed: text.slice(0, text.indexOf("\n")) } : {};
 
 /** Whether the session has the objective notice `id`. */
 export function objNoticed(ctx: ExtensionContext, id: string): boolean {
@@ -114,10 +121,16 @@ export function objShown(ctx: ExtensionContext, id: string): boolean {
 
 /**
  * The objective's lasting chat lines, one shape whichever executor wrote
- * them: a phase done or blocked, the branch fast-forwarded by a run, and a
- * plan that is built, whose phases are its detail (`headlineOnly`).
+ * them: that it was made, a phase done or blocked, and a plan that is built, whose title and
+ * phases are its detail.
  */
 export const objectiveLines = {
+  /** `more` is what is still in its way, which its first line says too. */
+  created: (
+    { title, branch, worktree }: Objective,
+    more: readonly string[] = [],
+  ) =>
+    `${["Created", title, ...more].join(" · ")}\n${branch} · worktree ${path.basename(worktree)}`,
   phaseDone: (phase: { id: string; title: string }, commit: string) =>
     `${phase.id} done · ${commit.slice(0, 12)} · ${phase.title}`,
   phaseBlocked: (
@@ -126,11 +139,15 @@ export const objectiveLines = {
     question?: string,
   ) =>
     `${phase.id} blocked on ${decision} · ${phase.title}${question ? `\n${question}` : ""}`,
-  /** A plan the user approved, once its build has started: its phases are the detail. */
+  /** A plan the user approved, once its build has started. */
   planBuilding: (
     title: string,
     proposal: number,
     phases: readonly { id: string; title: string }[],
   ) =>
-    `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"} · ${title}${phases.length ? `\n${phases.map((p) => `${p.id} ${p.title}`).join(" · ")}` : ""}`,
+    [
+      `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"}`,
+      title,
+      ...phases.map((p) => `${p.id} ${p.title}`),
+    ].join("\n"),
 };

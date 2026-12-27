@@ -824,7 +824,7 @@ export interface DoctorCommandDeps {
 }
 
 /**
- * A line of the doctor in the chat, under health's chip: an entry of health's
+ * A line of the doctor in the chat, in health's row: an entry of health's
  * own type, since one of Orca's does not say whose it is. What it says holds a model's words and
  * a command's output, so a control character in it is drawn, never obeyed.
  */
@@ -840,11 +840,12 @@ const say = (
     visibleText(said.text),
     said.level,
     undefined,
-    said.closed === undefined ? {} : { closed: visibleText(said.closed) },
+    // The answer to a command, or what came of one: nothing of it is cut.
+    { closed: visibleText(said.closed ?? said.text) },
   );
 };
 
-/** A short answer of the command, which has no chip. */
+/** A short answer of the command, which is no row of the chat. */
 const tell = (
   ctx: ExtensionContext,
   deps: DoctorCommandDeps,

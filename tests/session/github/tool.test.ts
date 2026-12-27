@@ -11,6 +11,7 @@ import {
   prActPresentation,
   registerPrTool,
 } from "../../../src/session/github/tool.ts";
+import { drawnCall } from "../../core/shell/drawn.ts";
 
 /** Whether the turn came from the user, as `session/origin` says it. */
 const origin = vi.hoisted(() => ({ behind: true }));
@@ -208,30 +209,16 @@ describe("git_pr", () => {
   });
 
   it("draws nothing where the command said it, and a failure in git's voice", () => {
-    const theme = {
-      fg: (_color: string, text: string) => text,
-      bg: (_color: string, text: string) => text,
-      bold: (text: string) => text,
-      italic: (text: string) => text,
-      style: (text: string) => text,
-      inverse: (text: string) => text,
-    } as never;
-    const { renderResult } = prActPresentation();
     const row = (details: object, isError = false) =>
-      renderResult?.(
-        { content: [{ type: "text", text: "For the model" }], details },
-        { isPartial: false, expanded: false },
-        theme,
-        { isError } as never,
-      )
-        ?.render(120)
-        .join("\n") ?? "";
-    expect(row({ told: true })).toBe("");
-    expect(row({ user: "Nothing was done.", level: "warning" })).toContain(
-      "Nothing was done.",
-    );
-    expect(row({}, true)).toContain(
-      "Nothing was done about a pull request: For the model",
-    );
+      drawnCall(prActPresentation(), { details, isError });
+    expect(row({ told: true })).toEqual([]);
+    expect(row({ user: "Nothing was done.", level: "warning" })).toEqual([
+      "",
+      " Git    ! Nothing was done.",
+    ]);
+    expect(row({}, true)).toEqual([
+      "",
+      " Git    ✕ Nothing was done about a pull request: For the model",
+    ]);
   });
 });

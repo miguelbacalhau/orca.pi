@@ -108,19 +108,93 @@ export const refusals = {
       "Not stopped: a build runs, and the call does not say when to stop it. Ask the user in the chat which they want, and call again with what they say. What follows says where the build is and what each way does there.",
     user: "The build was not stopped: it was not said when. /obj stop lets what it works on finish first (a phase up to its commit, or final acceptance), and /obj stop now stops it at once. You can also just say which.",
   },
+  /** A spike that is named without what to do with it. What follows says how. */
+  spikeUnsaid: {
+    model: "Pass one of `feedback` (the user wants spike",
+    user: "The spike was neither continued nor ended: the call did not say which.",
+  },
+  /** What the user said of a spike, without which one. */
+  spikeUnnamed: {
+    model: "`feedback` and `judgement` are about a spike that waits",
+    user: "No spike was changed: the call did not say which one it is about.",
+  },
+  /** A spike without its question. */
+  spikeUnasked: {
+    model: "A new spike needs its `question`",
+    user: "No spike started: the call did not say what it is to find out.",
+  },
+  /** A judgement with a timebox. */
+  spikeJudgedTimed: {
+    model: "A judgement ends the spike: `minutes` is the timebox of a turn",
+    user: "The spike was not ended: the call gave it more time as well.",
+  },
+  /** A stop of what is over by now. What follows says what began since. */
+  stopMeantOver: {
+    model: "Not stopped: what you meant is over",
+    user: "Nothing was stopped: what this was about is over, and something else began since. That goes on; /obj stop stops it.",
+  },
+  /** A stop after a phase where no build runs. What follows says what does. */
+  nothingToStopAfter: {
+    model: "Not stopped: only a build that runs has a phase to stop after",
+    user: "Nothing was stopped: only a build that runs has a phase to stop after. /obj stop stops what runs now.",
+  },
+  /** A build cut off at once, which nobody asked for. */
+  stopNowNotAsked: {
+    model:
+      "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
+    user: "The build goes on: it is stopped at once only when you ask for it, and this did not come from a message of yours. /obj stop now stops it.",
+  },
+  /** The same of one that is only starting. */
+  stopStartNotAsked: {
+    model:
+      "Not stopped: only the user cancels a build that is starting, and this turn did not come from them. Say in a line why it should stop, and wait.",
+    user: "The build goes on: one that is starting is stopped only when you ask for it, and this did not come from a message of yours. /obj stop stops it.",
+  },
+  /** The planning, stopped for nobody. */
+  stopPlanningNotAsked: {
+    model:
+      "Not stopped: only the user stops the planning, and this turn did not come from them. Say in a line why it should stop, and wait.",
+    user: "The planning goes on: it is stopped only when you ask for it, and this did not come from a message of yours. /obj stop stops it.",
+  },
+  /** An investigation, stopped for nobody. */
+  stopInvestigationNotAsked: {
+    model:
+      "Not stopped: only the user stops an investigation, and this turn did not come from them.",
+    user: "The investigation goes on: it is stopped only when you ask for it, and this did not come from a message of yours. /obj stop stops it.",
+  },
 } as const satisfies Record<string, Refusal>;
+
+/** What a tool says to the model behind its finding: how to go on. The row ends before it. */
+export const advice = {
+  whichObjectives: ". hub_look without one lists them",
+  readAgain: '. Read again with obj_update {read: "objective"}',
+  keepsQuestion: ": pass `spike` with `feedback` or `judgement` alone",
+  restore: ". When the user asks for it back, hub_archive restores it",
+} as const;
+
+/** What the user reads in the place of such an advice, where they can do something. */
+const forUser: Partial<Record<keyof typeof advice, string>> = {
+  restore: ". /obj archive --undo brings it back.",
+};
 
 /** The error a tool throws to refuse with `one`. */
 export const refusal = (one: Refusal): Error => new Error(one.model);
 
 /**
  * What the row of a failed call says of `error`, the text the tool threw:
- * the user's words where it is a refusal written for the model, else itself.
+ * the user's words where it is a refusal written for the model, else itself
+ * up to what only the model is told to do.
  */
 export function shownError(error: string): string {
   const text = error.trim();
   const known = (Object.values(refusals) as Refusal[]).find(
     (one) => text === one.model || text.startsWith(one.model),
   );
-  return known ? known.user : error;
+  if (known) return known.user;
+  for (const [name, said] of Object.entries(advice)) {
+    const at = text.indexOf(said);
+    if (at >= 0)
+      return text.slice(0, at) + (forUser[name as keyof typeof advice] ?? ".");
+  }
+  return error;
 }

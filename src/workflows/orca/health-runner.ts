@@ -11,7 +11,7 @@ import { atWords, plainText } from "../../core/layout/api.ts";
 import {
   errorMessage,
   type NoticeLevel,
-  type NoticeSource,
+  type RowSource,
 } from "../../core/notice/api.ts";
 import { HEALTH_COLOR } from "../../core/theme/api.ts";
 import {
@@ -40,7 +40,7 @@ import {
  */
 
 /** The voice of health in the chat, in a color of its own. */
-export const HEALTH: NoticeSource = { name: "health", color: HEALTH_COLOR };
+export const HEALTH: RowSource = { name: "Health", color: HEALTH_COLOR };
 /** The entry type of health's lines in a chat: what the doctor says, and a signal that could not be saved. */
 export const HEALTH_NOTICE = "health:notice";
 

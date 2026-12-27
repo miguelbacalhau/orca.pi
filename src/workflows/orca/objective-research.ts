@@ -645,3 +645,26 @@ export async function investigateObjective(
     });
   }
 }
+
+/** What a pass came to, in the line its row has: how much it found and left open, from the answer that was saved. */
+export function researched(detail: string): string {
+  let saved: Partial<Static<typeof researchOutputSchema>> = {};
+  try {
+    saved = JSON.parse(detail) ?? {};
+  } catch {
+    // One of an Orca whose answers had another shape.
+  }
+  const {
+    decisions = [],
+    tensions = [],
+    approaches = [],
+    unknowns = [],
+  } = saved;
+  const of = (count: number, one: string, more = "") =>
+    count ? [`${count} ${one}${count === 1 ? "" : "s"}${more}`] : [];
+  const found = [
+    ...of(decisions.length + tensions.length + approaches.length, "finding"),
+    ...of(unknowns.length, "question", " open"),
+  ];
+  return `Research · ${found.join(", ") || "done"}`;
+}

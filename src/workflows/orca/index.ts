@@ -91,7 +91,7 @@ import {
   PLAN_CHANGED,
   untilRefusal,
 } from "./loop.ts";
-import { headlineOnly, objectiveLines, objNotice } from "./notice.ts";
+import { type ContextDetails, objectiveLines, objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
   designId,
@@ -149,7 +149,11 @@ import {
   type ChatQuestion,
   ChatQuestions,
 } from "./objective-questions.ts";
-import { researchObjective, type SnapshotAgent } from "./objective-research.ts";
+import {
+  researched,
+  researchObjective,
+  type SnapshotAgent,
+} from "./objective-research.ts";
 import { HeldResults } from "./objective-results.ts";
 import {
   holdCheckout,
@@ -200,7 +204,7 @@ import { endRequest } from "./outcome.ts";
 import { PhaseRows } from "./phase-rows.ts";
 import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
-import { refusal, refusals } from "./refusals.ts";
+import { advice, refusal, refusals } from "./refusals.ts";
 import {
   healthToolLabel,
   healthToolPresentation,
@@ -309,7 +313,12 @@ export default function orcaExtension(
         repo,
         endRequest(outcome.ended, outcome.reason),
         false,
-        `Build · ${outcome.ended.says}`,
+        {
+          summary: `Build · ${outcome.ended.says}`,
+          ...(outcome.ended.level === "success"
+            ? {}
+            : { level: outcome.ended.level }),
+        },
         "followUp",
         // The build's last notice said it to the user, right before: only
         // where the chat did not take that one is this the line that does.
@@ -344,11 +353,11 @@ export default function orcaExtension(
         spike.state === "waiting"
           ? [
               `${spike.error ? `The last turn of spike ${spike.id} came to nothing (${spike.error}): what it found before stands. ` : ""}Spike ${spike.id} ${spikeLine(spike)}. Its findings are in obj_update read: spikes.${code} Tell the user what it found, what it only fakes, and how to look at it: ${spike.worktree && !spike.preparing ? `its worktree is ${spike.worktree}` : "its worktree could not be made again, so there is nothing to look at until it goes on, which makes it again with its code"}${spike.look ? `, and \`look\` says what to run or open there` : ""}. Then ask what they make of it, and end your turn. What they want changed continues it (obj_spike with \`spike\` and their \`feedback\`); what they say of it once they have seen enough ends it (obj_spike with \`spike\` and their words as \`judgement\`). The judgement is theirs: never give one for them, and plan nothing while it waits.`,
-              `Spike ${spikeMark(spike)}`,
+              `${spikeMark(spike)} · ${spike.question}`,
             ]
           : [
               `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes.${code} Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
-              `Spike ${spikeMark(spike)}`,
+              `${spikeMark(spike)} · ${spike.question}`,
             ];
       tellResult(
         ctx,
@@ -405,12 +414,20 @@ export default function orcaExtension(
                 `${what} failed`,
                 `The ${what.toLowerCase()} of ${asked} is over, and could not be recorded: ${errorMessage(end.error)}. Tell the user.`,
               ];
+      const well =
+        "record" in end ? end.record.status !== "failed" : "stopped" in end;
       // Without the instructions, which the conversation has: several may end at once.
       const message = {
         customType: "orca:context",
         content,
         display: true,
-        details: { summary, request: request.question },
+        details: (well
+          ? { summary: `${summary} · ${request.question}` }
+          : {
+              summary,
+              more: request.question,
+              level: "warning",
+            }) satisfies ContextDetails,
       };
       if ("stopped" in end) {
         pi.sendMessage(message, { triggerTurn: false, deliverAs: "followUp" });
@@ -518,7 +535,7 @@ export default function orcaExtension(
   /** Each running tool call's recorder of the models its agents run on, by call id. */
   const workers = new Map<string, (model: string) => void>();
   /**
-   * An objective tool: its rows wear the OBJECTIVE chip, and its result
+   * An objective tool: its rows are the objective's, and its result
    * names the models of the agents it ran, streamed to the row as each
    * starts, and none when the session did the work itself. `execute` gets
    * the repository, looked up here so that no tool goes on when it was
@@ -678,7 +695,8 @@ export default function orcaExtension(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    summary = "Context loaded",
+    /** What its row says: a line, or what went wrong, whole. */
+    said: string | ContextDetails = "Context loaded",
     /** False for what a notice in the chat says already: the model alone gets it. */
     display = true,
   ) => {
@@ -720,7 +738,7 @@ export default function orcaExtension(
       customType: "orca:context",
       content: `${instructions.trim()}\n\n## Conversation context\n\n${JSON.stringify({ request, capturedAt: new Date().toISOString(), ...snapshot }, null, 2)}`,
       display,
-      details: { summary, request },
+      details: typeof said === "string" ? { summary: said } : said,
     };
   };
   const loadContext = async (
@@ -728,12 +746,12 @@ export default function orcaExtension(
     repo: Repository,
     request: string,
     triggerTurn: boolean | { asked: number },
-    summary?: string,
+    said?: string | ContextDetails,
     deliverAs: "followUp" | "nextTurn" = "followUp",
     display = true,
   ) => {
     const key = loadedObjective(repo);
-    const message = await contextMessage(ctx, repo, request, summary, display);
+    const message = await contextMessage(ctx, repo, request, said, display);
     if (!ended && key === loadedObjective(repo)) {
       pi.sendMessage(
         typeof triggerTurn === "object"
@@ -754,7 +772,7 @@ export default function orcaExtension(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    summary: string,
+    said: string | ContextDetails,
     failed: (error: unknown) => void,
     /** Whether what it tells still holds, as it is about to be told. */
     still: () => boolean = () => true,
@@ -773,7 +791,7 @@ export default function orcaExtension(
       key: key ?? "",
       message: async () => {
         if (moot()) return undefined;
-        const message = await contextMessage(ctx, repo, request, summary);
+        const message = await contextMessage(ctx, repo, request, said);
         return moot() ? undefined : message;
       },
       failed,
@@ -929,7 +947,14 @@ export default function orcaExtension(
     waits: NonNullable<ReturnType<typeof waitingPlan>>,
   ): DocumentData | undefined => {
     const plan = presentedPlan(repo, key, waits);
-    return plan && asQuestion(waits.asks, plan, PLAN_ASKS);
+    // Its first line asks, so that its summary is the phases alone.
+    return (
+      plan && {
+        ...asQuestion(waits.asks, plan, PLAN_ASKS),
+        title: plan.asks,
+        summary: plan.summary,
+      }
+    );
   };
   /**
    * Has the plan of `key` that waits, if one does, asked about here. It is put
@@ -1051,17 +1076,9 @@ export default function orcaExtension(
             ...(until === undefined ? {} : { until }),
             // "Building" is said once the build has started, and not before.
             begun: () => {
-              const building = objectiveLines.planBuilding(
-                title,
-                plan.proposal,
-                plan.phases,
-              );
               objNotice(
                 pi,
-                building,
-                "success",
-                undefined,
-                headlineOnly(building),
+                objectiveLines.planBuilding(title, plan.proposal, plan.phases),
               );
             },
           });
@@ -1191,7 +1208,15 @@ export default function orcaExtension(
         ? "Planning stopped"
         : planningSummary(outcome);
     const told = `${why} ${planningTold(outcome, summary)}`;
-    const [title] = summary.split("\n");
+    const [first = "", ...rest] = summary.split("\n");
+    const said: ContextDetails =
+      outcome.status === "stopped"
+        ? { summary }
+        : {
+            summary: first,
+            ...(rest.length ? { more: rest.join("\n") } : {}),
+            level: "warning",
+          };
     if (outcome.status === "presented") {
       // The model's own call that only shows one again tells it so.
       if (!asked || planned) note(told);
@@ -1201,8 +1226,8 @@ export default function orcaExtension(
     if (!asked && outcome.status !== "stopped")
       ctx.ui.notify(summary, "warning");
     if (asked && outcome.status !== "stopped")
-      tellResult(ctx, repo, told, title, () => tell(ctx, summary, "warning"));
-    else await loadContext(ctx, repo, told, false, title);
+      tellResult(ctx, repo, told, said, () => tell(ctx, summary, "warning"));
+    else await loadContext(ctx, repo, told, false, said);
     return outcome;
   };
   /**
@@ -1234,7 +1259,7 @@ export default function orcaExtension(
         ctx,
         repo,
         `The planning is over. ${why}. Tell the user in plain terms.`,
-        why.split("\n")[0],
+        { summary: why, level: "error" },
         () => tell(ctx, why, "error"),
       );
     });
@@ -1906,25 +1931,23 @@ export default function orcaExtension(
         if (params.spike === undefined) {
           if (feedback !== undefined || judgement !== undefined)
             throw new Error(
-              "`feedback` and `judgement` are about a spike that waits: name it in `spike`",
+              `${refusals.spikeUnnamed.model}: name it in \`spike\``,
             );
           if (question === undefined)
             throw new Error(
-              "A new spike needs its `question`; to continue or end one that waits, name it in `spike`",
+              `${refusals.spikeUnasked.model}; to continue or end one that waits, name it in \`spike\``,
             );
         } else {
           if (question !== undefined || judge !== undefined)
             throw new Error(
-              `Spike ${params.spike} keeps its question and who judges it: pass \`spike\` with \`feedback\` or \`judgement\` alone, or start another spike with \`question\``,
+              `Spike ${params.spike} keeps its question and who judges it${advice.keepsQuestion}, or start another spike with \`question\``,
             );
           if ((feedback === undefined) === (judgement === undefined))
             throw new Error(
-              `Pass one of \`feedback\` (the user wants spike ${params.spike} changed: it goes on) and \`judgement\` (their words on it: it ends), not ${feedback === undefined ? "neither" : "both"}`,
+              `${refusals.spikeUnsaid.model} ${params.spike} changed: it goes on) and \`judgement\` (their words on it: it ends), not ${feedback === undefined ? "neither" : "both"}`,
             );
           if (judgement !== undefined && minutes !== undefined)
-            throw new Error(
-              "A judgement ends the spike: `minutes` is the timebox of a turn",
-            );
+            throw refusal(refusals.spikeJudgedTimed);
         }
         if (params.spike !== undefined && judgement !== undefined) {
           if (!userBehind()) throw refusal(refusals.notJudged);
@@ -1955,7 +1978,7 @@ export default function orcaExtension(
                 : {}),
               next: "Write what they approved into the requirements and the design, and what they rejected and why into decisions; the design points and decisions name this spike in `evidence`",
             },
-            `Spike ${spike.id} judged`,
+            `${spike.id} judged`,
           );
         }
         const { spike, row } =
@@ -1987,7 +2010,7 @@ export default function orcaExtension(
                 }
               : {}),
           },
-          `Spike ${spike.id} ${params.spike === undefined ? "started" : "goes on"} · ${spike.minutes} min`,
+          `${spike.id} ${params.spike === undefined ? "started" : "goes on"} · ${params.feedback ?? spike.question} · ${spike.minutes} min`,
         );
       },
     }),
@@ -2068,8 +2091,9 @@ export default function orcaExtension(
             provisioning: { worktree, readiness },
           },
           research.status === "completed"
-            ? `Research ${restored ? "restored" : "completed"}`
-            : "Research unavailable · continue from the idea",
+            ? researched(research.detail)
+            : "Research failed · it goes on from the idea",
+          { look: research.status !== "completed" },
         );
       },
     }),
@@ -2324,7 +2348,7 @@ export default function orcaExtension(
   const assertKnown = (one: unknown, what: string) => {
     if (known && !known.has(one))
       throw new Error(
-        `Not stopped: what you meant is over, and ${what} started since. Leave it alone unless the user asks to stop that one.`,
+        `${refusals.stopMeantOver.model}, and ${what} started since. Leave it alone unless the user asks to stop that one.`,
       );
   };
   pi.registerTool(
@@ -2349,9 +2373,7 @@ export default function orcaExtension(
         const loop = loops.active.get(key);
         if (loop) assertKnown(loop.asked, "another build");
         if (loop && params.mode === "now" && !userBehind())
-          throw new Error(
-            "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
-          );
+          throw refusal(refusals.stopNowNotAsked);
         const starting = loops.starting.get(key);
         const pass = passes.active.get(key);
         const investigating = investigations.of(key);
@@ -2361,14 +2383,11 @@ export default function orcaExtension(
           (starting || pass || investigating.length)
         )
           throw new Error(
-            `Not stopped: only a build that runs has a phase to stop after, and ${starting ? "this one is only starting" : `now there is only ${pass ? "the planning" : "an investigation"}`}. Stop that at once if the user asks for it.`,
+            `${refusals.nothingToStopAfter.model}, and ${starting ? "this one is only starting" : `now there is only ${pass ? "the planning" : "an investigation"}`}. Stop that at once if the user asks for it.`,
           );
         if (!loop && starting) {
           assertKnown(starting, "another build");
-          if (!userBehind())
-            throw new Error(
-              "Not stopped: only the user cancels a build that is starting, and this turn did not come from them. Say in a line why it should stop, and wait.",
-            );
+          if (!userBehind()) throw refusal(refusals.stopStartNotAsked);
           loops.cancel(key);
           if (!known || known.has(pass)) pass?.stop();
           return toolResult(
@@ -2382,10 +2401,7 @@ export default function orcaExtension(
         }
         if (!loop && pass) {
           assertKnown(pass, "a planning pass");
-          if (!userBehind())
-            throw new Error(
-              "Not stopped: only the user stops the planning, and this turn did not come from them. Say in a line why it should stop, and wait.",
-            );
+          if (!userBehind()) throw refusal(refusals.stopPlanningNotAsked);
           pass.stop();
           return toolResult(
             {
@@ -2399,10 +2415,7 @@ export default function orcaExtension(
         if (!loop && investigating.length) {
           for (const one of investigating)
             assertKnown(one, "another investigation");
-          if (!userBehind())
-            throw new Error(
-              "Not stopped: only the user stops an investigation, and this turn did not come from them.",
-            );
+          if (!userBehind()) throw refusal(refusals.stopInvestigationNotAsked);
           const count = investigations.stop(key);
           return toolResult(
             {
@@ -2675,7 +2688,10 @@ export default function orcaExtension(
               repo,
               "New objective: call obj_research with its key, then discuss it in this conversation.",
               true,
-              `Objective created · ${branch}`,
+              {
+                summary: `Created · ${hosted === undefined ? title : "from the hub"}`,
+                more: branch,
+              },
             )
               .catch((error) => tell(ctx, errorMessage(error), "error"))
               .finally(() => {
@@ -2690,7 +2706,7 @@ export default function orcaExtension(
             repo,
             "This session is in the objective's worktree, so the objective is loaded. Continue where it stands; loading does not authorize planning or execution.",
             false,
-            `Objective loaded · ${title}`,
+            `Loaded · ${title}`,
             "nextTurn",
           );
         if (hosted !== undefined) {

@@ -138,10 +138,11 @@ describe("transcript view reconciliation", () => {
     expect(plain(view.render(80, 200, theme)).join("\n")).toContain("- two");
   });
 
-  it("previews a live edit once its arguments complete, as pi does", async () => {
+  it("never works out a change from the file as it is now", async () => {
     const all = events("tools");
     const cwd = tempDir();
-    fs.writeFileSync(path.join(cwd, "notes.txt"), "hello world\n");
+    const file = path.join(cwd, "notes.txt");
+    fs.writeFileSync(file, "hello world\n");
     const reducer = piReducer();
     const requestRender = vi.fn();
     const view = createTranscriptView(liveAgent(reducer, cwd), {
@@ -157,14 +158,138 @@ describe("transcript view reconciliation", () => {
     view.render(80, 200, theme);
     reducer.apply(all[editEnd]);
     view.render(80, 200, theme);
-    // The preview reads the file and then asks for a frame to show it.
-    await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
-    const drawn = () => plain(view.render(80, 200, theme)).join("\n");
-    expect(drawn()).toContain("hello — ✓ world");
-    // It is what will be: the row says that it still runs, and no change.
-    expect(drawn()).toMatch(/Write {2}… notes\.txt *\n/);
+    // Pi would read the file, more than once, and ask for a frame then.
+    for (let read = 0; read < 10; read++) await fs.promises.readFile(file);
+    expect(requestRender).not.toHaveBeenCalled();
+    // The row says that it runs, and no change.
+    const drawn = plain(view.render(80, 200, theme)).join("\n");
+    expect(drawn).toMatch(/Write {2}… notes\.txt *(?:\n|$)/);
+    expect(drawn).not.toContain("hello — ✓ world");
+    for (const event of all.slice(editEnd + 1)) reducer.apply(event);
+    expect(plain(view.render(80, 200, theme)).join("\n")).toContain(
+      "+1 hello — ✓ world",
+    );
+  });
+
+  it("draws a room's calls whose arguments Pi takes in another shape, and a shell of Windows", () => {
+    const reducer = piReducer();
+    const run = (
+      id: string,
+      name: string,
+      args: object,
+      details?: object,
+      refused?: string,
+    ) => {
+      const content = [{ type: "toolCall", id, name, arguments: args }];
+      const message = { ...assistantMessage(""), content };
+      reducer.apply({ type: "message_start", message });
+      reducer.apply({ type: "message_end", message });
+      const call = { toolCallId: id, toolName: name, args };
+      reducer.apply({ type: "tool_execution_start", ...call });
+      const text = refused ?? "out";
+      const result = { content: [{ type: "text", text }], details };
+      reducer.apply({
+        type: "tool_execution_end",
+        ...call,
+        result,
+        isError: refused !== undefined,
+      });
+    };
+    const old = { path: "a.txt", oldText: "cat", newText: "dog" };
+    run("c1", "edit", old, { diff: "-1 cat\n+1 dog" });
+    run("c2", "write", { path: "b.txt", content: "x" });
+    run("c3", "powershell", { command: "Get-Location" });
+    const view = createTranscriptView(liveAgent(reducer), {
+      requestRender: () => {},
+      chat: true,
+    });
+    // Whatever empty rows are between them.
+    const said = () =>
+      plain(view.render(60, 8, theme)).filter((row) => row.trim());
+    expect(said()).toEqual([
+      " Write    2 files · a.txt, b.txt",
+      " Shell    Get-Location",
+    ]);
+    // What was recorded is as it was.
+    expect(old).toHaveProperty("oldText");
+    view.setToolsExpanded(true);
+    expect(plain(view.render(60, 20, theme))).toContain("          +1 dog");
     view.setToolsExpanded(false);
-    expect(drawn()).not.toContain("hello — ✓ world");
+    // Pi's refusal of a call repeats all that it was given.
+    reducer.apply({
+      type: "message_start",
+      message: { role: "user", content: [{ type: "text", text: "Again" }] },
+    });
+    const args = { content: "a whole file" };
+    const why = `Validation failed for tool "write":\n  - path: missing\n\nReceived arguments:\n${JSON.stringify(args, null, 2)}`;
+    run("c4", "write", args, undefined, why);
+    expect(said().at(-1)).toBe(" Write  ✕ The model got the call wrong");
+    view.setToolsExpanded(true);
+    const open = () => plain(view.render(60, 40, theme)).join("\n");
+    expect(open()).toContain("- path: missing");
+    expect(open()).not.toMatch(/Received|a whole file/);
+    // Nor of one that was drawn before it was refused.
+    const call = { toolCallId: "c5", toolName: "write", args };
+    const content = [
+      { type: "toolCall", id: "c5", name: "write", arguments: args },
+    ];
+    const message = { ...assistantMessage(""), content };
+    reducer.apply({ type: "message_start", message });
+    reducer.apply({ type: "message_end", message });
+    reducer.apply({ type: "tool_execution_start", ...call });
+    expect(open()).toContain("a whole file");
+    const result = { content: [{ type: "text", text: why }] };
+    reducer.apply({
+      type: "tool_execution_end",
+      ...call,
+      result,
+      isError: true,
+    });
+    expect(open()).not.toMatch(/Received|a whole file/);
+  });
+
+  it("asks what each call of a reply wrote once, and not once a frame", () => {
+    const reducer = piReducer();
+    let asked = 0;
+    for (let n = 0; n < 20; n++) {
+      const args = { path: `${n}.txt`, content: "x" };
+      const call = { toolCallId: `w${n}`, toolName: "write", args };
+      const content = [
+        { type: "toolCall", id: `w${n}`, name: "write", arguments: args },
+      ];
+      const message = { ...assistantMessage(""), content };
+      reducer.apply({ type: "message_start", message });
+      reducer.apply({ type: "message_end", message });
+      reducer.apply({ type: "tool_execution_start", ...call });
+      const result = { content: [] };
+      reducer.apply({
+        type: "tool_execution_end",
+        ...call,
+        result,
+        isError: false,
+      });
+    }
+    for (const entry of reducer.transcript.entries)
+      if (entry.kind === "tool") {
+        const { args } = entry;
+        Object.defineProperty(entry, "args", {
+          get: () => {
+            asked++;
+            return args;
+          },
+        });
+      }
+    const view = createTranscriptView(liveAgent(reducer), {
+      requestRender: () => {},
+      chat: true,
+    });
+    expect(plain(view.render(60, 2, theme))).toEqual([
+      "",
+      " Write    20 files · 0.txt, 1.txt, 2.txt, 17 more",
+    ]);
+    asked = 0;
+    view.render(60, 2, theme);
+    expect(asked).toBe(0);
   });
 
   it("marks a tool the agent never finished", () => {
@@ -175,13 +300,14 @@ describe("transcript view reconciliation", () => {
     });
     view.render(80, 200, theme);
     reducer.finalize({ status: "aborted" });
-    expect(plain(view.render(80, 200, theme)).join("\n")).toContain(
-      "✕ echo started",
+    // Nobody knows what it did: that is no failure.
+    expect(plain(view.render(80, 200, theme)).join("\n")).toMatch(
+      /! echo started.* · without a result/,
     );
     view.setToolsExpanded(true);
     const out = plain(view.render(80, 200, theme)).join("\n");
     expect(out).toContain("started");
-    expect(out).toContain("[interrupted — agent exited]");
+    expect(out).not.toMatch(/✕|interrupted/);
   });
 });
 

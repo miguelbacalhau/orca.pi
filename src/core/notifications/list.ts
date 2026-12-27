@@ -71,7 +71,7 @@ export interface Notification {
 export interface NotificationSource {
   /** One word, which a row begins with. */
   name: string;
-  /** The color of its mode and of its chip in a chat. */
+  /** The color of its mode and of its rows in a chat. */
   color: ModeColor;
   list(): readonly Notification[];
   /** Has `listener` called whenever `list` would say something else; returns how to stop that. */

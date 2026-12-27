@@ -60,6 +60,12 @@ export {
   repositoryKey,
   type SessionLogs,
 } from "./logs.ts";
-export { AGENTS, AGENTS_NOTICE, elapsed, TRANSCRIPT_HINT } from "./notice.ts";
+export {
+  AGENTS,
+  AGENTS_COLOR,
+  AGENTS_NOTICE,
+  elapsed,
+  TRANSCRIPT_HINT,
+} from "./notice.ts";
 export { type AgentsSource, liveSource } from "./source.ts";
 export { sessionIdOf, spawnOptions } from "./spawn.ts";
