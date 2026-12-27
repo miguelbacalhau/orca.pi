@@ -22,6 +22,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { askedNow, sentWith } from "../answers/api.ts";
+import { joinRows } from "../chat/api.ts";
 import { beginQuit } from "../execution/api.ts";
 import { errorMessage } from "../notice/api.ts";
 import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
@@ -2480,6 +2481,8 @@ export function modalEditorFactory(
   const dispose = () => retire(true);
   const factory: EditorFactory = (tui, theme, keybindings) => {
     retire(false);
+    // The editor alone is handed Pi's screen, which has the chat on it.
+    joinRows(tui);
     editor = new ModalEditor(
       tui,
       theme,

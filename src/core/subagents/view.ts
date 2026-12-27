@@ -27,7 +27,14 @@ import { Check } from "typebox/value";
 import { Message } from "../chat/api.ts";
 import { fileRenderers, writesFile, writtenFile } from "../files/api.ts";
 import { plainText } from "../layout/api.ts";
-import { ChatRow, clipRows, NOTHING, type RowSource } from "../notice/api.ts";
+import {
+  ChatRow,
+  clipRows,
+  type Drew,
+  drewIn,
+  NOTHING,
+  type RowSource,
+} from "../notice/api.ts";
 import {
   type CallGroup,
   type CallGroups,
@@ -290,8 +297,17 @@ interface Slot {
   /** Where its shell call stood among its reply's when `rows` were drawn. */
   standing?: string;
   tool?: ToolApplied;
-  /** Its rows, valid for `width` at `epoch` while not dirty. */
-  rows?: { width: number; epoch: number; lines: readonly string[] };
+  /**
+   * Its rows, valid for `width` at `epoch` while not dirty: what kind they
+   * are, and the same without the empty row they begin with (`joined`).
+   */
+  rows?: {
+    width: number;
+    epoch: number;
+    lines: readonly string[];
+    drew: Drew;
+    joined?: readonly string[];
+  };
   /** A component re-laid itself out of band (an edit preview landed). */
   dirty: boolean;
   /** A tool drawn with the generic renderer, pi's own having failed. */
@@ -913,21 +929,44 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       draw(slot, width).map((line) => line.replace(OSC133, "")),
       width,
     );
-    slot.rows = { width, epoch, lines };
+    slot.rows = { width, epoch, lines, drew: drewIn(slot.component) };
     slot.dirty = false;
     return lines;
   }
 
-  /** The rows of the entry at `index`. */
+  /** Whether the last row drawn before `index` is one of the log. */
+  function afterRow(
+    list: readonly Entry[],
+    index: number,
+    width: number,
+  ): boolean {
+    for (let at = index - 1; at >= 0; at--) {
+      const entry = list[at];
+      if (entry === undefined || unseen(entry)) continue;
+      const slot = slotFor(entry);
+      if (linesOf(slot, width).length > 0) return slot.rows?.drew === "closed";
+    }
+    return false;
+  }
+
+  /**
+   * The rows of the entry at `index` as the list has them: one of the log
+   * touches the one before it, without the empty row between.
+   */
   function rowsAt(
     list: readonly Entry[],
     index: number,
     width: number,
   ): readonly string[] {
     const entry = list[index];
-    return entry === undefined || unseen(entry)
-      ? []
-      : linesOf(slotFor(entry), width);
+    if (entry === undefined || unseen(entry)) return [];
+    const slot = slotFor(entry);
+    const lines = linesOf(slot, width);
+    const { rows } = slot;
+    if (rows?.drew !== "closed" || lines[0]?.trim() !== "") return lines;
+    if (!afterRow(list, index, width)) return lines;
+    rows.joined ??= lines.slice(1);
+    return rows.joined;
   }
 
   /** Whether Pi's row of a command counts its seconds, until a final result. */

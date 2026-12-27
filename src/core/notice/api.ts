@@ -9,6 +9,7 @@ export {
   closedRow,
   type Drew,
   drew,
+  drewIn,
   drewOf,
   FileText,
   Hung,

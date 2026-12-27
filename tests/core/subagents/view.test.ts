@@ -496,7 +496,7 @@ describe("transcript view presentation", () => {
     expect(plain(view.render(80, 20, theme)).join("\n")).toContain("line 1203");
   });
 
-  it("has an agent's log in the rows' grammar: its task, and its calls", () => {
+  it("has an agent's log in the rows' grammar: its task, and its calls that touch", () => {
     const reducer = piReducer();
     const call = (id: string, command: string) => {
       const content = [
@@ -530,7 +530,6 @@ describe("transcript view presentation", () => {
       " Prompt   Look",
       "",
       " Shell    ls",
-      "",
       " Shell  ✕ cat x",
       "",
       " Prose.",

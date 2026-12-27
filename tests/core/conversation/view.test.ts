@@ -13,6 +13,7 @@ import {
   collectRenderers,
   createConversationView,
 } from "../../../src/core/conversation/api.ts";
+import { registerNotices } from "../../../src/core/notice/api.ts";
 import { createTranscriptView } from "../../../src/core/subagents/api.ts";
 import { FakeSession, follow, plain, settle, theme } from "./fixture.ts";
 
@@ -152,6 +153,78 @@ describe("the view of a conversation", () => {
     view.setToolsExpanded(true);
     expect(drawn(100)).toContain("Write ! b.ts · without a result");
     expect(drawn(100)).not.toMatch(/✕|interrupted/);
+  });
+
+  it("has the rows of the log touch, and scrolls over them as they are", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    const notices = collectRenderers((registry) =>
+      registerNotices(registry, "x:notice", { name: "Obj", color: "accent" }),
+    );
+    const said = (text: string) =>
+      s.save("custom", {
+        customType: "x:notice",
+        data: { level: "info", text },
+      });
+    s.user("Go");
+    said("one\nmore of one");
+    said("two");
+    s.reply(
+      "",
+      ["c1", "bash", { command: "ls" }],
+      ["c2", "grep", { pattern: "x" }],
+    );
+    s.result("c1", "bash", "a");
+    s.result("c2", "grep", "b");
+    s.reply("Prose.");
+    for (let n = 0; n < 6; n++) said(`more ${n}`);
+    await c.refresh();
+    const view = viewOf(c, { renderers: notices });
+    // Under what the dock takes.
+    const frame = (rows: number) =>
+      plain(view.render(60, rows + 2, theme))
+        .slice(0, rows)
+        .map((row) => row.trimEnd());
+    const all = [
+      "",
+      " User     Go",
+      "",
+      " Obj      one",
+      " Obj      two",
+      " Shell    ls",
+      " Grep     /x/ in .",
+      "",
+      " Prose.",
+      "",
+      ...Array.from({ length: 6 }, (_, n) => ` Obj      more ${n}`),
+    ];
+    expect(frame(all.length)).toEqual(all);
+    // Whatever row is on top, what is on screen is a piece of that.
+    for (const rows of [1, 3, 5]) {
+      view.follow();
+      frame(rows);
+      for (let top = all.length - rows; top >= 0; top--) {
+        expect(frame(rows)).toEqual(all.slice(top, top + rows));
+        view.scrollBy(-1);
+      }
+      view.toStart();
+      for (let top = 0; top <= all.length - rows; top++) {
+        expect(frame(rows)).toEqual(all.slice(top, top + rows));
+        view.scrollBy(1);
+      }
+      expect(view.following).toBe(true);
+    }
+    // Opened, each stands apart again.
+    view.setToolsExpanded(true);
+    expect(frame(40).slice(2, 8)).toEqual([
+      "",
+      " Obj      one",
+      "          more of one",
+      "",
+      " Obj      two",
+      "",
+    ]);
   });
 
   it("draws one of everything", async () => {

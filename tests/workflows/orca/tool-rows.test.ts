@@ -540,9 +540,9 @@ describe("objective calls in a row", () => {
     const line = failed.indexOf(
       "Obj    ✕ Update failed · Objective two is archived",
     );
-    expect(failed.slice(line - 2, line + 3)).toEqual([
+    // Rows of the log, which touch.
+    expect(failed.slice(line - 1, line + 3)).toEqual([
       "Obj      Spec · R1 added",
-      "",
       "Obj    ✕ Update failed · Objective two is archived",
       "",
       "Done",

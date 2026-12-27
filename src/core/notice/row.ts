@@ -1,6 +1,7 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
+  Spacer,
   type TuiMouseEvent,
   type TuiMouseEventResult,
   truncateToWidth,
@@ -73,6 +74,32 @@ export function drew(component: object, what: Drew): void {
 /** What `component` said it drew last, by `drew`: undefined for one that says nothing. */
 export const drewOf = (component: object): Drew | undefined =>
   (component as { [DREW]?: Drew })[DREW];
+
+/**
+ * What `component` drew last, by what it said itself or what is in it: rows of
+ * the log alone, no row at all, or anything that says nothing of itself, which
+ * stands apart. Whatever is between rows says nothing.
+ */
+export function drewIn(component: Component): Drew {
+  const said = drewOf(component);
+  if (said !== undefined) return said;
+  if (component instanceof Spacer) return "nothing";
+  const { child, children } = component as {
+    child?: Component;
+    children?: unknown;
+  };
+  const parts = child ? [child] : children;
+  if (!Array.isArray(parts)) return "apart";
+  let drew: Drew = "nothing";
+  for (const part of parts as (Component | null | undefined)[]) {
+    // Another extension's component may call something else by that name.
+    if (typeof part?.render !== "function") return "apart";
+    const one = drewIn(part);
+    if (one === "apart") return one;
+    if (one === "closed") drew = one;
+  }
+  return drew;
+}
 
 /** A row that is not there, and takes no space. */
 export const NOTHING: Component = { render: () => [], invalidate() {} };

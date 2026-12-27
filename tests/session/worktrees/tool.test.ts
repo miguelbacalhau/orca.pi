@@ -4,6 +4,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { Container, type TUI } from "@earendil-works/pi-tui";
 import {
   afterAll,
   afterEach,
@@ -14,13 +15,14 @@ import {
   it,
   vi,
 } from "vitest";
+import { joinRows } from "../../../src/core/chat/api.ts";
 import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
   WORKTREE_TOOL,
   worktreeTool,
   worktreeToolPresentation,
 } from "../../../src/session/worktrees/tool.ts";
-import { drawnCall } from "../../core/shell/drawn.ts";
+import { drawnCall, madeCall } from "../../core/shell/drawn.ts";
 import {
   type BareRepo,
   createAgentDir,
@@ -228,6 +230,15 @@ describe("git_worktree", () => {
       "",
       " Git    ! Worktree · without a result · check with /git",
     ]);
+    // Such a row touches the ones about it.
+    const chat = new Container();
+    const document = new Container();
+    for (const part of [new Container(), new Container(), chat])
+      document.addChild(part);
+    for (const _ of [1, 2])
+      chat.addChild(madeCall(worktreeToolPresentation(), "lost"));
+    expect(joinRows({ children: [document] } as unknown as TUI)).toBe(true);
+    expect(chat.render(80)).toHaveLength(3);
     // Pi's refusal of a call repeats all that it was given.
     const text =
       'Validation failed for tool "git_worktree":\n  - action: missing\n\nReceived arguments:\n{\n  "name": "foo"\n}';
