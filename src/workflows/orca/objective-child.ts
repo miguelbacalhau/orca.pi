@@ -64,6 +64,11 @@ export interface Beside {
   what: string;
   /** It is the start of a build, which is the build itself once that has its lock. */
   starts?: true;
+  /**
+   * What it is, where a surface says more of it than `what`. A session of an
+   * Orca from before says none, and reads as it did.
+   */
+  kind?: "investigation";
 }
 
 /** Where a session's start stands, as it says itself. */

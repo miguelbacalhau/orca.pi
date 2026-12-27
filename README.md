@@ -539,7 +539,9 @@ them, by its short name where it has one.
 
 While this session runs an Orca build, the footer also shows a short indicator in its
 status color: `⠋ orca P3 of 6 review`, `! orca needs you`, or
-`■ orca stopping`.
+`■ orca stopping`. What else runs beside the conversation has one too, until it ends:
+`⠋ orca planning`, `⠋ orca researching`, `⠋ orca spike S1` (`⠋ orca 2 spikes`) and
+`⠋ 2 investigations`. Inside an objective these are its session's.
 
 ### Chat lines that say who spoke
 
@@ -646,7 +648,7 @@ The Pi you start is the hub: a conversation of its own, tied to no objective. Ea
 its own session, a Pi in the background in the objective's worktree. `/obj new <idea>` and
 `/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
 place of the chat. The session is only the objective's chat: the objective itself is its records,
-and every session loads it from them. The first row says which objective it is and what it does (needs you, building, working, waits for a prompt).
+and every session loads it from them. The first row says which objective it is and what it does (needs you, building, planning, researching, a spike that runs, working, waits for a prompt).
 **`esc`** in normal mode or **`/hub`** goes back out; from any other mode `esc` leads to normal mode first. Going out stops nothing
 and answers nothing; only `/abort` interrupts. [`o`](#the-o-view) or `/obj open <slug>` goes straight from one objective to another.
 
@@ -1057,7 +1059,8 @@ holds:
 |---|---|
 | `archived` or `abandoned` | archived, either landed or set aside |
 | `active` | a phase is active: an executor runs it, or it was interrupted |
-| `planning` | a proposed plan is not installed and no decision is open |
+| `planning` | a proposed plan is not installed and no decision is open, or the first plan is being made |
+| `researching` | the research of a new objective runs, and no plan is installed |
 | `blocked` | a phase was set aside and waits on a decision; `/obj start` builds what does not depend on it |
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
@@ -1414,7 +1417,11 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 | `● building P2 of 5 review round 2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2 of 5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
 | `● building P2 of 5 review round 2, waits for the connection to the provider since <time>, tries again at <time>` | the model's provider is [out of reach or refuses to serve](#stopping-and-recovery). Nothing is asked of you |
-| `● working` | the model has the turn, or a command of yours runs, which is named |
+| `● planning` | a planning pass runs. You can still talk to it |
+| `● researching` | the research of a new objective runs |
+| `● spike S1 runs`, `● 2 spikes run` | a turn of a spike runs, from the making of its worktree until what its agent left is settled, whether or not the model has the turn too. One that waits for your judgement runs no more: once nothing else of the objective runs, it needs you with the reply that tells of it, until you have read that |
+| `● investigating` | an investigation or an audit runs beside the conversation, in a session of this Pi |
+| `● working` | the model has the turn and none of the above runs, or a command of yours runs, which is named |
 | `● starting`, `■ stopping` | its session comes up or goes down |
 | `○ your turn: <a line of its reply>` | the same reply once you have been in and left, until its next turn |
 | `○ waits for a prompt` | its session runs and does nothing: it has said nothing since it was opened, its last turn failed or was interrupted, or you are in it |

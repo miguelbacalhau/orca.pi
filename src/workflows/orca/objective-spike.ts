@@ -1234,8 +1234,12 @@ export class SpikeRunner {
       } finally {
         // Released only now: until its end is recorded the spike is held, so
         // no sweep takes it for dead. One never recorded is swept later.
-        owner?.release();
-        this.active.delete(name);
+        // Whatever became of the lock: its turn is over, and runs no more.
+        try {
+          owner?.release();
+        } finally {
+          this.active.delete(name);
+        }
       }
     })();
     done.catch(() => undefined);

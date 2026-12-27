@@ -47,16 +47,20 @@ import {
 } from "./objective-session.ts";
 import {
   executorLock,
+  heldSpikes,
   journalEvents,
   loadObjective,
   loadPlan,
   loadRecords,
+  loadSpikes,
   type ObjectiveRecords,
   objectiveDir,
   objectiveKeys,
   planningLock,
+  type Runs,
+  researchLock,
+  runsOf,
   slugOf,
-  spikeLock,
   unreadableObjective,
 } from "./objective-store.ts";
 import { decidedCount, decidedForYou, listedLines } from "./outcome.ts";
@@ -78,7 +82,13 @@ import {
   type StandingFacts,
   standingOf,
 } from "./status.ts";
-import { digest, events, lockPresent, type Repository } from "./store.ts";
+import {
+  digest,
+  events,
+  lockHeld,
+  lockHolder,
+  type Repository,
+} from "./store.ts";
 
 /**
  * An objective as the `o` view and `/obj status` show it while it lives:
@@ -349,8 +359,9 @@ function standingFacts(
   const owner = otherOwner(repo, key);
   const running =
     (here || owner !== undefined) && runningBuild(repo, key) !== undefined;
-  const planning =
-    (here || owner !== undefined) && lockPresent(planningLock(repo, key));
+  const known = here || owner !== undefined;
+  // What is said to run, not what may be taken: see `lockHeld`.
+  const planning = known && lockHeld(planningLock(repo, key));
   const build = running ? buildOf(repo, key) : undefined;
   // Why its session ended comes before what that asked.
   const failed = session && !session.stopped && owner === undefined;
@@ -363,9 +374,72 @@ function standingFacts(
     need,
     build,
     planning,
+    ...(known ? lockFacts(repo, key) : {}),
+    // It has no lock: only the session that runs it says so.
+    investigating: here && owner === undefined && investigatingHere(key),
     here: here && owner === undefined,
     owner,
   };
+}
+
+/**
+ * The spikes of objective `key` that run: a live process holds the lock, and
+ * the record says that it runs, so one whose end is being settled is none. The
+ * records are read only while a lock is held.
+ */
+function runningSpikes(repo: Repository, key: string): string[] {
+  const held = heldSpikes(repo, key);
+  if (held.length === 0) return [];
+  try {
+    const running = loadSpikes(repo, key).flatMap(({ id, state }) =>
+      state === "running" ? [id] : [],
+    );
+    const turns = turnsBegun(repo, key);
+    // A turn takes the lock and then says that it begins. Whoever took it
+    // after that settles what a session left of the turn (`sweepSpikes`),
+    // with the record still saying that it runs.
+    return held.flatMap(({ id, since }) =>
+      running.includes(id) && since <= (turns.get(id) ?? "") ? [id] : [],
+    );
+  } catch {
+    // Its records do not read: the list says so.
+    return [];
+  }
+}
+
+/** When the last turn of each spike of objective `key` began, by its journal. */
+const turnsBegun = (repo: Repository, key: string): Map<string, string> => {
+  const at = objectiveDir(repo, key);
+  return keep(
+    `turns ${at}`,
+    String(written(path.join(at, "journal.jsonl"))),
+    () => {
+      const begun = new Map<string, string>();
+      for (const { type, at, data } of journalEvents(repo, key))
+        if (type === "spike-started" || type === "spike-continued")
+          begun.set((data as { id: string }).id, at);
+      return begun;
+    },
+  );
+};
+
+/** What the locks of objective `key` say runs beside its build and its planning. */
+const lockFacts = (
+  repo: Repository,
+  key: string,
+): Pick<StandingFacts, "researching" | "spikes"> => ({
+  researching: lockHeld(researchLock(repo, key)),
+  spikes: runningSpikes(repo, key),
+});
+
+/** Whether this very session investigates for objective `key`, as its wiring says. */
+let investigatingHere: (key: string) => boolean = () => false;
+/**
+ * Has the surfaces ask `read` whether the session of this load investigates
+ * for an objective: an investigation holds no lock, so nothing else knows.
+ */
+export function tellInvestigating(read: (key: string) => boolean): void {
+  investigatingHere = read;
 }
 
 /** What the plan of an objective whose session is not hosted here waits with. */
@@ -462,7 +536,9 @@ const sessionFacts = (session: ObjectiveSession): StandingFacts => ({
   session,
   reply: replyOf(session),
   build: buildOf(session.repo, session.key),
-  planning: lockPresent(planningLock(session.repo, session.key)),
+  planning: lockHeld(planningLock(session.repo, session.key)),
+  ...lockFacts(session.repo, session.key),
+  investigating: besideOf(session).some(({ kind }) => kind === "investigation"),
 });
 
 /**
@@ -687,7 +763,7 @@ function buildView(
     standing,
     ...(says === undefined ? {} : { says: whole(says) }),
     ...workOf(repo, key, facts),
-    beside: besideLines(repo, records, session, facts),
+    beside: besideLines(repo, records, session, facts, standing),
     loaded: loadedObjective(repo) === key,
     hosted: hostedSession(repo, key) !== undefined,
     discussed: discussionSessions(repo, key),
@@ -731,11 +807,10 @@ function besideLines(
   { objective: { key }, spikes }: ObjectiveRecords,
   session: ObjectiveSession | undefined,
   { build, planning }: StandingFacts,
+  standing: Standing,
 ): string[] {
-  const running = spikes.filter(
-    ({ id, state }) =>
-      state === "running" && lockPresent(spikeLock(repo, key, id)),
-  );
+  const turns = runningSpikes(repo, key);
+  const running = spikes.filter(({ id }) => turns.includes(id));
   const told = [
     ...running.map(({ id }) => `spike ${id}`),
     ...(planning ? ["the planning"] : []),
@@ -746,6 +821,8 @@ function besideLines(
     ),
     ...(session && !session.over ? besideOf(session) : [])
       .filter(({ what, starts }) => !told.includes(what) && !(starts && build))
+      // What the standing names already is said once.
+      .filter(({ kind }) => kind === undefined || kind !== standing.runs)
       .map(({ what }) => plainText(what)),
   ];
 }
@@ -825,10 +902,18 @@ export interface ObjectiveListing {
   unreadable: number;
 }
 
-/** What was read of an objective, good while none of its records moved. */
+/**
+ * What was read of an objective, good while none of its records moved: what
+ * they and git say. What its locks add to its state is no part of it
+ * (`stateWith`), so a lock that comes or goes asks git nothing and is kept
+ * under no stamp.
+ */
 interface Read {
   stamp: string;
-  row?: Omit<ObjectiveRow, "standing" | "current" | "loaded" | "hosted">;
+  row?: {
+    said: Pick<ObjectiveRow, "key" | "title" | "progress">;
+    stateWith: (runs: Runs) => ObjectiveState;
+  };
   archived?: boolean;
 }
 const read = new Map<string, Read>();
@@ -887,7 +972,9 @@ export async function objectiveListing(
     }
     if (known.row)
       listing.objectives.push({
-        ...known.row,
+        ...known.row.said,
+        // The locks are looked at now, once, and are no part of what is kept.
+        state: known.row.stateWith(runsOf(repo, key)),
         standing: objectiveStanding(repo, key),
         current: visiting === undefined ? key === loaded : at === visiting,
         loaded: key === loaded,
@@ -909,7 +996,7 @@ async function readRow(
 ): Promise<Pick<Read, "row" | "archived">> {
   try {
     if (loadObjective(repo, key).archive) return { archived: true };
-    const { records, state } = await readAtTip(
+    const { records, stateWith } = await readAtTip(
       exec,
       repo,
       loadRecords(repo, key),
@@ -917,14 +1004,16 @@ async function readRow(
     const phases = records.plan?.phases;
     return {
       row: {
-        key,
-        title: records.objective.title,
-        state,
-        ...(phases
-          ? {
-              progress: `${phases.filter((p) => p.state === "done").length}/${phases.length}`,
-            }
-          : {}),
+        said: {
+          key,
+          title: records.objective.title,
+          ...(phases
+            ? {
+                progress: `${phases.filter((p) => p.state === "done").length}/${phases.length}`,
+              }
+            : {}),
+        },
+        stateWith,
       },
     };
   } catch {
@@ -975,7 +1064,8 @@ function written(file: string): string | null {
 
 /**
  * A digest of what the objective surfaces read: of every objective when its
- * records or its branch moved, who holds its locks and where its build is, of the sessions
+ * records or its branch moved, who holds its locks, those of its research and its spikes
+ * included, and where its build is, of the sessions
  * this Pi hosts what they do, and of those in `details` the refs git is asked
  * about, the conversation (which file it is, by a stat of the log root, and how
  * that file stands), the journals
@@ -1010,8 +1100,16 @@ export function objectiveSignature(
       const { verdict, beating, owner } = probeOwnership(lock);
       parts.push(verdict, beating, owner?.token);
     }
-    parts.push(buildOf(repo, key));
+    // As the surfaces read them: what does not read as a lock is nobody's.
+    parts.push(
+      buildOf(repo, key),
+      lockHolder(researchLock(repo, key))?.token,
+      heldSpikes(repo, key),
+    );
   }
+  // What the session of this load says of the objective loaded in it.
+  const loaded = loadedObjective(repo);
+  parts.push(loaded !== undefined && investigatingHere(loaded));
   for (const key of details) parts.push(detailSignature(repo, key, logs));
   return digest(parts);
 }

@@ -198,6 +198,17 @@ export const PLANNING_INDICATOR = `${statusRow("running").symbol} orca planning`
 export const investigatingIndicator = (count: number): string =>
   `${statusRow("running").symbol} ${count} investigation${count === 1 ? "" : "s"}`;
 
+/** The footer's while the objective loaded in this session is researched. */
+export const RESEARCHING_INDICATOR = `${statusRow("running").symbol} orca researching`;
+
+/** A few spikes that run, as a standing and the footer count them: `spike S1`, `2 spikes`. */
+const spikesLabel = (spikes: readonly string[]): string =>
+  spikes.length === 1 ? `spike ${spikes[0]}` : `${spikes.length} spikes`;
+
+/** The footer's for the spikes that run in this session, by their ids. */
+export const spikesIndicator = (spikes: readonly string[]): string =>
+  `${statusRow("running").symbol} orca ${spikesLabel(spikes)}`;
+
 /** What is known of an objective beside its records, for `standingOf`. */
 export interface StandingFacts {
   /** The session this Pi hosts for it, the last one launched. */
@@ -221,6 +232,12 @@ export interface StandingFacts {
   build?: Build;
   /** A planning pass runs. */
   planning?: boolean;
+  /** Its research runs. */
+  researching?: boolean;
+  /** The spikes that run, by their ids; one that waits to be judged is none. */
+  spikes?: readonly string[];
+  /** An investigation runs. */
+  investigating?: boolean;
   /** This very conversation is the objective's. */
   here?: boolean;
   /** Which other Pi owns it. */
@@ -236,6 +253,8 @@ export interface Standing {
   color: ThemeColor;
   /** The question, the command, why it ended, or who owns it. */
   detail?: string;
+  /** It names an investigation that runs: no other line says that one again. */
+  runs?: "investigation";
 }
 
 /**
@@ -243,10 +262,12 @@ export interface Standing {
  * footer, the `o` view, the picker and the notices all ask this. An open
  * question needs the user whatever runs, and a reply they have not read once
  * nothing does. A build that runs is what counts beside the conversation, which
- * takes prompts meanwhile.
+ * takes prompts meanwhile, then a planning pass, the research, a spike and an
+ * investigation: each is named, whether or not the session is in a turn too.
  */
 export function standingOf(facts: StandingFacts): Standing {
   const { session, question, reply, build, planning, here, owner } = facts;
+  const { researching, spikes = [], investigating } = facts;
   const { symbol, word, color } = statusRow("needs-input");
   if (question !== undefined)
     return { rank: 0, symbol, word, color, detail: question };
@@ -270,9 +291,19 @@ export function standingOf(facts: StandingFacts): Standing {
       word: `building ${buildLabel(build)}`,
       ...(owner === undefined ? {} : { detail: `in another Pi, ${owner}` }),
     };
-  if (planning)
+  const runs = planning
+    ? "planning"
+    : researching
+      ? "researching"
+      : spikes.length
+        ? `${spikesLabel(spikes)} ${spikes.length === 1 ? "runs" : "run"}`
+        : investigating
+          ? "investigating"
+          : undefined;
+  if (runs !== undefined)
     return {
-      ...{ rank: 1, symbol: "●", word: "planning", color: "accent" },
+      ...{ rank: 1, symbol: "●", word: runs, color: "accent" },
+      ...(runs === "investigating" ? { runs: "investigation" as const } : {}),
       ...(owner === undefined ? {} : { detail: `in another Pi, ${owner}` }),
     };
   if (owner !== undefined)

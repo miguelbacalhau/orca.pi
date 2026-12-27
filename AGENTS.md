@@ -233,7 +233,23 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   drafts, the histories, where the user is and what the sessions' extensions say in the footer.
 - What an objective does is said by `standingOf` (`status.ts`) alone, from facts that
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
-  build is `buildLabel` in the footer too. A new surface or state goes through it.
+  build is `buildLabel` in the footer too. A new surface or state goes through it. What runs
+  beside the conversation is named there, before `working`: a build, the planning, the research,
+  a spike, an investigation. The research and a spike are told by their locks (`researchLock`,
+  `heldSpikes`). Both read through `lockHolder` (`store.ts`), which `lockHeld` is too: a lock of
+  an older build, one whose owner does not read and what is no lock at all are nobody's, and
+  it never throws, since a build reads the state. Change what counts there, so a dead
+  process leaves nothing that reads as running once its lock is stale; a spike's lock that was
+  taken after its turn began, by the journal, is a sweep's and no turn (`runningSpikes`). An
+  investigation has none, and is told by the session that runs it (`kind` of a `Beside`, `tellInvestigating` for the
+  objective loaded here). Whatever new runs there gets a lock or a `kind`, never a match on
+  `what`, and its indicator in the footer under a key of its own (`research`, `spikes`), which
+  `session_start` clears.
+- The derived state reads two locks beside the records (`runsOf`: `planning` and `researching`,
+  only while no plan is installed). Whatever keeps a state keeps what the records and git said
+  and applies the locks apart, at each look (`stateWith` of `readAtTip`, as the list's row
+  does): a lock is in no stamp, so none asks git anything, and `objectiveSignature` has every
+  lock a surface reads.
 - A question an objective puts to the user is an entry in its chat, and waits while the input stays
   theirs (`objective-questions.ts`): the plan's is the only one an objective asks, and it shows the
   phases alone (`approvalSummary`, with no hint of the key: `renderDocument`), the whole document

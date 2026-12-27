@@ -4,7 +4,9 @@ import {
   indicatorColor,
   phaseActivity,
   phaseName,
+  RESEARCHING_INDICATOR,
   type StandingFacts,
+  spikesIndicator,
   standingOf,
   standingText,
 } from "../../../src/workflows/orca/status.ts";
@@ -23,6 +25,14 @@ describe("indicator color", () => {
     expect(indicatorColor("✕ failed")).toBe("error");
     expect(indicatorColor("orca")).toBeUndefined();
     expect(indicatorColor("")).toBeUndefined();
+  });
+
+  it("names the research and the spikes that run, in the color of what runs", () => {
+    expect(RESEARCHING_INDICATOR).toBe("⠋ orca researching");
+    expect(spikesIndicator(["S1"])).toBe("⠋ orca spike S1");
+    expect(spikesIndicator(["S1", "S3"])).toBe("⠋ orca 2 spikes");
+    for (const text of [RESEARCHING_INDICATOR, spikesIndicator(["S2"])])
+      expect(indicatorColor(text)).toBe("accent");
   });
 });
 
@@ -132,6 +142,65 @@ describe("what an objective does", () => {
       "building P3 of 6 code-review round 2, waits for the connection to the provider since Nov 5 23:04, tries again at 09:30",
     ],
     [{ session: { ...up, busy: true }, planning: true }, 1, "planning"],
+    // What runs beside the conversation is named, in a turn or out of one:
+    // after the planning, the research, then a spike, then an investigation.
+    [{ session: { ...up, busy: true }, researching: true }, 1, "researching"],
+    [{ session: up, spikes: ["S1"] }, 1, "spike S1 runs"],
+    [
+      { session: { ...up, busy: true }, spikes: ["S1", "S3"] },
+      1,
+      "2 spikes run",
+    ],
+    [{ session: up, investigating: true, reply: unread }, 1, "investigating"],
+    [
+      { session: { ...up, busy: true }, investigating: true },
+      1,
+      "investigating",
+    ],
+    [
+      { session: up, planning: true, ...{ researching: true, spikes: ["S1"] } },
+      1,
+      "planning",
+    ],
+    [
+      { session: up, researching: true, spikes: ["S1"], investigating: true },
+      1,
+      "researching",
+    ],
+    [{ session: up, spikes: ["S2"], investigating: true }, 1, "spike S2 runs"],
+    [
+      { session: up, build, spikes: ["S1"] },
+      1,
+      "building P3 of 6 code-review round 2",
+    ],
+    [
+      { session: up, spikes: ["S1"], question: "First?" },
+      0,
+      "needs you: First?",
+    ],
+    // None runs: a spike that waits to be judged is no part of the list.
+    [{ session: up, spikes: [], reply: unread }, 0, "needs you: Which one?"],
+    [{ here: true, investigating: true }, 1, "investigating"],
+    [{ here: true, spikes: ["S1"] }, 1, "spike S1 runs"],
+    [
+      { owner: "pid 7", researching: true },
+      1,
+      "researching: in another Pi, pid 7",
+    ],
+    [
+      { owner: "pid 7", spikes: ["S2"] },
+      1,
+      "spike S2 runs: in another Pi, pid 7",
+    ],
+    [{ session: ended("exited"), researching: true }, 3, "ended: Killed"],
+    [
+      {
+        session: { ...up, up: false, state: { name: "launching" } },
+        researching: true,
+      },
+      1,
+      "starting",
+    ],
     [{ session: { ...up, busy: true } }, 1, "working"],
     [
       { session: { ...up, busy: true, command: "/obj start" } },

@@ -79,6 +79,8 @@ import { sayRefusals, validatePlan } from "./plan-validation.ts";
 import {
   atomicText,
   digest,
+  lockHeld,
+  lockHolder,
   type Repository,
   readJson,
   writeJson,
@@ -114,6 +116,10 @@ export function executorLock(repo: Repository, key: string): string {
 /** The lock a planning pass holds over an objective, until its plan waits for the user. */
 export function planningLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "planning-owner");
+}
+/** The lock the one research pass of an objective holds, for as long as it works. */
+export function researchLock(repo: Repository, key: string): string {
+  return path.join(objectiveDir(repo, key), "research-owner");
 }
 export function objectiveKeys(repo: Repository): string[] {
   const root = objectivesRoot(repo);
@@ -379,10 +385,27 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     lastBuild: lastBuildOf(history),
   };
 }
-/** The derived state. `merged` (branch in the trunk) is git's to say. */
+/** What the locks of an objective say runs on it, which its state reads beside the records. */
+export interface Runs {
+  planning: boolean;
+  researching: boolean;
+}
+/**
+ * That of objective `key` now: two stats, and no more while neither lock is
+ * there. A lock that an older build left is nobody at work.
+ */
+export const runsOf = (repo: Repository, key: string): Runs => ({
+  planning: lockHeld(planningLock(repo, key)),
+  researching: lockHeld(researchLock(repo, key)),
+});
+/**
+ * The derived state. `merged` (branch in the trunk) is git's to say, and
+ * `runs` the locks': without it nothing runs.
+ */
 export function stateOf(
   records: ObjectiveRecords,
   merged = false,
+  runs?: Runs,
 ): ObjectiveState {
   return objectiveState({
     objective: records.objective,
@@ -391,6 +414,7 @@ export function stateOf(
     proposed: records.proposal !== undefined,
     merged,
     verify: records.verification.pending,
+    ...runs,
   });
 }
 
@@ -1091,6 +1115,33 @@ export function loadSpikes(repo: Repository, key: string): Spike[] {
 /** Where a running spike's lock is held, for as long as its session works on it. */
 export function spikeLock(repo: Repository, key: string, id: string): string {
   return file(repo, key, path.join("spikes", `${id}.owner`));
+}
+/**
+ * The spikes of objective `key` whose lock somebody holds, in their order,
+ * each with when it was taken, by the locks alone: a listing and a stat of
+ * each, no record. So one that a dead session left `running` is none, and one
+ * that waits to be judged neither. Whoever holds it may be a turn of the
+ * spike or what settles one that a session left (`sweepSpikes`).
+ */
+export function heldSpikes(
+  repo: Repository,
+  key: string,
+): { id: string; since: string }[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(file(repo, key, "spikes"));
+  } catch {
+    return [];
+  }
+  return names
+    .flatMap((name) => /^S([1-9][0-9]*)\.owner$/.exec(name)?.[1] ?? [])
+    .map(Number)
+    .sort((a, b) => a - b)
+    .flatMap((n) => {
+      const id = `S${n}`;
+      const owner = lockHolder(spikeLock(repo, key, id));
+      return owner ? [{ id, since: owner.at }] : [];
+    });
 }
 /**
  * Where an archive in progress holds its lock: taken under the records

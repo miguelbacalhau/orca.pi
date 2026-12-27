@@ -19,6 +19,7 @@ import {
   acquireOwnership,
   currentExecutionScope,
 } from "../../../src/core/execution/api.ts";
+import { setStatusColor } from "../../../src/core/footer/api.ts";
 import {
   type CommandDefinition,
   currentRoom,
@@ -54,7 +55,10 @@ import {
   loadPlan,
   loadSpikes,
 } from "../../../src/workflows/orca/objective-store.ts";
-import { objectiveStanding } from "../../../src/workflows/orca/objective-view.ts";
+import {
+  objectiveListing,
+  objectiveStanding,
+} from "../../../src/workflows/orca/objective-view.ts";
 import * as planValidation from "../../../src/workflows/orca/plan-validation.ts";
 import { refusals } from "../../../src/workflows/orca/refusals.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
@@ -64,7 +68,10 @@ import {
   selectObjective,
 } from "../../../src/workflows/orca/selection.ts";
 import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
-import { standingText } from "../../../src/workflows/orca/status.ts";
+import {
+  indicatorColor,
+  standingText,
+} from "../../../src/workflows/orca/status.ts";
 import { commitFile, git } from "../../core/worktree/fixture.ts";
 import { it } from "../../shard.ts";
 import {
@@ -79,6 +86,12 @@ import {
 import { draft, phase } from "./objective-fixture.ts";
 
 // The builds here ask git hundreds of times: not through the gate.
+// As it is, and heard: what the wiring registers with the footer is asserted.
+vi.mock("../../../src/core/footer/api.ts", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../src/core/footer/api.ts")>();
+  return { ...actual, setStatusColor: vi.fn(actual.setStatusColor) };
+});
 vi.mock("../../../src/core/execution/api.ts", async (importOriginal) => {
   const { gitUngated } = await import("../../core/execution/ungated.ts");
   return gitUngated(await importOriginal());
@@ -1216,8 +1229,15 @@ describe("Orca commands and conversation tools", () => {
         "Spike S3 yes",
       );
       expect(states()).toEqual(["abandoned", "running", "done"]);
-      // Another objective's spike is not the loaded one's to stop.
+      // Another objective's spike is not the loaded one's to stop, nor the
+      // loaded one's for the footer to name.
+      const footer = () =>
+        vi
+          .mocked(h.ctx.ui.setStatus)
+          .mock.calls.findLast(([name]) => name === "spikes")?.[1];
+      expect(footer()).toBe("⠋ orca spike S2");
       await h.begin("--base main Another idea");
+      expect(footer()).toBeUndefined();
       expect(await offered("stop ")).toEqual([]);
       await h.obj("spike", "stop S2");
       expect(last()).toBe("The loaded objective has no spike S2.");
@@ -1225,6 +1245,7 @@ describe("Orca commands and conversation tools", () => {
       // no findings come.
       const other = loadedObjective(h.repo) as string;
       await h.call("obj_spike", { objective: other, question: "Lost?" });
+      expect(footer()).toBe("⠋ orca spike S1");
       await vi.waitFor(() => expect(spiking).toBe(4));
       vi.spyOn(objectiveStore, "endSpike").mockImplementation(() => {
         throw new Error("records busy");
@@ -2278,6 +2299,142 @@ describe("Orca objectives", () => {
       expect(snapshots()).toEqual([]);
       expect(objectiveStore.loadInvestigations(h.repo, key)).toHaveLength(1);
     } finally {
+      await h.stop();
+    }
+  });
+  it("says in the footer and as the standing what runs beside the conversation, until each is over", async () => {
+    /** The agents that work, by stage: each answers when it is told to. */
+    const working: Record<string, (() => void)[]> = { research: [], spike: [] };
+    const h = await harness((async (request: { stage: string }) => {
+      const { stage } = request;
+      await new Promise<void>((resolve) => working[stage]?.push(resolve));
+      return stage === "spike"
+        ? {
+            ...{ verdict: "yes", answer: "It streams", tried: [] },
+            ...{ learned: [], limits: [], faked: [] },
+          }
+        : discussion(request as never);
+    }) as never);
+    const said = (name: string) =>
+      vi
+        .mocked(h.ctx.ui.setStatus)
+        .mock.calls.flatMap(([key, text]) => (key === name ? [text] : []));
+    const beside = () =>
+      (
+        JSON.parse(said("orca.pi/beside").findLast(Boolean) ?? "[]") as object[]
+      ).map((one) => ({ ...one, id: undefined }));
+    try {
+      const key = await h.begin("Two files");
+      const does = () => objectiveStanding(h.repo, key).word;
+      const state = async () =>
+        (await objectiveListing(h.pi, h.repo, { moved: true })).objectives[0]
+          ?.state;
+      expect([does(), await state()]).toEqual([
+        "this conversation",
+        "discussing",
+      ]);
+      expect(said("research")).toEqual([undefined]);
+      // Each draws in the color of what runs, as the footer was told.
+      for (const name of ["research", "spikes"])
+        expect(setStatusColor).toHaveBeenCalledWith(name, indicatorColor);
+
+      // A research that is cut off is named no longer, and records nothing.
+      const cut = new AbortController();
+      const aborted = h.call("obj_research", { objective: key }, cut.signal);
+      await vi.waitFor(() => expect(working.research).toHaveLength(1));
+      expect(said("research").at(-1)).toBe("⠋ orca researching");
+      cut.abort();
+      working.research[0]?.();
+      await expect(aborted).rejects.toThrow();
+      expect(said("research").at(-1)).toBeUndefined();
+      expect(objectiveStore.loadResearch(h.repo, key)).toBeUndefined();
+
+      // The research holds its turn, and is named while it does.
+      const researched = h.call("obj_research", { objective: key });
+      await vi.waitFor(() => expect(working.research).toHaveLength(2));
+      expect(said("research").at(-1)).toBe("⠋ orca researching");
+      expect([does(), await state()]).toEqual(["researching", "researching"]);
+      working.research[1]?.();
+      await researched;
+      expect(said("research").at(-1)).toBeUndefined();
+      expect([does(), await state()]).toEqual([
+        "this conversation",
+        "discussing",
+      ]);
+      // What was recorded is not researched again.
+      await h.call("obj_research", { objective: key });
+      expect(said("research")).toHaveLength(5);
+
+      // A spike goes on after the call that started it returned.
+      const spike = (question: string) =>
+        h.call("obj_spike", { objective: key, question });
+      await spike("Streams?");
+      expect(said("spikes").at(-1)).toBe("⠋ orca spike S1");
+      expect(does()).toBe("spike S1 runs");
+      // Its agent is at work before the next begins: the first to answer is S1's.
+      await vi.waitFor(() => expect(working.spike).toHaveLength(1));
+      await spike("And big?");
+      expect(said("spikes").at(-1)).toBe("⠋ orca 2 spikes");
+      expect(does()).toBe("2 spikes run");
+      await vi.waitFor(() => expect(working.spike).toHaveLength(2));
+      working.spike[0]?.();
+      await vi.waitFor(() =>
+        expect(said("spikes").at(-1)).toBe("⠋ orca spike S2"),
+      );
+      expect(does()).toBe("spike S2 runs");
+      working.spike[1]?.();
+      await vi.waitFor(() => expect(said("spikes").at(-1)).toBeUndefined());
+      expect([does(), await state()]).toEqual([
+        "this conversation",
+        "discussing",
+      ]);
+      // Both answered: neither was left behind by an answer that did not read.
+      expect(loadSpikes(h.repo, key).map((s) => s.state)).toEqual([
+        "done",
+        "done",
+      ]);
+      // And the conversation has both reports: none of them still runs
+      // beside it when the next thing begins.
+      await vi.waitFor(() =>
+        expect(
+          h.sendMessage.mock.calls.flatMap(([message]) =>
+            /^Spike S\d /.test(message.details?.summary ?? "")
+              ? [message.details.summary]
+              : [],
+          ),
+        ).toEqual(["Spike S1 yes", "Spike S2 yes"]),
+      );
+
+      // An investigation has no lock: the session says that it is one, to
+      // its own surfaces and to the hub of a hosted one.
+      h.flag.objective = key;
+      await h.call("obj_investigate", {
+        objective: key,
+        kind: "research",
+        question: "Where?",
+      });
+      await vi.waitFor(() => expect(working.research).toHaveLength(3));
+      expect([does(), await state()]).toEqual(["investigating", "discussing"]);
+      expect(beside()).toEqual([
+        { what: "an investigation", kind: "investigation" },
+      ]);
+      working.research[2]?.();
+      await vi.waitFor(() => expect(does()).toBe("this conversation"));
+      h.flag.objective = undefined;
+
+      // What a session's end cut off is said by none after it: a reload
+      // begins with an empty footer.
+      await spike("Too late?");
+      expect(said("spikes").at(-1)).toBe("⠋ orca spike S3");
+      await h.stop();
+      expect(said("spikes").at(-1)).toBe("⠋ orca spike S3");
+      Object.assign(h.ctx, { mode: "rpc" });
+      await h.start("reload");
+      for (const name of ["research", "spikes", "investigations"])
+        expect(said(name).at(-1)).toBeUndefined();
+    } finally {
+      // Whatever an assertion left at work answers, so that the end waits for none.
+      for (const answer of Object.values(working).flat()) answer();
       await h.stop();
     }
   });

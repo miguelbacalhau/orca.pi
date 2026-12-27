@@ -1525,6 +1525,7 @@ export type ObjectiveState =
   | "abandoned"
   | "active"
   | "planning"
+  | "researching"
   | "blocked"
   | "discussing"
   | "ready"
@@ -1541,8 +1542,17 @@ export interface StateFacts {
   merged: boolean;
   /** No final acceptance covers the last phase done (`verificationOf`). */
   verify?: boolean;
+  /** A planning pass runs: a live process holds the planning lock. */
+  planning?: boolean;
+  /** The research runs: a live process holds its lock. */
+  researching?: boolean;
 }
-/** The objective's state: the first rule of the plan's table that holds. Never stored. */
+/**
+ * The objective's state: the first rule of the plan's table that holds. Never
+ * stored. What runs is read only while no plan is installed: with one, a pass
+ * that plans again leaves the state what the plan makes it. It comes before
+ * an open decision, which is discussed once the work is over.
+ */
 export function objectiveState(facts: StateFacts): ObjectiveState {
   const { objective, decisions, plan, proposed, merged } = facts;
   const phases = plan?.phases ?? [];
@@ -1551,6 +1561,8 @@ export function objectiveState(facts: StateFacts): ObjectiveState {
     return objective.archive.outcome === "landed" ? "archived" : "abandoned";
   if (phases.some((p) => p.state === "active")) return "active";
   if (proposed && !open) return "planning";
+  if (!plan && facts.planning) return "planning";
+  if (!plan && facts.researching) return "researching";
   if (phases.some((p) => p.state === "blocked")) return "blocked";
   if (open || !plan) return "discussing";
   if (phases.some((p) => p.state === "pending")) return "ready";

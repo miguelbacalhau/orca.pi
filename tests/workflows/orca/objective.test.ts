@@ -413,6 +413,37 @@ describe("derived objective state", () => {
     ],
     ["discussing", { decisions: [decision(), open] }],
     ["discussing", { plan: undefined, decisions: [] }],
+    // A live process holds the lock, and no plan is installed yet.
+    ["researching", { plan: undefined, decisions: [], researching: true }],
+    ["researching", { plan: undefined, decisions: [open], researching: true }],
+    ["planning", { plan: undefined, decisions: [], planning: true }],
+    ["planning", { plan: undefined, decisions: [open], planning: true }],
+    ["planning", { plan: undefined, planning: true, researching: true }],
+    // With a plan, a pass that plans again changes nothing of the state.
+    [
+      "ready",
+      { plan: installed([done, phase(2)]), planning: true, researching: true },
+    ],
+    [
+      "discussing",
+      { decisions: [decision(), open], planning: true, researching: true },
+    ],
+    [
+      "blocked",
+      {
+        decisions: [decision(), open],
+        plan: installed([done, blocked]),
+        planning: true,
+      },
+    ],
+    [
+      "abandoned",
+      {
+        objective: objective({ archive: { outcome: "set-aside", at: "now" } }),
+        plan: undefined,
+        researching: true,
+      },
+    ],
     ["ready", { plan: installed([done, phase(2)]) }],
     ["landed", { plan: installed([done]), merged: true }],
     ["landed", { plan: installed([done]), merged: true, verify: true }],

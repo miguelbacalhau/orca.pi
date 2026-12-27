@@ -23,13 +23,16 @@ import * as planning from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
+  continueSpike,
   createObjective,
+  endSpike,
   executorLock,
   installPlan,
   journal,
   loadRecords,
   objectiveDir,
   planningLock,
+  researchLock,
   saveDecision,
   saveProposal,
   settleFinalAcceptance,
@@ -48,6 +51,7 @@ import {
   phaseRowMark,
   refreshObjectives,
   resetObjectives,
+  tellInvestigating,
 } from "../../../src/workflows/orca/objective-view.ts";
 import { selectObjective } from "../../../src/workflows/orca/selection.ts";
 import {
@@ -57,7 +61,11 @@ import {
   recordedAgents,
 } from "../../../src/workflows/orca/sessions.ts";
 import { event, type Repository } from "../../../src/workflows/orca/store.ts";
-import { deadPid, plantLock } from "../../core/execution/fixture.ts";
+import {
+  deadPid,
+  plantLegacyLock,
+  plantLock,
+} from "../../core/execution/fixture.ts";
 import { recordChild } from "../../core/subagents/fixtures/children.ts";
 import {
   commitFile,
@@ -424,6 +432,7 @@ describe("what an objective does now", () => {
       asked: [] as object[],
       queued: [],
       beside: [] as object[],
+      reply: undefined as Reply | undefined,
     };
     const found = session as unknown as ObjectiveSession;
     vi.spyOn(objectiveHost(), "get").mockReturnValue(found);
@@ -547,12 +556,16 @@ describe("what an objective does now", () => {
   it("names what runs beside the conversation, each once, and no spike a dead session left", async () => {
     const repo = repository();
     const key = objective(repo);
-    const spike = (question: string) =>
-      startSpike(repo, key, { question, minutes: 5, commit: SHA }).id;
+    const locks: ReturnType<typeof acquireOwnership>[] = [];
+    const spike = (question: string, turn = false) =>
+      startSpike(repo, key, { question, minutes: 5, commit: SHA }, (id) => {
+        // A turn takes the spike's lock before it is recorded as running.
+        if (turn) locks.push(acquireOwnership(spikeLock(repo, key, id)));
+        return {};
+      });
     spike("Left behind?");
-    const lock = acquireOwnership(
-      spikeLock(repo, key, spike("Does it\nwork?")),
-    );
+    spike("Does it\nwork?", true);
+    const [lock] = locks as [ReturnType<typeof acquireOwnership>];
     const beside = async () => (await objectiveView(exec, repo, key)).beside;
     try {
       expect(await beside()).toEqual(["spike S2: Does it work?"]);
@@ -569,6 +582,223 @@ describe("what an objective does now", () => {
       ]);
     } finally {
       lock.release();
+    }
+  });
+
+  it("says what runs beside the conversation of a session it hosts, by the locks and by what the session says", async () => {
+    const repo = repository();
+    const key = objective(repo, "new-one", false);
+    const session = hosted(repo, key);
+    const does = () => objectiveStanding(repo, key).word;
+    const moves = (change: () => void) => {
+      const before = objectiveSignature(repo);
+      change();
+      expect(objectiveSignature(repo)).not.toBe(before);
+    };
+    // In a turn, and nothing beside it.
+    expect(does()).toBe("working");
+    let research: ReturnType<typeof acquireOwnership> | undefined;
+    moves(() => {
+      research = acquireOwnership(researchLock(repo, key));
+    });
+    expect(does()).toBe("researching");
+    moves(() => research?.release());
+    expect(does()).toBe("working");
+
+    // A spike outlives the turn that started it.
+    session.busy = false;
+    expect(does()).toBe("waits for a prompt");
+    const held: ReturnType<typeof acquireOwnership>[] = [];
+    /** A turn of a new spike: it takes the lock, then records that it runs. */
+    const spike = () =>
+      startSpike(
+        repo,
+        key,
+        { question: "Does it work?", minutes: 5, commit: SHA, judge: true },
+        (id) => {
+          held.push(acquireOwnership(spikeLock(repo, key, id)));
+          return {};
+        },
+      );
+    moves(spike);
+    expect(does()).toBe("spike S1 runs");
+    moves(spike);
+    expect(does()).toBe("2 spikes run");
+    // Its agent answered, and it waits to be judged: nothing of it runs,
+    // also while its end is still being settled under its lock.
+    endSpike(
+      repo,
+      key,
+      "S2",
+      {
+        state: "waiting",
+        ...{ verdict: "yes", answer: "It does", tried: [], learned: [] },
+        ...{ limits: [], faked: [] },
+      },
+      "kept",
+    );
+    expect(does()).toBe("spike S1 runs");
+    for (const lock of held) moves(() => lock.release());
+    // S1 is still recorded as running: its session is gone.
+    expect(does()).toBe("waits for a prompt");
+    // Whoever settles what that session left takes the same lock, later
+    // than the turn began: no turn of the spike, though its record says so.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 1000 });
+    const sweep = acquireOwnership(spikeLock(repo, key, "S1"));
+    vi.useRealTimers();
+    try {
+      expect(does()).toBe("waits for a prompt");
+      expect((await objectiveView(exec, repo, key)).beside).toEqual([]);
+    } finally {
+      sweep.release();
+    }
+    // S2 waits to be judged and nothing runs: the reply that tells of it
+    // needs the user, as any reply they have not read.
+    session.reply = {
+      ...{ id: "r1", says: "What do you make of it?" },
+      ...{ read: false, at: 0 },
+    };
+    expect(loadRecords(repo, key).spikes.map((s) => s.state)).toEqual([
+      "running",
+      "waiting",
+    ]);
+    expect(objectiveStanding(repo, key)).toMatchObject({
+      rank: 0,
+      word: "needs you",
+      detail: "What do you make of it?",
+    });
+    session.reply = undefined;
+    // What the user wanted changed has S2, which waited, run another turn:
+    // its lock is taken anew, and the journal says that it went on.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2000 });
+    let turn: ReturnType<typeof acquireOwnership> | undefined;
+    continueSpike(repo, key, "S2", { feedback: "Bluer", minutes: 5 }, () => {
+      turn = acquireOwnership(spikeLock(repo, key, "S2"));
+      return undefined;
+    });
+    vi.useRealTimers();
+    expect(does()).toBe("spike S2 runs");
+    turn?.release();
+    expect(does()).toBe("waits for a prompt");
+
+    // An investigation has no lock: the session says that it is one.
+    moves(() => {
+      session.beside = [{ id: "1", what: "an investigation" }];
+    });
+    // One of an Orca from before does not, and reads as it did.
+    expect(does()).toBe("waits for a prompt");
+    moves(() => {
+      session.beside = [
+        { id: "1", what: "an investigation", kind: "investigation" },
+        { id: "2", what: "an investigation", kind: "investigation" },
+      ];
+    });
+    expect(does()).toBe("investigating");
+    // The standing says it: no line under it says it again.
+    const beside = async () => (await objectiveView(exec, repo, key)).beside;
+    expect(await beside()).toEqual([]);
+    // Under a standing that names something else, each has its line.
+    const planning = acquireOwnership(planningLock(repo, key));
+    try {
+      expect(does()).toBe("planning");
+      expect(await beside()).toEqual(["an investigation", "an investigation"]);
+    } finally {
+      planning.release();
+    }
+  });
+
+  it("leaves nothing running of a research or a spike whose process died", async () => {
+    const repo = repository();
+    const key = objective(repo, "new-one", false);
+    hosted(repo, key).busy = false;
+    const pid = await deadPid();
+    plantLock(researchLock(repo, key), { pid });
+    // As its turn took it: before the journal says that the spike began, so
+    // that only its owner's death says that it runs no more.
+    const { id } = startSpike(
+      repo,
+      key,
+      { question: "Left behind?", minutes: 5, commit: SHA },
+      (id) => {
+        plantLock(spikeLock(repo, key, id), { pid });
+        return {};
+      },
+    );
+    const reads = async () => [
+      objectiveStanding(repo, key).word,
+      (await objectiveListing(exec, repo)).objectives[0]?.state,
+    ];
+    expect(await reads()).toEqual(["waits for a prompt", "discussing"]);
+    // Nor of a lock that an older build left, under which nobody works.
+    for (const lock of [
+      researchLock(repo, key),
+      planningLock(repo, key),
+      spikeLock(repo, key, id),
+    ]) {
+      fs.rmSync(lock, { recursive: true, force: true });
+      plantLegacyLock(lock);
+    }
+    expect(await reads()).toEqual(["waits for a prompt", "discussing"]);
+    // Nor of what is no lock at all, which reads as nothing and stops no
+    // surface: the list, the view and the signal go on.
+    for (const lock of [researchLock(repo, key), spikeLock(repo, key, id)]) {
+      fs.rmSync(lock, { recursive: true });
+      fs.writeFileSync(lock, "");
+    }
+    expect(await reads()).toEqual(["waits for a prompt", "discussing"]);
+    expect((await objectiveView(exec, repo, key)).state).toBe("discussing");
+    expect(objectiveSignature(repo)).toEqual(expect.any(String));
+    // Nor of one whose owner record does not read: it names nobody.
+    fs.rmSync(researchLock(repo, key));
+    fs.mkdirSync(researchLock(repo, key));
+    fs.writeFileSync(path.join(researchLock(repo, key), "owner.json"), "{");
+    expect(await reads()).toEqual(["waits for a prompt", "discussing"]);
+    // The planning lock an older build left hides nothing that does run, in
+    // a session this Pi hosts or in this very conversation.
+    fs.rmSync(researchLock(repo, key), { recursive: true });
+    const research = acquireOwnership(researchLock(repo, key));
+    try {
+      expect(await reads()).toEqual(["researching", "researching"]);
+      vi.restoreAllMocks();
+      selectObjective(repo, key);
+      expect(await reads()).toEqual(["researching", "researching"]);
+    } finally {
+      research.release();
+    }
+  });
+
+  it("says what runs in this very conversation, and in another Pi what its locks tell", () => {
+    const repo = repository();
+    const key = objective(repo, "new-one", false);
+    const does = () => {
+      const { word, detail } = objectiveStanding(repo, key);
+      return detail === undefined ? word : `${word}: ${detail}`;
+    };
+    // Nobody is known to run it: a lock alone names no one.
+    const research = acquireOwnership(researchLock(repo, key));
+    try {
+      expect(does()).toBe("not running");
+      const lease = acquireOwnership(sessionLock(repo, key));
+      try {
+        expect(does()).toMatch(/^researching: in another Pi, pid \d+/);
+      } finally {
+        lease.release();
+      }
+      selectObjective(repo, key);
+      expect(does()).toBe("researching");
+    } finally {
+      research.release();
+    }
+    try {
+      expect(does()).toBe("this conversation");
+      const idle = objectiveSignature(repo);
+      const asked: string[] = [];
+      tellInvestigating((of) => asked.push(of) > 0);
+      expect(does()).toBe("investigating");
+      expect(asked).toEqual([key]);
+      expect(objectiveSignature(repo)).not.toBe(idle);
+    } finally {
+      tellInvestigating(() => false);
     }
   });
 
@@ -696,6 +926,99 @@ describe("objective listing", () => {
       session.release();
     }
     expect(objectiveStanding(repo, building).word).toBe("not running");
+  });
+});
+
+describe("an objective's state while something runs", () => {
+  it("is researching or planning while a live process holds the lock, in a row that was read before too", async () => {
+    const repo = repository();
+    const key = objective(repo, "new-one", false);
+    const planned = objective(repo);
+    // Followed: a row is read again only when what it rests on moved.
+    const states = async () => {
+      const { objectives } = await objectiveListing(exec, repo, {
+        moved: true,
+      });
+      return [key, planned].map(
+        (of) => objectives.find((row) => row.key === of)?.state,
+      );
+    };
+    expect(await states()).toEqual(["discussing", "ready"]);
+    const idle = objectiveSignature(repo);
+    for (const [lock, state] of [
+      [researchLock, "researching"],
+      [planningLock, "planning"],
+    ] as const) {
+      const held = [key, planned].map((of) => acquireOwnership(lock(repo, of)));
+      expect(objectiveSignature(repo)).not.toBe(idle);
+      // One that has a plan keeps the state its plan gives it.
+      expect(await states()).toEqual([state, "ready"]);
+      expect((await objectiveView(exec, repo, key)).state).toBe(state);
+      expect(await liveDigest(exec, repo, key)).toContain(`new-one · ${state}`);
+      for (const one of held) one.release();
+      expect(await states()).toEqual(["discussing", "ready"]);
+      expect((await objectiveView(exec, repo, key)).state).toBe("discussing");
+      expect(objectiveSignature(repo)).toBe(idle);
+    }
+  });
+});
+
+describe("a row that is kept, and the locks", () => {
+  it("keeps no state that a lock decided, whenever the lock came", async () => {
+    const repo = repository();
+    const key = objective(repo, "new-one", false);
+    const state = async () =>
+      (await objectiveListing(exec, repo, { moved: true })).objectives[0]
+        ?.state;
+    // Another Pi begins to plan while the row is read, after its stamp was taken.
+    const real = builtin.readFileSync;
+    let planning: ReturnType<typeof acquireOwnership> | undefined;
+    let reading = false;
+    const read = vi.spyOn(builtin, "readFileSync").mockImplementation(((
+      ...args: Parameters<typeof real>
+    ) => {
+      const records = String(args[0]).endsWith("objective.json");
+      if (records && !planning && !reading) {
+        reading = true;
+        planning = acquireOwnership(planningLock(repo, key));
+        reading = false;
+      }
+      return real(...args);
+    }) as typeof real);
+    syncBuiltinESMExports();
+    try {
+      expect(await state()).toBe("planning");
+    } finally {
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
+    // It stopped before it wrote anything: no record moved.
+    planning?.release();
+    expect(planning).toBeDefined();
+    expect(await state()).toBe("discussing");
+  });
+});
+
+describe("the order of what runs in the list", () => {
+  it("lists one that is planned before one that is researched, and both before one that is discussed", async () => {
+    const repo = repository();
+    const [discussed, researched, planned] = ["one", "two", "three"].map(
+      (slug) => objective(repo, slug, false),
+    ) as [string, string, string];
+    const locks = [
+      acquireOwnership(researchLock(repo, researched)),
+      acquireOwnership(planningLock(repo, planned)),
+    ];
+    try {
+      const { objectives } = await objectiveListing(exec, repo);
+      expect(objectives.map(({ key, state }) => [key, state])).toEqual([
+        [planned, "planning"],
+        [researched, "researching"],
+        [discussed, "discussing"],
+      ]);
+    } finally {
+      for (const lock of locks) lock.release();
+    }
   });
 });
 
@@ -894,6 +1217,13 @@ describe("what an objective says of its base and the others", () => {
     expect(await state()).toBe("idle");
     asked = 0;
     const before = objectiveSignature(s.repo);
+    expect(await state()).toBe("idle");
+    expect(asked).toBe(0);
+    // A pass that plans again moves no record, and asks git nothing.
+    const planning = acquireOwnership(planningLock(s.repo, s.key));
+    expect(objectiveSignature(s.repo)).not.toBe(before);
+    expect(await state()).toBe("idle");
+    planning.release();
     expect(await state()).toBe("idle");
     expect(asked).toBe(0);
     git(s.worktree, "commit", "--amend", "-m", "feat: reworded");

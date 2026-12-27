@@ -539,6 +539,31 @@ describe("a spike", () => {
     expect(s.scratch()).toEqual([]);
   });
 
+  it("runs no more once its turn is over, also when its lock could not be let go", async () => {
+    const s = await setup(async () => findings as never);
+    const lock = spikeLock(s.repo, s.key, "S1");
+    const real = nodeFs.renameSync;
+    const rename = vi
+      .spyOn(nodeFs, "renameSync")
+      .mockImplementation((from, to) => {
+        if (from === lock && String(to).endsWith(".released.lock"))
+          throw new Error("the disk is full");
+        real(from, to);
+      });
+    syncBuiltinESMExports();
+    try {
+      const { done } = await s.spikes.start(s.run, s.key, {
+        question: "Streams?",
+      });
+      await expect(done).rejects.toThrow("the disk is full");
+      expect(loadSpikes(s.repo, s.key)).toMatchObject([{ state: "done" }]);
+      // Whoever says what runs here reads this.
+      expect([...s.spikes.active.keys()]).toEqual([]);
+    } finally {
+      rename.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
   it("is abandoned, its worktree removed, when its agent fails or answers out of shape", async () => {
     const agent = vi
       .fn<StageRunner>()

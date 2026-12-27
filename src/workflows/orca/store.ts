@@ -485,3 +485,26 @@ export function lockPresent(directory: string): boolean {
   const { verdict } = probeOwnership(directory);
   return verdict === "held" || verdict === "legacy";
 }
+/**
+ * Whether somebody holds the lock at `directory` who may be at work: not one
+ * an older build left, which nobody works under, nor one whose owner record
+ * does not read, which says of nobody that they work. Nor what is there and
+ * is no lock at all, a file or a directory that cannot be opened, at which
+ * the probe throws: this never does, since a state and a list read through
+ * it, and a build reads the state. For what a surface says runs; whoever
+ * would take the lock asks `lockPresent`.
+ */
+export function lockHeld(directory: string): boolean {
+  return lockHolder(directory) !== undefined;
+}
+/** Who holds the lock at `directory` in the sense of `lockHeld`, and never throws either. */
+export function lockHolder(
+  directory: string,
+): ReturnType<typeof probeOwnership>["owner"] {
+  try {
+    const { verdict, owner } = probeOwnership(directory);
+    return verdict === "held" ? owner : undefined;
+  } catch {
+    return undefined;
+  }
+}

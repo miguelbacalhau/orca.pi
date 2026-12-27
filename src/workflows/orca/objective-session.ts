@@ -34,6 +34,8 @@ import {
   namesObjective,
   type ObjectiveRecords,
   objectiveKeys,
+  type Runs,
+  runsOf,
   stateOf,
   unreadableObjective,
 } from "./objective-store.ts";
@@ -281,7 +283,15 @@ export async function readAtTip(
   exec: Exec,
   repo: Repository,
   read: ObjectiveRecords,
-): Promise<{ records: ObjectiveRecords; state: ObjectiveState }> {
+): Promise<{
+  records: ObjectiveRecords;
+  state: ObjectiveState;
+  /**
+   * The same from what the records and git said here, by what the locks say
+   * then: whoever keeps the answer asks this, so that no lock is part of it.
+   */
+  stateWith: (runs: Runs) => ObjectiveState;
+}> {
   const { objective, plan, verification } = read;
   const { archive, branch } = objective;
   const merged =
@@ -297,7 +307,12 @@ export async function readAtTip(
           .catch(() => undefined)
       : undefined;
   const records = atTip(read, tip, merged || archive !== undefined);
-  return { records, state: stateOf(records, merged) };
+  const stateWith = (runs: Runs) => stateOf(records, merged, runs);
+  return {
+    records,
+    state: stateWith(runsOf(repo, objective.key)),
+    stateWith,
+  };
 }
 
 /** The commit a failure is proven against, or why there is none. */
@@ -510,6 +525,7 @@ export const STATE_ORDER: ObjectiveState[] = [
   "active",
   "blocked",
   "planning",
+  "researching",
   "discussing",
   "ready",
   "verify",

@@ -39,10 +39,10 @@ import {
   loadPlan,
   loadProposal,
   loadResearch,
-  objectiveDir,
   pendingProposal,
   provisioningOutcome,
   readableRecords,
+  researchLock,
   saveInvestigation,
   saveResearch,
 } from "./objective-store.ts";
@@ -522,18 +522,19 @@ function inSnapshot<T extends TSchema>(
 export async function researchObjective(
   run: SnapshotAgent,
   key: string,
+  /** Hears that it researches now: nothing was recorded, and it holds the lock. */
+  begun?: () => void,
 ): Promise<{ research: Research; restored: boolean }> {
   run.signal?.throwIfAborted();
   readableRecords(run.repo, key);
   const prior = loadResearch(run.repo, key);
   if (prior) return { research: prior, restored: true };
-  const owner = acquireOwnership(
-    path.join(objectiveDir(run.repo, key), "research-owner"),
-  );
+  const owner = acquireOwnership(researchLock(run.repo, key));
   try {
     const again = loadResearch(run.repo, key);
     if (again) return { research: again, restored: true };
     const objective = loadObjective(run.repo, key);
+    begun?.();
     let status: Research["status"] = "failed";
     let detail: string;
     try {

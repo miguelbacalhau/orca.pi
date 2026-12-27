@@ -296,9 +296,13 @@ The context's `state`, derived from the records:
 
 - `discussing`: a decision is open, or there is no plan yet. Continue the discussion;
   work toward no open decision.
-- `planning`: there is a proposed plan that is not installed. With `asked` in the
-  context it waits for the user's approval in the chat (see When a plan waits). Without,
-  while no build runs, it is out of date or its planning was interrupted: plan again when the user says go.
+- `researching`: the one research pass of a new objective runs, and nothing is planned
+  yet. Its result comes with the `obj_research` call that runs it.
+- `planning`: a planning pass runs for the first plan, or there is a proposed plan that
+  is not installed. While a pass runs, what comes of it reaches this conversation when it
+  is over. With `asked` in the context a plan waits for the user's approval in the chat
+  (see When a plan waits). With neither, while no build runs, the proposal is out of date
+  or its planning was interrupted: plan again when the user says go.
 - `ready` means pending phases can be built with `obj_start` when the user asks for it.
 - `active` means a phase is in progress. If interrupted, offer to resume with
   `obj_start` from its last checkpoint.

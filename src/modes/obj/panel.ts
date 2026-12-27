@@ -254,6 +254,7 @@ export function stateColor(state: ObjectiveState, theme: Theme): Ink {
     case "blocked":
       return "error";
     case "planning":
+    case "researching":
     case "discussing":
     case "verify":
       return "warning";

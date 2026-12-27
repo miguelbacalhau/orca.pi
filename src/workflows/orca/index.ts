@@ -110,6 +110,7 @@ import {
   announceBeside,
   askArchive,
   BEGIN_FLAG,
+  type Beside,
   beginsObjective,
   HOSTED_REFUSAL,
   type HubRequest,
@@ -186,6 +187,7 @@ import {
   hostedSession,
   refreshObjectives,
   resetObjectives,
+  tellInvestigating,
 } from "./objective-view.ts";
 import {
   readUnread,
@@ -224,6 +226,8 @@ import {
   investigatingIndicator,
   PLANNING_INDICATOR,
   QUESTION_INDICATOR,
+  RESEARCHING_INDICATOR,
+  spikesIndicator,
 } from "./status.ts";
 import { NotBareLayout, type Repository, repository } from "./store.ts";
 
@@ -326,6 +330,8 @@ export default function orcaExtension(
     // discussion asked the question and waits for its answer. One that was
     // stopped (an archive, the session's end) answers nobody.
     onEnd: (ctx, repo, key, spike, outcome) => {
+      // Once it is active no more, which is right after this.
+      setImmediate(indicateSpikes, ctx);
       if (outcome.problem) tell(ctx, spikeLeft(spike, outcome), "warning");
       if (ended || outcome.stopped || loadedObjective(repo) !== key) return;
       const code =
@@ -369,12 +375,14 @@ export default function orcaExtension(
     },
     onKept: (ctx, _repo, _key, kept) => tell(ctx, kept.join("; "), "warning"),
     // Also while the session shuts down: a lost end is never silent.
-    onLost: (ctx, _repo, _key, spike, error) =>
+    onLost: (ctx, _repo, _key, spike, error) => {
+      setImmediate(indicateSpikes, ctx);
       tell(
         ctx,
         `Spike ${spike.id} ended but its end could not be recorded: ${errorMessage(error)}`,
         "error",
-      ),
+      );
+    },
   });
   const investigations = new InvestigationRunner(
     (ctx, repo, key, request, end) => {
@@ -432,6 +440,25 @@ export default function orcaExtension(
       length ? investigatingIndicator(length) : undefined,
     );
   };
+  // An investigation holds no lock: the surfaces of this load ask here.
+  tellInvestigating((key) => !ended && investigations.of(key).length > 0);
+  let spikesSaid: string | undefined;
+  /**
+   * Says in the footer which spikes run here on the loaded objective, when
+   * that changed: as one begins, as its end is settled, and at each tick, so
+   * that it goes however one ends.
+   */
+  const indicateSpikes = (ctx: ExtensionContext) => {
+    if (ended) return;
+    const key = loadedKey();
+    const ids = [...spikes.active.values()]
+      .filter((one) => one.key === key)
+      .map((one) => one.spike.id);
+    const says = ids.length ? spikesIndicator(ids) : undefined;
+    if (says === spikesSaid) return;
+    spikesSaid = says;
+    ctx.ui.setStatus("spikes", says);
+  };
   const owner = new ObjectiveOwner(
     (key) =>
       !ended &&
@@ -473,6 +500,8 @@ export default function orcaExtension(
     selectObjective(repo, key);
     // Answered here while it is loaded, and asked again with it.
     if (before && before !== key) questions.withdraw(before);
+    // The footer says the spikes of the objective that is loaded.
+    if (currentCtx) indicateSpikes(currentCtx);
     try {
       if (key !== null) {
         owner.claim(repo, key);
@@ -1234,6 +1263,7 @@ export default function orcaExtension(
     key: string;
     what: string;
     starts?: true;
+    kind?: Beside["kind"];
   }[] => [
     ...(firstTurn
       ? [{ one: firstTurn, key: firstTurn.key, what: "its first turn" }]
@@ -1261,6 +1291,7 @@ export default function orcaExtension(
       one,
       key: one.key,
       what: "an investigation",
+      kind: "investigation" as const,
     })),
     ...[...spikes.active.values()].map((one) => ({
       one,
@@ -1281,10 +1312,15 @@ export default function orcaExtension(
   /** Has the hub know what it would stop with this session, when that changed. */
   const sayBeside = (ctx: ExtensionContext) => {
     if (ended || hostedObjective(pi) === undefined) return;
-    const work = beside().map(({ one, what, starts }) => {
+    const work = beside().map(({ one, what, starts, kind }) => {
       const id = besideIds.get(one) ?? randomUUID();
       besideIds.set(one, id);
-      return { id, what, ...(starts ? { starts } : {}) };
+      return {
+        id,
+        what,
+        ...(starts ? { starts } : {}),
+        ...(kind ? { kind } : {}),
+      };
     });
     const said = JSON.stringify(work);
     if (said === besideSaid) return;
@@ -1464,6 +1500,8 @@ export default function orcaExtension(
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
   setStatusColor("investigations", indicatorColor);
+  setStatusColor("research", indicatorColor);
+  setStatusColor("spikes", indicatorColor);
   setStatusColor("question", indicatorColor);
   /** What the doctor goes by in this session. */
   const doctorDeps = (ctx: ExtensionContext): DoctorCommandDeps => ({
@@ -1932,6 +1970,7 @@ export default function orcaExtension(
                 ...box,
               });
         sayBeside(ctx);
+        indicateSpikes(ctx);
         // The row names the spike's model, not the session's.
         const model = row.model ?? sessionModel(ctx);
         if (model !== undefined) workers.get(id)?.(canonicalModel(model));
@@ -2003,10 +2042,18 @@ export default function orcaExtension(
       ),
       execute: async (id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
+        let researches = false;
         const { research, restored } = await researchObjective(
           snapshotAgent(ctx, repo, signal, id),
           key,
-        );
+          () => {
+            researches = true;
+            ctx.ui.setStatus("research", RESEARCHING_INDICATOR);
+          },
+        ).finally(() => {
+          // A session that ended has no footer left: the next one starts clean.
+          if (researches && !ended) ctx.ui.setStatus("research", undefined);
+        });
         const objective = loadObjective(repo, key);
         // Provisioning ran beside research; its outcome is mentioned once.
         const [worktree, readiness] = await Promise.all([
@@ -2506,6 +2553,10 @@ export default function orcaExtension(
     resetObjectives();
     ctx.ui.setStatus("orca", undefined);
     ctx.ui.setStatus("question", undefined);
+    // Whatever ran beside the last session's conversation ended with it.
+    for (const status of ["research", "spikes", "investigations"])
+      ctx.ui.setStatus(status, undefined);
+    spikesSaid = undefined;
     // A hub's prompts were sent with what it says they were (`HubRequest`),
     // never with what this chat shows as they arrive.
     showQuestion(
@@ -2573,6 +2624,7 @@ export default function orcaExtension(
         try {
           owner.settle();
           sayBeside(ctx);
+          indicateSpikes(ctx);
           refreshObjectives(repo);
           // A spec that was written since shows within the second.
           viewerChanged();
