@@ -77,6 +77,11 @@ export function createHealthMode(
    * may be one that a read put there and no frame has shown.
    */
   let drawn: string | undefined;
+  /**
+   * What a live issue was when that frame drew it: one keeps its id while it
+   * becomes another finding, which no key acts on before a frame has shown it.
+   */
+  let drawnAs: string | undefined;
   let unfollow: (() => void) | undefined;
 
   const reset = (): void => {
@@ -95,7 +100,11 @@ export function createHealthMode(
       : items().find((item) => item.id === selected);
   /** The item a key acts on: the one the last frame showed selected, if the cursor is still on it. */
   const subject = (): HealthItem | undefined =>
-    drawn !== undefined && drawn === selected ? current() : undefined;
+    drawn !== undefined &&
+    drawn === selected &&
+    current()?.live?.state === drawnAs
+      ? current()
+      : undefined;
 
   /** Gives the `/health` line for the item a frame drew selected. */
   const health =
@@ -165,6 +174,7 @@ export function createHealthMode(
         room = frame.room;
         offset = frame.offset;
         drawn = frame.shown ? item?.id : undefined;
+        drawnAs = item?.live?.state;
         return frame.lines;
       },
     };
@@ -235,6 +245,7 @@ export function createHealthMode(
       room = frame.room;
       box = frame.list;
       drawn = frame.shown;
+      drawnAs = current()?.live?.state;
       return frame.lines;
     },
   });

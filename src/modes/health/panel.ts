@@ -572,7 +572,12 @@ export function renderList(
     return {
       lines: screenOf(
         frame.lines,
-        screenHints(itemKeys(undefined), "close", columns, theme),
+        screenHints(
+          itemKeys(undefined, undefined, true, inRoom),
+          "close",
+          columns,
+          theme,
+        ),
         columns,
         rows,
       ),

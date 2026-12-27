@@ -376,6 +376,16 @@ describe("the health list", () => {
     expect(rows(100, [signal]).join("\n")).not.toContain("your project");
   });
 
+  it("offers no set up anew in a room while the list is read", () => {
+    const hint = (inRoom: boolean) =>
+      plain(
+        renderList({ board: undefined, inRoom }, 100, 12, theme).lines.at(-1) ??
+          "",
+      );
+    expect(hint(false)).toContain("s set up anew");
+    expect(hint(true)).not.toContain("set up anew");
+  });
+
   it("puts the preview below the list under 120 columns, and leaves it out where both do not fit", () => {
     const { lines } = renderList({ board: board(all) }, 80, 24, theme);
     expect(lines).toHaveLength(24);
@@ -1047,6 +1057,36 @@ describe("the health mode", () => {
     );
     h.def.handleInput("f", h.mode);
     expect(h.acted()).toEqual(["/health fix checks"]);
+    // A live issue keeps its id while it becomes another finding: the frame
+    // showed checks that may be out of date, and x hides no missing checks
+    // before a frame has shown those. In the details too.
+    const drifted: HealthItem = {
+      ...checks,
+      state: "warning",
+      title: "The checks may be out of date",
+      live: {
+        ...(checks.live as NonNullable<HealthItem["live"]>),
+        level: "warning",
+        title: "The checks may be out of date",
+        state: "drifted:abc",
+      },
+    };
+    const l = open([drifted]);
+    l.set([checks]);
+    l.send("x");
+    expect(l.acted()).toEqual([]);
+    l.render();
+    l.send("x");
+    expect(l.acted()).toEqual(["/health dismiss checks"]);
+    const d = open([drifted]);
+    d.send("\r");
+    d.render();
+    d.set([checks]);
+    d.send("x");
+    expect(d.acted()).toEqual([]);
+    d.render();
+    d.send("x");
+    expect(d.acted()).toEqual(["/health dismiss checks"]);
     // And with no frame yet, no row was under any cursor.
     const source = {
       board: () => board([checks]),
