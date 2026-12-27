@@ -17,6 +17,8 @@ import { fixture as events, type PiReducer, piReducer } from "./fixtures/pi.ts";
 const theme = {
   fg: (_color: string, text: string) => text,
   bg: (_color: string, text: string) => text,
+  bold: (text: string) => text,
+  style: (text: string) => text,
 } as unknown as Theme;
 
 const plain = (lines: string[]) =>
@@ -489,9 +491,52 @@ describe("transcript view presentation", () => {
       requestRender: () => {},
     });
     const collapsed = plain(view.render(80, 20, theme));
-    expect(collapsed.join("\n")).toMatch(/▸ prompt · 11 KB · 1 204 lines/);
+    expect(collapsed.join("\n")).toMatch(/^ Prompt {3}11 KB · 1 204 lines$/m);
     view.setToolsExpanded(true);
     expect(plain(view.render(80, 20, theme)).join("\n")).toContain("line 1203");
+  });
+
+  it("has an agent's log in the rows' grammar: its task, and its calls", () => {
+    const reducer = piReducer();
+    const call = (id: string, command: string) => {
+      const content = [
+        { type: "toolCall", id, name: "bash", arguments: { command } },
+      ];
+      const message = { ...assistantMessage(""), content };
+      reducer.apply({ type: "message_start", message });
+      reducer.apply({ type: "message_end", message });
+      const known = { toolCallId: id, toolName: "bash", args: { command } };
+      reducer.apply({ type: "tool_execution_start", ...known });
+      reducer.apply({
+        type: "tool_execution_end",
+        ...known,
+        result: { content: [{ type: "text", text: "out" }] },
+        isError: id === "c2",
+      });
+    };
+    reducer.apply({
+      type: "message_start",
+      message: { role: "user", content: [{ type: "text", text: "Look" }] },
+    });
+    call("c1", "ls");
+    call("c2", "cat x");
+    replies(reducer, ["Prose."]);
+    call("c3", "pwd");
+    const view = createTranscriptView(liveAgent(reducer), {
+      requestRender: () => {},
+    });
+    expect(plain(view.render(60, 30, theme))).toEqual([
+      "",
+      " Prompt   Look",
+      "",
+      " Shell    ls",
+      "",
+      " Shell  ✕ cat x",
+      "",
+      " Prose.",
+      "",
+      " Shell    pwd",
+    ]);
   });
 
   it("redraws in a new theme when the theme changes", () => {

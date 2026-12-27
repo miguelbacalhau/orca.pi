@@ -1,7 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { chip } from "../notice/api.ts";
 import { modalRegistry } from "./registry.ts";
-import type { ModeDefinition } from "./types.ts";
 
 /**
  * The note a mode puts under what is sent from it (`ModeDefinition.note`). The
@@ -25,31 +23,17 @@ export function withoutNotes(text: string): string {
   return out;
 }
 
-/** The mode whose note `text` has, if one does. */
-const notedMode = (text: string): ModeDefinition | undefined =>
+/** The name of the mode that `text` was sent from, where its note says so. */
+export const sentFrom = (text: string): string | undefined =>
   [...modalRegistry().modes.values()].find(
     ({ note }) => note && text.includes(under(note)),
-  );
+  )?.name;
 
-/**
- * Has a chat lead every message of the user's with a chip that names the mode
- * it was sent from, in that mode's color, and then says `user`, where other
- * rows name a model. The mode is the one whose note the message has, which the
- * chip replaces, or else insert. An empty row parts it from what was typed,
- * which Markdown could otherwise read with the chip's row as one block.
- */
-export function markMessages(
+/** Has a chat show what the user typed, without the note a mode put under it. */
+export function hideNotes(
   registry: Pick<ExtensionAPI, "registerMarkdownTransformer">,
 ): void {
-  registry.registerMarkdownTransformer(
-    (text) => {
-      const { theme, modes } = modalRegistry();
-      const { name, color } = notedMode(text) ?? modes.get("insert") ?? {};
-      const typed = withoutNotes(text);
-      if (!theme || !name || !color) return typed;
-      const lead = `${chip(theme, { name, color })} ${theme.fg("dim", "user")}`;
-      return typed.trim() ? `${lead}\n\n${typed}` : lead;
-    },
-    { messageTypes: ["user"] },
-  );
+  registry.registerMarkdownTransformer(withoutNotes, {
+    messageTypes: ["user"],
+  });
 }

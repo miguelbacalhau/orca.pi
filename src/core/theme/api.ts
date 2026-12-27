@@ -21,7 +21,6 @@ export const ONE_DARK = {
   cyan: parseColor("#56b6c2"),
   magenta: parseColor("#c678dd"),
   pink: parseColor("#ff87af"),
-  mint: parseColor("#5fd7af"),
 } as const;
 
 /**
@@ -60,15 +59,6 @@ export const GIT_COLOR: CustomModeColor = {
 export const HEALTH_COLOR: CustomModeColor = {
   hue: ONE_DARK.green,
   fallback: "success",
-};
-
-/**
- * The color of guidance the model was given: the SKILL and RULES chips. No
- * mode's own. Mint, else pi's type color.
- */
-export const GUIDANCE_COLOR: CustomModeColor = {
-  hue: ONE_DARK.mint,
-  fallback: "syntaxType",
 };
 
 /** The user's own color in the chat, which is insert mode's: blue, else pi's link color. */

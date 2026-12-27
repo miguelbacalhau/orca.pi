@@ -21,8 +21,8 @@
  * `screenHints` is its last row, and `?` shows them all. `moveCursor` is how
  * every list's cursor moves. A mode's color is a `core/theme` `ModeColor`.
  * `createInsertMode` builds a mode that is insert with a note under what it
- * sends, and `markMessages` has a chat lead every message of the user's with a chip,
- * which names that mode in the note's place.
+ * sends, and `hideNotes` has a chat show the user's messages without it: the
+ * chat's own rows name that mode before the text (`core/chat`).
  * `pick` asks the user to choose in the input itself, in the built-in pick
  * mode; `confirm` is its yes-or-no form and `input` asks for a line of text.
  * Every question of ours that takes the input goes through these three, which
@@ -59,7 +59,7 @@ export {
   screenHints,
   type WayOut,
 } from "./keys.ts";
-export { markMessages } from "./note.ts";
+export { hideNotes } from "./note.ts";
 export {
   confirm,
   endQuestions,

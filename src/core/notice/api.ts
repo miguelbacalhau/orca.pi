@@ -1,6 +1,5 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { paint, themeColor } from "../theme/api.ts";
 import { ChatRow, Lines, type RowMark, type RowSource } from "./row.ts";
 
 export { namedFiles, renderList } from "./list.ts";
@@ -60,19 +59,6 @@ export interface NoticeData {
    * notice reads `text`, which the opened row says whole.
    */
   closed?: string;
-}
-
-/** The source's name as a solid chip in its color. */
-export function chip(theme: Theme, source: RowSource): string {
-  return theme.bold(
-    theme.inverse(
-      paint(
-        theme,
-        themeColor(theme, source.color),
-        ` ${source.name.toUpperCase()} `,
-      ),
-    ),
-  );
 }
 
 /** The mark each level has in its row; a notice that only informs has none. */

@@ -2,6 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { dressPi } from "../chat/api.ts";
 import { builtinCommands, createCmdMode, createShellMode } from "./cmdline.ts";
 import {
   createInsertMode,
@@ -9,7 +10,7 @@ import {
   modalEditorFactory,
 } from "./editor.ts";
 import { dropHeld, hearNotices, holdHubUI } from "./held.ts";
-import { markMessages } from "./note.ts";
+import { hideNotes, sentFrom } from "./note.ts";
 import { createPickMode, endQuestions } from "./pick.ts";
 import {
   commandByName,
@@ -212,7 +213,7 @@ function installEditor(ctx: ExtensionContext): () => void {
  */
 export default function modalExtension(pi: ExtensionAPI): void {
   let disposeEditor: (() => void) | undefined;
-  markMessages(pi);
+  hideNotes(pi);
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") {
       // A passive takeover, not a command: elsewhere there is nothing to do
@@ -224,6 +225,7 @@ export default function modalExtension(pi: ExtensionAPI): void {
     // registry, the editor slot, and the remembered base all untouched.
     seedRegistry();
     modalRegistry().theme = ctx.ui.theme;
+    dressPi(ctx.ui.theme, sentFrom);
     holdHubUI(ctx.ui);
     hearNotices();
     disposeEditor?.();

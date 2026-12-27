@@ -1,1 +1,1 @@
-export { readsFile, skillReadRenderers } from "./render.ts";
+export { readsFile, SKILL, skillReadRenderers } from "./render.ts";

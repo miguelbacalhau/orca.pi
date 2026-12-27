@@ -20,7 +20,7 @@ import {
   truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { fill, shape } from "../layout/api.ts";
-import { clipRows, errorMessage } from "../notice/api.ts";
+import { clipRows, errorMessage, setRowPad } from "../notice/api.ts";
 import { createTranscriptView } from "../subagents/api.ts";
 import { type Conversation, type Item, type OwnItem, TURNS } from "./model.ts";
 import type { ConversationRenderers } from "./renderers.ts";
@@ -395,6 +395,8 @@ export function createConversationView(
         return fill([], width, height);
       const below = dock(width, theme).slice(-Math.ceil(height / 2));
       const room = height - below.length;
+      // An entry's renderer is not told it, by Pi neither.
+      setRowPad(outputPad);
       return [
         ...fill(transcript.render(width, room, theme), width, room),
         ...fill(below, width, below.length),

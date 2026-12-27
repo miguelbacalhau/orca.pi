@@ -5,6 +5,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { dressPi } from "../../../src/core/chat/api.ts";
 import {
   Conversation,
   type ConversationView,
@@ -15,7 +16,11 @@ import {
 import { createTranscriptView } from "../../../src/core/subagents/api.ts";
 import { FakeSession, follow, plain, settle, theme } from "./fixture.ts";
 
-beforeAll(() => initTheme("dark"));
+beforeAll(() => {
+  initTheme("dark");
+  // As the start of a session in a terminal does, for a room too.
+  dressPi(theme);
+});
 
 const views: ConversationView[] = [];
 afterEach(() => {
@@ -154,14 +159,14 @@ describe("the view of a conversation", () => {
     const out = text(viewOf(c, { renderers }), 80, 200);
     for (const part of [
       "Question red link",
-      "[skill] review",
+      " Skill    Loaded review",
       "Also this",
       "Title red",
       " Shell    ls red",
       "OWN CALL",
       "constructor",
-      "$ echo red",
-      "(exit 2)",
+      " User   ✕ ! echo red",
+      " · exit 2",
       "My entry",
       "Warning: Said red",
       "Steering: Later red",

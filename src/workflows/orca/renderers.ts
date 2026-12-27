@@ -9,7 +9,7 @@ import {
 } from "../../core/conversation/api.ts";
 import { plainText, wordsCapped } from "../../core/layout/api.ts";
 import { registerMentionsRenderer } from "../../core/mentions/api.ts";
-import { markMessages } from "../../core/modal/api.ts";
+import { hideNotes } from "../../core/modal/api.ts";
 import {
   ChatRow,
   Lines,
@@ -508,7 +508,7 @@ export function objectiveRenderers(): ConversationRenderers {
       registerNotices(registry, GITHUB_NOTICE, GIT);
       registerNotices(registry, WORKTREE_NOTICE, GIT);
       registerRenderers(registry);
-      markMessages(registry);
+      hideNotes(registry);
     },
     {
       ...Object.fromEntries(

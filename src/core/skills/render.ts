@@ -1,11 +1,7 @@
 import * as path from "node:path";
-import {
-  createReadToolDefinition,
-  SkillInvocationMessageComponent,
-  type Theme,
-} from "@earendil-works/pi-coding-agent";
+import { createReadToolDefinition } from "@earendil-works/pi-coding-agent";
 import { plainText } from "../layout/api.ts";
-import { chip, FileText, type RowSource } from "../notice/api.ts";
+import { FileText, type RowSource } from "../notice/api.ts";
 import {
   type Call,
   type CallGroups,
@@ -20,7 +16,7 @@ import {
 import { TOOL_COLOR } from "../theme/api.ts";
 
 /** A skill's voice, whoever loaded it. */
-const SKILL: RowSource = { name: "Skill", color: TOOL_COLOR };
+export const SKILL: RowSource = { name: "Skill", color: TOOL_COLOR };
 
 /** The voice of the model's reads of files. */
 const READ: RowSource = { name: "Read", color: TOOL_COLOR };
@@ -135,32 +131,3 @@ export const skillReadRenderers = <R extends Renderers>(
 
 /** Pi's drawing of a read, the same for each of them. */
 const PIS = createReadToolDefinition("/");
-
-/** The label pi starts a `/skill:name` block with, as wide as the chip. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: SGR bold on and off are ESC [ 1 m and ESC [ 22 m.
-const LABEL = /\x1b\[1m\[skill\]\x1b\[22m/;
-
-const PLAIN = Symbol.for("orca.pi:skill-block-render");
-type Render = SkillInvocationMessageComponent["render"];
-
-/**
- * Puts the chip in place of the `[skill]` label of pi's `/skill:name` block.
- * Pi offers no renderer for that block, so its component's `render` is
- * wrapped, once per process however often the extension loads. Both are
- * seven columns, so nothing moves; a pi that labels it otherwise keeps its own.
- */
-export function chipSkillBlocks(theme: Theme): void {
-  const proto = SkillInvocationMessageComponent.prototype as {
-    render: Render;
-    [PLAIN]?: Render;
-  };
-  proto[PLAIN] ??= proto.render;
-  const plain = proto[PLAIN];
-  proto.render = function (this: SkillInvocationMessageComponent, width) {
-    return plain
-      .call(this, width)
-      .map((row) =>
-        row.replace(LABEL, () => chip(theme, { ...SKILL, name: "skill" })),
-      );
-  };
-}

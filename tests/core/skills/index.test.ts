@@ -5,7 +5,6 @@ import {
   createReadToolDefinition,
   type ExtensionAPI,
   initTheme,
-  SkillInvocationMessageComponent,
   type Theme,
   ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
@@ -309,21 +308,5 @@ describe("the rows of a read", () => {
     replies.part();
     const d = made("d", { path: "gone.md" }, true);
     expect(drawn(d)).toEqual(["", " Read   ✕ gone.md · the body"]);
-  });
-
-  it("takes the place of pi's label on a /skill:name block, however often it loads", () => {
-    const block = () =>
-      new SkillInvocationMessageComponent({
-        name: "trk",
-        location: "/s/SKILL.md",
-        content: "Body",
-        userMessage: undefined,
-      }).render(60);
-    discover(repo, true, "tui");
-    discover(repo, true, "tui");
-    const rows = block();
-    expect(plain(rows).join("\n")).toContain(" SKILL  trk");
-    expect(plain(rows).join("\n")).not.toContain("[skill]");
-    for (const row of rows) expect(visibleWidth(row)).toBe(60);
   });
 });

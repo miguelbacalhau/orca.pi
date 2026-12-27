@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { drawCalls } from "../shell/api.ts";
 import { worktreeDirectories } from "../subagents/api.ts";
 import { claudeSkills } from "./discover.ts";
-import { chipSkillBlocks, readsFile, skillReadRenderers } from "./render.ts";
+import { readsFile, skillReadRenderers } from "./render.ts";
 
 /**
  * Claude Code's skills under pi, which looks only in `.pi/skills` and
@@ -13,9 +13,9 @@ import { chipSkillBlocks, readsFile, skillReadRenderers } from "./render.ts";
  * project's are left out while the user does not trust it, as pi leaves out
  * its own kind.
  *
- * Skills also draw here: loaded by the model or by `/skill:name`, they are a
- * row of their own, `Skill`. So does every other `read`, whose renderer this
- * wraps anyway: the files a reply read are one row, `Read`.
+ * A skill the model loads also draws here, as a row of its own, `Skill`, which
+ * `core/chat` makes of a `/skill:name` too. So does every other `read`, whose
+ * renderer this wraps anyway: the files a reply read are one row, `Read`.
  */
 export default function skillsExtension(pi: ExtensionAPI): void {
   // A reply's reads of files are one row, as its shell commands are.
@@ -24,7 +24,6 @@ export default function skillsExtension(pi: ExtensionAPI): void {
   );
 
   pi.on("resources_discover", (event, ctx) => {
-    if (ctx.mode === "tui") chipSkillBlocks(ctx.ui.theme);
     const dirs = ctx.isProjectTrusted() ? worktreeDirectories(event.cwd) : [];
     return { skillPaths: claudeSkills(homedir(), dirs) };
   });

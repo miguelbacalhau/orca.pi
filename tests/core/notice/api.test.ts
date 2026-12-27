@@ -7,7 +7,6 @@ import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
   announce,
-  chip,
   errorMessage,
   type NoticeLevel,
   type RowSource,
@@ -46,17 +45,6 @@ const plain = {
   bold: (text: string) => text,
   inverse: (text: string) => text,
 } as unknown as Theme;
-
-describe("chip", () => {
-  it("draws the uppercased name, padded, solid in the source's color", () => {
-    expect(chip(tagged, ORCA)).toBe("*[<magenta> ORCA </>]*");
-  });
-
-  it("falls back under a light theme", () => {
-    const light = { ...tagged, appearance: "light" } as Theme;
-    expect(chip(light, ORCA)).toBe("*[<customMessageLabel> ORCA </>]*");
-  });
-});
 
 describe("renderNotice", () => {
   const rows = (

@@ -15,13 +15,19 @@ import {
   getMarkdownTheme,
   type Theme,
   ToolExecutionComponent,
-  UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  Container,
+  Spacer,
+  Text,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
+import { Message } from "../chat/api.ts";
 import { fileRenderers, writesFile, writtenFile } from "../files/api.ts";
 import { plainText } from "../layout/api.ts";
-import { clipRows, NOTHING } from "../notice/api.ts";
+import { ChatRow, clipRows, NOTHING, type RowSource } from "../notice/api.ts";
 import {
   type CallGroup,
   type CallGroups,
@@ -32,6 +38,7 @@ import {
   shellRenderers,
 } from "../shell/api.ts";
 import { readsFile, skillReadRenderers } from "../skills/api.ts";
+import { USER_COLOR } from "../theme/api.ts";
 import { currentThought, fitThought } from "../thinking/api.ts";
 import { CLAUDE_CALLS, type ClaudeCall } from "./claude-calls.ts";
 import type {
@@ -245,6 +252,9 @@ const STREAMING_MIN_CHARS = 2048;
 /** A prompt beyond either of these draws collapsed until expanded. */
 const PROMPT_COLLAPSE_LINES = 6;
 const PROMPT_COLLAPSE_BYTES = 2 * 1024;
+
+/** Who speaks in what an agent was asked: whoever runs it, in the user's place. */
+const PROMPT: RowSource = { name: "Prompt", color: USER_COLOR };
 
 /** The shell-integration marks pi puts around a chat message. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: OSC 133 is exactly ESC ] 133 ; X BEL.
@@ -463,12 +473,32 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     } as unknown as TUI;
   }
 
+  /** What the agent of a log was asked, a long one as its size until it is opened. */
   function userComponent(entry: UserEntry): Component {
-    if (isCollapsible(entry) && !toolsExpanded) {
-      const summary = `▸ prompt · ${kb(entry.bytes)} · ${grouped(entry.lines)} lines`;
-      return new Text(theme?.fg("muted", summary) ?? summary, 1, 0);
-    }
-    return new UserMessageComponent(entry.text, markdownTheme());
+    if (theme === undefined) return NOTHING;
+    const spaced = new Container();
+    spaced.addChild(new Spacer(1));
+    spaced.addChild(
+      isCollapsible(entry) && !toolsExpanded
+        ? new ChatRow(
+            theme,
+            PROMPT,
+            {
+              row: {
+                text: kb(entry.bytes),
+                details: [`${grouped(entry.lines)} lines`],
+              },
+            },
+            outputPad,
+          )
+        : new Message(theme, {
+            source: PROMPT,
+            text: entry.text,
+            markdown: markdownTheme(),
+            pad: outputPad,
+          }),
+    );
+    return spaced;
   }
 
   function noticeComponent(entry: NoticeEntry): Component {
@@ -888,8 +918,17 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     return lines;
   }
 
-  const rowsOf = (entry: Entry, width: number): number =>
-    unseen(entry) ? 0 : linesOf(slotFor(entry), width).length;
+  /** The rows of the entry at `index`. */
+  function rowsAt(
+    list: readonly Entry[],
+    index: number,
+    width: number,
+  ): readonly string[] {
+    const entry = list[index];
+    return entry === undefined || unseen(entry)
+      ? []
+      : linesOf(slotFor(entry), width);
+  }
 
   /** Whether Pi's row of a command counts its seconds, until a final result. */
   const counts = ({ tool }: Slot): boolean =>
@@ -1028,7 +1067,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     for (let index = list.length - 1; index >= 0; index--) {
       const entry = list[index];
       if (entry === undefined) continue;
-      const rows = rowsOf(entry, width);
+      const rows = rowsAt(list, index, width).length;
       if (rows >= remaining)
         return { entryId: entry.id, rowOffset: rows - remaining };
       remaining -= rows;
@@ -1045,10 +1084,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     const start = list.findIndex((entry) => entry.id === from.entryId);
     if (start < 0) return 0;
     let total = -from.rowOffset;
-    for (let index = start; index < list.length && total <= limit; index++) {
-      const entry = list[index];
-      if (entry !== undefined) total += rowsOf(entry, width);
-    }
+    for (let index = start; index < list.length && total <= limit; index++)
+      total += rowsAt(list, index, width).length;
     return total;
   }
 
@@ -1092,11 +1129,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       const start = list.findIndex((entry) => entry.id === anchor?.entryId);
       if (start < 0) anchor = undefined;
       else {
-        const top = list[start];
-        if (top !== undefined) {
-          const rows = rowsOf(top, width);
-          anchor.rowOffset = Math.max(0, Math.min(anchor.rowOffset, rows - 1));
-        }
+        const rows = rowsAt(list, start, width).length;
+        anchor.rowOffset = Math.max(0, Math.min(anchor.rowOffset, rows - 1));
         // Nothing left to scroll to below: back to following.
         if (rowsBelow(anchor, width, height) <= height) anchor = undefined;
       }
@@ -1110,9 +1144,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         const entry = list[index];
         if (entry === undefined) continue;
         // Never more than a frame: a row can be tens of thousands of lines.
-        const lines = unseen(entry)
-          ? []
-          : linesOf(slotFor(entry), width).slice(-height);
+        const lines = rowsAt(list, index, width).slice(-height);
         // Many entries draw nothing: gathered from the end, turned around once.
         parts.push(lines);
         // As much of it as the frame still has room for, from its end.
@@ -1128,7 +1160,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     for (let index = start; index < list.length; index++) {
       const entry = list[index];
       if (entry === undefined) continue;
-      const lines = unseen(entry) ? [] : linesOf(slotFor(entry), width);
+      const lines = rowsAt(list, index, width);
       const from = index === start ? anchor.rowOffset : 0;
       const rows = lines.slice(from, from + height - out.length);
       if (worded(rows)) inFrame.add(entry.id);
@@ -1153,13 +1185,11 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         break;
       }
       index--;
-      const previous = list[index];
-      offset += previous === undefined ? 0 : rowsOf(previous, width);
+      offset += rowsAt(list, index, width).length;
     }
     while (true) {
-      const entry = list[index];
-      if (entry === undefined) break;
-      const rows = rowsOf(entry, width);
+      if (list[index] === undefined) break;
+      const rows = rowsAt(list, index, width).length;
       if (offset < rows || index === list.length - 1) break;
       offset -= rows;
       index++;

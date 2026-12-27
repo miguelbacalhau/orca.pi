@@ -3,9 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
-  initTheme,
   type KeybindingsManager,
-  type Theme,
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -16,12 +14,11 @@ import {
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { createInsertMode, registerMode } from "../../../src/core/modal/api.ts";
 import type { EditorFactory } from "../../../src/core/modal/editor.ts";
 import wireModal from "../../../src/core/modal/index.ts";
-import { modalRegistry } from "../../../src/core/modal/registry.ts";
 import wireDiscuss from "../../../src/modes/discuss/index.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/renderers.ts";
+import { realTheme } from "../../core/theme/real.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
 
 const ENTER = "\r";
@@ -111,17 +108,10 @@ it("asks the model under each message sent from it, steering too, over a reload"
   ]);
 });
 
-it("leads each message with a chip, which names the mode in the note's place, in Pi's chat and in an objective's room", () => {
-  initTheme("dark");
-  terminal();
-  // As the editor's own start in a terminal leaves them.
-  const registry = modalRegistry();
-  const plain = (text: string) => text;
-  registry.theme = {
-    fg: (_color: string, text: string) => text,
-    ...{ bold: plain, inverse: plain, style: plain },
-  } as unknown as Theme;
-  if (!registry.modes.has("insert")) registerMode(createInsertMode());
+it("shows each message without its note, and by the note where it was sent from, in Pi's chat and in an objective's room", async () => {
+  // The start of a session in a terminal has Pi's messages draw so.
+  Object.assign(pi.ui, { theme: realTheme("dark") });
+  await pi.session.reload();
   for (const transformers of [
     pi.session.extensionRunner.getMarkdownTransformers(),
     objectiveRenderers().user,
@@ -129,32 +119,16 @@ it("leads each message with a chip, which names the mode in the note's place, in
     const rows = (text: string) =>
       new UserMessageComponent(text, undefined, 1, transformers)
         .render(40)
-        .map((row) => stripTerminalSequences(row).trim())
-        // The message's own padding.
-        .slice(1, -1);
-    // Always one empty row, whatever the message starts with.
-    expect(rows(`Why?\n\n${NOTE}`)).toEqual(["DISCUSS  user", "", "Why?"]);
+        .map((row) => stripTerminalSequences(row).trimEnd());
+    expect(rows(`Why?\n\n${NOTE}`)).toEqual([" User     discuss · Why?"]);
+    expect(rows(`- a\n\n${NOTE}`)).toEqual([
+      " User     discuss ·",
+      "          - a",
+    ]);
     expect(rows("Why?\nAnd how?")).toEqual([
-      "INSERT  user",
-      "",
-      "Why?",
-      "And how?",
+      " User     Why?",
+      "          And how?",
     ]);
-    expect(rows("3 of them")).toEqual(["INSERT  user", "", "3 of them"]);
-    expect(rows("- a\n- b")).toEqual(["INSERT  user", "", "- a", "- b"]);
-    expect(rows("2. b")).toEqual(["INSERT  user", "", "2. b"]);
-    expect(rows("---")[0]).toBe("INSERT  user");
-    expect(rows("Why?\n---\nmore").slice(0, 3)).toEqual([
-      "INSERT  user",
-      "",
-      "Why?",
-    ]);
-    expect(rows("```\nx\n```").slice(0, 3)).toEqual([
-      "INSERT  user",
-      "",
-      "```",
-    ]);
-    // And none with nothing under it.
-    expect(rows(`\n\n${NOTE}`)).toEqual(["DISCUSS  user"]);
+    expect(rows(`\n\n${NOTE}`)).toEqual([" User     discuss"]);
   }
 });
