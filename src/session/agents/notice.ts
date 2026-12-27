@@ -43,8 +43,8 @@ const untold = (agent: LiveAgent): boolean =>
 
 /**
  * The subagents of `sessionId` that failed, as notifications: one each,
- * until the user has its transcript before them in the agents mode or
- * dismisses it. The chat of a terminal gets no line of it. A workflow's agents are left to
+ * until the user dismisses it or the session ends. One whose transcript
+ * they had before them in the agents mode is seen, and stays. The chat of a terminal gets no line of it. A workflow's agents are left to
  * the workflow, which reports its run's outcome itself and may retry them,
  * and an agent spawned with `reportsFailure` to its spawner. It is what the
  * live registry says now, so a reload says the same.
@@ -58,7 +58,7 @@ export function failures(
       .liveAgents(sessionId)
       .filter((agent) => untold(agent) && !agent.acknowledged);
   const ids = (agents: readonly LiveAgent[]): string =>
-    agents.map((agent) => agent.id).join("\n");
+    agents.map((agent) => `${agent.id} ${agent.seen === true}`).join("\n");
   // What the list was given last: a change is told against that, since a
   // read may come before the registry says what it found.
   let last = "";
@@ -76,6 +76,7 @@ export function failures(
           reason: `failed after ${elapsed(ended - agent.startedAt)}`,
           urgency: "failed" as const,
           since: ended,
+          ...(agent.seen ? { seen: true } : {}),
           open: (mode) => {
             // Also from a room: the mode shows whose agent it was asked for.
             selectIn(AGENTS_MODE, agent.id);
@@ -87,7 +88,7 @@ export function failures(
       });
     },
     // The registry tells of every token an agent streams: only another
-    // set of failures is another list.
+    // set of failures, or one of them seen, is another list.
     follow: (listener) => {
       last = ids(failed());
       return source.subscribe(sessionId, () => {

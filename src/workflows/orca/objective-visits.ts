@@ -67,6 +67,7 @@ import {
   type ObjectiveHost,
   type ObjectiveSession,
   type OpenObjective,
+  type Reply,
   unreadOf,
 } from "./objective-host.ts";
 import { ownedElsewhere, runningBuild } from "./objective-owner.ts";
@@ -78,8 +79,10 @@ import {
 import {
   endsWith,
   needsOf,
+  needsWith,
   objectiveStanding,
   refreshObjectives,
+  standingReply,
 } from "./objective-view.ts";
 import { objectivePresents } from "./presents.ts";
 import { objectiveRenderers } from "./renderers.ts";
@@ -324,16 +327,17 @@ export class Visits {
   }
 
   /**
-   * The user is in an objective: what ended there, and what a tool of the
-   * hub asked of it in vain, waits no more. The latter is said whole in its
-   * room, since nothing there shows it.
+   * The user is in an objective: what ended there is seen, and waits on as
+   * that until it is over. What a tool of the hub asked of it in vain, or
+   * its session told of, is said whole in its room, since nothing there
+   * shows it, and waits no more.
    */
   private looked(): void {
     const { here } = this;
     if (!here) return;
     for (const session of this.deps.host.all())
       if (this.inside(session))
-        readUnread(session, (level, text) =>
+        seeUnread(session, (level, text) =>
           here.conversation.say(level, text, true),
         );
   }
@@ -568,7 +572,8 @@ export class Visits {
         says: event.message,
         level: "warning",
         unseen: true,
-        at: Date.now(),
+        // Never the time of another: the later of two is the newer.
+        at: noted(),
       });
       this.tellWaiting();
       return;
@@ -616,8 +621,9 @@ export class Visits {
    * Takes in what is new of `session`, once, and no chat gets a line of
    * it. That it needs the user is a state, which is a notification for as
    * long as it lasts (`waiting`). That its build or the session itself
-   * ended, or that a tool of the hub asked something of it in vain, is kept
-   * as unread until they are in its room, and is one too.
+   * ended is kept as unread until that is over (`outdate`, `retire`, a
+   * dismissal), seen once they were in its room, and is one too; so is
+   * what a tool of the hub asked of it in vain, until they are told there.
    */
   private note(session: ObjectiveSession, missed = false): void {
     const { notes } = session;
@@ -853,9 +859,10 @@ export class Visits {
           unread.splice(0, unread.length, ...problems);
           const last = problems.at(-1);
           if (!last) return [];
-          const told = () => {
-            const since = unread.filter((item) => !problems.includes(item));
-            unread.splice(0, unread.length, ...since);
+          /** Takes `said` off, and nothing that came since the row was made. */
+          const told = (said: readonly News[]) => {
+            const rest = unread.filter((item) => !said.includes(item));
+            unread.splice(0, unread.length, ...rest);
             this.tellWaiting();
           };
           return [
@@ -866,9 +873,7 @@ export class Visits {
               reason: [last.what, last.says].filter(Boolean).join(" · "),
               urgency: URGENCIES[last.level],
               since: notedAt(last),
-              revision: problems
-                .map((item) => `${notedAt(item)} ${item.what}`)
-                .join("\n"),
+              revision: problems.map((item) => identity(item)).join("\n"),
               open: (mode) => {
                 // Out of the list first: what is said is under it.
                 mode.switchTo("normal");
@@ -877,17 +882,33 @@ export class Visits {
                     `${title} (archived): ${what}${says ? `: ${says}` : ""}`,
                     "warning",
                   );
-                told();
+                told(problems);
                 return undefined;
               },
-              dismiss: told,
+              // Only what the row said: an older one under it shows next.
+              dismiss: () => told([last]),
             },
           ];
         }
+        // What another Pi did since is heard of from nobody: a build of it
+        // that began there is read here, as the list is asked for.
+        outdate(session);
         const waits = waitsOf(session);
         if (!waits) return [];
-        // What this row says, and all that a dismissal of it takes away.
-        const covered = [...unread];
+        // All that a dismissal of this row takes away: what it says, and
+        // whatever of the objective they have seen already. A reply they
+        // read is that also while no row may say it, as something runs,
+        // and so is one whose turn is not over yet.
+        const replies: (Reply | undefined)[] = [session.reply, session.ending];
+        const hides = replies.filter(
+          (reply): reply is Reply =>
+            reply !== undefined &&
+            !reply.hidden &&
+            (reply === waits.of || reply.read),
+        );
+        const covered = unread.filter(
+          (item) => item === waits.of || item.seen === true,
+        );
         return [
           {
             id: objectiveDir(session.repo, key),
@@ -896,9 +917,16 @@ export class Visits {
             reason: waits.reason,
             urgency: waits.urgency,
             ...(waits.at ? { since: waits.at } : {}),
+            ...(waits.seen ? { seen: true } : {}),
             revision:
               waits.asks ??
-              covered.map((item) => `${notedAt(item)} ${item.what}`).join("\n"),
+              [
+                ...(waits.of ? [`says ${identity(waits.of)}`] : []),
+                ...hides.map((one) => `reply ${identity(one)} ${one.read}`),
+                ...covered.map(
+                  (item) => `end ${identity(item)} ${item.seen === true}`,
+                ),
+              ].join("\n"),
             open: (mode) => {
               // The line goes to where the key was pressed, as `o` gives it.
               const { target } = mode;
@@ -909,11 +937,13 @@ export class Visits {
             ...(waits.stays === undefined
               ? {
                   dismiss: () => {
-                    // What came since the row was made is not what they saw.
+                    // What came since the row was made is not what they
+                    // saw, nor what is unseen under what it said.
                     const since = unread.filter(
                       (item) => !covered.includes(item),
                     );
                     unread.splice(0, unread.length, ...since);
+                    for (const hidden of hides) hidden.hidden = true;
                     this.tellWaiting();
                   },
                 }
@@ -1393,6 +1423,22 @@ function readCommand(text: string): { name?: string; args: string } {
     : { name: text.slice(1, space), args: text.slice(space + 1).trim() };
 }
 
+/** What each thing noted is told apart by, as long as it is kept. */
+const identities = new WeakMap<object, number>();
+let identified = 0;
+/**
+ * Which one `noted` is, among all that a row may say: two things of one
+ * moment that say the same are two, and so are those of a host from before
+ * an update, which have no time. It lasts as long as this load of the code,
+ * which is as long as a frame that drew it.
+ */
+const identity = (noted: object): number => {
+  const known = identities.get(noted);
+  if (known !== undefined) return known;
+  identities.set(noted, ++identified);
+  return identified;
+};
+
 /** The last time that was given to something noted. */
 let last = 0;
 /**
@@ -1488,9 +1534,10 @@ export function retire(
 }
 
 /**
- * The user opened the objective of `session`: what was unread of it is read.
- * What nothing there shows (`unseen`) is said whole through `say` first, and
- * all of it is unread no more only once that was said. The model's news stays.
+ * The user opened the objective of `session` in the conversation that has
+ * taken its session's place: what was unread of it is read, and over. What
+ * nothing there shows (`unseen`) is said whole through `say` first, and all
+ * of it is unread no more only once that was said. The model's news stays.
  */
 export function readUnread(
   session: Pick<ObjectiveSession, "notes">,
@@ -1498,17 +1545,46 @@ export function readUnread(
 ): void {
   const unread = unreadOf(session.notes);
   const read = [...unread];
-  for (const { unseen, what, says, level } of read)
-    if (unseen)
-      say(
-        level === "error" || level === "warning" ? level : "info",
-        `${what}${says ? `: ${says}` : ""}`,
-      );
+  tell(read, say);
   unread.splice(
     0,
     unread.length,
     ...unread.filter((one) => !read.includes(one)),
   );
+}
+
+/**
+ * The user is in the room of the objective of `session`. What nothing there
+ * shows (`unseen`) is said whole through `say`, and waits no more once that
+ * was said: being told it is its end. What ended there is seen, and stays
+ * until it is over. The model's news stays.
+ */
+export function seeUnread(
+  session: Pick<ObjectiveSession, "notes">,
+  say: (level: "info" | "warning" | "error", text: string) => void,
+): void {
+  const unread = unreadOf(session.notes);
+  const read = [...unread];
+  tell(read, say);
+  for (const item of read) if (!item.unseen) item.seen = true;
+  unread.splice(
+    0,
+    unread.length,
+    ...unread.filter((one) => !(one.unseen && read.includes(one))),
+  );
+}
+
+/** Says through `say` what of `news` no standing shows. */
+function tell(
+  news: readonly News[],
+  say: (level: "info" | "warning" | "error", text: string) => void,
+): void {
+  for (const { unseen, what, says, level } of news)
+    if (unseen)
+      say(
+        level === "error" || level === "warning" ? level : "info",
+        `${what}${says ? `: ${says}` : ""}`,
+      );
 }
 
 /** The user was told the problems that `retire` handed back: they wait no more. */
@@ -1535,8 +1611,12 @@ interface Waits {
   at: number;
   /** Why it cannot be dismissed, when it cannot. */
   stays?: string;
-  /** The question or the reply it is, when it is one. */
+  /** The question it is, when it is one. */
   asks?: string;
+  /** The reply or the end it is, when it is one: what a dismissal takes away. */
+  of?: Reply | News;
+  /** The user has seen it, and it is not over. */
+  seen?: boolean;
 }
 
 /** How much an end asks of the user, by the level it was noted with. */
@@ -1553,60 +1633,108 @@ const URGENCIES: Record<NoticeLevel, Urgency> = {
  * objective is one notification. What it asked comes first, a plan above
  * all, before a reply they have not read, which may be an older one that
  * was held back while the plan was made. With no need of them, it is the
- * last that ended there, or was asked of it in vain, and is unread.
+ * last that ended there, or was asked of it in vain, and that they have
+ * not seen. Only then comes what they have seen and is not over: the reply,
+ * which is their turn, before the last end. A reply they dismissed is none.
  */
 function waitsOf(session: ObjectiveSession): Waits | undefined {
   const { notes } = session;
-  const [need] = needsOf(session);
-  if (need) {
-    const news = notes.news.findLast(({ request }) => request === need.id);
+  const standing = standingOnce(session);
+  const reply = standing?.hidden ? undefined : standing;
+  /** When `id` began to need them; a reply that was read at once was never noted. */
+  const waitsSince = (id: string): number => {
+    const news = notes.news.findLast(({ request }) => request === id);
+    return news ? notedAt(news) : reply?.id === id ? notedAt(reply) : 0;
+  };
+  // The needs and the reply are of one look: what runs may end between two.
+  const need = needsWith(session, standing).find(
+    ({ id }) => id !== standing?.id || reply !== undefined,
+  );
+  if (need)
     return {
       // A reply may be without words: a row says something of it all the same.
       reason: need.says || "replied",
       urgency: "needs",
-      at: news ? notedAt(news) : 0,
-      asks: `asks ${need.id}`,
-      stays:
-        session.reply?.id === need.id
-          ? "It is read once you open it: enter"
-          : "It waits for your answer: enter opens it",
+      at: waitsSince(need.id),
+      ...(reply?.id === need.id
+        ? { of: reply }
+        : {
+            asks: `asks ${need.id}`,
+            stays: "It waits for your answer: enter opens it",
+          }),
     };
-  }
-  const ended = unreadOf(notes).at(-1);
-  return (
-    ended && {
-      reason: [ended.what, ended.says].filter(Boolean).join(" · "),
-      urgency: URGENCIES[ended.level],
-      at: notedAt(ended),
-    }
-  );
+  const unread = unreadOf(notes);
+  const ended = unread.findLast((item) => !item.seen);
+  if (ended) return { ...endOf(ended), of: ended };
+  if (reply)
+    return {
+      reason: reply.says ? `your turn: ${reply.says}` : "your turn",
+      urgency: "needs",
+      at: waitsSince(reply.id),
+      of: reply,
+      seen: true,
+    };
+  const seen = unread.at(-1);
+  return seen && { ...endOf(seen), of: seen, seen: true };
 }
 
 /**
+ * The reply of `session` that a row may say, from one look. For one that
+ * was read, a lock that cannot be looked at means no row of it, and takes
+ * nothing else down: not what the objective asks, not another's row, not
+ * the hub as it starts. For an unread one that is as it ever was.
+ */
+function standingOnce(session: ObjectiveSession): Reply | undefined {
+  if (session.reply?.read !== true) return standingReply(session);
+  try {
+    return standingReply(session);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a row says of `ended`, something that ended in an objective. */
+const endOf = (ended: News): Waits => ({
+  reason: [ended.what, ended.says].filter(Boolean).join(" · "),
+  urgency: URGENCIES[ended.level],
+  at: notedAt(ended),
+});
+
+/**
  * Takes from what is unread of the objective of `session` what is true to
- * say no more: that its build ended once a later build of it runs or
+ * say no more: that its build ended once a later build of it began or
  * ended, and that its session ended once a later launch is up or ended. A
- * build that ended still holds its lock for a moment: only one that the
- * journal says began after that end is a later one.
+ * later build is one whose start the journal has after that very end,
+ * whether it still runs or is over, as one that came and went while no hub
+ * listened: by where the two are in the journal, never by their times,
+ * which a clock that was set back puts out of order, and never by the
+ * lock, which a build that ended holds for a moment longer. An end that
+ * the journal has not is kept. The journal is read only while a build's
+ * end is kept, when something is noted and when the list is asked for,
+ * never for a frame.
  */
 function outdate(session: ObjectiveSession): void {
   const unread = unreadOf(session.notes);
   if (unread.length === 0) return;
-  const building = runningBuild(session.repo, session.key) !== undefined;
-  let began: string | undefined;
-  /** Whether a build runs that is not the one whose end `item` is. */
+  const building = () => runningBuild(session.repo, session.key) !== undefined;
+  let journaled: { type: string; at: string }[] | undefined;
+  /** Whether a build began that is not the one whose end `item` is. */
   const builtAgain = (item: News): boolean => {
-    if (!building || item.build === undefined) return building;
+    // An end the journal does not name: only a build that runs says so.
+    if (item.build === undefined) return building();
     try {
-      began ??=
-        journalEvents(session.repo, session.key).findLast(
-          ({ type }) => type === "executor-started",
-        )?.at ?? "";
+      journaled ??= journalEvents(session.repo, session.key);
     } catch {
       // Its records do not read: nothing says that it began again.
-      began = "";
+      journaled = [];
     }
-    return began > item.build;
+    const end = journaled.findLastIndex(
+      ({ type, at }) => type === "executor-stopped" && at === item.build,
+    );
+    return (
+      end >= 0 &&
+      journaled.slice(end + 1).some(({ type }) => type === "executor-started")
+    );
   };
   const kept = unread.filter((item, at) => {
     // What was asked in vain is true for as long as nobody read it.

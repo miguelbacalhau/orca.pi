@@ -96,6 +96,24 @@ describe("the list of notifications", () => {
     expect(all[0]).toMatchObject({ source: "agent", color: "accent" });
   });
 
+  it("has what the user has seen after what they have not, each the newest first", () => {
+    const all = listed([
+      source("objective", [
+        item("read", { since: 50, seen: true }),
+        item("older", { since: 10 }),
+        item("known", { since: 60, seen: true }),
+      ]),
+      source("agent", [item("new", { since: 40 }), item("timeless")]),
+    ]);
+    expect(all.map(({ key }) => key)).toEqual([
+      "agent:new",
+      "objective:older",
+      "agent:timeless",
+      "objective:known",
+      "objective:read",
+    ]);
+  });
+
   it("leaves a source out that fails, and keeps the others", () => {
     const broken = source("health");
     broken.list = () => {
@@ -214,6 +232,58 @@ describe("what the footer says of them", () => {
       text: "! 7 · gear: Build plan 1?",
       shorter: ["! 7 · gear", "! 7"],
       color: "warning",
+    });
+  });
+
+  it("counts what the user has seen, names it only under everything they have not, and never calls with it", () => {
+    const seen = [
+      {
+        id: "turn",
+        name: "gear",
+        reason: "your turn",
+        since: 90,
+        urgency: "needs",
+        seen: true,
+      },
+      {
+        id: "known",
+        name: "drafter",
+        reason: "failed after 9s",
+        since: 95,
+        urgency: "failed",
+        seen: true,
+      },
+    ] as const;
+    // Only seen ones: the highest class of them, dim and without the mark.
+    expect(footerStatus(list(...seen))).toEqual({
+      text: "2 · gear: your turn",
+      shorter: ["2 · gear", "2"],
+      color: "dim",
+    });
+    // Anything unseen comes before them, whatever its class and its age.
+    expect(
+      footerStatus(
+        list(...seen, { id: "h", name: "checks", reason: "drifted", since: 1 }),
+      ),
+    ).toEqual({
+      text: "3 · checks: drifted",
+      shorter: ["3 · checks", "3"],
+      color: "dim",
+    });
+    expect(
+      footerStatus(
+        list(...seen, {
+          id: "f",
+          name: "research",
+          reason: "failed after 2m",
+          since: 2,
+          urgency: "failed",
+        }),
+      ),
+    ).toEqual({
+      text: "! 3 · research: failed after 2m",
+      shorter: ["! 3 · research", "! 3"],
+      color: "error",
     });
   });
 

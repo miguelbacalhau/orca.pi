@@ -321,7 +321,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   searched for a question. The line a reply is shown by (`excerptOf` in `reply-excerpt.ts`: its last
   line that asks, without Markdown's marks, else its last) is chosen for the eye alone: decide
   nothing by it. Being in the room reads it (`Visits.read`), and after that it is "your
-  turn". A turn that failed or was aborted is no reply. The session says what runs beside it before
+  turn", in its notification too, which stays (see the `objective` source). A turn that failed or was aborted is no reply. The session says what runs beside it before
   its turn is heard to end, and a result counts as running until the turn that tells it began
   (`HeldResults.pending`): otherwise the user is called for a moment, and told, for nothing.
 - Whatever would end a build asks `runningBuild`: a live process holds the executor lock, whether or
@@ -361,16 +361,29 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   says it (`Visits.waiting`; see Rules): never a line in the chat, the hub's or any other. An
   objective of the repository the hub is in (`VisitDeps.repo`; the host has every repository's,
   and keeps the others' for when the hub is back there) is one notification, any but the one the user is in, by the one thing of it that
-  waits (`waitsOf`): what it asked, before a reply that is unread, before what ended there last.
+  waits (`waitsOf`): what it asked, before a reply that is unread, before what ended there last
+  and is not seen; then what is seen, the reply before the end.
   A build that the hosted session ran (`owned`), a session that ended by itself, what a tool of
   the hub asked in vain (`lose`) and a problem its session told of while nobody was in it are
-  unread (`Notes.unread`) until the user is in that room or dismisses the row; having it on
-  screen in the `o` view reads nothing. The two that no standing shows are `unseen`, and are
-  said whole in the room as the user comes in (`Visits.looked`). `/obj open` of the key that is
+  kept in `Notes.unread` until they are over. Being in that room ends none of the first two: it
+  marks them `seen` (`seeUnread`), as it reads a reply (`Reply.read`), and the row is back, dim,
+  when the user leaves. A row is seen only when all it says is: a question never is. Having it on
+  screen in the `o` view reads and sees nothing. The two that no standing shows are `unseen`, and are
+  said whole in the room as the user comes in (`Visits.looked`), which is their end. A reply's
+  row goes with the reply (its next turn clears one that was read, another takes its place, its
+  session is busy or over) or by `x` (`Reply.hidden`), which changes nothing that goes by
+  `read`: the `o` view's standing and the hub's news. `x` takes what the row says and all of
+  the objective that is seen, never what is unseen under it or came since the frame (`covered`,
+  `hides`: a reply that was read is covered also while something runs and no row says it, and so is
+  one whose turn is not over, `ending`). `waitsOf` takes the needs and the reply from one look
+  (`needsWith`, `standingOnce`). Only an unread reply has `needsOf` look at a lock; a lock that
+  cannot be looked at for a read one means no row of that reply, and nothing else. A
+  row's `revision` tells what is noted apart by `identity`, never by its time or words, and of
+  an archived objective `x` takes the one problem the row says, `enter` all it says whole. `/obj open` of the key that is
   loaded here goes into that room only while the host runs a session of it, or keeps an ended
   one and this session does not own the objective (`keeps`): a session that owns it stays its
-  conversation, and what was unread is read and said there as its room would (`readUnread`). What ended is unread no more
-  either once the user closed that session or archived the objective (`retire`, over the host's
+  conversation, which has taken that session's place: what was unread is over, and said there as its room would (`readUnread`). What ended is over
+  too once the user closed that session or archived the objective (`retire`, over the host's
   notes and before a stop is awaited, so that a command a reload overtook still does it:
   whatever else ends an objective for them calls it; it also settles the news nobody took in
   yet, `told`, never the model's `heard`, and hands back the problems the session told of,
@@ -378,13 +391,19 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   off, `saidProblems`, so that one whose session a reload replaced leaves them unread: of an
   archived objective they alone stay, as a row whose `enter` says them whole, since nothing of
   it opens), or once the same began again (`outdate`: a
-  build that runs and that the journal says began after that end, since a build holds its lock
-  a moment longer than its end is written; a later launch that is up); the news for the hub's model stays. All of it is made
-  anew from what the host keeps, the news with when each was noted, so a reload says the same
-  and brings nothing back that was read. What a hub missed while it reloaded waits since it
+  build whose start the journal has after that very end, running or over, by where the two are
+  in the journal and never by their times, which a clock set back puts out of order, nor by the
+  lock, which a build holds a moment longer than its end is written; an end the journal has not
+  is kept; a later launch that is up. A later end
+  of the same kind takes the place of the earlier one. `/new` in a room is neither: a build's
+  end stays over it. It runs as something is noted and as the list is asked for, which is how a
+  build that another Pi began is heard of, and reads the journal only while a build's end is kept); the news for the hub's model stays. All of it is made
+  anew from what the host keeps, the news with when each was noted and whether it was seen, so
+  a reload says the same and brings nothing back that was dismissed. What a hub missed while it reloaded waits since it
   happened, where the host says when (`since`: a reply's `at`, the session's end, the journal's
   time of a build's end); a question has no such time and waits since it was noted. A host from
-  before an update has neither field: read them through `unreadOf` and `notedAt`. Whatever makes
+  before an update has neither field, and no `seen` or `hidden` either: read them through
+  `unreadOf` and `notedAt`, and take an absent mark as not seen and not hidden. Whatever makes
   an objective's row another calls `tellWaiting`.
 - A question takes no key before the user paused (`pickTakesKeys`), with it on screen and the
   editor holding the keys: whatever they press until then goes on to the draft it came over, or
@@ -1177,12 +1196,16 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   The objectives are a source (`objective-visits.ts`).
   Health is one (`health.ts`).
   So are the failed agents of the session that no workflow owns and no command reports
-  (`session/agents`: `acknowledgeLiveAgent` is what opening or dismissing one comes to), in a
-  terminal. A session that is read over RPC, as an objective's is by its hub, has no list: its
+  (`session/agents`: its transcript on screen in `a` is `seeLiveAgent`, which leaves the row,
+  and only a dismissal is `acknowledgeLiveAgent`; both are the live registry's, so a reload
+  keeps them), in a terminal. A session that is read over RPC, as an objective's is by its hub, has no list: its
   chat says it (`watchFailures`), so `AGENTS_NOTICE` keeps its renderer, in a room too.
-  The list stores nothing and has no seen state: an item is there
-  until its source says it no more, so a source keeps what a reload must bring back where its
-  facts are. It is asked of the sources once
+  The list stores nothing: an item is there until its source says it no more, and seeing one
+  ends none. Whether the user has seen it is the source's to say too (`Notification.seen`), from
+  where its facts are, as what a reload must bring back; the list knows nothing of what a row
+  is about and only orders, counts and draws by it. A seen item is still listed and counted,
+  dim, under all that is unseen, and calls no more: the title's count of what needs the user
+  and the footer's colour leave it out. What waits for an answer is never seen. It is asked of the sources once
   per change one of them announced (`notifications()`), never on a timer and never with a git
   call: a source says so when its part may be another, never per frame or per streamed update
   (one that hears more often than its list changes compares what it would list), and the footer
@@ -1190,9 +1213,9 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   entered (`refreshNotifications`), for what changed without a word, as records another Pi
   wrote; add no watcher for that. An id may be of two things over time, and the item says which
   (`revision`): `x` acts only on the one a frame drew, and `dismiss` takes away no more than
-  that one covers. `enter` goes by the id, since opening shows all there is. `list.ts` is the pure part: the order (newest first), the footer's choice (`footerStatus`:
-  the newest of what needs the user, else of what failed, else of the rest, coloured only for
-  the first two) and the ages. A line in a chat is for an answer to what the user just asked,
+  that one covers. `enter` goes by the id, since opening shows all there is. `list.ts` is the pure part: the order (what is unseen first, each the newest first), the footer's choice (`footerStatus`:
+  of what is unseen the newest of what needs the user, else of what failed, else of the rest,
+  coloured only for the first two; of what is seen only when nothing else is there, and dim) and the ages. A line in a chat is for an answer to what the user just asked,
   for an objective's own chat, and for the stale host (`tellStaleHost`).
 - The `n` mode (`src/modes/notifications/`) decides nothing: `enter` calls the selected item's
   `open` and `x` its `dismiss`, on the row a frame drew the cursor on and no other. An item

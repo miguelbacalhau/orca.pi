@@ -92,6 +92,12 @@ export class FakeSource implements AgentsSource {
     this.dismissed.push(id);
   }
 
+  see(id: string): void {
+    const agent = this.agents.find((one) => one.id === id);
+    if (agent) agent.seen = true;
+    this.emit();
+  }
+
   acknowledge(id: string): void {
     const agent = this.agents.find((one) => one.id === id);
     if (agent) agent.acknowledged = true;

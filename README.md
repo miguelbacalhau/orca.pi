@@ -288,7 +288,8 @@ they move its cursor, or a transcript, which they scroll.
 | `R` | Take the list off the screen, or put it back |
 
 A finished agent leaves the screen unless it has focus. A failed one stays, marked `✕`, until
-dismissed. A pane's title ends with the agent's tokens, `↑12.3k ↓4.5k`: fresh input (cache
+dismissed; with its transcript on screen, its [notification](#notifications-on-n) is seen and
+stays too. A pane's title ends with the agent's tokens, `↑12.3k ↓4.5k`: fresh input (cache
 reads and writes left out) and output. Each spawn also leaves an `<id>.jsonl` recording: one
 line per event of the session, from its `session.start` to its `session.end`. Tokens are
 recorded, never a cost. The interactive session records itself the same way, one recording per
@@ -435,7 +436,8 @@ with. The drafters of `/git commit` and `/git pr create` get none.
 ### Notifications on `n`
 
 Whatever comes up by itself and is yours to look at is in one list, and in no chat. The footer
-says its head, and `n` in normal mode shows all of it, the newest first.
+says its head, and `n` in normal mode shows all of it: what you have not seen first, then what
+you have, each the newest first.
 
 ```
 ┌ Notifications · 4 · 1 needs you ─────────────────────────────────────────────────┐
@@ -454,13 +456,23 @@ for what is only to know.
 | Row | Its mark | Until |
 |---|---|---|
 | An objective asks you something, a plan above all | `!` | you answered it |
-| An objective's session finished a reply you have not seen, and nothing else of it runs | `!` | you opened the objective |
-| A build an objective's session ran ended, that session ended by itself, did not start or tells of a problem, or what the hub's model asked of it came to nothing | `✓`, `■` or `✕`, as it went | you opened or hid it, closed its session, archived it, or the same began again: a build of it runs, its session is up |
+| An objective's session finished a reply, and nothing else of it runs | `!` | you wrote to it and its next turn began, another reply took its place, you closed its session, archived the objective, or hid the row |
+| A build an objective's session ran ended | `✓`, `■` or `✕`, as it went | another build of it began, you closed its session, archived it, or hid the row. `/new` in its room ends none of that |
+| An objective's session ended by itself or did not start | `✕` | a later session of it is up, you closed or archived it, or hid the row |
+| An objective's session tells of a problem, or what the hub's model asked of it came to nothing | `■` or `✕` | you were told it in its chat, or hid the row |
 | Something of [health](#health) is open | `·`, or `!` when it stops a build | it is fixed, marked done or dismissed |
-| A subagent of this session failed, and no workflow owns it and no command reports it | `✕` | you had its transcript on screen in `a`, or hid it |
+| A subagent of this session failed, and no workflow owns it and no command reports it | `✕` | you hid it, or this session ended |
 
-- A row stays until what it says is over. Nothing is marked as seen, and nothing is kept of what
-  is gone: the list is what is true now, so a `/reload` shows the same.
+- A row stays until what it says is over: seeing it does not end it. One you have seen is dim,
+  under all you have not, and still counted. It calls you no more: the title's `needs you` and
+  the footer's color are for what you have not seen and for what waits for your answer. You have
+  seen a reply or an end once you were in that objective, and a failed agent once its
+  transcript was on screen in `a`. A reply you have seen reads `your turn`. A question is
+  never seen: it waits until it is answered.
+- The list is what is true now, and what you have seen or hidden is kept with it, so a
+  `/reload` shows the same. Quitting Pi keeps none of that for an objective's rows and a
+  failed agent's; a health item you dismissed stays dismissed, since that is a mark in its
+  records.
 - **`enter`** opens the row, and **`x`** hides it where that is yours to do: the last row of
   the screen offers `x hide` only on such a row. On one that cannot be hidden, the last line
   of the box says why. `x` is for what the row says: when it says something else by the time
@@ -469,20 +481,25 @@ for what is only to know.
   its own under the title.
 - `j` / `k` and the other scroll keys move and stop at the ends, `r` asks every source again,
   `?` shows the keys, and `esc` closes.
-- **An objective** is one row, by what it asks first, then its unread reply, then what ended
-  there last. Nothing is said of what you stopped or of a build another Pi ran, and having an
-  objective on screen in the `o` view ends none. `enter` opens it as `/obj open` does. What the
-  hub's model asked of it in vain, or a problem its session told of, is said in full in its chat
-  once you are in. Of an objective that is archived, only such a problem that nobody told you
-  stays a row, and `enter` says it in full. A question or an unread reply cannot be hidden. Inside an objective the
-  list and the footer leave that objective out. All of this is said of the sessions this Pi
-  runs, not of those in another Pi.
+- **An objective** is one row, by what it asks first, then a reply you have not read, then what
+  ended there last and you have not seen; only then by what you have seen, the reply before the
+  end. Nothing is said of what you stopped or of a build another Pi ran, and having an
+  objective on screen in the `o` view ends none and sees none. `enter` opens it as `/obj open`
+  does. What the hub's model asked of it in vain, or a problem its session told of, is said in
+  full in its chat once you are in, and is over by that. Of an objective that is archived, only
+  such a problem that nobody told you stays a row, and `enter` says it in full. `x` hides what
+  the row says and all of that objective you have seen already; what you have not seen under
+  it shows next. A question cannot be hidden. Inside an objective the list and the footer leave
+  that objective out; when you leave, what is not over there is back, dim. Opening an
+  objective in the conversation that owns it ends what its session left. All of this is said
+  of the sessions this Pi runs, not of those in another Pi.
 - **A row of health** names what it is about (the checks, the setup, Orca itself, your project)
   and then what is wrong, and that it was seen again when it was. `enter` opens the health view
   with that item under the cursor, which settles nothing: the keys under the list there say what
   fixes it. `x` is `/health dismiss`. Health is the repository's: every Pi in it has
   these rows.
-- **A failed agent** opens in the `a` view, on its transcript, also from inside an objective. An
+- **A failed agent** opens in the `a` view, on its transcript, also from inside an objective,
+  and is seen by that; only `x` takes its row away, here or on the agent in `a`. An
   objective's own session has no such list: its chat says it, in an `AGENTS` line.
 
 ### A status footer
@@ -529,11 +546,14 @@ What waits for you is one status, last on the left side, and no line in the chat
 It is the head of the [notifications](#notifications-on-n): how many there are, then one of
 them, by its short name where it has one.
 
-- **Which one is named.** The newest of what needs you; with none, the newest of what failed;
-  else the newest of the rest. One alone has no count: `! gear-sockets-seals: Build plan 1?`.
-  With none there is no status.
-- **The color.** That of the one it names, with the `!`, while something needs you or failed.
-  Otherwise it is dim and has no `!`: `3 · checks: The checks may be out of date`.
+- **Which one is named.** Of what you have not seen, the newest of what needs you; with none,
+  the newest of what failed; else the newest of the rest. What you have seen is named, in the
+  same order, only when there is nothing else. One alone has no count:
+  `! gear-sockets-seals: Build plan 1?`. With none there is no status.
+- **The color.** That of the one it names, with the `!`, while something you have not seen
+  needs you or failed. Otherwise it is dim and has no `!`:
+  `3 · checks: The checks may be out of date`, `gear-sockets-seals: your turn`. What you have
+  seen is still counted.
 - **On a narrow terminal** the text it quotes is cut first, between two words, then the name goes, and the count
   stays longest. The model's side is not pushed out.
 

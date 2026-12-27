@@ -167,6 +167,36 @@ describe("the list of notifications", () => {
     expect(uncolored(lines[2] ?? "")).toMatch(/ 20m │$/);
   });
 
+  it("draws one the user has seen dim all over, and counts it but not among those that need you", () => {
+    const turn = item("objective", "seals", {
+      title: "Seals",
+      reason: "your turn: Shall I land it?",
+      urgency: "needs",
+      since: minutes(2),
+      seen: true,
+      dismiss: vi.fn(),
+    });
+    const { lines } = renderList(
+      { items: [gear(), turn], now: NOW },
+      120,
+      10,
+      theme,
+    );
+    expect(lines.map(plain).filter(Boolean).slice(0, 3)).toEqual([
+      "┌ Notifications · 2 · 1 needs you ┐",
+      "› ! objective Gear: dropped gear rolls 3 to 5 filled sockets (#285) Build plan 1? 4m",
+      "! objective Seals your turn: Shall I land it? 2m",
+    ]);
+    expect(lines[2]).toContain(inked("dim", "!"));
+    expect(lines[2]).toContain(inked("dim", "objective"));
+    expect(lines[2]).not.toContain(inked("warning", "!"));
+    expect(lines[2]).toContain(inked("dim", "your turn: Shall I land it?"));
+    // Alone, nothing needs them: the title says only how many there are.
+    expect(
+      plain(renderList({ items: [turn], now: NOW }, 120, 10, theme).lines[0]),
+    ).toBe("┌ Notifications · 1 ┐");
+  });
+
   it("offers x only for a row that can be hidden, and nothing for an empty list", () => {
     const hint = (selected: string | undefined, items = all()) =>
       plain(

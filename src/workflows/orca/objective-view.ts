@@ -565,14 +565,41 @@ export function endsWith(
   return ends;
 }
 
-/** What needs the user in `session` now: what it asked, and a reply they have not read. */
-export function needsOf(session: ObjectiveSession): Need[] {
-  const { reply } = session;
-  const unread =
-    reply?.read === false && standingOf(sessionFacts(session)).rank === 0;
+/**
+ * The last reply of `session` while it is all the session has to show, read
+ * or not: nothing of the objective runs, and its session waits for the user.
+ */
+export function standingReply(session: ObjectiveSession): Reply | undefined {
+  const reply = replyOf(session);
+  return reply &&
+    standingOf({ ...sessionFacts(session), reply: { ...reply, read: false } })
+      .rank === 0
+    ? reply
+    : undefined;
+}
+
+/**
+ * What needs the user in `session` now: what it asked, and a reply they have
+ * not read. Only for such a reply is anything looked up: one that was read
+ * needs nobody, whatever runs.
+ */
+export const needsOf = (session: ObjectiveSession): Need[] =>
+  needsWith(
+    session,
+    session.reply?.read === false ? standingReply(session) : undefined,
+  );
+
+/**
+ * The same for `reply`, what `standingReply` said of `session`: for whoever
+ * goes by that reply beside the needs, so that both are of one look.
+ */
+export function needsWith(
+  session: ObjectiveSession,
+  reply: Reply | undefined,
+): Need[] {
   return [
     ...asked(session),
-    ...(unread ? [{ id: reply.id, says: reply.says }] : []),
+    ...(reply?.read === false ? [{ id: reply.id, says: reply.says }] : []),
   ];
 }
 

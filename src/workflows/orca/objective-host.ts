@@ -139,6 +139,12 @@ export interface News {
   heard?: boolean;
   /** When it was noted: for what waits, since when (`notedAt`). */
   at: number;
+  /**
+   * The user was in the objective's room with this unread: it waits on as
+   * one they know of, until it is true no more or they dismiss it. A host
+   * from before an update says it of none.
+   */
+  seen?: boolean;
 }
 
 /**
@@ -160,9 +166,11 @@ export interface Notes {
    */
   told: number;
   /**
-   * What ended there and the user has not looked at, oldest first: a build
-   * its session ran, or that session by itself. Empty once they were in the
-   * objective or had its standing before them (`unreadOf`).
+   * What ended there and is not over for the user, oldest first: a build
+   * its session ran, or that session by itself, until the same began
+   * again, they closed or archived it, or dismissed it; and what its
+   * standing does not show, until they were told. Being in the objective's
+   * room only marks an end as `seen` (`unreadOf`).
    */
   readonly unread: News[];
   /**
@@ -187,6 +195,11 @@ export interface Reply {
   read: boolean;
   /** When it was said. */
   at: number;
+  /**
+   * The user dismissed its notification: no row says it any more, read or
+   * not. Nothing else goes by it, and a host from before an update has none.
+   */
+  hidden?: boolean;
 }
 
 /**
@@ -206,8 +219,8 @@ export function replyExcerpt({
 }
 
 /**
- * What ended in an objective and its user has not looked at. The notes of a
- * host from before an update have no such list, and get it here.
+ * What ended in an objective and is not over for its user, seen or not. The
+ * notes of a host from before an update have no such list, and get it here.
  */
 export const unreadOf = (notes: { unread?: News[] }): News[] => {
   notes.unread ??= [];
@@ -742,6 +755,8 @@ export class ObjectiveSession {
     try {
       const { running } = this;
       this.sending.set(id, text);
+      // What its standing says changes by that: a reply waits no more.
+      this.tell({ session: this, type: "activity" });
       const taken = await running.prompt(hubPrompt(id, { said: text }));
       if (taken !== "handled")
         throw new Error("The session did not take the hub's message");

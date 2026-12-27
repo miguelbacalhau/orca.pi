@@ -41,7 +41,7 @@ export function registerSource(source: NotificationSource): () => void {
 }
 
 /**
- * What waits for the user now, the newest first. The sources are asked once
+ * What waits for the user now, as `listed` orders it. The sources are asked once
  * per change that one of them announced, so a frame may ask as often as it
  * likes: whatever makes a source's list another has to be said by it.
  */

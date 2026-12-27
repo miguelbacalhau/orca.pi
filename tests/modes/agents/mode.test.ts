@@ -249,7 +249,11 @@ describe("agents mode entry and empty states", () => {
     selectIn("agents", "mine");
     view.send("a");
     expect(paneNames(view.screen())).toEqual(["mine"]);
-    expect(hub.agents[0]?.acknowledged).toBe(true);
+    // Seen, which is not dismissed: only the user says that.
+    expect([hub.agents[0]?.seen, hub.agents[0]?.acknowledged]).toEqual([
+      true,
+      undefined,
+    ]);
     // An ordinary visit is of the room's, as ever; so is one for an agent
     // the hub has not.
     view.send(ESC, ESC, ESC, ESC);
@@ -269,7 +273,7 @@ describe("agents mode entry and empty states", () => {
     selectIn("agents", "lost");
     view.send("a");
     view.screen();
-    expect(source.agents[0]?.acknowledged).toBeUndefined();
+    expect(source.agents[0]?.seen).toBeUndefined();
   });
 
   it("gives the roster the screen, and says so, when every agent is hidden", () => {
@@ -328,14 +332,16 @@ describe("agents mode entry and empty states", () => {
     ];
     const view = mount(source);
     // Nothing is drawn yet: nobody has seen either.
-    expect(source.agents.some((agent) => agent.acknowledged)).toBe(false);
+    expect(source.agents.some((agent) => agent.seen)).toBe(false);
     selectIn("agents", "done");
     view.send("a");
     // The one that was asked for has a pane, and the focus.
     expect(paneNames(view.screen())).toEqual(["repair", "done", "lost"]);
-    expect(
-      source.agents.filter((a) => a.acknowledged).map((a) => a.id),
-    ).toEqual(["repair", "lost"]);
+    expect(source.agents.filter((a) => a.seen).map((a) => a.id)).toEqual([
+      "repair",
+      "lost",
+    ]);
+    expect(source.agents.some((agent) => agent.acknowledged)).toBe(false);
     // One that is gone by then is asked for in vain, and the mode opens as ever.
     view.send(ESC, ESC, ESC, ESC);
     selectIn("agents", "nobody");

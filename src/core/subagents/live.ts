@@ -29,8 +29,14 @@ export interface LiveAgent {
   readonly startedAt: number;
   endedAt?: number;
   /**
-   * Its end was taken note of by the user (`acknowledgeLiveAgent`): they
-   * had its transcript before them, or said that they need not.
+   * The user had its transcript before them after it ended (`seeLiveAgent`):
+   * whoever tells of ends still does, but calls for nobody.
+   */
+  seen?: boolean;
+  /**
+   * The user said that they need to hear of its end no more
+   * (`acknowledgeLiveAgent`). An agent that a registry from before an update
+   * marked so when its transcript was seen stays so.
    */
   acknowledged?: boolean;
   readonly transcript: Transcript;
@@ -229,8 +235,26 @@ export function dismissLiveAgent(id: string): void {
 }
 
 /**
- * Notes that the user took note of how a settled agent ended. It stays
- * listed as it is: only whoever tells of ends leaves it out from then on.
+ * Notes that the user had the transcript of a settled agent before them.
+ * It stays listed as it is, and whoever tells of ends goes on telling of
+ * it, as of one that is known.
+ */
+export function seeLiveAgent(id: string): void {
+  const entry = registry().agents.get(id);
+  if (
+    entry === undefined ||
+    entry.agent.status === "running" ||
+    entry.agent.seen
+  )
+    return;
+  entry.agent.seen = true;
+  notify(entry.agent);
+}
+
+/**
+ * Notes that the user wants to hear of a settled agent's end no more. It
+ * stays listed as it is: only whoever tells of ends leaves it out from
+ * then on.
  */
 export function acknowledgeLiveAgent(id: string): void {
   const entry = registry().agents.get(id);

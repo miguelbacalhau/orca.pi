@@ -89,7 +89,7 @@ describe("failures", () => {
     expect(takeSelection("agents")).toBe("research");
   });
 
-  it("is resolved once the user took note of it: by a dismissal, or with its transcript before them", () => {
+  it("is resolved by a dismissal alone: with its transcript before the user it is seen, and stays", () => {
     const { source, failed } = watched(
       liveAgent("one", { status: "failed" }),
       liveAgent("two", { status: "failed" }),
@@ -101,7 +101,26 @@ describe("failures", () => {
     expect(failed.list().map(({ id }) => id)).toEqual(["two"]);
     // The agent itself stays where it was.
     expect(source.liveAgents("s1")).toHaveLength(2);
-    source.acknowledge("two");
+    expect(failed.list()[0]?.seen).toBeUndefined();
+    source.see("two");
+    // Seen is another list, said once, and as often as it is asked.
+    expect(heard).toHaveBeenCalledTimes(2);
+    source.emit();
+    expect(heard).toHaveBeenCalledTimes(2);
+    expect(failed.list()).toMatchObject([
+      { id: "two", seen: true, urgency: "failed" },
+    ]);
+    // What was seen is dismissed like any other.
+    failed.list()[0]?.dismiss?.(mode());
+    expect(failed.list()).toEqual([]);
+    expect(source.liveAgents("s1")).toHaveLength(2);
+  });
+
+  it("leaves out one that a registry from before an update marked as taken note of when it was seen", () => {
+    // Such a registry outlives a reload, and knew one mark for both.
+    const { failed } = watched(
+      liveAgent("old", { status: "failed", acknowledged: true }),
+    );
     expect(failed.list()).toEqual([]);
   });
 
@@ -115,7 +134,7 @@ describe("failures", () => {
     // says so: that read has the failure.
     Object.assign(research, { status: "failed", endedAt: 2000 });
     expect(failed.list()).toHaveLength(1);
-    // Its transcript is on screen by then: the registry tells of both at once.
+    // It is dismissed by then: the registry tells of both at once.
     research.acknowledged = true;
     source.emit();
     expect(heard).toHaveBeenCalledTimes(1);

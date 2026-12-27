@@ -5,8 +5,9 @@ import type { ModeColor } from "../theme/api.ts";
 
 /**
  * What waits for the user, as one list: the pure part. A notification is
- * what its source says is true now, and stays until that is so no more:
- * nothing here is seen or unseen, stored or remembered.
+ * what its source says is true now, and stays until that is so no more.
+ * Whether the user has seen one is its source's to say too (`seen`): the
+ * list only orders, counts and draws by it, and stores nothing.
  */
 
 /** How much one asks of the user; the classes of the footer are in `CLASSES`. */
@@ -42,6 +43,12 @@ export interface Notification {
   urgency: Urgency;
   /** Since when, in milliseconds; none where nothing says. */
   since?: number;
+  /**
+   * The user has seen it, and it is not over: it stays in the list and in
+   * the count, drawn dim, and calls no more. Never said of what waits for
+   * an answer.
+   */
+  seen?: boolean;
   /**
    * What it says now, by identity: another whenever it is of another event
    * or state, although the `id` is the same. A dismissal is for the one a
@@ -85,8 +92,9 @@ const oneLine = (text: string): string =>
   plainText(text).replace(/\s+/g, " ").trim();
 
 /**
- * The list of what `sources` say: flat, the newest first, what has no time
- * last, and otherwise in the order it was given.
+ * The list of what `sources` say: flat, what the user has not seen before
+ * what they have, each the newest first, what has no time last, and
+ * otherwise in the order it was given.
  */
 export function listed(sources: readonly NotificationSource[]): Listed[] {
   return sources
@@ -107,8 +115,9 @@ export function listed(sources: readonly NotificationSource[]): Listed[] {
     })
     .sort(
       (a, b) =>
+        Number(a.seen === true) - Number(b.seen === true) ||
         (b.since ?? Number.NEGATIVE_INFINITY) -
-        (a.since ?? Number.NEGATIVE_INFINITY),
+          (a.since ?? Number.NEGATIVE_INFINITY),
     );
 }
 
@@ -127,16 +136,19 @@ export interface FooterStatus {
 /**
  * The one status of `list`, the newest first; none for an empty one. How
  * many there are, then the newest of the highest class there is: what needs
- * the user, then what failed, then the rest. Only one of the first two has
- * the `!` and a color: what merely is there draws dim.
+ * the user, then what failed, then the rest, and all of that before
+ * anything the user has seen. Only an unseen one of the first two has the
+ * `!` and a color: what merely is there, or was seen, draws dim.
  */
 export function footerStatus(
   list: readonly Listed[],
 ): FooterStatus | undefined {
-  const top = Math.min(...list.map((item) => classOf(item.urgency)));
-  const first = list.find((item) => classOf(item.urgency) === top);
+  const unseen = list.filter((item) => !item.seen);
+  const among = unseen.length ? unseen : list;
+  const top = Math.min(...among.map((item) => classOf(item.urgency)));
+  const first = among.find((item) => classOf(item.urgency) === top);
   if (!first) return undefined;
-  const calls = top < 2;
+  const calls = top < 2 && !first.seen;
   const count = [calls ? "!" : "", list.length > 1 ? String(list.length) : ""]
     .filter(Boolean)
     .join(" ");

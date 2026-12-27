@@ -58,6 +58,7 @@ export {
   pruneLiveAgents,
   retainLiveAgent,
   SETTLED_KEPT,
+  seeLiveAgent,
   subscribeLiveAgents,
 } from "./live.ts";
 export {

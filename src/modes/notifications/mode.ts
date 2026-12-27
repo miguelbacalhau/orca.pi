@@ -40,7 +40,7 @@ const session: NotificationsSource = {
 
 /**
  * The `notifications` mode: entered with `n` from normal mode, it fills the
- * screen with what waits for the user, the newest first. It decides
+ * screen with what waits for the user, what they have not seen first. It decides
  * nothing and knows no source: `enter` opens the selected one as its
  * source opens it, `x` dismisses it through what its source has for that,
  * and of one that cannot be it says why. A key acts only on the one that

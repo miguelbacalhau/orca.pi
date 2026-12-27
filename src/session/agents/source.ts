@@ -4,6 +4,7 @@ import {
   type LiveAgent,
   liveAgents,
   retainLiveAgent,
+  seeLiveAgent,
   subscribeLiveAgents,
 } from "../../core/subagents/api.ts";
 
@@ -17,7 +18,9 @@ export interface AgentsSource {
   subscribe(sessionId: string, listener: () => void): () => void;
   retain(id: string): () => void;
   dismiss(id: string): void;
-  /** Notes that the user took note of how agent `id` ended; absent where nobody tells of ends. */
+  /** Notes that the user had the transcript of agent `id` before them after it ended; absent where nobody tells of ends. */
+  see?(id: string): void;
+  /** Notes that the user wants to hear of the end of agent `id` no more; absent where nobody tells of ends. */
   acknowledge?(id: string): void;
 }
 
@@ -26,5 +29,6 @@ export const liveSource: AgentsSource = {
   subscribe: subscribeLiveAgents,
   retain: retainLiveAgent,
   dismiss: dismissLiveAgent,
+  see: seeLiveAgent,
   acknowledge: acknowledgeLiveAgent,
 };

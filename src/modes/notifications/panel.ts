@@ -73,9 +73,10 @@ export function listKeys(
 
 /**
  * The list in its box: how many there are and how many need the user in
- * its title, and an item for each, the newest first: its urgency as a
+ * its title, and an item for each, as the list has them: its urgency as a
  * symbol in its color, its source in the color of that, what it is about,
- * why it is here and since when. On a narrow screen the reason has a row
+ * why it is here and since when. One the user has seen is dim, and no part
+ * of how many need them. On a narrow screen the reason has a row
  * of its own. What the last key came to is the box's last row. Exactly
  * `height` rows, with the key of the one whose row it drew the cursor on
  * (`shown`), if it drew one, and how many items a page has (`room`).
@@ -89,7 +90,10 @@ export function renderList(
   const [columns, rows] = shape(width, height);
   const { items } = view;
   const ink = themeColor(theme, ACCENT);
-  const needing = items.filter(({ urgency }) => urgency === "needs").length;
+  // What they have seen calls for them no more.
+  const needing = items.filter(
+    ({ urgency, seen }) => urgency === "needs" && !seen,
+  ).length;
   const title = [
     "Notifications",
     ...(items.length ? [String(items.length)] : []),
@@ -134,16 +138,23 @@ export function renderList(
     !wide && Math.max(0, rows - 3) - (view.note === undefined ? 0 : 1) >= 2;
   const drawn = items.flatMap((item, index) => {
     const { symbol, color } = URGENCY[item.urgency];
-    const head = `${theme.fg(color, symbol)} ${paint(
-      theme,
-      themeColor(theme, item.color),
-      item.source.padEnd(sources),
-    )}${" ".repeat(GAP)}`;
+    // One the user has seen is dim all over: only its words say what it is.
+    const seen = item.seen === true;
+    const head = `${theme.fg(seen ? "dim" : color, symbol)} ${
+      seen
+        ? theme.fg("dim", item.source.padEnd(sources))
+        : paint(
+            theme,
+            themeColor(theme, item.color),
+            item.source.padEnd(sources),
+          )
+    }${" ".repeat(GAP)}`;
     const reason = theme.fg(
-      "muted",
+      seen ? "dim" : "muted",
       wordsWithin(reasons[index] ?? "", reasoned),
     );
-    const said = padTo(wordsWithin(titles[index] ?? "", titled), titled);
+    const name = padTo(wordsWithin(titles[index] ?? "", titled), titled);
+    const said = seen ? theme.fg("dim", name) : name;
     const first =
       wide && reasoned ? `${said}${" ".repeat(GAP)}${reason}` : said;
     const when = aged

@@ -454,11 +454,19 @@ describe("an objective's session", () => {
     await vi.waitFor(() => expect(session.questions).toHaveLength(1), wait);
     const build = call(["obj_start", { objective: key, until: "P9" }]);
     let delivered = 0;
+    const before = hub.events.length;
     const sent = [build, "And this"].map((text) =>
       session.fromHub(text).then(() => {
         delivered++;
       }),
     );
+    // That one waits is said at once, to whoever shows what the session does.
+    expect(session.queued).toHaveLength(2);
+    expect(
+      hub.events
+        .slice(before)
+        .filter((e) => e.session === session && e.type === "activity"),
+    ).toHaveLength(2);
     // They hold up nothing else: a command, a prompt, the answer.
     await session.fromUser("/obj status");
     await session.fromUser("Steer this");

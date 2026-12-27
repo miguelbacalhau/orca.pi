@@ -548,8 +548,8 @@ export function createAgentsMode(
           const roomy = paneWidth > 2 && paneHeight > 2;
           // A failure whose transcript is before the user is one they know
           // of: not one whose pane has room for its borders alone.
-          if (agent.status === "failed" && !agent.acknowledged && roomy)
-            source.acknowledge?.(agent.id);
+          if (agent.status === "failed" && !agent.seen && roomy)
+            source.see?.(agent.id);
           const focused = agent.id === focus && region === "panes";
           if (focused && roomy) inPane = agent.id;
           const [name, parts] = paneTitle(agent, now, pane.view.following);

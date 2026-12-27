@@ -198,6 +198,32 @@ describe("live registry retention", () => {
     expect(live.liveAgent("running")?.status).toBe("running");
   });
 
+  it("notes that a settled agent's transcript was before the user, once, which hides it from nobody", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("failed"));
+    live.addLiveAgent(agent("running"));
+    live.seeLiveAgent("running");
+    live.seeLiveAgent("nobody");
+    live.settleLiveAgent("failed", "failed");
+    await vi.advanceTimersByTimeAsync(live.NOTIFY_INTERVAL_MS);
+    const told: string[][] = [];
+    live.subscribeLiveAgents("s1", (ids) => told.push([...ids]));
+    live.seeLiveAgent("failed");
+    live.seeLiveAgent("failed");
+    await vi.advanceTimersByTimeAsync(live.NOTIFY_INTERVAL_MS);
+    expect(told).toEqual([["failed"]]);
+    // Seen is not taken note of, and a reload reads the same.
+    const reloaded = await evaluate();
+    expect(
+      reloaded
+        .liveAgents("s1")
+        .map(({ id, seen, acknowledged }) => [id, seen, acknowledged]),
+    ).toEqual([
+      ["failed", true, undefined],
+      ["running", undefined, undefined],
+    ]);
+  });
+
   it("notes that a settled agent's end was taken note of, once, for whoever loads the code next too", async () => {
     const live = await evaluate();
     live.addLiveAgent(agent("failed"));
