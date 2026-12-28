@@ -903,24 +903,39 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   the command its `verified:` line has, which is there as JSON to the byte (`recordedCheck`), and
   which is passed over where it is an installed final check, or else by the installed phase checks;
   never run a final check for it. A kept file is stamped again at the pass's one commit, under the
-  owner lock and only while it is the one that was read (`assertStill`), and the chat hears of it
-  after. So `setup` is absent from a proposal that has checks alone, and nothing is asked where the
-  checks come out the same (`checksKept`).
+  owner lock, and the chat hears of it after: only one that is no link and that is its text to the
+  byte (`holds`), since nobody approved a change of anything else. So `setup` is absent from a
+  proposal that has checks alone, which is bound to what the kept script was made from too
+  (`kept`), and nothing is asked where the checks come out the same in the same order
+  (`checksKept`): they run one after the other, so another order is another list.
+- What is proven or shown is one read of each file, and what replaces a file looks once more
+  whether it is still that (`assertStill`, `assertDestination`), as the last thing before the
+  rename (`before`), with the temporary file written, every copy made and nothing awaited after.
+  Checks go in only beside the script they were proven with, which is looked at then as well. A
+  pass asks `live` before it begins and, after anything it awaited, before it writes a record, a
+  file or a row. It takes away only the question that waited as it began.
 - `installed.ts` alone says what Orca put into `.orca/setup` and `.orca/checks.json`, in a record
   for each under `.orca/pi/doctor/`: `stamped`, the text that was tested and written last, and
-  `proposed`, the one Orca proposed last, which a new stamp over a user's edit never moves. It
-  counts only while it belongs to the installed file, by the script's whole head or the checks'
+  `proposed`, the one Orca proposed last, which a new stamp over a user's edit never moves. Beside
+  them are the user's edits from before that proposal which it left as they were made (`lines`,
+  `checks`), so that no install makes one forgotten: what a pass goes by is those and what differs
+  from `proposed` (`readHandEdits`), and an install carries on all but what the user approved
+  undoing (`linesCarried`, `checksCarried`). The order of the checks, or of lines, is not carried.
+  A record counts only while it belongs to the installed file, by the script's whole head or the checks'
   `provenance`, since an older Orca and the Claude plugin write these files too. Whatever is no
   sure match is unknown, never "no edits": `edited` of a status is then absent, `proposed` stays
   absent over a new stamp, and every surface says so. Every install and stamp goes through
   `recordInstalled`, which drops the record right before the file is replaced and writes it after,
-  so a crash between the two leaves an unknown one. An install that replaces a text with
-  another copies the old one first (`keepReplaced`), and replaces nothing when that fails.
+  so a crash between the two leaves an unknown one. An install copies all that it
+  replaces with another text before the first file is replaced (`keepReplaced`), and replaces
+  nothing when that fails.
 - What a proposal would undo of the user's edits is worked out by `undoneBy` (`doctor-edits.ts`,
   pure), from the files and never from what the agent says of it, and is the first thing in the
   document (`undoneSays`). It refuses nothing. The agent has the edits as `handEdits`.
-- Markdown makes neither file out of date (`isMarkdown` of `core/provision`), in a directory of
-  `derived-from` neither. The header's lines and the fingerprint's algorithm are shared with the
+- Markdown makes neither file out of date (`isMarkdown` of `core/provision`), in a directory
+  neither, whose one digest leaves it out whether there is any or not (`directoryDigests`). A
+  checks file from before has the digest of the whole listing, which is compared as well and says
+  no more than that nothing moved. The header's lines and the fingerprint's algorithm are shared with the
   Claude plugin, so change neither: Markdown is left out of `derived-from` as it is written, and
   of an older header as it is read. `proposedAgainst` still counts every file, Markdown too.
 - A check's `paths` are the doctor agent's finding, which the user reviews with the check

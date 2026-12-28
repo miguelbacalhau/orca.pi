@@ -1685,7 +1685,8 @@ repository as it is, and stores nowhere:
 - `.orca/checks.json` is missing, does not read, or has no check that gates a phase: no build
   can start. This is the one kind that stops a build, and it is on top.
 - `.orca/checks.json` or `.orca/setup` drifted from what it was derived from. A
-  change of Markdown (`.md`) alone never counts, a README's included.
+  change of Markdown (`.md`) alone never counts, a README's included. Checks that an older
+  Orca made from a directory with Markdown in it may be listed for that once.
 - `.orca/setup` is missing, or hand-written, so that nothing can tell when it is stale.
 - A lock of an objective that an Orca from before the owner records left behind.
 
@@ -1812,9 +1813,9 @@ hand so that nobody can tell, Orca first runs it in a throwaway worktree at the 
 command it was tested with last, or else with the installed checks that gate a phase. Final checks
 are never run for this. If it still works it is kept to the byte: only the comment lines at its top,
 which say what it was made from and when it was tested, are written anew, the chat says so, and you
-are asked nothing. With checks that are up to date the pass is over there, without an agent.
+are asked nothing. A script that is a link to another file is never written this way. With checks that are up to date the pass is over there, without an agent.
 Otherwise the agent works out the checks alone, and says what it finds the script to lack. Checks
-that come out as the installed ones are kept in the same way.
+that come out as the installed ones, in the same order, are kept in the same way.
 
 If the script fails, or nothing can tell whether it works, and whenever it is up to date or you said
 what to change, the setup agent works out both, in a deep pass:
@@ -1829,6 +1830,8 @@ what to change, the setup agent works out both, in a deep pass:
 Both files are yours to edit, and Orca keeps a copy of what it installed to know what you changed:
 
 - The agent is told of your edits and to keep them, and never to add again what you removed.
+  They stay known over every later install, until you approve a proposal that undoes one or
+  take it back yourself.
 - Orca compares the proposal with them itself. One that would undo an edit says so above
   everything else, and names each line and each check. It is still yours to approve.
 - For a file that another tool or an older Orca installed, Orca cannot tell what you edited, and
@@ -1836,7 +1839,7 @@ Both files are yours to edit, and Orca keeps a copy of what it installed to know
 - `/health status` says when a file was edited since it was tested.
 - Before an install replaces either file with another, the old one is copied to
   `<root>/.orca/pi/doctor/replaced/`, which keeps the newest 10 of each. The opened `Health` row of
-  the install names the copy. Where it cannot be written, nothing is replaced.
+  the install names the copy. Where one cannot be written, neither file is replaced.
 
 The pass never writes into `.orca/secrets/`; its report names the files the install expects.
 
