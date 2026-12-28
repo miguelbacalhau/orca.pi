@@ -114,7 +114,8 @@ README, CONTRIBUTING, AGENTS.md and CLAUDE.md. \`checkSources\` lists the
 repository-relative paths the checks were derived from; they join the checks'
 drift provenance. When a \`.orca/checks.json\` already exists, its checks are in
 the task message as \`currentChecks\`, and what the user changed in them is in
-\`handEdits.checks\` (see The user's own edits).
+\`handEdits.checks\` (see The user's own edits). They run one after the other in the
+order of the list: keep the order that is there, and put a new one where it has to be.
 
 A \`final\` check may also say what it reads: \`paths\`, a list of files and
 directories from the repository's root. Final acceptance then leaves the check
@@ -162,7 +163,7 @@ proposal was installed, worked out by the controller:
 
 - \`setup\`: a line diff, \`+\` for what they added and \`-\` for what they removed.
 - \`checks\`: the checks they \`added\`, \`removed\` and \`changed\` (\`from\` yours \`to\`
-  theirs).
+  theirs). With \`reordered\` they put them in another order.
 - \`none\`: they changed nothing. \`unknown\`: nobody can tell, so any line of
   \`currentSetup\` and any of \`currentChecks\` may be theirs. Change what the evidence
   asks for and leave the rest as it is.

@@ -254,7 +254,7 @@ describe("a setup script that is only out of date", () => {
     expect(f.said()[0]).toMatchObject({
       level: "success",
       closed:
-        "The setup script still works\nIt stays as it is, and the checks are up to date: there is nothing to install.",
+        "The setup script still works\nIt stays as it is. The checks match the same commit of the main branch, so there is nothing to install.",
       text: expect.stringMatching(
         /ran in \d+ s, and the command that tests it passed: test -f README\.md\./,
       ),
@@ -509,6 +509,20 @@ describe("the checks beside a script that is kept", () => {
       closed:
         "The checks still pass and stay as they are: there is nothing to install\nThe setup agent left this open:\n  Is a database needed?",
     });
+  });
+
+  it("are asked about when they come out in another order, which they run in", async () => {
+    const f = await setup();
+    await f.install("echo installed\n", [lint, e2e]);
+    f.drift(true);
+    f.answers(answer({ checks: [e2e, lint] }));
+    await f.run();
+    expect(f.checks()).toEqual([lint, e2e]);
+    expect(f.documents()).toHaveLength(1);
+    await f.reply("install-checks");
+    expect(f.checks()).toEqual([e2e, lint]);
+    // What was replaced is kept like any other.
+    expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
   });
 
   it("are not stamped once they changed while they were tested", async () => {

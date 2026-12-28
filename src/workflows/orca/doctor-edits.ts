@@ -7,6 +7,7 @@ import {
   recordedChecks,
   sameCheck,
   sameChecks,
+  sameOrder,
 } from "./checks.ts";
 import { proposedSetup } from "./installed.ts";
 
@@ -111,7 +112,8 @@ export function readHandEdits(
 /** `edits` as the setup agent is told of them. */
 export function editsForAgent({ setup, checks }: HandEdits): object {
   const none = (one: CheckEdits) =>
-    one.added.length + one.removed.length + one.changed.length === 0;
+    one.added.length + one.removed.length + one.changed.length === 0 &&
+    !one.reordered;
   return {
     ...(setup === undefined
       ? {}
@@ -136,6 +138,8 @@ export interface Undone {
   back: string[];
   moved: string[];
   checks: UndoneCheck[];
+  /** They put the checks in another order, which is not the one proposed. */
+  reordered: boolean;
   /** The installed files that would change, of which nobody can tell what was edited. */
   unknown: ("setup" | "checks")[];
 }
@@ -208,10 +212,16 @@ function undoneChecks(
   next: readonly RepoCheck[],
 ): UndoneCheck[] {
   const there = new Set(installed.map(({ id }) => id));
-  // Under another name it is the same check by the line it runs.
+  const lines = new Set(installed.map(({ run }) => run));
+  // Under another name it is the same check by the line it runs, be that the
+  // name of a check that is there.
   const fresh = next.filter(({ id }) => !there.has(id));
-  const back = fresh.filter(({ id, run }) =>
-    edits.removed.some((one) => one.id === id || one.run === run),
+  const back = next.filter(({ id, run }) =>
+    edits.removed.some(
+      (one) =>
+        (one.id === id && !there.has(id)) ||
+        (one.run === run && !lines.has(run)),
+    ),
   );
   const theirs = [...edits.added, ...edits.changed.map(({ to }) => to)];
   return [
@@ -239,6 +249,7 @@ export function undoneBy(
     back: [],
     moved: [],
     checks: [],
+    reordered: false,
     unknown: [],
   };
   if (candidate !== null && current !== null) {
@@ -256,8 +267,11 @@ export function undoneBy(
     if (edits.checks === "unknown") {
       if (installed === null || !sameChecks(installed, next))
         undone.unknown.push("checks");
-    } else if (edits.checks)
+    } else if (edits.checks) {
       undone.checks = undoneChecks(edits.checks, installed ?? [], next);
+      undone.reordered =
+        edits.checks.reordered === true && !sameOrder(installed ?? [], next);
+    }
   }
   return undone;
 }

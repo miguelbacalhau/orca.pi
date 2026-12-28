@@ -108,9 +108,12 @@ describe(".orca/checks.json", () => {
         }),
     );
     expect(await edited()).toBe(false);
-    // Laid out otherwise, or in another order, they are the same checks.
-    write(bare.root, { ...file, checks: [...checks].reverse() });
+    // Laid out otherwise they are the same checks. In another order they are
+    // not: they run in it, and one may need what another left.
+    write(bare.root, file);
     expect(await edited()).toBe(false);
+    write(bare.root, { ...file, checks: [...checks].reverse() });
+    expect(await edited()).toBe(true);
     write(bare.root, { ...file, checks: checks.slice(1) });
     expect(await edited()).toBe(true);
     write(bare.root, {

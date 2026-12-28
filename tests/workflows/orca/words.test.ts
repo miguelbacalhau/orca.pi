@@ -83,6 +83,7 @@ const checks = (changed: string[]): ChecksStatus => ({
   state: "drifted",
   current: "d1",
   changed,
+  edited: false,
   file: {
     provenance: { derivedAt: "2026-12-20T10:00:00.000Z", sources: {} },
     checks: [
@@ -246,12 +247,12 @@ const notices: [string, RowSource, NoticeData][] = [
     ),
   ],
   [
-    "/health status, of a script nobody knows to be the one that was tested",
+    "/health status, of files nobody knows to be the ones that were tested",
     HEALTH,
     doctorReport(
       facts([], {
         setup: { ...setup(nine.setup), edited: undefined } as SetupStatus,
-        checks: checks(nine.checks),
+        checks: { ...checks(nine.checks), edited: undefined } as ChecksStatus,
         secrets: 0,
       }),
     ),
@@ -400,6 +401,30 @@ const notices: [string, RowSource, NoticeData][] = [
     },
   ],
 ];
+
+it("says of files that may have been edited that they may have been", () => {
+  const { text } = doctorReport(
+    facts([], {
+      setup: { ...setup([]), edited: undefined } as SetupStatus,
+      checks: { ...checks([]), edited: undefined } as ChecksStatus,
+      secrets: 0,
+    }),
+  );
+  expect(text).toMatch(
+    /\nSetup script: .* tested 2026-12-20.*, maybe edited since\n/,
+  );
+  expect(text).toMatch(/\nChecks: .* made 2026-12-20, maybe edited since\n/);
+});
+
+it("says no password of the command a kept script was tested with", () => {
+  const { text } = keptSays({
+    seconds: 1,
+    check: "curl https://name:example@host.invalid/ping",
+    over: true,
+  });
+  expect(text).toContain("curl https://host.invalid/ping");
+  expect(text).not.toContain("example");
+});
 
 /** What names a state of the code, a field or a tag: never in what a person reads. */
 const INTERNAL =

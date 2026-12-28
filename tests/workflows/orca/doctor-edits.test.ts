@@ -15,7 +15,14 @@ describe("lineDiff", () => {
   });
 });
 
-const none = { lost: [], back: [], moved: [], checks: [], unknown: [] };
+const none = {
+  lost: [],
+  back: [],
+  moved: [],
+  checks: [],
+  reordered: false,
+  unknown: [],
+};
 
 describe("what a proposal undoes of a script that was edited", () => {
   const undone = (proposed: string, installed: string, next: string) =>
@@ -82,6 +89,11 @@ describe("what a proposal undoes of checks that were edited", () => {
     expect(undone([a, b], [a], [a, renamed])).toEqual([
       { how: "back", check: renamed },
     ]);
+    // Under the name of one that is there too.
+    const taken = { ...a, run: b.run };
+    expect(undone([a, b], [a], [taken])).toEqual([
+      { how: "back", check: taken },
+    ]);
     // The user's own new name for it is no return.
     expect(undone([a, b], [a, renamed], [a, renamed])).toEqual([]);
     expect(undone([a], [a, b], [a])).toEqual([{ how: "lost", check: b }]);
@@ -97,6 +109,20 @@ describe("what a proposal undoes of checks that were edited", () => {
     ]);
     // None passed, so none is proposed and the installed ones stay.
     expect(undone([a], [a, b], [])).toEqual([]);
+  });
+
+  it("is the order alone in one line", () => {
+    const [a, b, c] = ["a", "b", "c"].map((id) => check(id));
+    const says = (was: RepoCheck[], is: RepoCheck[], next: RepoCheck[]) =>
+      undoneSays(
+        undoneBy({ checks: checkEdits(was, is) }, null, is, null, next),
+      );
+    expect(says([a, b, c], [c, a, b], [a, b, c])).toEqual([
+      "**This would undo what was changed by hand:**\n\n- The checks run in another order than the one they were put in.",
+    ]);
+    // Kept, with one more among them, and never theirs.
+    expect(says([a, b], [b, a], [b, c, a])).toEqual([]);
+    expect(says([a, b], [a, b], [b, a])).toEqual([]);
   });
 
   it("is said by name, whatever the line holds", () => {

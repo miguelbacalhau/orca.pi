@@ -2048,6 +2048,7 @@ describe("the doctor's fixes", () => {
 describe("readinessLine", () => {
   const current = {
     state: "current" as const,
+    edited: false,
     file: {
       provenance: { derivedAt: "2026-09-24T00:00:00.000Z", sources: {} },
       checks: [
@@ -2086,6 +2087,9 @@ describe("readinessLine", () => {
     );
     expect(readinessLine({ ...setup, edited: undefined }, current)).toMatch(
       /^Worktree setup: up to date \(tested 2026-09-24, maybe edited since\) · /,
+    );
+    expect(readinessLine(setup, { ...current, edited: undefined })).toMatch(
+      /, maybe edited since they were tested\)$/,
     );
     expect(readinessLine(setup, { ...current, edited: true })).toMatch(
       /Checks: up to date \(2 checks \(1 only at the end of a build\), edited by hand since they were tested\)$/,

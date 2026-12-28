@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { atWords, plainText } from "../../core/layout/api.ts";
-import type { NoticeLevel } from "../../core/notice/api.ts";
+import { type NoticeLevel, withoutCredentials } from "../../core/notice/api.ts";
 import {
   type SetupStatus,
   TIMEOUT_RC,
@@ -284,7 +284,7 @@ function installedLines(
       ? "Checks: none (.orca/checks.json)"
       : checks.state === "invalid"
         ? `Checks: .orca/checks.json cannot be read (${unreadable(checks.reason)})`
-        : `Checks: .orca/checks.json · ${countChecks(checks.file.checks)} · made ${checks.file.provenance.derivedAt.slice(0, 10)}${checks.edited ? ", edited by hand since" : ""}`;
+        : `Checks: .orca/checks.json · ${countChecks(checks.file.checks)} · made ${checks.file.provenance.derivedAt.slice(0, 10)}${checks.edited ? ", edited by hand since" : checks.edited === undefined ? ", maybe edited since" : ""}`;
   const folder = `Secrets folder: ${secrets === undefined ? "none" : secrets === 0 ? "empty" : many(secrets, "file")} (.orca/secrets)`;
   return [...changed, ...(changed.length ? [""] : []), script, list, folder];
 }
@@ -540,15 +540,16 @@ export function verificationSays(
   check: string | null,
 ): string {
   const { rc, checkRc, seconds, clean, dirty } = verification;
+  const command = check && flat(withoutCredentials(check));
   if (rc === TIMEOUT_RC)
     return `The script did not finish and was stopped after ${seconds} s.`;
   if (rc !== 0)
     return `The script failed with exit code ${rc} after ${seconds} s, so the command that tests it never ran.`;
   if (checkRc !== undefined && checkRc !== 0)
-    return `The script ran (${seconds} s), but the command that tests it failed with exit code ${checkRc}${check ? `: ${flat(check)}` : "."}`;
+    return `The script ran (${seconds} s), but the command that tests it failed with exit code ${checkRc}${command ? `: ${command}` : "."}`;
   if (!clean)
     return `The script ran (${seconds} s), but left changed files behind: ${dirty.length ? atWords(dirty.join(", "), 200) : "files git tracks"}.`;
-  return `The script ran in ${seconds} s${check ? `, and the command that tests it passed: ${flat(check)}` : "; no command was found to test it with"}.`;
+  return `The script ran in ${seconds} s${command ? `, and the command that tests it passed: ${command}` : "; no command was found to test it with"}.`;
 }
 
 /** What the doctor says when its new script still fails after every repair. */
@@ -613,6 +614,9 @@ export function undoneSays(undone: Undone): string[] {
         return `A check that was added or changed is not among those proposed: ${line}`;
       return `A check that was added or changed becomes another: ${line} is now ${code(checkLine(one.to))}`;
     }),
+    ...(undone.reordered
+      ? ["The checks run in another order than the one they were put in."]
+      : []),
   ];
   const files = undone.unknown.map((one) =>
     one === "setup" ? "setup script" : "checks",
@@ -637,7 +641,7 @@ export interface KeptFacts {
   seconds: number;
   /** The command that tested it; null where the checks that run after each phase did. */
   check: string | null;
-  /** The checks are up to date too, so there is nothing else to work out. */
+  /** The checks fit the commit it was tested at too, so there is nothing else to work out. */
   over: boolean;
 }
 
@@ -646,11 +650,11 @@ export function keptSays(facts: KeptFacts): Said {
   const by =
     facts.check === null
       ? "the checks that run after each phase passed"
-      : `the command that tests it passed: ${flat(facts.check)}`;
+      : `the command that tests it passed: ${flat(withoutCredentials(facts.check))}`;
   const headline = `The setup script still works${facts.over ? "" : ", so it stays as it is"}`;
   const lines = [
     facts.over
-      ? "It stays as it is, and the checks are up to date: there is nothing to install."
+      ? "It stays as it is. The checks match the same commit of the main branch, so there is nothing to install."
       : "Orca goes on with the checks.",
   ];
   return {

@@ -179,16 +179,28 @@ async function provenanceDigests(
   return digests;
 }
 
-/** How one list of checks differs from another, by id: their order is none. */
+/** How one list of checks differs from another, by id. */
 export interface CheckEdits {
   added: RepoCheck[];
   removed: RepoCheck[];
   changed: { from: RepoCheck; to: RepoCheck }[];
+  /** Those that both lists have come in another order, which is how they run. */
+  reordered?: true;
 }
 
 /** Whether two checks are one in all that a check has. */
 export const sameCheck = (a: RepoCheck, b: RepoCheck): boolean =>
   checkLine(a) === checkLine(b);
+
+/** Whether the checks that both lists have come in the same order. */
+export function sameOrder(
+  a: readonly RepoCheck[],
+  b: readonly RepoCheck[],
+): boolean {
+  const common = (one: readonly RepoCheck[], other: readonly RepoCheck[]) =>
+    one.map(({ id }) => id).filter((id) => other.some((is) => is.id === id));
+  return common(a, b).join("\n") === common(b, a).join("\n");
+}
 
 /** What makes `after` of `before`. */
 export function checkEdits(
@@ -204,16 +216,16 @@ export function checkEdits(
       const from = was.get(to.id);
       return from && !sameCheck(from, to) ? [{ from, to }] : [];
     }),
+    ...(sameOrder(before, after) ? {} : { reordered: true }),
   };
 }
 
-/** Whether two lists have the same checks, in whatever order. */
+/** Whether two lists have the same checks in the same order: one may need what another before it made. */
 export function sameChecks(
   a: readonly RepoCheck[],
   b: readonly RepoCheck[],
 ): boolean {
-  const { added, removed, changed } = checkEdits(a, b);
-  return added.length + removed.length + changed.length === 0;
+  return a.length === b.length && a.every((one, i) => sameCheck(one, b[i]));
 }
 
 /** Whether two texts of a checks file hold the same checks; one that does not read is like no other. */
@@ -389,7 +401,7 @@ export function checksReadiness(status: ChecksStatus): string {
     return "Checks: none runs after each phase, so no build can start";
   switch (status.state) {
     case "current":
-      return `Checks: up to date (${countChecks(status.file.checks)}${status.edited ? ", edited by hand since they were tested" : ""})`;
+      return `Checks: up to date (${countChecks(status.file.checks)}${status.edited ? ", edited by hand since they were tested" : status.edited === undefined ? ", maybe edited since they were tested" : ""})`;
     case "absent":
       return "Checks: none yet, so no build can start";
     case "invalid":
