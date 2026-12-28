@@ -282,14 +282,14 @@ function broughtBack(
   next: readonly RepoCheck[],
 ): RepoCheck[] {
   const there = new Set(installed.map(({ id }) => id));
-  const lines = new Set(installed.map(({ run }) => run));
+  const lines = new Set(installed.map(({ run }) => run.trim()));
   // Under another name it is the same check by the line it runs, be that the
   // name of a check that is there.
   return next.filter(({ id, run }) =>
     removed.some(
       (one) =>
         (one.id === id && !there.has(id)) ||
-        (one.run === run && !lines.has(run)),
+        (one.run.trim() === run.trim() && !lines.has(run.trim())),
     ),
   );
 }

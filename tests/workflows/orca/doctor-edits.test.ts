@@ -109,6 +109,11 @@ describe("what a proposal undoes of checks that were edited", () => {
     expect(undone([a, b], [a], [a, renamed])).toEqual([
       { how: "back", check: renamed },
     ]);
+    // Nor does an empty line after its command make it another.
+    const spaced = check("again", `${b.run}\n`);
+    expect(undone([a, b], [a], [a, spaced])).toEqual([
+      { how: "back", check: spaced },
+    ]);
     // Under the name of one that is there too.
     const taken = { ...a, run: b.run };
     expect(undone([a, b], [a], [taken])).toEqual([
@@ -259,7 +264,7 @@ describe("the edits that outlive an install", () => {
       changed: [{ from: a, to: a2 }],
     });
     // Approved away: the removed one by its name or by its line.
-    for (const back of [b, check("again", b.run)])
+    for (const back of [b, check("again", b.run), check("again", `${b.run}\n`)])
       expect(checksCarried(edits, is, [a, back])).toEqual({});
     // Not touched since, they are known as before, and one that was put back
     // or taken out by hand as what was done to it last.
