@@ -622,10 +622,11 @@ export async function fingerprint(
 export const isMarkdown = (file: string): boolean => /\.md$/i.test(file);
 
 /**
- * The directories among `paths` that hold Markdown at `rev`, each with a
- * digest of everything else in it, null when there is nothing else.
+ * The directories among `paths` at `rev`, each with a digest of everything in
+ * it but Markdown, null when that is nothing. Whether there is any Markdown
+ * makes no difference to the digest.
  */
-export async function besideMarkdown(
+export async function directoryDigests(
   exec: Exec,
   root: string,
   rev: string | undefined,
@@ -652,8 +653,8 @@ export async function besideMarkdown(
     const inside = entries.filter((entry) =>
       nameOf(entry).startsWith(`${directory}/`),
     );
+    if (inside.length === 0) continue;
     const rest = inside.filter((entry) => !isMarkdown(nameOf(entry)));
-    if (rest.length === inside.length) continue;
     found.set(
       directory,
       rest.length === 0
@@ -663,11 +664,6 @@ export async function besideMarkdown(
   }
   return found;
 }
-
-/** Whether git answered, and named no file but Markdown in its NUL-separated listing. */
-export const onlyMarkdown = (result: { code: number; stdout: string }) =>
-  result.code === 0 &&
-  result.stdout.split("\0").every((file) => file === "" || isMarkdown(file));
 
 /**
  * Whether what is at `file` moved from the object `was` to `is` by Markdown
@@ -683,14 +679,16 @@ async function movedByMarkdown(
 ): Promise<boolean> {
   if (isMarkdown(file)) return true;
   const trees = [was, is].filter((oid) => oid !== undefined);
-  return onlyMarkdown(
-    await exec.exec(
-      "git",
-      trees.length === 2
-        ? ["diff-tree", "-r", "-z", "--name-only", "--no-renames", ...trees]
-        : ["ls-tree", "-r", "-z", "--name-only", "--full-tree", ...trees],
-      { cwd: root },
-    ),
+  const moved = await exec.exec(
+    "git",
+    trees.length === 2
+      ? ["diff-tree", "-r", "-z", "--name-only", "--no-renames", ...trees]
+      : ["ls-tree", "-r", "-z", "--name-only", "--full-tree", ...trees],
+    { cwd: root },
+  );
+  return (
+    moved.code === 0 &&
+    moved.stdout.split("\0").every((one) => one === "" || isMarkdown(one))
   );
 }
 
@@ -813,8 +811,8 @@ export async function setupStatus(
       changed.push(file);
   if (moved.length > 0 && changed.length === 0)
     return { state: "current", fingerprint: header.fingerprint, ...known };
-  // Without any Markdown this is the fingerprint itself.
-  const beside = await besideMarkdown(
+  // A digest of its own, since the plugin's fingerprint counts Markdown.
+  const directories = await directoryDigests(
     exec,
     root,
     rev,
@@ -822,7 +820,7 @@ export async function setupStatus(
   );
   const settled = manifest.flatMap((line) => {
     const [file] = line.split("\t");
-    const rest = beside.get(file);
+    const rest = directories.get(file);
     if (isMarkdown(file) || rest === null) return [];
     return [rest === undefined ? line : `${file}\t${rest}`];
   });

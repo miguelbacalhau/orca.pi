@@ -531,6 +531,10 @@ describe("header, install and status", () => {
     commitFile(bare.main, "README.md", "three\n");
     commitFile(bare.main, "tools/more.MD", "one\n");
     expect(await states()).toEqual(drifted);
+    // Nor by whether the directory has any at all.
+    git(bare.main, "rm", "-q", "tools/more.MD", "tools/notes.md");
+    git(bare.main, "commit", "-qm", "no notes");
+    expect(await states()).toEqual(drifted);
     commitFile(bare.main, "tools/install", "three\n");
     const further = await states();
     for (const [i, status] of further.entries())

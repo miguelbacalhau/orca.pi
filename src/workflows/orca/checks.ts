@@ -5,9 +5,8 @@ import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Exec } from "../../core/execution/api.ts";
 import {
-  besideMarkdown,
+  directoryDigests,
   isMarkdown,
-  onlyMarkdown,
   resolveTrunk,
 } from "../../core/provision/api.ts";
 import { type Command, identifier } from "./contracts.ts";
@@ -159,8 +158,8 @@ export async function sourceDigests(
 
 /**
  * `sourceDigests` as the provenance keeps them: Markdown counts for nothing.
- * A directory that holds some has the digest of what else is in it, and `-`
- * when there is nothing else.
+ * A directory has the digest of what else is in it, and `-` when there is
+ * nothing else.
  */
 async function provenanceDigests(
   exec: Exec,
@@ -169,59 +168,15 @@ async function provenanceDigests(
   sources: readonly string[],
 ): Promise<Record<string, string>> {
   const kept = sources.filter((source) => !isMarkdown(source));
-  const digests = await sourceDigests(exec, root, rev, kept);
-  for (const [source, rest] of await besideMarkdown(exec, root, rev, kept))
-    digests[source] = rest ?? "-";
-  return digests;
-}
-
-/** How many commits of a directory are looked through for what a file from before was made from. */
-const LOOK_BACK = 20;
-
-/**
- * Whether the directory `source` moved by Markdown alone since `recorded`,
- * the digest of its whole listing, which provenance held before it left
- * Markdown out. The digest names no object, so the listing it is of is
- * looked for in the directory's own history. Not found is no yes.
- */
-async function movedByMarkdown(
-  exec: Exec,
-  root: string,
-  rev: string,
-  source: string,
-  recorded: string,
-): Promise<boolean> {
-  const git = (...args: string[]) =>
-    exec.exec("git", ["--literal-pathspecs", ...args], { cwd: root });
-  const type = await git("cat-file", "-t", `${rev}:${source}`);
-  if (type.code === 0 && type.stdout.trim() !== "tree") return false;
-  const log = await git(
-    "log",
-    "--format=%H",
-    `--max-count=${LOOK_BACK}`,
+  const directories = await directoryDigests(exec, root, rev, kept);
+  const digests = await sourceDigests(
+    exec,
+    root,
     rev,
-    "--",
-    source,
+    kept.filter((source) => !directories.has(source)),
   );
-  if (log.code !== 0) return false;
-  for (const commit of [rev, ...log.stdout.split("\n").filter(Boolean)]) {
-    const then = await sourceDigests(exec, root, commit, [source]);
-    if (then[source] === recorded)
-      return onlyMarkdown(
-        await git(
-          "diff-tree",
-          "-r",
-          "-z",
-          "--name-only",
-          "--no-renames",
-          commit,
-          rev,
-          "--",
-          source,
-        ),
-      );
-  }
-  return false;
+  for (const [source, rest] of directories) digests[source] = rest ?? "-";
+  return digests;
 }
 
 /** How one list of checks differs from another, by id: their order is none. */
@@ -319,7 +274,8 @@ export type ChecksStatus =
  * matches the sources its provenance recorded at `trunk` (the bare
  * repository's default branch when omitted). Drift names each source
  * whose content moved or that appeared or went away. A change of Markdown
- * is no drift, whatever the file's provenance names.
+ * is no drift, but for a directory in a file from before its digest left
+ * Markdown out: that one counts it until the file is written anew.
  */
 export async function checksStatus(
   exec: Exec,
@@ -336,17 +292,15 @@ export async function checksStatus(
   const recorded = read.file.provenance.sources;
   const rev = await resolveTrunk(exec, root, trunk);
   const now = await provenanceDigests(exec, root, rev, Object.keys(recorded));
-  const changed: string[] = [];
-  for (const source of Object.keys(now).sort()) {
-    if (recorded[source] === now[source]) continue;
-    if (
-      rev !== undefined &&
-      recorded[source] !== "-" &&
-      (await movedByMarkdown(exec, root, rev, source, recorded[source]))
-    )
-      continue;
-    changed.push(source);
-  }
+  const moved = Object.keys(now).filter(
+    (source) => recorded[source] !== now[source],
+  );
+  // A file from before has the digest of a directory's whole listing, which
+  // still says that nothing moved in it.
+  const whole = await sourceDigests(exec, root, rev, moved);
+  const changed = moved
+    .filter((source) => recorded[source] !== whole[source])
+    .sort();
   return changed.length
     ? {
         state: "drifted",

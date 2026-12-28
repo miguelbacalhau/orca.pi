@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  type ChecksStatus,
   checksFile,
   checksStatus,
   installChecks,
@@ -17,6 +16,7 @@ import {
   commitFile,
   createBareRepo,
   exec,
+  git,
 } from "../../core/worktree/fixture.ts";
 
 const cleanups: Array<() => void> = [];
@@ -126,53 +126,60 @@ describe(".orca/checks.json", () => {
     expect(await edited()).toBeUndefined();
   });
 
-  it("never drifts by Markdown, in a file from before it was left out either", async () => {
+  it("never drifts by Markdown, whether a directory has any or not", async () => {
+    const bare = layout();
+    commitFile(bare.main, "README.md", "one\n");
+    commitFile(bare.main, "tools/run", "one\n");
+    const file = await installChecks(exec, bare.root, checks, {
+      sources: ["package.json", "README.md", "tools"],
+    });
+    expect(Object.keys(file.provenance.sources)).toEqual([
+      "package.json",
+      "tools",
+    ]);
+    const status = () => checksStatus(exec, bare.root);
+    // The first Markdown of a directory, more of it, and the last that goes.
+    commitFile(bare.main, "README.md", "two\n");
+    commitFile(bare.main, "tools/notes.md", "one\n");
+    expect((await status()).state).toBe("current");
+    git(bare.main, "rm", "-q", "tools/notes.md");
+    git(bare.main, "commit", "-qm", "no notes");
+    expect((await status()).state).toBe("current");
+    // Beside a real change only that one is named, and Markdown that comes or
+    // goes makes of the drift no other one, which would bring back a
+    // dismissed warning.
+    commitFile(bare.main, "tools/run", "two\n");
+    const drifted = await status();
+    expect(drifted).toMatchObject({ state: "drifted", changed: ["tools"] });
+    commitFile(bare.main, "tools/more.md", "one\n");
+    expect(await status()).toEqual(drifted);
+    commitFile(bare.main, "tools/run", "three\n");
+    expect(await status()).not.toEqual(drifted);
+  });
+
+  it("reads a file from before Markdown was left out by the digests that has", async () => {
     const bare = layout();
     commitFile(bare.main, "README.md", "one\n");
     commitFile(bare.main, "tools/notes.md", "one\n");
     commitFile(bare.main, "tools/run", "one\n");
     const sources = ["package.json", "README.md", "tools"];
-    const file = await installChecks(exec, bare.root, checks, { sources });
-    expect(Object.keys(file.provenance.sources)).toEqual([
-      "package.json",
-      "tools",
-    ]);
-    // What an Orca from before wrote: every source, a directory whole.
-    const before = {
-      ...file,
+    write(bare.root, {
       provenance: {
-        ...file.provenance,
+        derivedAt: "2026-11-06T10:00:00.000Z",
         sources: await sourceDigests(exec, bare.root, "main", sources),
       },
-    };
-    expect(before.provenance.sources.tools).not.toBe(
-      file.provenance.sources.tools,
-    );
-    const statuses = async () => {
-      const both: ChecksStatus[] = [];
-      for (const one of [file, before]) {
-        write(bare.root, one);
-        both.push(await checksStatus(exec, bare.root));
-      }
-      return both;
-    };
-    const states = async () => (await statuses()).map(({ state }) => state);
-    expect(await states()).toEqual(["current", "current"]);
+      checks,
+    });
+    const status = () => checksStatus(exec, bare.root);
     commitFile(bare.main, "README.md", "two\n");
+    expect((await status()).state).toBe("current");
+    // Its digest of a directory cannot say what moved there. One warning is
+    // all that comes of it, whatever Markdown follows.
     commitFile(bare.main, "tools/notes.md", "two\n");
-    commitFile(bare.main, "tools/notes.md", "three\n");
-    expect(await states()).toEqual(["current", "current"]);
-    // Beside a real change only that one is named, and more Markdown makes
-    // of the drift no other one, which would bring back a dismissed warning.
-    commitFile(bare.main, "tools/run", "two\n");
-    const drifted = await statuses();
-    for (const status of drifted)
-      expect(status).toMatchObject({ state: "drifted", changed: ["tools"] });
+    const drifted = await status();
+    expect(drifted).toMatchObject({ state: "drifted", changed: ["tools"] });
     commitFile(bare.main, "tools/more.md", "one\n");
-    expect(await statuses()).toEqual(drifted);
-    commitFile(bare.main, "tools/run", "three\n");
-    for (const [i, status] of (await statuses()).entries())
-      expect(status).not.toEqual(drifted[i]);
+    expect(await status()).toEqual(drifted);
   });
 
   it("is invalid when it is not JSON, mismatches the schema, or repeats an id", () => {

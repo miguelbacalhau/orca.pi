@@ -38,15 +38,14 @@ export type {
   SetupStatus,
 } from "./setup.ts";
 export {
-  besideMarkdown,
   CHECK_PROBES,
   candidateBody,
   checkInputs,
+  directoryDigests,
   fingerprint,
   installSetup,
   isMarkdown,
   isStamped,
-  onlyMarkdown,
   parseHeader,
   probeManifest,
   resolveTrunk,
