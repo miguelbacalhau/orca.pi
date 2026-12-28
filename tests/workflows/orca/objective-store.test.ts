@@ -47,6 +47,7 @@ import {
   updatePhase,
   withRecords,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { readSection } from "../../../src/workflows/orca/objective-tools.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
 
@@ -449,6 +450,75 @@ describe("objective storage", () => {
       type: "phase-added",
       data: { id: "P4", source: "loop" },
     });
+  });
+  it("installs a plan that drops a done phase, whose follow-ups go with it", () => {
+    const r = discussed();
+    saveProposal(r, KEY, draft());
+    installPlan(r, KEY, 1);
+    updatePhase(r, KEY, "P1", { state: "active", executor: { kind: "loop" } });
+    const done = updatePhase(r, KEY, "P1", { state: "done", commit: SHA });
+    const left: ReportPhase = {
+      id: "P1",
+      executor: { kind: "loop" },
+      commit: SHA,
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      unresolved: [
+        {
+          id: "a",
+          severity: "low",
+          location: "a.ts",
+          rationale: "Nit",
+          disposition: "open",
+          evidence: "seen",
+        },
+      ],
+      checks: [],
+    };
+    saveReport(r, KEY, { ...loadReport(r, KEY), phases: [left] });
+    expect(loadReport(r, KEY).followUps).toHaveLength(1);
+    const { id: dropped } = saveDecision(r, KEY, {
+      question: "Keep a?",
+      state: "decided",
+      source: "discussion",
+      options: [],
+      decision: "No, drop what P1 did",
+    });
+    const both = phase(2, { requirements: ["R1", "R2"] });
+    const { number } = saveProposal(
+      r,
+      KEY,
+      draft([{ ...done, dropped }, both]),
+    );
+    // The decision is looked at again as it is installed, and never after.
+    const input = {
+      id: dropped,
+      question: "Keep a?",
+      source: "discussion",
+      options: [],
+    };
+    saveDecision(r, KEY, { ...input, state: "deferred" });
+    expect(() => installPlan(r, KEY, number)).toThrow(
+      `P1 cannot be dropped by ${dropped}, which is deferred`,
+    );
+    saveDecision(r, KEY, { ...input, state: "decided", decision: "Drop P1" });
+    installPlan(r, KEY, number);
+    expect(loadReport(r, KEY)).toMatchObject({
+      phases: [left],
+      followUps: [],
+      followUpSequence: 1,
+    });
+    expect(read(r, "phases.md")).toContain(`– dropped by ${dropped}`);
+    expect(read(r, "report.md")).toContain(`· dropped by ${dropped}`);
+    // A model that reads the report is told, and the record has it not.
+    expect(readSection(r, KEY, "report")).toMatchObject({
+      phases: [{ ...left, dropped }],
+    });
+    expect(loadReport(r, KEY).phases).toEqual([left]);
+    saveDecision(r, KEY, { ...input, state: "deferred" });
+    expect(loadPlan(r, KEY)?.phases[0]).toEqual({ ...done, dropped });
   });
   it("saves the report and renders it, numbering follow-ups stably", () => {
     const r = discussed();

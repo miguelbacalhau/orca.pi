@@ -65,9 +65,11 @@ import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 import {
   approvePlan,
+  decision,
   draft,
   phase,
   planApproved,
+  SHA,
 } from "./objective-fixture.ts";
 
 vi.mock("../../../src/workflows/orca/checks.ts", async (original) => {
@@ -1231,6 +1233,47 @@ describe("approvalSummary", () => {
     expect(approvalSummary({ plan })).toBe(
       "P1 Raise the high score · done\nP2 A critical path",
     );
+  });
+  it("says which phases are dropped, and by which decision", () => {
+    const plan = draft([
+      phase(1, { state: "done", commit: SHA, dropped: "D2" }),
+      phase(2, { requirements: ["R1", "R2"] }),
+    ]);
+    expect(approvalSummary({ plan })).toBe(
+      "P1 Create a · dropped by D2\nP2 Create b",
+    );
+    const of = (decisions?: Parameters<typeof approvalDocument>[4]) =>
+      approvalDocument(
+        { number: 3, plan },
+        [],
+        { status: "none" },
+        [],
+        decisions,
+      );
+    expect(
+      of([
+        decision({ id: "D2", question: "Keep a?", decision: "No, drop P1" }),
+      ]),
+    ).toContain(
+      "## Dropped\n\nThis work was finished, and a decision of yours drops it. It stays in the plan as a record. Its checks do not run at the final acceptance, and nothing is judged by it.\n\n- P1 Create a: dropped by D2 (Keep a? → No, drop P1)\n",
+    );
+    expect(
+      approvalDocument({ number: 3, plan: draft() }, [], { status: "none" }),
+    ).not.toContain("Dropped");
+    // One that an earlier plan dropped is history, whatever is decided now.
+    const again = approvalDocument(
+      { number: 4, plan },
+      [],
+      { status: "none" },
+      [],
+      [decision({ id: "D2", question: "Keep a?", decision: "Keep it" })],
+      plan,
+    );
+    expect(again).toContain(
+      "## Dropped earlier\n\nAn earlier plan dropped this finished work, and it stays dropped.\n\n- P1 Create a: dropped by D2\n",
+    );
+    expect(again).not.toContain("Keep it");
+    expect(again).not.toContain("## Dropped\n");
   });
   it("keeps a phase to its line, whatever its title has in it", () => {
     const plan = draft([

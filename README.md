@@ -924,6 +924,17 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     this form and approved the same way. `2`, which only saved a plan, is gone.
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
+  - Finished work you do not want any more is dropped by a decision of yours. Say so in the chat:
+    the decision is recorded, the requirements and design points that fall with it leave the spec,
+    and the next plan marks the phase, as `P2 Export · dropped by D5`. You see that before you
+    approve it. A dropped phase stays in the plan and the report as a record and counts nowhere:
+    its checks do not run at the final acceptance, no fix phase restores it, and `3/4 done` leaves
+    it out. What only it did for a requirement that is still in the spec needs another phase, and
+    the final acceptance runs again. Orca never concludes from a rebase or a missing commit
+    that work was dropped, and a decision it made itself in a build drops none. A dropped phase
+    stays dropped if you change the decision later: the work comes back as a new phase. Dropping
+    a phase takes no code out of the branch by itself. A deliverable that is unverified for good,
+    since a phase was committed with something open, stays so when that phase is dropped.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
 - `/obj stop` stops the running build after its current phase, and says which that is;
   `/obj stop now` stops it at its next checkpoint, and the phase stays active. During final
@@ -1359,7 +1370,8 @@ check for one phase leaves final acceptance responsible for it, and the delivera
 then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
-final acceptance and all completed phases, including ad hoc and fix phases. A check that is red
+final acceptance and all completed phases, including ad hoc and fix phases, but for those a
+decision of yours dropped. A check that is red
 there, and does not fail the way the baseline accepted it to, is run once more on the same tree
 before anything is made of it, since a display asleep or
 a port taken is no fault of the delivery. Green the second time, it passed: the report says that
@@ -1369,7 +1381,7 @@ verifier inspects the result against the objective, its design points and decisi
 
 - An implementer records in its summary what it ran in the running product and what the
   product answered, where the work asks for such a look. The verifier is handed the summaries
-  of every done phase's turns, marked as reported and not proven. A report may support what
+  of every done phase's turns, but for a dropped one, marked as reported and not proven. A report may support what
   only a running product can show. What it says about the code is judged from the code.
 - The verifier has a shell beside the reading tools, and no tool that edits. It does not repeat
   what a report records, unless that looks wrong or incomplete, and does not run the checks

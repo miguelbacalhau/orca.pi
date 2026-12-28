@@ -327,6 +327,20 @@ export const decisionRow = (decision: Decision): string =>
     (decision.state === "decided" && decision.decision) || decision.question,
   )}`;
 
+/** The report, with the decision by which each phase that was dropped was. */
+function withDropped({
+  report,
+  plan,
+}: Pick<ReturnType<typeof loadRecords>, "report" | "plan">) {
+  const by = new Map(plan?.phases.map((p) => [p.id, p.dropped]));
+  return {
+    ...report,
+    phases: report.phases.map((p) => {
+      const dropped = by.get(p.id);
+      return dropped ? { ...p, dropped } : p;
+    }),
+  };
+}
 /** One section of the objective, as the conversation reads it. */
 export function readSection(
   repo: Repository,
@@ -346,7 +360,9 @@ export function readSection(
       };
     }
     case "report":
-      return loadRecords(repo, key).report;
+      // With what the record leaves to the plan: of which phases what it says
+      // is of work that is no part of the delivery any more.
+      return withDropped(loadRecords(repo, key));
     case "research":
       return loadResearch(repo, key) ?? null;
     case "investigations":

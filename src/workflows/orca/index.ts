@@ -95,6 +95,7 @@ import { type ContextDetails, objectiveLines, objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
   designId,
+  keptPhases,
   objectiveKeySchema,
   phaseId,
   saveFailure,
@@ -1078,7 +1079,11 @@ export default function orcaExtension(
             begun: () => {
               objNotice(
                 pi,
-                objectiveLines.planBuilding(title, plan.proposal, plan.phases),
+                objectiveLines.planBuilding(
+                  title,
+                  plan.proposal,
+                  keptPhases(plan),
+                ),
               );
             },
           });

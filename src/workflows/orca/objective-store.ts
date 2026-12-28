@@ -41,6 +41,7 @@ import {
   type JournalEvent,
   type JournalPayload,
   type JournalType,
+  keptPhases,
   type NotRun,
   nextId,
   numberedLists,
@@ -380,7 +381,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     verification: verificationOf(
       plan,
       history,
-      intentDigest(objective, decisions),
+      intentDigest(objective, decisions, plan),
     ),
     spikes: loadSpikes(repo, key),
     lastBuild: lastBuildOf(history),
@@ -829,6 +830,9 @@ export function installPlan(
       phases: plan.phases.map((p) => p.id),
       sequence,
     });
+    // What a phase left for later goes with it.
+    if (keptPhases(plan).length < plan.phases.length)
+      saveReport(repo, key, loadReport(repo, key));
     renderDocuments(repo, key);
     return plan;
   });
@@ -919,8 +923,8 @@ export function addAdHocPhase(
 /**
  * Writes `report.json`. The deliverable only goes down: once unverified, a
  * report saved as verified keeps the first unverification. The follow-ups
- * are recomputed from the phase lines (`refreshFollowUps`), so every writer
- * gets the same numbering.
+ * are recomputed from the lines of the phases that count (`refreshFollowUps`),
+ * so every writer gets the same numbering.
  */
 export function saveReport(
   repo: Repository,
@@ -941,6 +945,7 @@ export function saveReport(
           : {}),
       },
       loadDecisions(repo, key),
+      loadPlan(repo, key),
     ),
     "report",
   );

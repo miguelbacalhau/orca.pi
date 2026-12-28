@@ -3,6 +3,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { LiveAgent } from "../../../src/core/subagents/api.ts";
 import {
+  firstPhase,
   type PanelView,
   renderOverview,
   renderTranscript,
@@ -230,6 +231,28 @@ describe("objective screens", () => {
     expect(short).toContain("D7  Which format?");
     expect(short).not.toContain("D18 · P1: Carry on");
     expect(short).toMatch(/│ … \d+ more +│\n└/);
+  });
+  it("counts no dropped phase, dims its row and begins on another", () => {
+    const [p1, , p3] = objectiveStatus().view.phases;
+    const gone = {
+      ...p1,
+      dropped: true as const,
+      mark: "– dropped by D5",
+    };
+    const done = { ...p3, state: "done" as const, mark: "✓ done ccccccc" };
+    const of = objectiveStatus({ phases: [gone, done] });
+    const { theme, fg } = themeWithSpies();
+    const { lines } = renderOverview(
+      { objective: of },
+      overview,
+      100,
+      HEIGHT,
+      theme,
+    );
+    expect(lines.join("\n")).toContain("phases · 1 of 1 done ─");
+    expect(fg).toHaveBeenCalledWith("dim", "– dropped by D5");
+    expect(firstPhase(of.view)).toBe("P3");
+    expect(firstPhase({ ...of.view, phases: [gone] })).toBe("P1");
   });
   it("stacks the phases, the agents and what is said of the objective, each in a box", () => {
     const text = draw({}, objectivePanel());

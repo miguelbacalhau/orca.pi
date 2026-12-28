@@ -330,6 +330,233 @@ describe("replanning", () => {
       replan([phase(2, { requirements: ["R1", "R2"] })], [done, phase(2)]),
     ).toEqual(["done-changed"]);
   });
+  describe("a done phase that a decision drops", () => {
+    const drops = decision({
+      id: "D2",
+      question: "Keep the export?",
+      decision: "No, drop what P1 did",
+    });
+    const decided = { decisions: [decision(), drops] };
+    const gone = { ...done, dropped: "D2" };
+    /** P2 realizes what P1 did too. */
+    const both = phase(2, { requirements: ["R1", "R2"] });
+    const said = (phases: Phase[], over: Partial<PlanContext> = {}) =>
+      refusals(
+        draft(phases),
+        context({
+          ...decided,
+          previous: installed([done, phase(2)]),
+          ...over,
+        }),
+      ).map((r) => `${r.rule}: ${r.message}`);
+
+    it("gains that one field and changes in nothing else", () => {
+      expect(said([gone, both])).toEqual([]);
+      expect(said([{ ...gone, title: "Renamed" }, both])).toEqual([
+        "done-changed: Done phase P1 must be copied unchanged",
+      ]);
+    });
+    it("never loses the field or has another", () => {
+      const previous = installed([gone, both]);
+      const more = {
+        previous,
+        decisions: [decision(), drops, decision({ id: "D3" })],
+      };
+      expect(said([gone, both], more)).toEqual([]);
+      const kept =
+        "done-changed: P1 was dropped by D2 and must be copied unchanged: to have its work back, plan a new phase";
+      expect(said([done, both], more)).toEqual([kept]);
+      expect(said([{ ...gone, dropped: "D3" }, both], more)).toEqual([kept]);
+      expect(said([both], more)).toEqual([kept]);
+    });
+    it("is dropped by a decided decision of the user's and by no other", () => {
+      const by = (over: Parameters<typeof decision>[0]) =>
+        said([gone, both], {
+          decisions: [decision(), decision({ id: "D2", ...over })],
+        });
+      expect(said([gone, both], { decisions: [decision()] })).toEqual([
+        "dropped-decision: P1 cannot be dropped by D2, which does not exist",
+      ]);
+      expect(by({ state: "deferred", decision: undefined })).toEqual([
+        "dropped-decision: P1 cannot be dropped by D2, which is deferred",
+      ]);
+      expect(by({ state: "open", decision: undefined })).toEqual([
+        "dropped-decision: P1 cannot be dropped by D2, which is open",
+        "open-decision: Decision D2 is open: Which line ending?",
+      ]);
+      const orcas =
+        "dropped-decision: P1 cannot be dropped by D2, which Orca decided in a build: only a decision of the user's drops finished work";
+      const own = { by: "default" as const, behavior: false, instead: [] };
+      expect(by({ own })).toEqual([orcas]);
+      expect(
+        by({
+          source: "final acceptance after P1",
+          why: "Ruled by the user at final acceptance",
+        }),
+      ).toEqual([orcas]);
+    });
+    it("stays dropped whatever became of the decision since", () => {
+      const previous = installed([gone, both]);
+      for (const now of [
+        decision({ id: "D2", state: "deferred", decision: undefined }),
+        decision({ id: "D2", decision: "Keep it after all" }),
+      ])
+        expect(
+          said([gone, both], { previous, decisions: [decision(), now] }),
+        ).toEqual([]);
+    });
+    it("is done, not still to be built, and new under no plan", () => {
+      const only = "only a done phase is marked so";
+      expect(said([done, { ...phase(2), dropped: "D2" }])).toEqual([
+        `phase-state: P2 is pending but dropped by D2: ${only}`,
+        "uncited: Only P2, dropped now, realized requirement R2: another phase has to, unless the requirement goes from the spec: Deliver b.txt",
+      ]);
+    });
+    it("realizes nothing any more: what only it did needs another phase, or goes from the spec", () => {
+      expect(said([gone, phase(2)])).toEqual([
+        "uncited: Only P1, dropped now, realized requirement R1: another phase has to, unless the requirement goes from the spec: Deliver a.txt",
+      ]);
+      const [, r2] = objective().requirements;
+      expect(
+        said([gone, phase(2)], {
+          objective: objective({ requirements: [r2] }),
+        }),
+      ).toEqual([]);
+      const { design } = objective();
+      const cites = { ...gone, design: ["G1"] };
+      expect(uncitedDesign({ design }, { phases: [cites, both] })).toEqual(
+        design,
+      );
+    });
+    it("has none still to be done depend on it, while one that is done may", () => {
+      const after = { dependencies: ["P1"] };
+      expect(said([gone, { ...both, ...after }])).toEqual([
+        "dropped-dependency: P2 depends on P1, which D2 drops",
+      ]);
+      const built = phase(2, {
+        ...after,
+        requirements: ["R1", "R2"],
+        state: "done",
+        commit: SHA,
+      });
+      expect(
+        said([gone, built], { previous: installed([done, built]) }),
+      ).toEqual([]);
+      // One that may not be rewritten yet says what comes first.
+      const held = phase(2, {
+        ...after,
+        requirements: ["R1", "R2"],
+        state: "blocked",
+        blockedOn: "D3",
+      });
+      expect(
+        said([gone, held], {
+          previous: installed([done, held]),
+          decisions: [
+            ...decided.decisions,
+            decision({ id: "D3", state: "open", decision: undefined }),
+          ],
+        }),
+      ).toEqual([
+        "dropped-dependency: P2 depends on P1, which D2 drops, and stays as it is until D3 is decided: decide that before P1 is dropped",
+      ]);
+    });
+    it("leaves no copy of its checks to a fix phase still to be done", () => {
+      const [a1] = done.acceptance;
+      const [a2] = phase(2).acceptance;
+      const fix = phase(3, {
+        source: "verify",
+        requirements: ["R1", "R2"],
+        acceptance: [
+          { ...a1, id: "P3-A1" },
+          { ...a2, id: "P3-A2" },
+        ],
+      });
+      const built = phase(2, { state: "done", commit: SHA });
+      const over = (old: Phase, more: Partial<PlanContext> = {}) => ({
+        previous: installed([done, built, old], { sequence: 3 }),
+        ...more,
+      });
+      const copy =
+        "dropped-copy: P3 still has to pass P3-A1, its copy of a check of P1, which D2 drops";
+      expect(said([gone, built, fix], over(fix))).toEqual([
+        `${copy}: rewrite P3 without it, or leave P3 out when nothing else is left for it`,
+      ]);
+      // Either way goes, and so does the same line as a check of its own.
+      const without = { ...fix, acceptance: [fix.acceptance[1]] };
+      expect(said([gone, built, without], over(fix))).toEqual([]);
+      const own = { ...fix, acceptance: [{ ...a1, id: "P3-mine" }] };
+      expect(said([gone, built, own], over(fix))).toEqual([]);
+      const [, r2] = objective().requirements;
+      expect(
+        said(
+          [gone, built],
+          over(fix, { objective: objective({ requirements: [r2] }) }),
+        ),
+      ).toEqual([]);
+      // An attempted one is never left out.
+      const tried = { ...fix, executor: { kind: "loop" as const } };
+      expect(said([gone, built, tried], over(tried))).toEqual([
+        `${copy}: rewrite P3 without it. It was attempted, so it stays in the plan with a check of its own`,
+      ]);
+      expect(
+        said(
+          [gone, built, { ...without, executor: tried.executor }],
+          over(tried),
+        ),
+      ).toEqual([]);
+      // One that may not be rewritten yet says what the user decides first.
+      const held: Phase = { ...tried, state: "blocked", blockedOn: "D3" };
+      const open = decision({ id: "D3", state: "open", decision: undefined });
+      expect(
+        said(
+          [gone, built, held],
+          over(held, { decisions: [...decided.decisions, open] }),
+        ),
+      ).toEqual([
+        `${copy}, and stays as it is until D3 is decided: decide that before P1 is dropped`,
+      ]);
+      // A done one keeps its copy, which is held against no check any more.
+      const over3 = { ...fix, state: "done" as const, commit: SHA };
+      const checks = [{ ...a1, id: "P3-A1", command: "other" }];
+      expect(said([gone, built, over3], over(over3, { checks }))).toEqual([]);
+      expect(said([done, built, over3], over(over3, { checks }))).toHaveLength(
+        1,
+      );
+    });
+    it("lets a phase build on a done one that was built on it", () => {
+      const built = phase(2, {
+        dependencies: ["P1"],
+        requirements: ["R1", "R2"],
+        state: "done",
+        commit: SHA,
+      });
+      const next = phase(3, { dependencies: ["P2"] });
+      expect(
+        said([gone, built, next], { previous: installed([done, built]) }),
+      ).toEqual([]);
+    });
+    it("leaves something to deliver, and gives its id to no other", () => {
+      expect(
+        said([gone], {
+          previous: installed([done]),
+          objective: objective({ requirements: [] }),
+        }),
+      ).toEqual([
+        "nothing-left: Every phase is dropped, so nothing is left to deliver",
+      ]);
+      expect(
+        said([gone, both, phase(4, { requirements: ["R1"] })]).map(
+          (line) => line.split(":")[0],
+        ),
+      ).toEqual(["id-sequence"]);
+    });
+    it("has its checks held against the repository's no more", () => {
+      const checks = [{ ...done.acceptance[0], command: "other" }];
+      expect(said([gone, both], { checks })).toEqual([]);
+      expect(said([done, both], { checks })).toHaveLength(1);
+    });
+  });
   it("copies active phases unchanged", () => {
     const active = phase(2, {
       state: "active",

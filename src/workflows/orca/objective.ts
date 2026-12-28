@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type Static, type TSchema, Type } from "typebox";
 import {
   assertVersion,
+  type Command,
   commandSchema,
   declineSchema,
   identifier,
@@ -538,6 +539,13 @@ export const phaseSchema = Type.Object(
       Type.Literal("verify"),
     ]),
     commit: Type.Optional(sha),
+    /**
+     * The decision of the user's that dropped it once it was done. It stays in
+     * the plan as a record, and nothing counts it (`keptPhases`): what it
+     * built is no part of the delivery. Only a plan sets it, and none takes it
+     * back, whatever becomes of the decision.
+     */
+    dropped: Type.Optional(decisionId),
     blockedOn: Type.Optional(decisionId),
     retryDecision: Type.Optional(decisionId),
     executor: Type.Optional(executorSchema),
@@ -545,6 +553,68 @@ export const phaseSchema = Type.Object(
   { additionalProperties: false },
 );
 export type Phase = Static<typeof phaseSchema>;
+/** The phases that count: all but those a decision dropped once they were done. */
+export const keptPhases = <P extends Pick<Phase, "dropped">>(
+  plan: { phases: readonly P[] } | undefined,
+): P[] => (plan?.phases ?? []).filter((p) => p.dropped === undefined);
+/** The id that a fix phase gives its copy of the command `id`. */
+export const copyId = (phase: string, id: string): string =>
+  `${phase}-${id}`.slice(0, 100);
+/**
+ * The dropped phase that alone asked for `command` of `phase`, or undefined
+ * while it counts. A fix phase's command is a copy when it runs what an
+ * earlier one does and has the id that `copyId` makes of that one's: it counts
+ * as what it was copied from does, a copy of a copy too. A command that only
+ * runs the same is the phase's own. One of `checks`, the repository's, or of
+ * the plan's final ones counts whatever is dropped.
+ */
+export function droppedOrigin(
+  plan: Pick<PlanDraft, "phases" | "finalAcceptance">,
+  phase: Phase,
+  command: Command,
+  checks: readonly Command[],
+): Phase | undefined {
+  const runs = (c: Command) => JSON.stringify([c.command, c.args]);
+  const copied =
+    phase.source !== "verify"
+      ? []
+      : [
+          ...[...checks, ...plan.finalAcceptance].map((c) => ({
+            command: c,
+            phase: undefined,
+          })),
+          ...plan.phases
+            .filter((p) => idNumber(p.id) < idNumber(phase.id))
+            .flatMap((p) =>
+              p.acceptance.map((c) => ({ command: c, phase: p })),
+            ),
+        ].filter(
+          (c) =>
+            copyId(phase.id, c.command.id) === command.id &&
+            runs(c.command) === runs(command),
+        );
+  if (!copied.length) return phase.dropped ? phase : undefined;
+  const origins = copied.map(
+    (c) => c.phase && droppedOrigin(plan, c.phase, c.command, checks),
+  );
+  return origins.includes(undefined) ? undefined : origins[0];
+}
+/**
+ * The acceptance of `phase` that still counts: nothing of a dropped phase, nor
+ * a fix phase's copy of it. Whatever takes acceptance as running, or as
+ * evidence, goes by this.
+ */
+export const countedAcceptance = (
+  plan: Pick<PlanDraft, "phases" | "finalAcceptance">,
+  phase: Phase,
+  checks: readonly Command[],
+): Command[] =>
+  phase.dropped
+    ? []
+    : phase.acceptance.filter((c) => !droppedOrigin(plan, phase, c, checks));
+/** The ids of the others. */
+const droppedIds = (plan: Pick<PlanDraft, "phases"> | undefined): string[] =>
+  (plan?.phases ?? []).flatMap((p) => (p.dropped === undefined ? [] : [p.id]));
 
 /** A plan's constraint or direction entry, restated for the codebase, citing C* and D*. A design point binds through the phases that cite it, never plan-wide. */
 const citedSchema = Type.Object(
@@ -572,8 +642,8 @@ export const planDraftSchema = Type.Object(draftProperties, {
 export type PlanDraft = Static<typeof planDraftSchema>;
 /**
  * `plan.json`: the installed plan. `proposal` names the proposal it was
- * installed from; `sequence` is the highest phase number ever given, so a
- * dropped phase's id is never given again. `designDigests` holds, for every
+ * installed from; `sequence` is the highest phase number ever given, so the
+ * id of one that a plan leaves out is never given again. `designDigests` holds, for every
  * phase, a digest of each design point it cites as the point read when the
  * phase was last planned (installed, or added ad hoc): what `staleDesign`
  * compares the spec against.
@@ -1056,12 +1126,14 @@ export function takenFollowUps(
  * The report's follow-ups recomputed from its phase lines and its final acceptance: one per
  * candidate, keeping the id it already had (by `source`), new ones past
  * every id ever given. A follow-up whose finding went away (its phase was
- * built again) goes, unless a decision took it.
+ * built again, or `plan` has it dropped) goes, unless a decision took it.
  */
 export function refreshFollowUps(
   report: ObjectiveReport,
   decisions: readonly Decision[],
+  plan?: Pick<InstalledPlan, "phases">,
 ): ObjectiveReport {
+  const dropped = droppedIds(plan);
   const given = Math.max(
     report.followUpSequence ?? 0,
     0,
@@ -1073,7 +1145,9 @@ export function refreshFollowUps(
   const next: FollowUp[] = [];
   const seen = new Set<string>();
   for (const candidate of [
-    ...report.phases.flatMap(followUpCandidates),
+    ...report.phases
+      .filter((p) => !dropped.includes(p.id))
+      .flatMap(followUpCandidates),
     ...minorFollowUps(report.final),
   ]) {
     if (seen.has(candidate.source)) continue;
@@ -1392,7 +1466,8 @@ export function nextPhaseId(plan: InstalledPlan | undefined): string {
 
 /**
  * Field consistency for one phase's state: done has a commit, blocked a
- * decision, active an executor; nothing carries another state's field.
+ * decision, active an executor; nothing carries another state's field, and
+ * only what is done can be dropped.
  * Empty when consistent.
  */
 export function phaseStateProblems(phase: Phase): string[] {
@@ -1401,6 +1476,10 @@ export function phaseStateProblems(phase: Phase): string[] {
     problems.push(`${phase.id} is done without a commit`);
   if (phase.state !== "done" && phase.commit)
     problems.push(`${phase.id} is ${phase.state} but carries a commit`);
+  if (phase.state !== "done" && phase.dropped)
+    problems.push(
+      `${phase.id} is ${phase.state} but dropped by ${phase.dropped}: only a done phase is marked so`,
+    );
   if (phase.state === "blocked" && !phase.blockedOn)
     problems.push(`${phase.id} is blocked on no decision`);
   if (phase.state !== "blocked" && phase.blockedOn)
@@ -1611,11 +1690,17 @@ export function objectiveState(facts: StateFacts): ObjectiveState {
  * held to; open and deferred decisions, which bind nothing yet; a decision's
  * question, options and why, which explain it; and the rulings on a failed
  * final acceptance, which are how one was settled, not what it judges.
+ *
+ * The phases of `plan` that a decision dropped are part of it: they are no
+ * part of the delivery, so what was accepted with them is another one. A plan
+ * without any adds nothing.
  */
 export function intentDigest(
   objective: Objective,
   decisions: readonly Decision[],
+  plan?: Pick<InstalledPlan, "phases">,
 ): string {
+  const dropped = droppedIds(plan);
   // Tuples, field by field: how a record's keys happen to be ordered on
   // disk is no part of the intent.
   return sha256([
@@ -1627,6 +1712,7 @@ export function intentDigest(
     decisions
       .filter((d) => d.state === "decided" && !settlesNothing(d))
       .map((d) => [d.id, d.decision]),
+    ...(dropped.length ? [dropped] : []),
   ]);
 }
 /**

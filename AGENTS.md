@@ -154,6 +154,20 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   digest of the intent it judged (`intentDigest`), and verification is pending again once
   the intent is another. `evidence` on a decision or a design point is in neither digest
   nor the execution spec.
+- A done phase may be `dropped`: the id of the decision of the user's by which its work is no
+  part of the delivery. Only a plan sets it, approved like any other (`validatePlan` lets a done
+  phase gain that one field, by a decided decision that is not `own`, and never lose or change
+  it), and nothing infers it from git. The phase stays in `plan.json` as a record. What
+  counts phases, or goes by what they realize, promise or said, goes by `keptPhases`, and what
+  only asks whether anything is still to be built goes by the state, which stays `done`. What
+  takes a phase's acceptance as running or as evidence goes by `countedAcceptance`, which leaves
+  out a fix phase's copy of a dropped phase's command, told by the id `copyId` gave it and by what it
+  runs; a fix phase still to be done may not keep one, and does not start with one that the
+  repository's checks asked for too until they lost it (`copyStop`). No
+  phase still to be done depends directly on a dropped one. Through a done phase that stays it may:
+  that one's work stays, and a refusal would leave no way to plan on it. `intentDigest` has the dropped ids, so a plan that
+  drops one makes the final acceptance pending. Nothing reads the decision again once the plan is
+  installed: reopened or changed, it brings no phase back, and the work comes back as a new phase.
 - No legacy shapes. Bump `VERSION` in `contracts.ts` for an incompatible record (and
   `GENERATION` in `loop.ts` for an attempt): one of another version is refused by name and
   never migrated or read leniently. Remove a dead field or name; do not keep a shim. An event

@@ -165,6 +165,38 @@ describe("objective documents", () => {
     ])
       expect(text).not.toMatch(/Decided for you|ast build/);
   });
+  it("says of a dropped phase which decision dropped it, and counts it apart", () => {
+    const done = { state: "done", commit: SHA } as const;
+    const gone = phase(2, { ...done, dropped: "D5" });
+    expect(phaseMark(gone)).toBe("– dropped by D5");
+    const plan = installed([phase(1, done), gone]);
+    expect(renderPhases(plan)).toContain(
+      "## Phases\n\n1 phases: 1 done, 1 dropped.\n",
+    );
+    const line = (id: string) => ({
+      id,
+      executor: { kind: "loop" as const },
+      commit: SHA,
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      unresolved: [],
+      checks: [],
+    });
+    const report = { ...emptyReport(), phases: [line("P1"), line("P2")] };
+    const sources = { objective: objective(), decisions: [decision()], plan };
+    const text = renderReport(report, sources);
+    expect(text).toContain("### P1 Create a (loop) bbbbbbb\n");
+    expect(text).toContain(
+      "### P2 Create b (loop) bbbbbbb · dropped by D5\n\nNo part of the delivery: what is below is of the work as it was built.\n",
+    );
+    const verification = { pending: true };
+    const digest = renderDigest({ ...sources, verification }, "verify");
+    expect(digest).toContain("Phases: 1/1 done, 1 dropped\n");
+    expect(digest).toContain("  P2 Create b · – dropped by D5\n");
+    expect(digest).toContain("Final acceptance: has not run yet");
+  });
   it("marks each phase's state as the surfaces do", () => {
     expect(phaseMark(phase(1, { state: "done", commit: SHA }))).toBe(
       "✓ done bbbbbbb",

@@ -257,6 +257,31 @@ describe("agent instructions", () => {
     expect(review).toContain("alone it never widens the scope");
   });
 
+  it("has a finished phase dropped by the user's decision alone, never by what git has", () => {
+    for (const said of [
+      "Copy every done and active phase exactly, every field. One thing may change in a done phase",
+      "set `dropped` on it to the id of that decision, and change nothing else",
+      "A decision with `own` is Orca's and never drops one",
+      "never set it because code or a commit is missing, because the branch was rebased, or because the phase looks superseded",
+      "A phase that has `dropped` already is copied with it",
+      "What only it realized and the spec still asks for needs another phase",
+    ])
+      expect(planner).toContain(said);
+    expect(planner).toContain(
+      "may have a copy of one of its acceptance commands, `P4-A2` for `A2`: rewrite that phase without it",
+    );
+    expect(review).toContain("A done phase dropped wrongly");
+    expect(review).toContain(
+      "Judge only what this proposal adds to `installed`",
+    );
+    expect(review).toContain(
+      "A phase that has `dropped` in `installed` stays dropped whatever its decision says now, and is no finding",
+    );
+    expect(
+      review.split("critical or high only for")[1]?.split("medium or low")[0],
+    ).toContain("a done phase dropped wrongly");
+  });
+
   it("distinguishes an audit from a validated plan and asks for evidence of gaps", () => {
     expect(review).toContain(
       "In a plan review, validation has already checked",

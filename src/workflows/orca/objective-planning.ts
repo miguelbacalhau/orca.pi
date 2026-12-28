@@ -10,7 +10,7 @@ import { errorMessage } from "../../core/notice/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { projectCommands, readChecks } from "./checks.ts";
 import { type Finding, identifier } from "./contracts.ts";
-import { renderPhases } from "./documents.ts";
+import { droppedBy, phaseCounts, renderPhases } from "./documents.ts";
 import {
   citedSpikes,
   type Decision,
@@ -42,6 +42,7 @@ import {
   installPlan,
   journal,
   journalEvents,
+  loadDecisions,
   loadObjective,
   loadPlan,
   loadProposal,
@@ -229,7 +230,7 @@ const REFUSED =
 const REVISE =
   "The plan review found critical or high problems in `previousPlan`. Address or rebut each finding (a rebuttal is a risks entry naming the finding and why it stands); weigh the medium and low ones. Write the whole plan again. This revision is final: it is not reviewed again.";
 const REVIEW =
-  "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged. `spikes`, when given, is reference data as its `note` says: a spike sets no requirement and no design, and a plan is held to the spec for those, but what a spike found about how to measure is evidence that acceptance goes by. A plan that would pass off what a spike only faked as the real thing, where the spec asks for the real thing, is a finding. Report findings; none when the plan holds.";
+  "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged, but for a done one that a decision of the user's drops now (`dropped`). One that has `dropped` in `installed` already is history, whatever its decision says now. `spikes`, when given, is reference data as its `note` says: a spike sets no requirement and no design, and a plan is held to the spec for those, but what a spike found about how to measure is evidence that acceptance goes by. A plan that would pass off what a spike only faked as the real thing, where the spec asks for the real thing, is a finding. Report findings; none when the plan holds.";
 
 /** What a proposal is made for: when any of it is another, the proposal is out of date. */
 const planIdentity = (
@@ -372,6 +373,8 @@ export function presentedPlan(
     findings,
     revision,
     uncitedDesign(objective, proposal.plan),
+    loadDecisions(repo, key),
+    loadPlan(repo, key),
   );
   // A revision that was refused leaves what the review found as it was: the
   // title says so, since the phases alone look ready to build.
@@ -384,11 +387,11 @@ export function presentedPlan(
   const found = unresolved
     ? ` · ! ${unresolved} unresolved serious finding${unresolved === 1 ? "" : "s"}`
     : "";
-  const { length } = proposal.plan.phases;
+  const { total, dropped } = phaseCounts(proposal.plan.phases);
   return {
     title: `Plan for ${objective.title}${found}`,
     // In the objective's own chat, which knows what it is for.
-    asks: `Plan ${presented.proposal} · ${length} phase${length === 1 ? "" : "s"}${found} · build it?`,
+    asks: `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${found} · build it?`,
     summary: approvalSummary(proposal),
     details,
   };
@@ -860,6 +863,10 @@ export function approvalDocument(
   revision: Revision,
   /** The design points no phase of the proposal cites (`uncitedDesign`). */
   uncited: readonly DesignPoint[] = [],
+  /** The objective's, for what each one that drops a phase now says. */
+  decisions: readonly Decision[] = [],
+  /** The installed plan: what it has dropped already is history. */
+  installed?: Pick<InstalledPlan, "phases">,
 ): string {
   const lines = findings.map(findingLine).join("\n");
   const review =
@@ -875,23 +882,41 @@ export function approvalDocument(
   const unbound = uncited.length
     ? `\n\n## In the spec, in no phase\n\nNo phase cites these design points, so no phase is held to them. That is fine if they need no work; otherwise write what is missing.\n\n${uncited.map((g) => `- ${g.id}: ${g.title}`).join("\n")}`
     : "";
-  return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}${unbound}\n\n## Review\n\n${review}\n`;
+  const earlier = proposal.plan.phases.filter(
+    (p) =>
+      p.dropped &&
+      installed?.phases.some((old) => old.id === p.id && old.dropped),
+  );
+  const gone = proposal.plan.phases.flatMap((p) => {
+    if (!p.dropped || earlier.includes(p)) return [];
+    const by = decisions.find((d) => d.id === p.dropped);
+    return `- ${p.id} ${p.title}: ${droppedBy(p)}${by ? ` (${by.question} → ${by.decision ?? "open again"})` : ""}`;
+  });
+  const dropped = gone.length
+    ? `\n\n## Dropped\n\nThis work was finished, and a decision of yours drops it. It stays in the plan as a record. Its checks do not run at the final acceptance, and nothing is judged by it.\n\n${gone.join("\n")}`
+    : "";
+  // Without what the decision says: that may be another thing by now.
+  const before = earlier.length
+    ? `\n\n## Dropped earlier\n\nAn earlier plan dropped this finished work, and it stays dropped.\n\n${earlier.map((p) => `- ${p.id} ${p.title}: ${droppedBy(p)}`).join("\n")}`
+    : "";
+  return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}${dropped}${before}${unbound}\n\n## Review\n\n${review}\n`;
 }
 
 /**
  * What the chat shows of a plan before it is expanded: its phases, a line
- * each, with the title as plain text, whatever it has in it. The review and
+ * each, with the title as plain text, whatever it has in it, and which of them
+ * is done or was dropped, by which decision. The review and
  * everything else are in the whole document.
  */
 export function approvalSummary({ plan }: Pick<Proposal, "plan">): string {
   return plan.phases
-    .map(({ id, title, state }) => {
+    .map(({ id, title, state, dropped }) => {
       // It is drawn as Markdown: nothing of a title may open what another closes.
       const plain = title
         .replace(/\s+/g, " ")
         .trim()
         .replace(/[\\`*_~\]<>|#$]/g, "\\$&");
-      return `${id} ${plain}${state === "done" ? " · done" : ""}`;
+      return `${id} ${plain}${dropped ? ` · ${droppedBy({ dropped })}` : state === "done" ? " · done" : ""}`;
     })
     .join("\n");
 }

@@ -7,6 +7,7 @@ import {
   type InstalledPlan,
   intermittentAt,
   intermittentOf,
+  keptPhases,
   notRunAt,
   type Objective,
   type ObjectiveReport,
@@ -226,11 +227,30 @@ export function renderDecisions(decisions: readonly Decision[]): string {
   ].join("\n");
 }
 
+/** `dropped by D5`, of a phase that a decision dropped. */
+export const droppedBy = ({ dropped }: Pick<Phase, "dropped">): string =>
+  `dropped by ${dropped}`;
+/** How many of `phases` are done, and beside them how many were dropped. */
+export function phaseCounts(phases: readonly Phase[]): {
+  done: number;
+  total: number;
+  /** `, 1 dropped`, or nothing. */
+  dropped: string;
+} {
+  const kept = keptPhases({ phases });
+  const dropped = phases.length - kept.length;
+  return {
+    done: kept.filter((p) => p.state === "done").length,
+    total: kept.length,
+    dropped: dropped ? `, ${dropped} dropped` : "",
+  };
+}
 export function executorLabel(executor: Executor): string {
   return executor.kind;
 }
-/** A phase's row mark: `✓ done <sha>`, `● active`, `◌ pending`, `✕ blocked on D7`. */
+/** A phase's row mark: `✓ done <sha>`, `– dropped by D5`, `● active`, `◌ pending`, `✕ blocked on D7`. */
 export function phaseMark(phase: Phase): string {
+  if (phase.dropped) return `– ${droppedBy(phase)}`;
   switch (phase.state) {
     case "done":
       return `✓ done${phase.commit ? ` ${short(phase.commit)}` : ""}`;
@@ -270,6 +290,7 @@ export function renderPhases(
     "installedAt" in plan
       ? `Installed ${plan.installedAt} from proposal ${plan.proposal}.\n`
       : "Proposed; not installed.\n";
+  const counts = phaseCounts(plan.phases);
   const cited = (entries: PlanDraft["constraints"]) =>
     list(entries.map((e) => `${e.text} (${e.cites.join(", ")})`));
   return [
@@ -277,7 +298,7 @@ export function renderPhases(
     header,
     section(
       "Phases",
-      `${plan.phases.length} phases: ${plan.phases.filter((p) => p.state === "done").length} done.\n\n${plan.phases.map(renderPhase).join("\n\n")}`,
+      `${counts.total} phases: ${counts.done} done${counts.dropped}.\n\n${plan.phases.map(renderPhase).join("\n\n")}`,
     ),
     section("Interfaces", list(plan.interfaces)),
     section("Constraints", cited(plan.constraints)),
@@ -397,9 +418,19 @@ export function renderReport(
   const intermittent =
     settled || assessed || named ? intermittentAt(verification) : undefined;
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
+  const gone = new Map(
+    (plan?.phases ?? []).flatMap((p) =>
+      p.dropped ? [[p.id, droppedBy(p)] as const] : [],
+    ),
+  );
   const phases = report.phases.map((p) => {
     return [
-      `### ${p.id}${title.has(p.id) ? ` ${title.get(p.id)}` : ""} (${executorLabel(p.executor)})${p.commit ? ` ${short(p.commit)}` : ""}`,
+      `### ${p.id}${title.has(p.id) ? ` ${title.get(p.id)}` : ""} (${executorLabel(p.executor)})${p.commit ? ` ${short(p.commit)}` : ""}${gone.has(p.id) ? ` · ${gone.get(p.id)}` : ""}`,
+      ...(gone.has(p.id)
+        ? [
+            "No part of the delivery: what is below is of the work as it was built.",
+          ]
+        : []),
       `Decisions: ${p.decisions.join(", ") || "none"}`,
       `Review rounds: ${p.rounds} · fix turns: ${p.repairs}${
         p.implementer
@@ -533,7 +564,7 @@ export function renderDigest(
       : "";
   const open = decisions.filter((d) => d.state === "open");
   const phases = plan?.phases ?? [];
-  const done = phases.filter((p) => p.state === "done").length;
+  const { done, total, dropped } = phaseCounts(phases);
   return [
     `${objective.title} · ${state}`,
     `${objective.branch} from ${objective.base.ref} (${short(objective.base.commit)}) · ${objective.worktree}`,
@@ -549,7 +580,7 @@ export function renderDigest(
     ...open.map((d) => `  ${d.id}: ${d.question}`),
     ...(spikes.length ? [`Spikes: ${spikes.map(spikeMark).join(", ")}`] : []),
     plan
-      ? `Phases: ${done}/${phases.length} done`
+      ? `Phases: ${done}/${total} done${dropped}`
       : "Phases: no plan installed",
     ...phases.map(
       (p) => `  ${p.id} ${p.title} · ${marks?.get(p.id) ?? phaseMark(p)}`,
@@ -557,7 +588,7 @@ export function renderDigest(
     ...(plan ? staleDesign(plan, objective.design) : []).map(
       (s) => `  ${staleDesignLine(s)}: replan`,
     ),
-    ...(verification && phases.length > 0 && done === phases.length
+    ...(verification && total > 0 && done === total
       ? [
           `Final acceptance: ${verificationLine(verification)}`,
           ...[notRunAt(verification) ?? []].flat(),

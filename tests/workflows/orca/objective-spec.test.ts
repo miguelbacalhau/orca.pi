@@ -150,6 +150,49 @@ describe("objective spec", () => {
       "Which line ending? → LF (The repository uses LF)",
     );
   });
+  it("proves and judges nothing by a phase that was dropped", () => {
+    const done = { state: "done", commit: "c".repeat(40) } as const;
+    const spec = (dropped?: string) =>
+      verificationSpec(
+        objective(),
+        [decision()],
+        installed([
+          phase(1, done),
+          phase(2, { ...done, ...(dropped ? { dropped } : {}) }),
+          phase(3, { ...done, requirements: ["R2"] }),
+        ]),
+        checks,
+      );
+    const ids = (of: ReturnType<typeof spec>) => [
+      of.items.map((i) => i.id),
+      of.requirements[1].acceptanceIds,
+    ];
+    expect(ids(spec())).toEqual([
+      ["P1", "P2", "P3"],
+      ["A2", "A3"],
+    ]);
+    expect(ids(spec("D2"))).toEqual([["P1", "P3"], ["A3"]]);
+    // Nor by the copy of its command that a fix phase kept.
+    const [a2] = phase(2).acceptance;
+    const own = { ...a2, id: "P3-mine" };
+    const fixed = verificationSpec(
+      objective(),
+      [decision()],
+      installed([
+        phase(1, done),
+        phase(2, { ...done, dropped: "D2" }),
+        phase(3, {
+          ...done,
+          source: "verify",
+          requirements: ["R2"],
+          acceptance: [{ ...a2, id: "P3-A2" }, own],
+        }),
+      ]),
+      checks,
+    );
+    expect(ids(fixed)).toEqual([["P1", "P3"], ["P3-mine"]]);
+    expect(fixed.items[1].acceptance).toEqual([own]);
+  });
   it("reads the objective as the brief verification judges against", () => {
     const brief = objectiveBrief(objective());
     // Under the ids the spec cites, whatever was removed before them.

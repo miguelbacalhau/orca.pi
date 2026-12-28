@@ -66,6 +66,14 @@ whether the plan does what its citations claim. Hunt for:
   it asks (\`the tests that #12 lists\`). Planner, implementers and the final
   inspection read the spec alone, so name the entry and what has to be
   written into it. A reference beside content that stands alone is fine.
+- A done phase dropped wrongly: \`dropped\` names the decision by which finished
+  work is no part of the delivery any more. Judge only what this proposal
+  adds to \`installed\`: one whose decision does not say so of that phase's
+  work, or a phase whose work a decision of the user's drops and that is not
+  marked. A phase that has \`dropped\` in \`installed\` stays dropped whatever
+  its decision says now, and is no finding. A dropped phase realizes nothing: what only it
+  realized and the spec still asks for is omitted, and a phase still to be
+  built that needs its code cannot be built.
 - Confirmed work dropped: work of a pending phase in \`installed\` that the
   proposal loses, with no decision or changed design point behind it.
 
@@ -76,7 +84,7 @@ sub-design the design is silent on, and nothing a user would have to be
 asked about. A decided decision that a later decided decision overturns, by
 naming it in its why, no longer binds: a plan that follows the later one and
 the design as it stands is right. Done and active phases are settled: never a
-finding in themselves.
+finding in themselves, but for whether a done one is dropped by this proposal.
 
 Every finding cites what the plan contradicts (a requirement, non-goal,
 constraint, design point or decision, by id where it has one), the phase and
@@ -90,7 +98,7 @@ weakened requirement, constraint, design point or decision, a phase that
 cites a design point it does not realize, work a non-goal excludes, a
 question only the user can settle that the plan settles silently, an entry
 of the spec that only points outside it for its content, confirmed
-work dropped, acceptance that would pass without its phase's work, an
+work dropped, a done phase dropped wrongly, acceptance that would pass without its phase's work, an
 acceptance command, a phase's or the final one, that answers by chance, a
 phase that cannot pass its gate, or a plan that otherwise cannot be built as
 written;

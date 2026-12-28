@@ -67,16 +67,19 @@ import {
   Decisions,
   type Made,
 } from "./decisions.ts";
-import { commandLine, commandRun } from "./documents.ts";
+import { commandLine, commandRun, droppedBy } from "./documents.ts";
 import { objectiveLines, objNotice, objNoticed, objShown } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
   type BaselineEntry,
   citedSpikes,
+  copyId,
+  countedAcceptance,
   type Decision,
   type DesignPoint,
   degrade,
+  droppedOrigin,
   type Ended,
   type Executor,
   type FinalFindings,
@@ -85,6 +88,7 @@ import {
   intermittentLine,
   isPhaseRuling,
   isVerifyRuling,
+  keptPhases,
   nextPhaseId,
   notRunLine,
   type Phase,
@@ -415,6 +419,29 @@ export function staleStop(
 }
 
 /**
+ * Why the next phase does not start, or undefined: it is pending and has a copy
+ * of a command that only a dropped phase asks for now. The plan was good while
+ * the repository had that check too (`droppedOrigin`). One that is in progress
+ * goes on under the contract that its attempt froze.
+ */
+export function copyStop(
+  plan: InstalledPlan,
+  checks: readonly Command[],
+  until?: string,
+): NeedsPlan | undefined {
+  const next = nextPhase(plan, until);
+  if (next?.state !== "pending") return undefined;
+  for (const c of next.acceptance) {
+    const from = droppedOrigin(plan, next, c, checks);
+    if (from)
+      return new NeedsPlan(
+        `${next.id} still has to pass ${c.id}, its copy of a check of ${from.id}, which was ${droppedBy(from)}, and .orca/checks.json does not have that check any more`,
+      );
+  }
+  return undefined;
+}
+
+/**
  * Why the loop cannot start on these records, or undefined: an archived
  * objective, no installed plan, a phase another executor holds, an open
  * decision no phase was blocked on, a blocked phase whose decision is settled
@@ -523,12 +550,14 @@ export function untilRefusal(
  * phase of them, or one that is not still to build.
  */
 function targetRefusal(
-  phases: readonly Pick<Phase, "id" | "state" | "blockedOn">[],
+  phases: readonly Pick<Phase, "id" | "state" | "blockedOn" | "dropped">[],
   until: string | undefined,
 ): Error | undefined {
   if (until === undefined) return undefined;
   const target = phases.find((p) => p.id === until);
   if (!target) return new Error(`No phase ${until} in the plan`);
+  if (target.dropped)
+    return new Error(`${target.id} was dropped by ${target.dropped}`);
   if (target.state === "done") return new Error(`${target.id} is already done`);
   if (target.state === "blocked")
     return new Error(`${target.id} is blocked on ${target.blockedOn}`);
@@ -551,6 +580,8 @@ export function adHocRefusal(
   records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
   fields: AdHocPhase,
   residue: ReadonlySet<string>,
+  /** The repository's, which a fix phase may have copies of. */
+  checks: readonly Command[],
   source: "loop" | "verify" = "loop",
 ): string | undefined {
   const { plan: current } = records;
@@ -578,6 +609,7 @@ export function adHocRefusal(
     previous: current,
     residue,
     adHoc: id,
+    checks,
   });
   return verdict.ok ? undefined : sayRefusals(verdict.refusals);
 }
@@ -1196,7 +1228,7 @@ export function builderReports(
   // shows. The attempt's own journal says it, written with the turn.
   const last = (turns: readonly { at: string }[]) =>
     Date.parse(turns.at(-1)?.at ?? "") || 0;
-  const found = plan.phases
+  const found = keptPhases(plan)
     .flatMap((phase) => {
       const turns = phase.state === "done" ? said(phase.id) : [];
       return turns.length ? [{ phase, turns }] : [];
@@ -1294,6 +1326,7 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
   try {
     const waitsFor = checksAwaited(repo, key);
     const now = { ...silent, ...(waitsFor === undefined ? {} : { waitsFor }) };
+    // All of them: the number is read beside the id of one.
     phases = loadPlan(repo, key)?.phases ?? [];
     // An archive holds the lock too, for a moment, with nothing to build.
     if (phases.length === 0) return undefined;
@@ -2046,7 +2079,8 @@ function phaseWorkflow(run: PhaseRun) {
       };
       const policy: ReviewPolicy = {
         // Not by its commit, which a rebase replaces and a merge covers.
-        deliveredBefore: plan.phases.some((p) => p.state === "done"),
+        // Nor by one that was dropped, which the branch need not have.
+        deliveredBefore: keptPhases(plan).some((p) => p.state === "done"),
         proven,
         ...("commit" in base ? { base: base.commit } : {}),
         rule,
@@ -2319,7 +2353,7 @@ function finalContract(
       checks,
     ),
     item: null,
-    intent: intentDigest(records.objective, records.decisions),
+    intent: intentDigest(records.objective, records.decisions, records.plan),
     ...(paths.length ? { paths: Object.fromEntries(paths) } : {}),
   };
 }
@@ -2387,7 +2421,8 @@ function acceptedFinally(
  * phase's acceptance repeats the commands it restores, so only those of its
  * commands nothing else runs are added. A final check in `notRun`
  * (`unchangedChecks`) is left out; none of those has the line of a command
- * that runs.
+ * that runs. What a dropped phase promised is asked of nothing: neither its
+ * own acceptance runs, nor a fix phase's copy of it.
  */
 export function finalCommands(
   options: Pick<RunOptions, "checks" | "finalChecks">,
@@ -2407,12 +2442,14 @@ export function finalCommands(
   for (const c of options.checks) add(c);
   for (const c of options.finalChecks)
     if (!notRun.some((left) => left.id === c.id)) add(c);
-  const done = plan.phases.filter((p) => p.state === "done");
+  const done = keptPhases(plan).filter((p) => p.state === "done");
+  const counted = (p: Phase) =>
+    countedAcceptance(plan, p, [...options.checks, ...options.finalChecks]);
   for (const p of done)
-    if (p.source !== "verify") for (const c of p.acceptance) add(c);
+    if (p.source !== "verify") for (const c of counted(p)) add(c);
   for (const c of plan.finalAcceptance) add(c);
   for (const p of done)
-    if (p.source === "verify") for (const c of p.acceptance) add(c, true);
+    if (p.source === "verify") for (const c of counted(p)) add(c, true);
   return commands;
 }
 
@@ -2739,14 +2776,16 @@ export function fixesSoFar(
  */
 export function disputedItems(
   { conflicts }: VerifyFailure,
-  phases: readonly Phase[],
+  plan: Pick<InstalledPlan, "phases" | "finalAcceptance">,
+  checks: readonly Command[],
 ): ReadonlySet<string> {
   const entries = new Set(conflicts.flatMap((c) => c.ids));
   return new Set([
     ...entries,
-    ...phases
+    ...keptPhases(plan)
       .filter((p) => realizes(p, entries))
-      .flatMap((p) => p.acceptance.map((c) => checkItem(c.id))),
+      .flatMap((p) => countedAcceptance(plan, p, checks))
+      .map((c) => checkItem(c.id)),
   ]);
 }
 /**
@@ -2843,25 +2882,27 @@ export function finalChoice(
 }
 
 /**
- * The phase final acceptance comes after: the last one done, as the journal
- * has it, else the plan's last.
+ * The phase final acceptance comes after: the last one done that counts, as the
+ * journal has it, else the last of the plan that does.
  */
 function lastDone(
   plan: InstalledPlan,
   history: readonly { type: string; data: unknown }[],
 ): Phase {
-  const id = (
-    history.findLast(
-      (e) => e.type === "phase" && (e.data as { to: string }).to === "done",
-    )?.data as { id: string } | undefined
-  )?.id;
-  return (plan.phases.find((p) => p.id === id) ?? plan.phases.at(-1)) as Phase;
+  const kept = keptPhases(plan);
+  const ended = history.flatMap((e) => {
+    const { id, to } = e.data as { id: string; to: string };
+    return e.type === "phase" && to === "done"
+      ? (kept.find((p) => p.id === id) ?? [])
+      : [];
+  });
+  return (ended.at(-1) ?? kept.at(-1) ?? plan.phases.at(-1)) as Phase;
 }
 /**
  * The fix phase for `open`, of what a final acceptance found: the red checks
  * (`failing`) and the gaps. Its acceptance is the red commands under the new
  * phase's ids, and for a gap, which no red command shows, those of the phases
- * that realize the entry, or else the plan's final ones: the review and the next
+ * that realize the entry and count, or else the plan's final ones: the review and the next
  * final acceptance judge the gap itself. It realizes the open entries, and what
  * the phases behind all of it did, bound by the design points they cite that
  * the spec still has: one that nobody judged binds there as one that is met
@@ -2884,14 +2925,15 @@ export function fixPhase(
   const id = nextPhaseId(plan);
   const ids = failing.map((c) => c.id);
   const entries = [...new Set(gaps.map((g) => g.id))];
-  const realizing = plan.phases.filter((p) => realizes(p, new Set(entries)));
-  const owners = plan.phases.filter(
-    (p) =>
-      realizing.includes(p) || p.acceptance.some((c) => ids.includes(c.id)),
+  const kept = keptPhases(plan);
+  const realizing = kept.filter((p) => realizes(p, new Set(entries)));
+  const counted = (p: Phase) => countedAcceptance(plan, p, commands);
+  const owners = kept.filter(
+    (p) => realizing.includes(p) || counted(p).some((c) => ids.includes(c.id)),
   );
   const proving = new Set([
     ...ids,
-    ...realizing.flatMap((p) => p.acceptance.map((c) => c.id)),
+    ...realizing.flatMap(counted).map((c) => c.id),
   ]);
   const last = plan.finalAcceptance.map((c) => c.id);
   const passable = commands.filter((c) => !committed.has(checkItem(c.id)));
@@ -2953,7 +2995,7 @@ export function fixPhase(
         : `${found} What the checks wrote is left out here: run them.`,
     acceptance: chosen.map((c) => ({
       ...c,
-      id: `${id}-${c.id}`.slice(0, 100),
+      id: copyId(id, c.id),
     })),
     requirements: cited(
       spec.requirements,
@@ -3103,7 +3145,9 @@ export async function unchangedChecks(
   const others = [
     ...options.checks,
     ...plan.finalAcceptance,
-    ...plan.phases.flatMap((p) => p.acceptance),
+    ...keptPhases(plan).flatMap((p) =>
+      countedAcceptance(plan, p, [...options.checks, ...options.finalChecks]),
+    ),
   ];
   const owed = new Set([
     ...others.map((c) => c.id),
@@ -4174,17 +4218,20 @@ export class LoopExecutor {
       );
     const checks = read.file.checks;
     // A plan in progress, and what of one is done, are carried into the next.
-    const planned = records.plan?.phases ?? [];
+    // The checks of a dropped phase run no more.
+    const planned = keptPhases(records.plan);
+    const counted = (p: Phase) =>
+      records.plan
+        ? countedAcceptance(records.plan, p, checks.map(toCommand))
+        : [];
     const replannable = planned.some((p) => p.state === "active")
       ? []
       : [
-          ...planned
-            .filter((p) => p.state !== "done")
-            .flatMap((p) => p.acceptance),
+          ...planned.filter((p) => p.state !== "done").flatMap(counted),
           ...(records.plan?.finalAcceptance ?? []),
         ];
     for (const command of [
-      ...planned.flatMap((p) => p.acceptance),
+      ...planned.flatMap(counted),
       ...(records.plan?.finalAcceptance ?? []),
       ...(options.adHoc?.acceptance ?? []),
     ]) {
@@ -4200,6 +4247,16 @@ export class LoopExecutor {
           : new Error(`${why}: give one of them another id`);
       }
     }
+    // As a stale design, it holds up no ad-hoc phase, which goes first.
+    const copies =
+      records.plan &&
+      !options.adHoc &&
+      copyStop(
+        reopened(records.plan, retryable()),
+        checks.map(toCommand),
+        options.until,
+      );
+    if (copies) throw copies;
     if (!checks.some((c) => c.gate === "phase"))
       throw new Error(
         "No check runs after each phase, and a build needs one: /health setup makes the checks again",
@@ -4220,7 +4277,12 @@ export class LoopExecutor {
               .map((p) => p.id)
           : [],
       );
-      const refusal = adHocRefusal(records, options.adHoc, residue);
+      const refusal = adHocRefusal(
+        records,
+        options.adHoc,
+        residue,
+        checks.map(toCommand),
+      );
       if (refusal)
         throw new Error(
           `The ad-hoc phase breaks the rules of a plan:\n${refusal}`,
@@ -4455,7 +4517,12 @@ export class LoopExecutor {
         const fields = options.adHoc;
         adHoc = withRecords(repo, key, () => {
           records = loadRecords(repo, key);
-          const refusal = adHocRefusal(records, fields, new Set());
+          const refusal = adHocRefusal(
+            records,
+            fields,
+            new Set(),
+            checks.map(toCommand),
+          );
           if (refusal)
             throw new Error(
               `The ad-hoc phase breaks the rules of a plan:\n${refusal}`,
@@ -4745,7 +4812,8 @@ export class LoopExecutor {
         const intent = finalIntent(directory);
         if (
           intent === undefined ||
-          intent !== intentDigest(judged.objective, judged.decisions)
+          intent !==
+            intentDigest(judged.objective, judged.decisions, judged.plan)
         ) {
           conclude("obsolete");
           return {
@@ -4827,7 +4895,11 @@ export class LoopExecutor {
           notRun,
           intermittent,
         );
-        const disputed = disputedItems(failure, plan.phases);
+        const frozen = [
+          ...manifest.options.checks,
+          ...manifest.options.finalChecks,
+        ];
+        const disputed = disputedItems(failure, plan, frozen);
         const phaseFor = (open: readonly string[]) =>
           fixPhase(
             plan,
@@ -4848,7 +4920,7 @@ export class LoopExecutor {
         const refusal = (open: readonly string[]) => {
           const phase = phaseFor(open);
           return phase.acceptance.length
-            ? adHocRefusal(judged, phase, new Set(), "verify")
+            ? adHocRefusal(judged, phase, new Set(), frozen, "verify")
             : "no check that can pass is left to prove it with";
         };
         const decideNow = (): FinalMade => {
@@ -4987,7 +5059,8 @@ export class LoopExecutor {
           // A retry is held to more than that, once it is proven.
           const stale = retrying.has(phase.id)
             ? undefined
-            : staleStop(plan, records.objective.design, until);
+            : (staleStop(plan, records.objective.design, until) ??
+              copyStop(plan, checks.map(toCommand), until));
           if (stale) {
             reason = stale.message;
             level = "warning";
@@ -5102,11 +5175,9 @@ export class LoopExecutor {
                 )
                   return { stop: APPROVAL_CHANGED };
                 approvalUsed = true;
-                const changed = staleStop(
-                  records.plan,
-                  records.objective.design,
-                  until,
-                );
+                const changed =
+                  staleStop(records.plan, records.objective.design, until) ??
+                  copyStop(records.plan, checks.map(toCommand), until);
                 if (changed) return { stop: changed.message };
                 const manifest = createAttempt(
                   records,

@@ -224,7 +224,7 @@ const byBuild = ({ decisions, lastBuild: { earlier } }: EndRecords) =>
 
 /** What nobody can take for verified: how much of it, and each thing in a line. */
 export function unverified(
-  records: Pick<EndRecords, "report" | "verification">,
+  records: Pick<EndRecords, "plan" | "report" | "verification">,
   finished: boolean,
 ): {
   says?: string;
@@ -232,8 +232,11 @@ export function unverified(
 } {
   const { report, verification } = records;
   const { deliverable, final } = report;
-  // What is only set aside is not in the delivery.
-  const phases = report.phases.filter((p) => p.commit);
+  // What is only set aside is not in the delivery, nor what was dropped.
+  const dropped = (records.plan?.phases ?? []).filter((p) => p.dropped);
+  const phases = report.phases.filter(
+    (p) => p.commit && !dropped.some(({ id }) => id === p.id),
+  );
   if (deliverable.state !== "unverified") return { lines: [] };
   // A final acceptance runs every check again, so the last word is its own.
   const judged = finished && verification.last?.passed === false;

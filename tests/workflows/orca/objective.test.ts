@@ -34,6 +34,7 @@ import {
   verificationLine,
   verificationOf,
 } from "../../../src/workflows/orca/objective.ts";
+import { digest } from "../../../src/workflows/orca/store.ts";
 import {
   decision,
   installed,
@@ -533,6 +534,70 @@ describe("a phase's design digests", () => {
         designDigests: { ...next.designDigests, P9: {} },
       }),
     ).toThrow("Design digests for unknown phase P9");
+  });
+});
+
+describe("a phase that was dropped", () => {
+  const done = phase(1, { state: "done", commit: SHA });
+  const gone = { ...done, dropped: "D2" };
+  const digests = { designDigests: { P1: {}, P2: {} } };
+  it("is no part of the intent that was accepted, and a plan without one is as it was", () => {
+    const of = (phases: Parameters<typeof installed>[0]) =>
+      intentDigest(objective(), [decision()], installed(phases, digests));
+    // As every Orca before the field made it: an acceptance it journaled
+    // counts, and a plan it installed is the same one.
+    const before =
+      "2d9663acc927c9331488bbdd3dd27343ffbacd77557c964ac3e00334111f721a";
+    expect(intentDigest(objective(), [decision()], installed())).toBe(before);
+    expect(intentDigest(objective(), [decision()])).toBe(before);
+    expect(of([done, phase(2)])).toBe(before);
+    expect(digest(installed())).toBe(
+      "c5663a7c39e1b0e2f413a925ff856341669111e9fbef1518974e4151034a7e9f",
+    );
+    expect(of([gone, phase(2)])).not.toBe(before);
+  });
+  it("is read by its state, and is done", () => {
+    expect(phaseStateProblems(gone)).toEqual([]);
+    expect(phaseStateProblems({ ...phase(2), dropped: "D2" })).toEqual([
+      "P2 is pending but dropped by D2: only a done phase is marked so",
+    ]);
+    expect(() =>
+      assertInstalledPlan(installed([gone, phase(2)], digests)),
+    ).not.toThrow();
+    expect(nextPhaseId(installed([gone], { sequence: 1 }))).toBe("P2");
+    expect(() =>
+      transitionPhase(gone, { state: "pending", retryDecision: "D2" }),
+    ).toThrow("cannot go from done to pending");
+  });
+  it("leaves nothing for later, unless a decision took it", () => {
+    const entry = {
+      id: "P1",
+      executor: { kind: "loop" as const },
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      checks: [],
+      unresolved: [
+        {
+          id: "x",
+          severity: "low" as const,
+          location: "a.ts",
+          rationale: "Nit",
+          disposition: "open" as const,
+          evidence: "e",
+        },
+      ],
+    };
+    const report = refreshFollowUps({ ...emptyReport(), phases: [entry] }, []);
+    expect(report.followUps.map((f) => f.id)).toEqual(["F1"]);
+    const plan = installed([gone, phase(2)]);
+    const after = refreshFollowUps(report, [], plan);
+    expect(after.followUps).toEqual([]);
+    // Its line stays, and its number is given to no other.
+    expect(after).toMatchObject({ phases: [entry], followUpSequence: 1 });
+    const takes = [decision({ question: "Handle F1: yes?" })];
+    expect(refreshFollowUps(report, takes, plan).followUps).toHaveLength(1);
   });
 });
 

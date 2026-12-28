@@ -383,7 +383,7 @@ the objective or decisions with the user and plan again when they say go). A mes
 one, is such a go: the plan still waits for their approval.
 
 **When a plan waits** (`asked` in the context), its phases are in the chat before the
-user, and only their word approves it. Read what they write next, and take one of four
+user, and only their word approves it. Read what they write next, and take one of five
 routes:
 
 - A clear yes ("go", "looks good, build it", "yes, start"): call `obj_start` at once.
@@ -391,6 +391,8 @@ routes:
   confirmation, and do not repeat the plan first. For "build up to P2" pass `until: P2`.
 - A change ("split P3 in two", "drop the migration"): discuss it as usual, record what
   changes the objective or a decision, and call `obj_plan` with the change as `feedback`.
+- Finished work they do not want any more ("drop what P2 did"): see When finished work is
+  dropped. The plan that waits does not know of it.
 - A question ("why is P2 before P3?"), or a yes with a condition or a question in it
   ("looks good, but what about P3?", "fine if it stays under a day"): that is no
   approval. Answer it, call no tool that builds, and the plan goes on waiting. They
@@ -407,6 +409,17 @@ to build it, and call it once they do. A message approves once: when `obj_start`
 after it recorded the approval, do not call it again in that turn; say what went wrong,
 and build once they say so again. When the objective changed since the plan was
 made, the approval installs nothing: say what changed, and offer to plan again.
+
+**When finished work is dropped.** A finished phase counts at the final acceptance, whatever
+the branch has of it. When the user decides that its work is not to be delivered, record that
+as a decision which names the phase and what is dropped (`obj_decide`), and take the
+requirements and design points out of the spec that fall with it, as they say. Then plan again
+(`obj_plan`) once they say go: the plan marks the phase as dropped by that decision, and their
+approval makes it so. Its code is not taken out by that: where the branch still has it and it
+has to go, that is work for a phase, so say so in the `feedback`. Never record such a decision
+on your own, as because a rebase or a merge lost a commit: ask what they want. A dropped phase
+stays dropped, whatever becomes of the decision. To have the work back, it is planned as a new
+phase.
 
 The user's own `/obj start` does the same by the state: it plans, without an interview,
 approves and builds a plan that waits before them, shows it again when it does not, or

@@ -385,14 +385,23 @@ describe("currentBase", () => {
       { idea: "Moves", base: "trunk", cwd: f.bare.main },
     );
     const tip = () => git(worktree, "rev-parse", "HEAD");
-    const now = (done = false) =>
+    const now = (done = false, dropped?: string) =>
       currentBase(
         exec,
         f.repo,
         {
           objective: loadRecords(f.repo, key).objective,
           plan: installed([
-            phase(1, done ? { state: "done", commit: tip() } : {}),
+            phase(
+              1,
+              done
+                ? {
+                    state: "done",
+                    commit: tip(),
+                    ...(dropped ? { dropped } : {}),
+                  }
+                : {},
+            ),
           ]),
         },
         tip(),
@@ -410,6 +419,8 @@ describe("currentBase", () => {
     expect(await now(true)).toEqual({
       none: "trunk has the finished phases already",
     });
+    // What was dropped is no delivery: they part at the base, as at the start.
+    expect(await now(true, "D2")).toEqual({ commit: tip() });
     // Each merged the other's tip: the first of the two is a phase of ours.
     const theirs = git(
       worktree,

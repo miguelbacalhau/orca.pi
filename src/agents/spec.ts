@@ -70,7 +70,20 @@ Phases, in file order; every dependency points at an earlier phase:
   does it, or it waits on a deferred decision).
 
 Replanning, when an installed plan is given, writes the whole plan again:
-- Copy every done and active phase exactly, every field.
+- Copy every done and active phase exactly, every field. One thing may change
+  in a done phase: when a decided decision of the user's says that the work of
+  that phase is dropped, set \`dropped\` on it to the id of that decision, and
+  change nothing else. A decision with \`own\` is Orca's and never drops one. Go by
+  what the decision says and by nothing else: never set it because code or a
+  commit is missing, because the branch was rebased, or because the phase
+  looks superseded. A phase that has \`dropped\` already is copied with it.
+- A dropped phase stays in the plan as a record and counts for nothing: it
+  realizes no requirement and no design point, and its acceptance does not
+  run. What only it realized and the spec still asks for needs another phase.
+  No phase still to be done depends on it. A new phase never takes its id.
+  A fix phase (source "verify") still to be done may have a copy of one of its
+  acceptance commands, \`P4-A2\` for \`A2\`: rewrite that phase without it, or
+  leave the phase out when nothing else is left for it and it has no executor.
 - A blocked phase whose decision is still open or deferred: copy it exactly.
   One whose decision is now decided: rewrite it as pending under its id.
 - \`changedDesign\`, when given, names pending phases planned for design
@@ -78,9 +91,9 @@ Replanning, when an installed plan is given, writes the whole plan again:
   Read each point as it is now and rewrite the phase to realize it: its
   goal, files, acceptance and the points it cites. Copy it unchanged only
   when the change leaves the phase as it should be built.
-- Pending phases may be rewritten, reordered or dropped. A rewritten phase
+- Pending phases may be rewritten, reordered or left out. A rewritten phase
   keeps its id, source and executor; a phase with an executor (attempted)
-  is never dropped.
+  is never left out.
 
 Plan-wide:
 - interfaces: the shared contracts phases build against (signatures, types,

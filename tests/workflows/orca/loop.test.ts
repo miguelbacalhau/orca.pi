@@ -13,6 +13,7 @@ import { Awake } from "../../../src/workflows/orca/awake.ts";
 import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type {
+  Command,
   Finding,
   verificationSchema,
 } from "../../../src/workflows/orca/contracts.ts";
@@ -26,10 +27,12 @@ import {
   brokenByHistory,
   builderReports,
   buildOf,
+  copyStop,
   disputedItems,
   executorLock,
   failureLine,
   finalChoice,
+  finalCommands,
   fixesSoFar,
   fixPhase,
   LoopExecutor,
@@ -54,6 +57,7 @@ import {
   withRest,
 } from "../../../src/workflows/orca/loop.ts";
 import {
+  countedAcceptance,
   emptyReport,
   type InstalledPlan,
   recordPhase,
@@ -89,6 +93,7 @@ import {
 import { decide } from "../../../src/workflows/orca/objective-tools.ts";
 import {
   liveDigest,
+  objectiveListing,
   phaseDetails,
 } from "../../../src/workflows/orca/objective-view.ts";
 import type { Pause } from "../../../src/workflows/orca/outage.ts";
@@ -846,7 +851,7 @@ describe("what a final acceptance found", () => {
       { failing: [], gaps: failure.gaps },
       commands,
       { requirements, design },
-      disputedItems(failure, phases),
+      disputedItems(failure, { ...plan, phases }, []),
       brokenByHistory(failure),
     );
     expect(fix).toMatchObject({
@@ -951,12 +956,113 @@ describe("what a final acceptance found", () => {
     so: ReturnType<typeof fixesSoFar> = none,
     refusal: string | undefined = undefined,
   ) =>
-    finalChoice(
-      failure,
-      disputedItems(failure, plan.phases),
-      so,
-      () => refusal,
+    finalChoice(failure, disputedItems(failure, plan, []), so, () => refusal);
+  it("runs, repairs and disputes nothing of a phase that was dropped", () => {
+    const [p1, p2] = plan.phases;
+    const command = (id: string, name: string) => ({
+      ...p1.acceptance[0],
+      id,
+      args: ["-f", name],
+    });
+    // A fix phase that restored a check of each, and has one of its own.
+    const p3 = phase(3, {
+      state: "done",
+      commit: SHA,
+      source: "verify",
+      acceptance: [
+        command("P3-A1", "a.txt"),
+        command("P3-A2", "b.txt"),
+        command("P3-new", "c.txt"),
+      ],
+    });
+    const with2 = (dropped?: string) =>
+      installed([p1, { ...p2, ...(dropped ? { dropped } : {}) }, p3]);
+    const ids = (dropped?: string, finalChecks: Command[] = []) =>
+      finalCommands({ checks: [], finalChecks }, with2(dropped)).map(
+        (c) => c.id,
+      );
+    expect(ids()).toEqual(["A1", "A2", "final", "P3-new"]);
+    expect(ids("D2")).toEqual(["A1", "final", "P3-new"]);
+    // What the repository checks with the same line runs for it.
+    expect(ids("D2", [command("b", "b.txt")])).toEqual([
+      "b",
+      "A1",
+      "final",
+      "P3-new",
+    ]);
+    const torn = failed(
+      covered(all, { conflicts: [{ ids: ["R2"], why: "x" }] }),
     );
+    expect([...disputedItems(torn, with2(), [])]).toEqual(["R2", "check A2"]);
+    expect([...disputedItems(torn, with2("D2"), [])]).toEqual(["R2"]);
+    // G2 was P2's alone: what proves it now are the plan's final commands.
+    const gone = with2("D2");
+    const fix = fixPhase(
+      gone,
+      "P3",
+      { failing: [], gaps: [{ id: "G2", text: "G2 unmet" }] },
+      finalCommands({ checks: [], finalChecks: [] }, gone),
+      { requirements, design },
+      new Set(),
+    );
+    expect(fix.acceptance.map((c) => c.id)).toEqual(["P4-final"]);
+    expect(fix.requirements).toEqual([]);
+  });
+  it("tells a fix phase's copy by the id it was given, through copies of copies, from a check of its own", () => {
+    const file = (id: string, name: string) => ({
+      ...plan.phases[0].acceptance[0],
+      id,
+      args: ["-f", name],
+    });
+    const done = { state: "done", commit: SHA } as const;
+    const fix = (n: number, acceptance: Command[]) =>
+      phase(n, { ...done, source: "verify", acceptance });
+    const long = `A${"x".repeat(98)}`;
+    const of = (dropped: string[]) =>
+      installed(
+        [
+          phase(1, { ...done, acceptance: [file("A1", "a.txt")] }),
+          phase(2, {
+            ...done,
+            acceptance: [file("A2", "b.txt"), file(long, "long.txt")],
+          }),
+          fix(3, [
+            file("P3-A2", "b.txt"),
+            file(`P3-${long}`.slice(0, 100), "long.txt"),
+            // Written into it as it was planned again: the same command.
+            file("P3-mine", "b.txt"),
+          ]),
+          fix(4, [
+            file("P4-P3-A2", "b.txt"),
+            file("P4-P3-mine", "b.txt"),
+            // Named as a copy, and another command.
+            file("P4-A2", "d.txt"),
+          ]),
+        ].map((p) => (dropped.includes(p.id) ? { ...p, dropped: "D2" } : p)),
+      );
+    const counted = (dropped: string[], checks: Command[] = []) => {
+      const now = of(dropped);
+      return now.phases.map((p) =>
+        countedAcceptance(now, p, checks).map((c) => c.id),
+      );
+    };
+    expect(counted(["P2"])).toEqual([
+      ["A1"],
+      [],
+      ["P3-mine"],
+      ["P4-P3-mine", "P4-A2"],
+    ]);
+    // It runs, though the dropped phase had the same line.
+    const run = finalCommands({ checks: [], finalChecks: [] }, of(["P2"]));
+    expect(run.map((c) => c.id)).toEqual(["A1", "final", "P3-mine", "P4-A2"]);
+    // A copy of a copy is of the first one, whatever became of that between.
+    expect(counted(["P3"])[3]).toEqual(["P4-P3-A2", "P4-A2"]);
+    // What the repository has under that id and line is asked for by it.
+    expect(counted(["P2"], [file("A2", "b.txt")])[2]).toEqual([
+      "P3-A2",
+      "P3-mine",
+    ]);
+  });
   it("adds a fix phase for red checks and gaps alike", () => {
     const both = failed(covered({ ...all, R2: false, G1: false }), ["A1"]);
     expect(choose(both)).toEqual({
@@ -1019,7 +1125,7 @@ describe("what a final acceptance found", () => {
         ? { ...p, requirements: ["R1", "R2"], decisions: ["D1", "D3"] }
         : p,
     );
-    const disputed = disputedItems(failure, phases);
+    const disputed = disputedItems(failure, { ...plan, phases }, []);
     const fix = fixPhase(
       { ...plan, phases },
       "P2",
@@ -1118,7 +1224,9 @@ describe("what a final acceptance found", () => {
       decisions: [decision()],
       plan,
     };
-    expect(adHocRefusal(records, full, new Set(), "verify")).toBeUndefined();
+    expect(
+      adHocRefusal(records, full, new Set(), [], "verify"),
+    ).toBeUndefined();
   });
   it("hands on a gap whole, however long, and says where the checks' output is left out", () => {
     const why = `${"saw ".repeat(700)}the end of it`;
@@ -1186,12 +1294,13 @@ describe("what a final acceptance found", () => {
       calm,
     );
     expect(fix.design).toEqual(["G1"]);
-    expect(adHocRefusal(records, fix, new Set(), "verify")).toBeUndefined();
+    expect(adHocRefusal(records, fix, new Set(), [], "verify")).toBeUndefined();
     expect(
       adHocRefusal(
         records,
         { ...fix, design: ["G1", "G2"] },
         new Set(),
+        [],
         "verify",
       ),
     ).toContain("cites unknown design point G2");
@@ -1398,6 +1507,13 @@ describe("loop choice and refusals", () => {
       "P3 is in progress and comes after P2: /obj start --until P3, or without --until, goes on with it first",
     );
     expect(loopRefusal(beyond, { until: "P3" })).toBeUndefined();
+    const dropped = [
+      phase(1, { state: "done", commit: SHA, dropped: "D9" }),
+      phase(2),
+    ];
+    expect(untilRefusal({ phases: dropped }, [], "P1")?.message).toBe(
+      "P1 was dropped by D9",
+    );
     // An interrupted phase resumes, but no ad-hoc phase joins it.
     const resuming = {
       ...waits,
@@ -7541,6 +7657,172 @@ describe("LoopExecutor", () => {
     expect(standing()).toEqual([true, "pending"]);
   });
 
+  it("runs final acceptance again without a phase that a new plan drops", async () => {
+    const totals: (number | undefined)[] = [];
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "verify")
+          totals.push(buildOf(s.repo, s.key)?.total);
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    await run(s);
+    const verified = () => {
+      const { report, verification } = loadRecords(s.repo, s.key);
+      return verdict(report, verification);
+    };
+    expect(verified()).toBe("verified");
+    const { id: by } = saveDecision(s.repo, s.key, {
+      question: "Keep b.txt?",
+      state: "decided",
+      source: "discussion",
+      options: [],
+      decision: "No, drop what P2 did",
+    });
+    updateObjective(s.repo, s.key, {
+      requirements: [{ id: "R1", text: "Deliver a.txt" }],
+    });
+    // By the user's own hand, as a rebase without P2 leaves it.
+    git(s.worktree, "rm", "-q", "b.txt");
+    git(s.worktree, "commit", "-q", "-m", "revert: b");
+    const [p1, p2] = (s.plan() as InstalledPlan).phases;
+    const plan = {
+      ...draft([p1, { ...p2, dropped: by }]),
+      finalAcceptance: [
+        { id: "final", command: "ls", args: ["a.txt"], timeout: 10000 },
+      ],
+    };
+    const before = s.plan()?.designDigests;
+    installPlan(s.repo, s.key, saveProposal(s.repo, s.key, plan).number);
+    expect(s.plan()?.designDigests).toEqual(before);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
+    expect(verified()).toBe("pending");
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(verified()).toBe("verified");
+    // Said beside the id of a phase, so it has all of them.
+    expect(totals).toEqual([2, 2]);
+    // Built nothing, and asked of the inspector what is left.
+    expect(calls("implement")).toHaveLength(2);
+    const { reports, spec } = contextOf(calls("verify")[1]);
+    expect(reports.map((r: { phase: string }) => r.phase)).toEqual(["P1"]);
+    expect(spec.items.map((i: { id: string }) => i.id)).toEqual(["P1"]);
+    // P2 was the last one done.
+    expect(lastWords(s)[0]).toMatch(/^Finished/);
+    expect((await phaseDetails(exec, s.repo, s.key, "P2")).join("\n")).toMatch(
+      /This phase was dropped by D2\. Its work is no part of the delivery\n[\s\S]*D2 · Keep b\.txt\?/,
+    );
+    expect((await objectiveListing(exec, s.repo)).objectives[0]?.progress).toBe(
+      "1/1",
+    );
+    // Reopened, the decision brings nothing back and the plan still reads.
+    saveDecision(s.repo, s.key, {
+      id: by,
+      question: "Keep b.txt?",
+      state: "open",
+      source: "discussion",
+      options: [],
+    });
+    expect(s.state("P2")).toMatchObject({ state: "done", dropped: by });
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("discussing");
+    expect(verified()).toBe("pending");
+  });
+
+  it("repairs a repository check that a dropped phase had too, and plans the fix again once the repository has it no more", async () => {
+    const s = await setup(scripted().agent, {
+      plan: false,
+      final: [{ id: "A1", run: "test -f a.txt", timeout: 60, gate: "final" }],
+    });
+    const a1 = {
+      id: "A1",
+      command: "bash",
+      args: ["-c", "test -f a.txt"],
+      timeout: 60000,
+    };
+    const install = (phases: InstalledPlan["phases"]) =>
+      installPlan(
+        s.repo,
+        s.key,
+        saveProposal(s.repo, s.key, {
+          ...draft(phases),
+          finalAcceptance: [
+            { id: "final", command: "ls", args: ["b.txt"], timeout: 10000 },
+          ],
+        }).number,
+      );
+    install([phase(1, { acceptance: [a1] }), phase(2)]);
+    await run(s);
+    const { id: dropped } = saveDecision(s.repo, s.key, {
+      question: "Keep a.txt?",
+      state: "decided",
+      source: "discussion",
+      options: [],
+      decision: "No, drop what P1 did",
+    });
+    updateObjective(s.repo, s.key, {
+      requirements: [{ id: "R2", text: "Deliver b.txt" }],
+    });
+    git(s.worktree, "rm", "-q", "a.txt");
+    git(s.worktree, "commit", "-q", "-m", "revert: a");
+    const [p1, p2] = (s.plan() as InstalledPlan).phases;
+    install([{ ...p1, dropped }, p2]);
+    // The repository still asks for it, so it is red and is repaired.
+    await run(s, { finalOnly: true });
+    expect(s.state("P3")).toMatchObject({
+      state: "pending",
+      source: "verify",
+      acceptance: [{ ...a1, id: "P3-A1" }],
+    });
+    // It asks for it no more: only the phase that was dropped did.
+    const file = checksFile(s.repo.root);
+    const read = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...read,
+        checks: read.checks.filter((c: { id: string }) => c.id !== "A1"),
+      }),
+    );
+    const why = `P3 still has to pass P3-A1, its copy of a check of P1, which was dropped by ${dropped}, and .orca/checks.json does not have that check any more`;
+    const refused = await s.executor
+      .start(s.ctx, s.repo, s.key)
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(NeedsPlan);
+    expect(refused).toMatchObject({ why });
+    expect(s.state("P3")?.state).toBe("pending");
+    // One that is in progress goes on with what it froze.
+    const plan = s.plan() as InstalledPlan;
+    const active = {
+      ...plan,
+      phases: plan.phases.map((p) =>
+        p.id === "P3"
+          ? {
+              ...p,
+              state: "active" as const,
+              executor: { kind: "loop" as const },
+            }
+          : p,
+      ),
+    };
+    expect(copyStop(plan, [])?.why).toBe(why);
+    expect(copyStop(plan, [a1])).toBeUndefined();
+    expect(copyStop(active, [])).toBeUndefined();
+    // Nor does it hold up an ad-hoc phase, and what the repository calls by
+    // the same name is said by the start alone.
+    const records = loadRecords(s.repo, s.key);
+    const more = {
+      title: "More",
+      goal: "More",
+      design: [],
+      acceptance: [{ ...a1, id: "more" }],
+    };
+    const other = { ...a1, id: "more", command: "other" };
+    expect(adHocRefusal(records, more, new Set(), [other])).toBeUndefined();
+  });
+
   it("leaves an interrupted final acceptance behind once its spec is obsolete", async () => {
     const { s, calls } = await interruptedVerification();
     updateObjective(s.repo, s.key, {
@@ -9269,6 +9551,8 @@ describe("final checks that say what they read", () => {
       base?: object;
       /** A command of another id that runs the check's line. */
       copy?: boolean;
+      /** The phase that has that command was dropped. */
+      dropped?: boolean;
       unverified?: boolean;
       baseline?: string;
       /** A final check without paths, beside docs. */
@@ -9316,7 +9600,12 @@ describe("final checks that say what they read", () => {
         plan: {
           finalAcceptance: more.acceptance ? [command(more.acceptance)] : [],
           phases: more.copy
-            ? [{ acceptance: [{ ...command("P3-docs"), command: "sh" }] }]
+            ? [
+                {
+                  acceptance: [{ ...command("P3-docs"), command: "sh" }],
+                  ...(more.dropped ? { dropped: "D1" } : {}),
+                },
+              ]
             : [],
         },
         report: {
@@ -9340,6 +9629,9 @@ describe("final checks that say what they read", () => {
     expect(await skipped.decided).toEqual([
       { id: "docs", why: "nothing it reads changed since the base base" },
     ]);
+    // The line of a dropped phase runs for nobody, and holds none back.
+    const past = decide(() => entry("a"), { copy: true, dropped: true });
+    expect(await past.decided).toHaveLength(1);
     for (const answer of [
       // The inputs differ, git fails at the tip or at the base, or was cut off.
       (rev: string) => entry(rev === "tip" ? "a" : "b"),

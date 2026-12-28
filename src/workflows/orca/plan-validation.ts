@@ -1,11 +1,14 @@
 import { Check, Errors } from "typebox/value";
 import { type Command, safeFile } from "./contracts.ts";
 import {
+  countedAcceptance,
   type Decision,
   type DesignPoint,
+  droppedOrigin,
   type InstalledPlan,
   idNumber,
   isVerifyRuling,
+  keptPhases,
   type Objective,
   type Phase,
   type PlanDraft,
@@ -38,8 +41,16 @@ export type PlanRule =
   | "empty-phase"
   /** A file path that is absolute, escapes, globs or names `.git`/`.pi`. */
   | "unsafe-path"
-  /** A done phase is not copied unchanged. */
+  /** A done phase is not copied unchanged, but for the decision that drops it now. */
   | "done-changed"
+  /** A done phase is dropped by what is no decided decision of the user's. */
+  | "dropped-decision"
+  /** A phase still to be done depends on one that is dropped. */
+  | "dropped-dependency"
+  /** A fix phase still to be done has a copy of a command that only a dropped phase asked for. */
+  | "dropped-copy"
+  /** Every phase is dropped. */
+  | "nothing-left"
   /** An active phase is not copied unchanged. */
   | "active-changed"
   /** A phase blocked on an undecided decision is not copied unchanged. */
@@ -136,6 +147,7 @@ export function validatePlan(
       ],
     };
   const plan = value as PlanDraft;
+  const kept = keptPhases(plan);
   const refusals: PlanRefusal[] = [];
   const refuse = (
     rule: PlanRule,
@@ -144,10 +156,14 @@ export function validatePlan(
   ) => refusals.push({ rule, message, ...where });
   const { objective, decisions, previous } = context;
   for (const c of [
-    ...plan.phases.flatMap((p) => p.acceptance),
+    // Those of a dropped phase do not run any more.
+    ...kept.flatMap((p) => countedAcceptance(plan, p, context.checks ?? [])),
     ...plan.finalAcceptance,
   ]) {
-    const other = context.checks?.find((check) => check.id === c.id);
+    // A start says it of an ad-hoc phase in its own words.
+    const other = context.adHoc
+      ? undefined
+      : context.checks?.find((check) => check.id === c.id);
     if (other && !same([c.command, c.args], [other.command, other.args]))
       refuse(
         "check-collision",
@@ -195,14 +211,35 @@ export function validatePlan(
     const now = proposed.get(old.id);
     const decision = old.blockedOn ? decisionOf.get(old.blockedOn) : undefined;
     if (old.state === "done") {
-      if (!now || !same(now, old))
+      // It may be dropped now, which is all that ever changes in one.
+      const drops = old.dropped === undefined ? now?.dropped : undefined;
+      const { dropped: _, ...rest } = now ?? {};
+      if (!now || !same(drops === undefined ? now : rest, old))
         refuse(
           "done-changed",
-          `Done phase ${old.id} must be copied unchanged`,
+          old.dropped === undefined
+            ? `Done phase ${old.id} must be copied unchanged`
+            : `${old.id} was dropped by ${old.dropped} and must be copied unchanged: to have its work back, plan a new phase`,
           {
             phase: old.id,
           },
         );
+      if (drops !== undefined) {
+        const by = decisionOf.get(drops);
+        const why = !by
+          ? "which does not exist"
+          : by.state !== "decided"
+            ? `which is ${by.state}`
+            : by.own || isVerifyRuling(by)
+              ? "which Orca decided in a build: only a decision of the user's drops finished work"
+              : undefined;
+        if (why)
+          refuse(
+            "dropped-decision",
+            `${old.id} cannot be dropped by ${drops}, ${why}`,
+            { phase: old.id, ref: drops },
+          );
+      }
     } else if (old.state === "active") {
       if (!now || !same(now, old))
         refuse(
@@ -315,6 +352,50 @@ export function validatePlan(
     earlier.add(phase.id);
   }
 
+  // What is still to be done is built on what stays. What is done already
+  // may have been built on a phase that is dropped now, and what comes after
+  // that one builds on it as it stands: only a direct dependency is refused.
+  const gone = new Map(
+    plan.phases.flatMap((p) => (p.dropped ? [[p.id, p.dropped] as const] : [])),
+  );
+  for (const phase of plan.phases) {
+    // One marked as dropped before it is done is refused for that.
+    if (phase.state === "done" || phase.dropped) continue;
+    // It may not be rewritten yet: the user decides that first.
+    const waits = (id: string) =>
+      phase.blockedOn && held.has(phase.blockedOn)
+        ? `, and stays as it is until ${phase.blockedOn} is decided: decide that before ${id} is dropped`
+        : undefined;
+    for (const id of phase.dependencies) {
+      const by = gone.get(id);
+      if (by !== undefined)
+        refuse(
+          "dropped-dependency",
+          `${phase.id} depends on ${id}, which ${by} drops${waits(id) ?? ""}`,
+          { phase: phase.id, ref: id },
+        );
+    }
+    // An ad-hoc insertion writes one phase: another is refused as it is begun.
+    if (context.adHoc && phase.id !== context.adHoc) continue;
+    for (const c of phase.acceptance) {
+      const from = droppedOrigin(plan, phase, c, context.checks ?? []);
+      if (from)
+        refuse(
+          "dropped-copy",
+          `${phase.id} still has to pass ${c.id}, its copy of a check of ${from.id}, which ${from.dropped} drops${
+            waits(from.id) ??
+            `: rewrite ${phase.id} without it${attempted(phase) ? ". It was attempted, so it stays in the plan with a check of its own" : `, or leave ${phase.id} out when nothing else is left for it`}`
+          }`,
+          { phase: phase.id, ref: c.id },
+        );
+    }
+  }
+  if (plan.phases.length && !kept.length)
+    refuse(
+      "nothing-left",
+      "Every phase is dropped, so nothing is left to deliver",
+    );
+
   // What the planner wrote cites what exists and is decided.
   const requirements = new Set(objective.requirements.map((r) => r.id));
   const constraints = new Set(objective.constraints.map((c) => c.id));
@@ -401,10 +482,16 @@ export function validatePlan(
 
   // Every requirement and constraint is cited.
   for (const r of objective.requirements)
-    if (!plan.phases.some((p) => p.requirements.includes(r.id)))
-      refuse("uncited", `No phase realizes requirement ${r.id}: ${r.text}`, {
-        ref: r.id,
-      });
+    if (!kept.some((p) => p.requirements.includes(r.id))) {
+      const were = plan.phases.filter((p) => p.requirements.includes(r.id));
+      refuse(
+        "uncited",
+        were.length
+          ? `Only ${were.map((p) => p.id).join(", ")}, dropped now, realized requirement ${r.id}: another phase has to, unless the requirement goes from the spec: ${r.text}`
+          : `No phase realizes requirement ${r.id}: ${r.text}`,
+        { ref: r.id },
+      );
+    }
   for (const c of objective.constraints)
     if (
       ![...plan.constraints, ...plan.direction].some((e) =>
@@ -426,7 +513,7 @@ export function validatePlan(
 }
 
 /**
- * The design points no phase of `plan` cites. Not a refusal: the code may
+ * The design points no phase of `plan` cites that is not dropped. Not a refusal: the code may
  * do one already, or it may wait on a deferred decision. The planning gate
  * shows them, and the user decides whether the plan is missing something.
  */
@@ -435,7 +522,7 @@ export function uncitedDesign(
   plan: Pick<PlanDraft, "phases">,
 ): DesignPoint[] {
   return objective.design.filter(
-    (g) => !plan.phases.some((p) => p.design.includes(g.id)),
+    (g) => !keptPhases(plan).some((p) => p.design.includes(g.id)),
   );
 }
 

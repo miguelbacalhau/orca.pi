@@ -1,11 +1,13 @@
-import type { RepoCheck } from "./checks.ts";
+import { type RepoCheck, toCommand } from "./checks.ts";
 import { type Brief, type Item, type Spec, VERSION } from "./contracts.ts";
-import type {
-  Decision,
-  DesignPoint,
-  InstalledPlan,
-  Objective,
-  Phase,
+import {
+  countedAcceptance,
+  type Decision,
+  type DesignPoint,
+  type InstalledPlan,
+  keptPhases,
+  type Objective,
+  type Phase,
 } from "./objective.ts";
 
 /**
@@ -81,7 +83,8 @@ export function objectiveBrief(objective: Objective): Brief {
  * outcome, requirements and constraints, its decided decisions as binding
  * direction, the plan's interfaces, assumptions, risks and
  * restated constraints and direction, and the phases still to build as
- * items (done ones are in the code already).
+ * items (done ones are in the code already). A requirement is proven by the
+ * phases that count, and by none that was dropped.
  */
 export function objectiveSpec(
   objective: Objective,
@@ -92,15 +95,17 @@ export function objectiveSpec(
   const items = plan.phases
     .filter((phase) => phase.state !== "done")
     .map((phase) => phaseItem(phase, checks, objective.design));
+  const commands = checks.map(toCommand);
   const finalIds = plan.finalAcceptance.map((c) => c.id);
   return {
     outcome: objective.outcome,
     inputs: [],
     outputs: [],
     requirements: objective.requirements.map((requirement) => {
-      const evidence = plan.phases
+      const evidence = keptPhases(plan)
         .filter((phase) => phase.requirements.includes(requirement.id))
-        .flatMap((phase) => phase.acceptance.map((c) => c.id));
+        .flatMap((phase) => countedAcceptance(plan, phase, commands))
+        .map((c) => c.id);
       return {
         id: requirement.id,
         briefIds: [requirement.id],
@@ -136,7 +141,8 @@ export function objectiveSpec(
 /**
  * Verification covers the complete delivery, including fixes and ad hoc
  * work, and so the whole design: every point is binding direction here,
- * where a phase is bound only by the points its item cites.
+ * where a phase is bound only by the points its item cites. A phase that was
+ * dropped is no part of the delivery.
  */
 export function verificationSpec(
   objective: Objective,
@@ -154,8 +160,15 @@ export function verificationSpec(
       })),
       ...spec.direction,
     ],
-    items: plan.phases.map((p) => ({
-      ...phaseItem(p, checks, objective.design),
+    items: keptPhases(plan).map((p) => ({
+      ...phaseItem(
+        {
+          ...p,
+          acceptance: countedAcceptance(plan, p, checks.map(toCommand)),
+        },
+        checks,
+        objective.design,
+      ),
       source: p.source,
     })),
   };

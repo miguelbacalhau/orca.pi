@@ -466,10 +466,13 @@ const decisionRows = ({ view }: ObjectivePanel, theme: Theme): string[] =>
 const openHeading = ({ view }: ObjectivePanel): string =>
   `Open decision${view.open.length === 1 ? "" : "s"} · ${view.open.length}`;
 /** How far the plan is: `1 of 4 done`. */
-const phasesDone = ({ view: { phases } }: ObjectivePanel): string =>
-  `${phases.filter(({ state }) => state === "done").length} of ${phases.length} done`;
+const phasesDone = ({ view: { phases } }: ObjectivePanel): string => {
+  const kept = phases.filter(({ dropped }) => !dropped);
+  return `${kept.filter(({ state }) => state === "done").length} of ${kept.length} done`;
+};
 
 function phaseColor(row: PhaseRow, theme: Theme): Ink {
+  if (row.dropped) return "dim";
   switch (row.state) {
     case "done":
       return "success";
@@ -521,7 +524,9 @@ export function firstPhase({ phases }: ObjectiveView): string | undefined {
   return (
     ["active", "blocked", "pending"]
       .map((state) => phases.find((phase) => phase.state === state))
-      .find((phase) => phase !== undefined) ?? phases[0]
+      .find((phase) => phase !== undefined) ??
+    phases.find((phase) => !phase.dropped) ??
+    phases[0]
   )?.id;
 }
 

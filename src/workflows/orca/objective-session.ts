@@ -16,6 +16,7 @@ import { noteSetupFailure } from "./health-provision.ts";
 import {
   atTip,
   intermittentAt,
+  keptPhases,
   type Objective,
   type ObjectiveState,
   verdict,
@@ -344,7 +345,7 @@ export async function currentBase(
     return { none: `the branch has nothing in common with ${ref}` };
   if (others.length)
     return { none: `the branch and ${ref} part at more than one commit` };
-  if (commit === tip && plan?.phases.some((p) => p.state === "done"))
+  if (commit === tip && keptPhases(plan).some((p) => p.state === "done"))
     return { none: `${ref} has the finished phases already` };
   return { commit };
 }

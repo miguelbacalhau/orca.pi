@@ -20,6 +20,7 @@ import {
   endOf,
   endRequest,
   lastBuildOf,
+  unverified,
 } from "../../../src/workflows/orca/outcome.ts";
 import { decision, installed, phase, SHA } from "./objective-fixture.ts";
 
@@ -239,6 +240,23 @@ const finding = (n: number, over: Partial<Line["unresolved"][number]> = {}) =>
   }) as Line["unresolved"][number];
 
 describe("how a build ended", () => {
+  it("counts nothing of a phase that was dropped as unverified", () => {
+    const red = line({
+      id: "P2",
+      checks: [{ id: "lint", passed: false }],
+      unresolved: [finding(1)],
+    });
+    const report = { deliverable: lowered, phases: [line(), red] };
+    const lines = (second: InstalledPlan["phases"][number]) =>
+      unverified(records([done(1), second], pending, report), false).lines;
+    expect(lines(done(2))).toEqual([
+      "Check lint is red in P2",
+      "P2, a.txt:1: It loses a line",
+    ]);
+    expect(lines({ ...done(2), dropped: "D5" })).toEqual([
+      "P1 final acceptance failed: lint",
+    ]);
+  });
   it.each<[string, EndRecords, BuildEnd["cause"], string?]>([
     ["Finished", records([done(1)], passed), "completed", "P1"],
     [

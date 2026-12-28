@@ -11,8 +11,10 @@ import { recordingsSignature } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
 import {
   commandLine,
+  droppedBy,
   executorLabel,
   few,
+  phaseCounts,
   phaseMark,
   renderDigest,
 } from "./documents.ts";
@@ -129,6 +131,8 @@ export interface PhaseRow {
   id: string;
   title: string;
   state: Phase["state"];
+  /** It was done, and a decision dropped it: a record that counts nowhere. */
+  dropped?: true;
   dependencies: string[];
   mark: string;
   /**
@@ -745,6 +749,7 @@ function buildView(
       id: phase.id,
       title: phase.title,
       state: phase.state,
+      ...(phase.dropped ? { dropped: true as const } : {}),
       dependencies: phase.dependencies,
       mark: phaseRowMark(phase, activity, executor?.running ?? false),
       worktree,
@@ -1041,17 +1046,13 @@ async function readRow(
       repo,
       loadRecords(repo, key),
     );
-    const phases = records.plan?.phases;
+    const counts = records.plan && phaseCounts(records.plan.phases);
     return {
       row: {
         said: {
           key,
           title: records.objective.title,
-          ...(phases
-            ? {
-                progress: `${phases.filter((p) => p.state === "done").length}/${phases.length}`,
-              }
-            : {}),
+          ...(counts ? { progress: `${counts.done}/${counts.total}` } : {}),
         },
         stateWith,
       },
@@ -1248,12 +1249,18 @@ export async function phaseDetails(
   const row = records.report.phases.find((p) => p.id === id);
   const lines = [
     phase.goal,
+    ...(phase.dropped
+      ? [
+          `This phase was ${droppedBy(phase)}. Its work is no part of the delivery`,
+        ]
+      : []),
     ...(stage ? [`Agent step · ${stage.key}`] : []),
     ...records.decisions
       .filter(
         (d) =>
           phase.decisions.includes(d.id) ||
           d.id === phase.blockedOn ||
+          d.id === phase.dropped ||
           d.source.startsWith(`${id} `),
       )
       .map((d) => `${d.id} · ${d.question} ${whole(d.decision ?? "Open")}`),
