@@ -119,9 +119,9 @@ async function build(hook: Hook = () => undefined) {
         return { findings: [] } as Static<T>;
       case "verify":
         return {
-          coverage: [
-            { briefId: "R1", met: true, evidence: "a.txt", by: "reading" },
-          ],
+          coverage: ["R1", "C1"].map((briefId) => ({
+            ...{ briefId, met: true, evidence: "a.txt", by: "reading" },
+          })),
           differences: [],
           conflicts: [],
           blockers: [],

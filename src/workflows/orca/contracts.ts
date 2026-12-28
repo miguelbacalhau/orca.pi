@@ -348,7 +348,6 @@ const foundBy = Type.Union([Type.Literal("reading"), Type.Literal("trying")], {
 });
 export const verificationSchema = Type.Object(
   {
-    /** One entry per requirement (R*) and per design point (G*) of the brief. */
     coverage: Type.Array(
       Type.Object({
         briefId: identifier,
@@ -356,6 +355,10 @@ export const verificationSchema = Type.Object(
         evidence: text,
         by: foundBy,
       }),
+      {
+        description:
+          "One entry for every requirement (R*), design point (G*) and constraint (C*) of the brief, met or not, none left out. Where the request has `judge`, one for each entry named there and no other.",
+      },
     ),
     differences: Type.Array(
       Type.Object({
@@ -365,7 +368,7 @@ export const verificationSchema = Type.Object(
       }),
       {
         description:
-          "Only for a requirement (R*) or design point (G*) that `coverage` says is met: where the delivery does all of it in another way than its words say, or differs in wording, naming or place alone. `briefId` is that entry, `difference` what it says and what the code has, `nothingLost` why nobody who uses or maintains the product misses anything. What is missing, weaker or uncertain is not met, and never here. Empty when there is none.",
+          "Only for a requirement (R*), design point (G*) or constraint (C*) that `coverage` says is met: where the delivery does all of it in another way than its words say, or differs in wording, naming or place alone. `briefId` is that entry, `difference` what it says and what the code has, `nothingLost` why nobody who uses or maintains the product misses anything. What is missing, weaker or uncertain is not met, and never here. Empty when there is none.",
       },
     ),
     conflicts: Type.Array(
@@ -382,7 +385,7 @@ export const verificationSchema = Type.Object(
       Type.Object({ briefId: identifier, problem: text, by: foundBy }),
       {
         description:
-          "What else stands in the way of the delivery, a violated constraint for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them).",
+          "What else stands in the way of the delivery, a violated decision for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them). Never what an entry's own verdict in `coverage` says.",
       },
     ),
   },

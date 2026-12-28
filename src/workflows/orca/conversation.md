@@ -339,8 +339,8 @@ The context's `state`, derived from the records:
 
 **Follow-ups.** The report's follow-ups `F<n>` are findings a phase left for later:
 open medium or low findings, and findings whose fix belongs outside the phase. Those of
-the final acceptance are requirements or design points that are met in another way than
-their words say, with why nothing is lost. When
+the final acceptance are requirements, design points or constraints that are met in another
+way than their words say, with why nothing is lost. When
 the user wants one handled (or explicitly not), record a decision citing it (for
 example `obj_decide` with question "Handle F2: …?"); a decision that cites `F<n>`
 takes it off the list. Building it is then a replanning (`obj_plan` when the user

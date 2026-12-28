@@ -2195,16 +2195,20 @@ function phaseWorkflow(run: PhaseRun) {
  * once more before it is judged. A generation 7 attempt journaled its steps
  * with the arguments joined by spaces, so none that had a quoted one would
  * replay, and its inspector was handed results of one run.
+ * 9: the inspector of a final acceptance judges the constraints too, each
+ * under its id, and what it left out is asked for once more. The answer of a
+ * generation 8 one has no word on a constraint that it did not find broken,
+ * which here would read as never judged.
  */
-const GENERATION = 8;
+const GENERATION = 9;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
  * 0. `2d7f11c` is the last commit that writes and reads generation 1,
  * `19a1c33` the last for generation 2, `29488dc` the last for generation 3,
  * `e218a76` the last for generation 4, `2dc5b72` the last for generation 5,
- * `36c55cc` the last for generation 6, and `b40a61f` the last for
- * generation 7.
+ * `36c55cc` the last for generation 6, `b40a61f` the last for
+ * generation 7, and `c09addc` the one named for generation 8.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
@@ -2215,6 +2219,7 @@ const LAST_BUILD: Readonly<Record<number, string>> = {
   5: "2dc5b72",
   6: "36c55cc",
   7: "b40a61f",
+  8: "c09addc",
 };
 /**
  * What an attempt is held to, frozen in `contract.json` when the attempt is
@@ -2439,41 +2444,87 @@ export interface VerifyFailure {
   gaps: Gap[];
   /** What only another spec resolves: the entries concerned, and why. */
   conflicts: Array<{ ids: string[]; why: string }>;
+  /**
+   * The entries that nobody judged: the verifier left them out, and again as
+   * it was asked for them alone. No gap, since nothing says that anything is
+   * missing there, and no pass. No fix phase can do anything about it.
+   */
+  unjudged: Gap[];
 }
 type Assessment = Static<typeof verificationSchema>;
+type Conflict = Assessment["conflicts"][number];
+/** Those of `ids` that `assessment` has no verdict on, met or not. */
+export const leftOut = (
+  assessment: Assessment,
+  ids: readonly string[],
+): string[] =>
+  ids.filter((id) => !assessment.coverage.some((c) => c.briefId === id));
+/**
+ * `first`, an inspection that left out `asked`, with what `rest`, the one that
+ * was asked for those alone, says of them: their verdicts, and what else it
+ * found about them. Whatever it says of any other entry is dropped, so no
+ * verdict of the first one is ever another's.
+ */
+export function withRest(
+  first: Assessment,
+  rest: Assessment,
+  asked: readonly string[],
+): Assessment {
+  const about = ({ briefId }: { briefId: string }) => asked.includes(briefId);
+  const same = (a: Conflict, b: Conflict) =>
+    a.why === b.why &&
+    [...new Set(a.ids)].sort().join() === [...new Set(b.ids)].sort().join();
+  return {
+    coverage: [...first.coverage, ...rest.coverage.filter(about)],
+    differences: [...first.differences, ...rest.differences.filter(about)],
+    conflicts: [
+      ...first.conflicts,
+      // One that the first found too is said once.
+      ...rest.conflicts.filter(
+        (c) =>
+          c.ids.some((id) => asked.includes(id)) &&
+          !first.conflicts.some((known) => same(known, c)),
+      ),
+    ],
+    blockers: [...first.blockers, ...rest.blockers.filter(about)],
+  };
+}
 export function verifyFailure(
   results: readonly CheckResult[],
   assessment: Assessment,
   accepted: ReadonlyMap<string, string>,
-  requirements: readonly { id: string; text?: string }[],
-  design: readonly { id: string; title: string }[],
+  {
+    requirements,
+    design,
+    constraints,
+  }: {
+    requirements: readonly { id: string; text?: string }[];
+    design: readonly { id: string; title: string }[];
+    constraints: readonly { id: string; text?: string }[];
+  },
   uncompared?: string,
 ): VerifyFailure {
-  // Judged, and met by every judgment of it: none at all, or two that
-  // disagree, is not met.
-  const met = (id: string) => {
-    const judged = assessment.coverage.filter((c) => c.briefId === id);
-    return judged.length > 0 && judged.every((c) => c.met);
-  };
   const regressions = results
     .filter((c) => !c.ok && !accepted.has(c.id))
     .map((c) => c.id);
+  const asking = (e: { text?: string }) =>
+    e.text ? { asks: clip(e.text.replace(/\s+/g, " "), 80) } : {};
+  // Met by every judgment of it: two that disagree is not met.
   const unmet = (id: string, text: string): Gap[] => {
-    if (met(id)) return [];
     const short = assessment.coverage.filter((c) => c.briefId === id && !c.met);
+    if (!short.length) return [];
     return [
       {
         id,
         text,
-        why:
-          short.map((c) => c.evidence).join("; ") ||
-          "the verifier did not judge it",
+        why: short.map((c) => c.evidence).join("; "),
         ...(short.some((c) => c.by === "trying") ? { tried: true } : {}),
       },
     ];
   };
-  const entries = [...requirements, ...design].map((e) => e.id);
-  // Whatever else was judged and is not met: a constraint, a decision.
+  const entries = [...requirements, ...design, ...constraints].map((e) => e.id);
+  const missing = new Set(leftOut(assessment, entries));
+  // Whatever else was judged and is not met: a decision.
   const others = new Set(
     assessment.coverage
       .filter((c) => !c.met && !entries.includes(c.briefId))
@@ -2484,20 +2535,19 @@ export function verifyFailure(
     ...(uncompared && regressions.length ? { uncompared } : {}),
     gaps: [
       ...requirements.flatMap((r) =>
-        unmet(r.id, `${r.id} unmet`).map((gap) =>
-          r.text
-            ? { ...gap, asks: clip(r.text.replace(/\s+/g, " "), 80) }
-            : gap,
-        ),
+        unmet(r.id, `${r.id} unmet`).map((gap) => ({ ...gap, ...asking(r) })),
       ),
       ...design.flatMap((g) => unmet(g.id, `spec: ${g.id} ${g.title}`)),
+      ...constraints.flatMap((c) =>
+        unmet(c.id, `${c.id} unmet`).map((gap) => ({ ...gap, ...asking(c) })),
+      ),
       ...[...others].flatMap((id) => unmet(id, `${id} unmet`)),
       ...assessment.blockers.map((b) => ({
         id: b.briefId,
         text: `${b.briefId}: ${b.problem}`,
         ...(b.by === "trying" ? { tried: true } : {}),
       })),
-      // One that names no requirement or design point excuses nothing.
+      // One that names no entry of the spec excuses nothing.
       ...assessment.differences
         .filter((d) => !entries.includes(d.briefId))
         .map((d) => ({
@@ -2506,18 +2556,24 @@ export function verifyFailure(
         })),
     ],
     conflicts: assessment.conflicts,
+    unjudged: [
+      ...requirements.map((r) => ({ id: r.id, text: r.id, ...asking(r) })),
+      ...design.map((g) => ({ id: g.id, text: `${g.id} ${g.title}` })),
+      ...constraints.map((c) => ({ id: c.id, text: c.id, ...asking(c) })),
+    ].filter((e) => missing.has(e.id)),
   };
 }
 /**
  * The differences that cost nobody anything, for the report. One of an entry
- * that is a gap or in a conflict is none, whatever is said to be lost.
+ * that is a gap, in a conflict or not judged is none, whatever is said to be
+ * lost.
  */
 export function minorDifferences(
   assessment: Assessment,
-  { gaps, conflicts }: VerifyFailure,
+  { gaps, conflicts, unjudged }: VerifyFailure,
 ): FinalFindings["minor"] {
   const open = new Set([
-    ...gaps.map((g) => g.id),
+    ...[...gaps, ...unjudged].map((g) => g.id),
     ...conflicts.flatMap((c) => c.ids),
   ]);
   return assessment.differences
@@ -2533,14 +2589,20 @@ const conflictLine = ({ ids, why }: VerifyFailure["conflicts"][number]) =>
 /** A gap with what the entry asks for, since the user knows none by its id. */
 const gapLine = ({ text, asks }: Gap): string =>
   asks ? `${text} (${asks})` : text;
+/** The entries nobody judged, by id: more than three are a count with an example. */
+const unjudgedLine = (unjudged: readonly Gap[]): string =>
+  unjudged.length > 3
+    ? `not judged: ${unjudged[0].id} and ${unjudged.length - 1} more`
+    : `not judged: ${unjudged.map((g) => g.id).join(", ")}`;
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
-  const { regressions, uncompared, gaps, conflicts } = failure;
+  const { regressions, uncompared, gaps, conflicts, unjudged } = failure;
   return [
     ...regressions.map((id) => `check ${id}`),
     ...(uncompared ? [uncompared] : []),
     ...gaps.map(gapLine),
     ...conflicts.map(conflictLine),
+    ...(unjudged.length ? [unjudgedLine(unjudged)] : []),
   ].join("; ");
 }
 /** The same for the report: every item, whole. */
@@ -2553,6 +2615,10 @@ const openItems = (failure: VerifyFailure): string[] => [
   ),
   ...failure.conflicts.map(
     (c) => `${conflictLine(c)} (only a changed spec resolves it)`,
+  ),
+  ...failure.unjudged.map(
+    (g) =>
+      `${gapLine(g)} was not judged: the verifier left it out, also when it was asked for it again, so nobody can say whether it is met`,
   ),
 ];
 
@@ -2624,6 +2690,7 @@ export type FinalChoice = { reason: string } & (
  * Finished it is when all that is open:
  * - only another spec resolves: a fix phase would have to pick a side, so
  *   nothing in dispute (`disputedItems`) goes into one, and the rest does;
+ * - nobody judged: there is nothing in it to repair, only to look at again;
  * - was handed to a fix phase that this build built, and is open still. That
  *   goes by the ids of the checks, requirements and design points, never by
  *   what the verifier wrote. What that phase was not for may have another;
@@ -2647,7 +2714,13 @@ export function finalChoice(
     reason,
   });
   if (!repairable.length)
-    return finish("only a changed spec resolves what is open");
+    return finish(
+      !failure.unjudged.length
+        ? "only a changed spec resolves what is open"
+        : failure.conflicts.length
+          ? "only a changed spec resolves the conflict, and no fix phase can judge what the verifier left out"
+          : "no fix phase can judge what the verifier left out",
+    );
   const open = repairable.filter((id) => !tried.includes(id));
   if (!open.length)
     return finish(
@@ -2686,7 +2759,8 @@ function lastDone(
  * that realize the entry, or else the plan's final ones: the review and the next
  * final acceptance judge the gap itself. It realizes the open entries, and what
  * the phases behind all of it did, bound by the design points they cite that
- * the spec still has. Of what is `disputed` it cites and proves nothing, and
+ * the spec still has: one that nobody judged binds there as one that is met
+ * does, and asks for no repair. Of what is `disputed` it cites and proves nothing, and
  * it is told to leave that alone.
  */
 export function fixPhase(
@@ -2955,10 +3029,12 @@ export async function unchangedChecks(
   return notRun;
 }
 /** The ref and what else `inspection-restored` says, of the attempt at `directory`. */
-const restoredOf = (directory: string): SavedWork | undefined =>
+const restoredOf = (directory: string): RestoredWork | undefined =>
   events(directory).find((e) => e.type === "inspection-restored")?.data as
-    | SavedWork
+    | RestoredWork
     | undefined;
+/** What was taken out, and the step whose inspector left it there. */
+type RestoredWork = SavedWork & { step: string };
 /**
  * Says in the chat, once, that the worktree was put back after the inspector
  * of the attempt at `directory`, and where what was taken out is. Only once
@@ -3112,7 +3188,7 @@ async function keptWhole(
 }
 /**
  * Puts the worktree at `cwd` back to the commit that was checked, after the
- * inspector left it otherwise. Whatever was there is kept first, on a ref of
+ * inspector of `step` left it otherwise. Whatever was there is kept first, on a ref of
  * its own (`saveWork`): the user may have edited at the same moment, and what
  * is theirs cannot be told from the inspector's. False, with nothing changed,
  * where it cannot be done so that nothing is lost: the branch or its tip
@@ -3125,6 +3201,7 @@ async function restoreChecked(
   { directory, targetRef }: Manifest,
   cwd: string,
   candidate: Candidate,
+  step: string,
 ): Promise<boolean> {
   const git = integrationGit(wf.exec, cwd);
   const moved = async () =>
@@ -3133,9 +3210,7 @@ async function restoreChecked(
       targetRef;
   // When the inspector got the worktree, as the journal has it.
   const began = events(directory).findLast(
-    (e) =>
-      e.type === "stage" &&
-      (e.data as { key: string }).key === "final/inspection",
+    (e) => e.type === "stage" && (e.data as { key: string }).key === step,
   )?.at;
   if (
     !began ||
@@ -3159,7 +3234,7 @@ async function restoreChecked(
       (await moved())
     )
       return false;
-    event(directory, "inspection-restored", saved);
+    event(directory, "inspection-restored", { ...saved, step });
     await moveWork(wf.exec, cwd, saved.commit, candidate.head, saved.staged);
   } catch (error) {
     wf.signal.throwIfAborted();
@@ -3419,32 +3494,52 @@ function finalWorkflow(run: FinalRun) {
       // Not `final/assessment`, the step of an Orca whose verifier only
       // read: this one's input is another. The inspection after the
       // worktree was put back is a step of its own, with its own attempts:
-      // the first one never completed.
-      const inspect = () =>
+      // the one of `step` that changed it never completed.
+      const inspect = (step: string, context: object) =>
         runtime.stage(
           "verify",
-          restoredOf(directory) ? "final/inspection/again" : "final/inspection",
+          restoredOf(directory)?.step === step ? `${step}/again` : step,
           cwd,
           context,
           verificationSchema,
           { brief: true },
         );
-      let assessment: Assessment;
-      try {
-        assessment = await inspect();
-      } catch (error) {
-        // Once per attempt: an inspector that changes the worktree again
-        // ends the build as any other change of the candidate does.
-        if (
-          !(error instanceof InspectorChanged) ||
-          wf.signal.aborted ||
-          restoredOf(directory) ||
-          !(await restoreChecked(wf, key, manifest, cwd, candidate))
-        )
-          throw error;
-        tellRestored(wf, directory);
-        assessment = await inspect();
-      }
+      const inspected = async (
+        step: string,
+        context: object,
+      ): Promise<Assessment> => {
+        try {
+          return await inspect(step, context);
+        } catch (error) {
+          // Once per attempt: an inspector that changes the worktree again
+          // ends the build as any other change of the candidate does.
+          if (
+            !(error instanceof InspectorChanged) ||
+            wf.signal.aborted ||
+            restoredOf(directory) ||
+            !(await restoreChecked(wf, key, manifest, cwd, candidate, step))
+          )
+            throw error;
+          tellRestored(wf, directory);
+          return await inspect(step, context);
+        }
+      };
+      let assessment = await inspected("final/inspection", context);
+      // An inspection that went on for long may have lost part of the spec by
+      // the time it answers. What it says nothing of is asked for once more, of
+      // an agent that begins anew, with the same request. What that one leaves
+      // out too stays so (`VerifyFailure.unjudged`).
+      const { requirements, direction, constraints } = manifest.brief.content;
+      const judge = leftOut(
+        assessment,
+        [...requirements, ...direction, ...constraints].map((e) => e.id),
+      );
+      if (judge.length)
+        assessment = withRest(
+          assessment,
+          await inspected("final/inspection/rest", { ...context, judge }),
+          judge,
+        );
       await runtime.assertCandidate(cwd, candidate);
       if (!results.length)
         throw new Error("Final acceptance returned no evidence");
@@ -4567,8 +4662,7 @@ export class LoopExecutor {
           results,
           assessment,
           new Map(result.value.waived.map((id) => [id, "proven"])),
-          judged.objective.requirements,
-          judged.objective.design,
+          judged.objective,
           uncompared(frozenBase(directory)),
         );
         const why = failureLine(failure);
@@ -4580,6 +4674,7 @@ export class LoopExecutor {
             ...new Set([
               ...failure.gaps.map((g) => g.id),
               ...failure.conflicts.flatMap((c) => c.ids),
+              ...failure.unjudged.map((g) => g.id),
             ]),
           ],
           minor: minorDifferences(assessment, failure),
@@ -4660,6 +4755,10 @@ export class LoopExecutor {
         const decision = recordFinalChoice(repo, key, after.id, failure, made);
         tellDecision({ pi, ctx }, key, decision, "warning");
         if (open) {
+          // Before the phase, after which no start comes back to this: the
+          // build may end here, and what is open is whole nowhere else. It
+          // says of which commit it is, and settles nothing.
+          saveReport(repo, key, { ...loadReport(repo, key), final: found });
           const added = addAdHocPhase(
             repo,
             key,

@@ -17,11 +17,25 @@ export const verifyAgent: AgentDefinition = {
 Independently assess the immutable assembled feature against EVERY approved brief
 requirement through spec/item/acceptance mappings and actual code.
 Missing mappings or blocked delivery are unmet even when checks pass. The brief's
-constraints and direction bind the delivery too: a violated one is a blocker.
+constraints and direction bind the delivery too.
 
 The brief's direction is the objective's design: one point per G* id. Take
 every point against the code and give it a coverage entry under its id, as
 each requirement has one.
+
+Each constraint (C*) has a coverage entry under its id too. It is met when you
+looked for what would break it and found nothing: say in the evidence where you
+looked. Whatever in the delivery breaks it makes it not met, and the evidence
+says what and where; that is no blocker beside it.
+
+Leave no entry out. Before you answer, hold \`coverage\` against the brief once
+more: every R*, G* and C* has its entry. One you did not come to, or no longer
+know the verdict of, you look at now.
+
+When the request has \`judge\`, an inspection before yours judged the rest of
+the brief and said nothing of the entries named there. Judge those, every one
+of them, and give a verdict on no other: \`coverage\` has an entry for each, and
+what else you return is about them. All that is said here holds for them.
 
 A requirement or design point is met only when the delivery does everything it
 asks for. Where something of it is missing, weaker, behaves in another way than
@@ -75,7 +89,7 @@ the note beside it says, and passed when the controller ran it again on the
 same tree. Its result is the pass: it is no blocker, and its first failure is by
 itself no evidence that an entry is unmet.
 
-Cite concrete evidence for each requirement and each design point.
+Cite concrete evidence for each requirement, design point and constraint.
 A blocker is what else stands in the way, under the entry it breaks: not what
 \`coverage\` or \`conflicts\` says already.
 ${specAlone}

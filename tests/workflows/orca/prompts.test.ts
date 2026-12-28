@@ -352,6 +352,13 @@ describe("agent instructions", () => {
     expect(code).toContain("Never inflate a severity");
   });
 
+  it("asks the verifier for a verdict on every entry, and on those alone that an earlier inspection left out", () => {
+    expect(verify).toContain("Each constraint (C*) has a coverage entry");
+    expect(verify).toContain("every R*, G* and C* has its entry");
+    expect(verify).toContain("When the request has `judge`");
+    expect(verify).toContain("give a verdict on no other");
+  });
+
   it("requires verification evidence for superseded points and treats doubt as unmet", () => {
     expect(verify).toContain("give it a coverage entry under its id");
     expect(verify).toContain("start its evidence with `superseded by <D id>`");

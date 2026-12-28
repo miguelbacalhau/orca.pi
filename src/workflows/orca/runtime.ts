@@ -842,9 +842,10 @@ export class Runtime {
           const continuing = mutating && (await this.checkPartial(cwd, key));
           event(m.directory, "stage", { key, stage: label, cwd });
           // The first stage after a failed provisioning hears about it: it
-          // may be the agent that fixes the build.
+          // may be the agent that fixes the build. So does every inspection:
+          // each begins anew, and nobody fixes it between them.
           const provisioning = this.provisioning.get(cwd);
-          this.provisioning.delete(cwd);
+          if (label !== "verify") this.provisioning.delete(cwd);
           const said = takeHealthNotes(
             await this.asked(ask({ provisioning, continuing })).catch(
               async (error) => {

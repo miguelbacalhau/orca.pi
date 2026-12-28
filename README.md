@@ -1381,7 +1381,8 @@ verifier inspects the result against the objective, its design points and decisi
   Orca cannot hold it to that, and ends no process it left: it compares the worktree afterwards.
   When the verifier changed it, Orca puts the checked version back and inspects once more: what
   a verifier said of a worktree it had changed is never taken, and the assessment that counts
-  is then `final-inspection-again.json`. What is taken out, your own
+  is then `final-inspection-again.json` (`final-inspection-rest-again.json` for the entries that
+  were asked for once more). What is taken out, your own
   edits of that moment included, is kept on a ref under `refs/orca/<key>/` that a line in the
   chat names, with the `git show` that reads it. Files that git ignores are not seen and
   stay. The build stops instead, as for any other changed candidate, the second time, when the
@@ -1390,8 +1391,13 @@ verifier inspects the result against the objective, its design points and decisi
   converted line ends), a `.gitignore` changed or a changed file is older than the inspection,
   something is staged, a merge or a rebase is under way, or a file is marked to be assumed
   unchanged or skipped.
+- It gives a verdict on every requirement, design point and constraint. A long inspection may lose
+  part of the spec on the way, so Orca compares: what the answer says nothing of is asked for once
+  more, of a verifier that begins anew with the same request and judges those entries alone. What
+  the first one judged stands.
 - The stored assessment says of each verdict whether it came from reading or from running the
-  product (`by` in `loop/final/<attempt>/verification/final-inspection.json`), and the report
+  product (`by` in `loop/final/<attempt>/verification/final-inspection.json`, and in
+  `final-inspection-rest.json` for what was asked for once more), and the report
   marks what is open and was found by running it.
 
 When it fails:
@@ -1402,6 +1408,9 @@ When it fails:
 - Then it finishes, and the deliverable is unverified. The report lists all that is open.
 - A conflict that only another spec resolves gets no fix phase, and neither does a red check of a phase
   that realizes an entry in the conflict. The rest is still repaired first.
+- An entry that both inspections left out is reported as not judged. The deliverable is then
+  unverified, and no fix phase is added for it, since there is nothing in it to repair. `/obj start`
+  verifies again.
 - What is met in another way than the spec's words say, with nothing lost, or differs in wording,
   naming or place alone, fails nothing. It is a follow-up in the report, with the reason. In doubt it
   counts as not met. A red check is never one.

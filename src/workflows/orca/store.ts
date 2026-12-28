@@ -171,10 +171,12 @@ const payloadSchemas: Record<string, TSchema> = {
   }),
   // The inspector left the worktree other than it was checked: what was there
   // is on `ref`, all of it, and from here on the worktree only has to go back.
+  // `step` is the inspection that did; one of generation 8 or before had none.
   "inspection-restored": Type.Object({
     ref: string,
     commit: string,
     staged: Type.Optional(string),
+    step: Type.Optional(string),
   }),
   // What a build put to whoever decides for it, each time it did, bound to the
   // step and the tree it is about; and what was decided, before any effect.

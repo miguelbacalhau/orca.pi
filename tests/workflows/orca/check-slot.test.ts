@@ -351,9 +351,9 @@ const builder =
       repair: change,
       "code-review": { findings: [] },
       verify: {
-        coverage: [
-          { briefId: "R1", met: true, evidence: "a.txt", by: "reading" },
-        ],
+        coverage: ["R1", "C1"].map((briefId) => ({
+          ...{ briefId, met: true, evidence: "a.txt", by: "reading" },
+        })),
         differences: [],
         conflicts: [],
         blockers: [],

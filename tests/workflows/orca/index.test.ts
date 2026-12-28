@@ -3768,7 +3768,7 @@ describe("Orca objectives", () => {
           return { findings: [] } as never;
         case "verify":
           return {
-            coverage: ["R1", "R2"].map((id) => ({
+            coverage: ["R1", "R2", "C1"].map((id) => ({
               briefId: id,
               met: true,
               evidence: id,

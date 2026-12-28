@@ -658,7 +658,11 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   conflict disputes (`disputedItems`). Its choice is a `decision-made` of the
   attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the
   user has it say something else. What the verifier calls a mere difference counts only for an entry
-  that is met and in no conflict (`minorDifferences`); a red check never is one.
+  that is met and in no conflict (`minorDifferences`); a red check never is one. An entry that
+  nobody judged is in `unjudged`, never among the gaps: it fails the acceptance, and no fix phase
+  is for it. One may still cite it as what the repaired phase was built to, which asks for no
+  repair. `final` in the report is of the last acceptance that failed or passed, at its
+  `commit`, also where a fix phase follows: only `final-acceptance` says that one is settled.
 - A final check with `paths` is left out of an acceptance only by `unchangedChecks` (`loop.ts`), on
   equal digests of `checkInputs` (`core/provision`), which throws wherever it is not sure: whatever
   is no positive answer runs the check, and an abort is an abort. It decides once per attempt
@@ -710,10 +714,15 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   it goes to a ref first (`saveWork`), `inspection-restored` says so, and only then are files
   moved (`moveWork`) and the chat told (`tellRestored`, again as an attempt goes on that was
   cut off before). The inspection after it is a step of its own, `final/inspection/again`, with
-  its own attempts. Never when the branch or its tip moved, or what is there is more than plain
+  its own attempts. `step` in that event says whose inspector it was, so a resume replays the
+  other step under the name it had. Never when the branch or its tip moved, or what is there is more than plain
   work in files since the inspection began (`plainWork` before anything is saved, `keptWhole`
   before anything is moved: add a doubt there), and the second time the build ends as before. A resume with the worktree
-  changed is refused before any of this (`worktreeStop`). `by` in the assessment says what was
+  changed is refused before any of this (`worktreeStop`). It gives a verdict on every
+  requirement, design point and constraint: what `coverage` lacks (`leftOut`) is asked for once, in
+  a step of its own (`final/inspection/rest`, by the same way, `inspected`, and so under every rule
+  here), with the same request and the ids in `judge`. `withRest` takes from that answer only what
+  is about those. Ask no third time. `by` in the assessment says what was
   found by trying (`Gap.tried`, said in the report's open items).
 - The spec stands alone (`specAlone` in `agents/instructions.ts`, `conversation.md`): whoever
   plans, builds or judges reads it and no issue. The implementer records in its `summary` what
