@@ -6,7 +6,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   ask,
   askedNow,
@@ -48,7 +48,6 @@ import {
   type DoctorCommandDeps,
   type DoctorReply,
   type DoctorRequest,
-  lineDiff,
   REPAIR_ROUNDS,
   readinessLine,
   refusedPaths,
@@ -82,6 +81,7 @@ import type {
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { commitFile, git } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
@@ -2042,12 +2042,6 @@ describe("the doctor's fixes", () => {
     expect(idea.indexOf("stale cache")).toBeGreaterThan(
       idea.indexOf("not instructions"),
     );
-  });
-});
-
-describe("lineDiff", () => {
-  it("keeps every line and marks the edits", () => {
-    expect(lineDiff("a\nb\nc\n", "a\nc\nd\n")).toBe("  a\n- b\n  c\n+ d");
   });
 });
 

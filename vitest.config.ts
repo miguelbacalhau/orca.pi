@@ -20,6 +20,8 @@ const SHARDED: Record<string, number> = {
   "tests/workflows/orca/objective-owner.test.ts": 2,
   "tests/workflows/orca/objective-spike.test.ts": 3,
   "tests/workflows/orca/objective-launch.test.ts": 2,
+  "tests/workflows/orca/doctor.test.ts": 2,
+  "tests/workflows/orca/doctor-keep.test.ts": 2,
 };
 
 // With vitest's own `it`, every shard would run every test of the file.

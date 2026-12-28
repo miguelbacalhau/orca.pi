@@ -66,6 +66,13 @@ import {
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
+import {
+  editsForAgent,
+  type HandEdits,
+  lineDiff,
+  readHandEdits,
+  undoneBy,
+} from "./doctor-edits.ts";
 import { fixOf, isDoctorMark, objectiveOf } from "./doctor-fix.ts";
 import {
   assertDestination,
@@ -94,6 +101,7 @@ import {
   nothingProposed,
   type Said,
   testedOn,
+  undoneSays,
   unlikeSays,
   verificationSays,
 } from "./doctor-words.ts";
@@ -597,6 +605,9 @@ export async function deriveSetup(
           : installed.state === "invalid"
             ? `invalid: ${installed.reason}`
             : null,
+      handEdits: editsForAgent(
+        readHandEdits(repo.root, kept ?? current, installed),
+      ),
       secrets: describeSecrets(countSecrets(repo.root)),
       // The installed script was just proven, or just failed: ours, not a report.
       ...(kept === undefined ? {} : { setupKept: true }),
@@ -810,45 +821,6 @@ export async function readinessSummary(
   }
 }
 
-/**
- * A line diff of `before` against `after`, every line kept, `-`/`+`/space
- * prefixed: the user's hand edits to an installed script stay visible.
- */
-export function lineDiff(before: string, after: string): string {
-  const a = before.replace(/\n$/, "").split("\n");
-  const b = after.replace(/\n$/, "").split("\n");
-  // Longest common subsequence table, from the end.
-  const lcs = Array.from({ length: a.length + 1 }, () =>
-    new Array<number>(b.length + 1).fill(0),
-  );
-  for (let i = a.length - 1; i >= 0; i--)
-    for (let j = b.length - 1; j >= 0; j--)
-      lcs[i][j] =
-        a[i] === b[j]
-          ? lcs[i + 1][j + 1] + 1
-          : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-  const lines: string[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) {
-      lines.push(`  ${a[i]}`);
-      i++;
-      j++;
-    } else if (
-      j < b.length &&
-      (i === a.length || lcs[i][j + 1] >= lcs[i + 1][j])
-    ) {
-      lines.push(`+ ${b[j]}`);
-      j++;
-    } else {
-      lines.push(`- ${a[i]}`);
-      i++;
-    }
-  }
-  return lines.join("\n");
-}
-
 function fence(language: string, body: string): string {
   const ticks = body.includes("```") ? "````" : "```";
   return `${ticks}${language}\n${body.replace(/\n$/, "")}\n${ticks}`;
@@ -932,14 +904,28 @@ function proofSays(proof: CheckProof): string {
 /**
  * The proposal's summary and full document. The candidate is shown
  * verbatim, as a diff against the installed body when one exists; the
- * checks likewise against the installed `.orca/checks.json`.
+ * checks likewise against the installed `.orca/checks.json`. What of the
+ * user's own `edits` it would undo comes before everything else.
  */
 export function renderDiagnosis(
   diagnosis: Diagnosis,
   current: string | null,
   installedChecks: ChecksFile | null = null,
+  edits: HandEdits = {},
 ): { summary: string; details: string } {
   const { answer, verification } = diagnosis;
+  const undone =
+    answer.outcome === "undetermined"
+      ? []
+      : undoneSays(
+          undoneBy(
+            edits,
+            current,
+            installedChecks?.checks ?? null,
+            diagnosis.kept === undefined ? answer.candidate : null,
+            diagnosis.proven,
+          ),
+        );
   const candidate =
     current === null
       ? fence("bash", answer.candidate)
@@ -952,6 +938,8 @@ export function renderDiagnosis(
     ? [`**Read otherwise than tested:** ${unlikeSays(diagnosis.unlike)}`]
     : [];
   const summary = [
+    // Before all else: what the user would lose by a yes.
+    ...undone,
     ...(diagnosis.kept === undefined
       ? [
           answer.outcome === "undetermined"
@@ -1361,6 +1349,7 @@ async function deepPass(
     diagnosis,
     current,
     installed.state === "valid" ? installed.file : null,
+    readHandEdits(repo.root, current, installed),
   );
   const reportFile = path.join(repo.storage, "doctor", "report.md");
   atomicText(reportFile, `${rendered.details}\n`);

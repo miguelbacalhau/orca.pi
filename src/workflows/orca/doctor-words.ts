@@ -6,7 +6,13 @@ import {
   TIMEOUT_RC,
   type Verification,
 } from "../../core/provision/api.ts";
-import { type ChecksStatus, countChecks, type RepoCheck } from "./checks.ts";
+import {
+  type ChecksStatus,
+  checkLine,
+  countChecks,
+  type RepoCheck,
+} from "./checks.ts";
+import type { Undone } from "./doctor-edits.ts";
 import { fixOf } from "./doctor-fix.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
 
@@ -568,6 +574,61 @@ export function failedPass(
       again,
     ].join("\n"),
   };
+}
+
+/** `text` as code within a line of Markdown, whatever it holds. */
+function code(text: string): string {
+  const line = text.replace(/\s*\n\s*/g, " ⏎ ").trim();
+  const longest = Math.max(
+    0,
+    ...(line.match(/`+/g) ?? []).map((ticks) => ticks.length),
+  );
+  const ticks = "`".repeat(longest + 1);
+  return longest ? `${ticks} ${line} ${ticks}` : `\`${line}\``;
+}
+
+/**
+ * What a proposal would undo of what was edited by hand, as Markdown for the
+ * very top of it: each edit by name, since this is read before an approval,
+ * and the files of which nobody can tell. Nothing when there is neither.
+ */
+export function undoneSays(undone: Undone): string[] {
+  const lines = [
+    ...undone.lost.map(
+      (line) => `The setup script loses a line that was added: ${code(line)}`,
+    ),
+    ...undone.back.map(
+      (line) =>
+        `The setup script gets back a line that was removed: ${code(line)}`,
+    ),
+    ...undone.moved.map(
+      (line) =>
+        `The setup script has a line that was moved back where it was: ${code(line)}`,
+    ),
+    ...undone.checks.map((one) => {
+      const line = code(checkLine(one.check));
+      if (one.how === "back")
+        return `A check that was removed comes back: ${line}`;
+      if (one.how === "lost")
+        return `A check that was added or changed is not among those proposed: ${line}`;
+      return `A check that was added or changed becomes another: ${line} is now ${code(checkLine(one.to))}`;
+    }),
+  ];
+  const files = undone.unknown.map((one) =>
+    one === "setup" ? "setup script" : "checks",
+  );
+  return [
+    ...(lines.length
+      ? [
+          `**This would undo what was changed by hand:**\n\n${lines.map((line) => `- ${line}`).join("\n")}`,
+        ]
+      : []),
+    ...(files.length
+      ? [
+          `**Orca cannot tell what was edited by hand in the installed ${listed(files)}:** the changes below are where to look.`,
+        ]
+      : []),
+  ];
 }
 
 /** What Orca found of an installed setup script that it tested again. */

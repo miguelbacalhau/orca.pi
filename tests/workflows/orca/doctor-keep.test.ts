@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import { askedNow, showQuestion } from "../../../src/core/answers/api.ts";
 import {
   installSetup,
@@ -37,6 +37,7 @@ import type {
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { commitFile, git } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 
 /**
@@ -561,6 +562,103 @@ describe("the checks beside a script that is kept", () => {
       title: "Could not work out the checks of this repository",
       summary: expect.stringMatching(/^What runs the tests\?/),
     });
+  });
+});
+
+describe("what the user changed by hand", () => {
+  it("is told to the agent, over a script that was kept and stamped again", async () => {
+    const f = await setup();
+    const docs: RepoCheck = { ...lint, id: "docs" };
+    const mine: RepoCheck = { ...lint, id: "mine" };
+    await f.install("echo one\necho two\n", [lint, docs, e2e]);
+    fs.writeFileSync(
+      setupFile(f.root),
+      f.script().replace("echo two\n", "echo mine\n"),
+    );
+    const longer = { ...lint, timeout: 60 };
+    f.editChecks([longer, e2e, mine]);
+    // Kept twice, each time with another provenance.
+    for (let i = 0; i < 2; i++) {
+      f.drift();
+      await f.run();
+    }
+    expect(f.requests).toEqual([]);
+    f.answers(
+      answer({ candidate: "echo one\necho two\n", checks: [lint, docs] }),
+    );
+    // Current now, so the user wants it worked out again.
+    await f.run();
+    expect(f.task().handEdits).toEqual({
+      setup: { diff: "  echo one\n+ echo mine\n- echo two" },
+      checks: {
+        added: [mine],
+        removed: [docs],
+        changed: [{ from: lint, to: longer }],
+      },
+    });
+    // The agent undid all of it, and Orca says so before anything else.
+    const [document] = f.documents();
+    const top = [
+      "**This would undo what was changed by hand:**",
+      "",
+      "- The setup script loses a line that was added: `echo mine`",
+      "- The setup script gets back a line that was removed: `echo two`",
+      "- A check that was removed comes back: `docs (phase, 30s): test -f README.md`",
+      "- A check that was added or changed is not among those proposed: `mine (phase, 30s): test -f README.md`",
+      "- A check that was added or changed becomes another: `lint (phase, 60s): test -f README.md` is now `lint (phase, 30s): test -f README.md`",
+      "",
+      "## Setup script",
+    ].join("\n");
+    expect(document.summary.slice(0, top.length)).toBe(top);
+    expect(document.details.slice(0, top.length)).toBe(top);
+    // Said, not refused; and once installed that is what Orca proposed last.
+    await f.reply("install-both");
+    expect((await f.facts()).edited).toEqual([false, false]);
+    await f.run();
+    expect(f.task(1).handEdits).toEqual({ setup: "none", checks: "none" });
+    expect(f.documents().at(-1)?.summary).toMatch(/^## Setup script/);
+  });
+
+  it("is told of the checks alone where the script is kept", async () => {
+    const f = await setup();
+    await f.install("echo one\n", [lint, e2e]);
+    f.editChecks([lint]);
+    fs.appendFileSync(setupFile(f.root), "echo mine\n");
+    f.drift(true);
+    f.answers(answer({ checks: [lint, e2e] }));
+    await f.run();
+    expect(f.documents()[0].summary).toMatch(
+      /^\*\*This would undo what was changed by hand:\*\*\n\n- A check that was removed comes back: `e2e [^\n]*\n\n## Setup script: kept as it is/,
+    );
+  });
+
+  it("is unknown, and never none, for what an Orca from before or the plugin installed", async () => {
+    const f = await setup();
+    await f.install();
+    fs.rmSync(path.join(f.repo.storage, "doctor"), { recursive: true });
+    expect((await f.facts()).edited).toEqual([undefined, undefined]);
+    f.answers(answer({ checks: [lint, e2e] }));
+    await f.run();
+    expect(f.task().handEdits).toEqual({
+      setup: "unknown",
+      checks: "unknown",
+    });
+    const first = f.documents()[0].summary;
+    expect(first).toMatch(
+      /^\*\*Orca cannot tell what was edited by hand in the installed setup script and checks:\*\* the changes below are where to look\.\n\n## Setup script/,
+    );
+    // Nothing would change of the two, so there is nothing to look for.
+    f.answers(answer({ candidate: "echo installed\n" }));
+    await f.run();
+    expect(f.documents()[1].summary).toMatch(/^## Setup script/);
+    // A record of another install counts for nothing.
+    await f.install();
+    fs.writeFileSync(
+      setupFile(f.root),
+      f.script().replace(/^# orca setup.*$/m, "# orca setup, by a plugin"),
+    );
+    await f.run();
+    expect(f.task(2).handEdits).toEqual({ setup: "unknown", checks: "none" });
   });
 });
 

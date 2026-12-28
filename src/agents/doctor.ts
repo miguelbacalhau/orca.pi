@@ -113,8 +113,8 @@ runs checks: CI jobs after setup, package scripts, task-runner targets, the
 README, CONTRIBUTING, AGENTS.md and CLAUDE.md. \`checkSources\` lists the
 repository-relative paths the checks were derived from; they join the checks'
 drift provenance. When a \`.orca/checks.json\` already exists, its checks are in
-the task message as \`currentChecks\`: keep the user's choices unless the evidence
-says otherwise.
+the task message as \`currentChecks\`, and what the user changed in them is in
+\`handEdits.checks\` (see The user's own edits).
 
 A \`final\` check may also say what it reads: \`paths\`, a list of files and
 directories from the repository's root. Final acceptance then leaves the check
@@ -154,6 +154,28 @@ you, and the check runs every time. The user's own \`paths\` in
 check supports them. Where it does not, or you are in doubt, give the check
 none and say so in \`report.checks\`.
 
+## The user's own edits
+
+\`.orca/setup\` and \`.orca/checks.json\` are the user's to edit, and what they
+changed there is their decision. \`handEdits\` says what that is since your last
+proposal was installed, worked out by the controller:
+
+- \`setup\`: a line diff, \`+\` for what they added and \`-\` for what they removed.
+- \`checks\`: the checks they \`added\`, \`removed\` and \`changed\` (\`from\` yours \`to\`
+  theirs).
+- \`none\`: they changed nothing. \`unknown\`: nobody can tell, so any line of
+  \`currentSetup\` and any of \`currentChecks\` may be theirs. Change what the evidence
+  asks for and leave the rest as it is.
+
+Keep every one of them: the lines and checks they added, as they wrote them (but
+for a check's \`paths\`, which have the rule above), and never add a line or a check
+again that they removed, not under another name either. Where the repository's
+evidence is against one (a command that is gone, a check that is red on the
+trunk), go by the evidence and say in the report which edit it is and why:
+under \`openQuestions\` for the script, under \`checks\` for a check. Only what they
+say in \`userAnswer\` goes before their edits. The controller compares your answer
+with the edits itself, and tells the user what it would undo before they approve.
+
 ## Your answer
 
 - \`outcome\`: \`derived\`, \`needs-nothing\`, or \`undetermined\` when you could not
@@ -180,13 +202,13 @@ statuses, whether the tree stayed clean, and the output tail, plus
 \`failingChecks\` with each unproven check's reason and output. Revise the
 candidate and the checks to fix what it shows, drop a check that is red on the
 trunk itself, or explain in the report why the sources disagree with the
-repository. A check still unproven after the last revision is left out for you. When an \`.orca/setup\` already exists, it is in the task message
-verbatim: treat it as an input and keep the user's hand edits unless the evidence
-says otherwise. When it carries \`setupKept\`, the
-controller just proved that script as it is, and keeps it: your \`candidate\` is
-used for nothing, so leave it empty, and derive the checks alone, which are proven
-beside the installed script. Whatever you find that script to lack goes under open
-questions, which the user reads. When it carries \`setupFailure\`, the controller
+repository. A check still unproven after the last revision is left out for you.
+When an \`.orca/setup\` already exists, it is in the task message verbatim as
+\`currentSetup\`: treat it as an input, with the user's own edits as above. When the
+task carries \`setupKept\`, the controller just proved that script as it is, and
+keeps it: your \`candidate\` is used for nothing, so leave it empty, and derive the
+checks alone, which are proven beside the installed script. Whatever you find that
+script to lack goes under open questions, which the user reads. When it carries \`setupFailure\`, the controller
 just ran the installed script the same way and it failed: that is the evidence for
 what to change in it. When it carries \`knownProblem\`, a validator found that to be
 wrong with what is installed, in a worktree that was really provisioned: it is
