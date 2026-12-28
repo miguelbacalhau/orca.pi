@@ -847,17 +847,76 @@ export interface InstallOptions {
   date?: Date;
   /**
    * Called with the whole file right before it is put in its place, with
-   * nothing awaited between the two: it throws to keep what is installed.
+   * nothing awaited between the two: it throws to keep what is there.
    */
   before?: (text: string) => void;
 }
 
+/** The provenance of a script that is put in place now, as its header's lines by their fields. */
+async function provenance(
+  exec: Exec,
+  root: string,
+  options: InstallOptions,
+): Promise<{ print: string; lines: Map<string, string> }> {
+  // Left out here, and not by the fingerprint, which the plugin computes too.
+  const sources = options.sources.filter((source) => !isMarkdown(source));
+  for (const source of sources) {
+    if (/\s/.test(source))
+      throw new Error(`source paths may not contain whitespace: "${source}"`);
+  }
+  const verified = options.verified ?? "-";
+  if (verified.includes("\n"))
+    throw new Error("the verification record must be a single line");
+  const rev = await resolveTrunk(exec, root, options.trunk);
+  const manifest = await probeManifest(exec, root, rev, sources);
+  const print = await fingerprint(exec, root, manifest);
+  const inspected = manifest
+    .map((line) => {
+      const [file, oid] = line.split("\t");
+      return `${file}=${oid.slice(0, 12)}`;
+    })
+    .join(" ");
+  const date = (options.date ?? new Date()).toISOString().slice(0, 10);
+  return {
+    print,
+    lines: new Map(
+      Object.entries({
+        "derived-from": sources.join(" ") || "-",
+        fingerprint: print,
+        inspected: inspected || "-",
+        verified: `${date} ${verified}`,
+      }).map(([field, value]) => [field, `# ${field}: ${value}`]),
+    ),
+  };
+}
+
+/** The head of a script that Orca installs. */
+const freshHead = (lines: ReadonlyMap<string, string>): string =>
+  [
+    "#!/usr/bin/env bash",
+    "# orca setup — provisions a fresh worktree; run by Orca on every arrival.",
+    "# Machine-local, never committed. The body is yours to edit. The provenance",
+    "# lines below are Orca's: by them it tells when the script goes out of date and",
+    "# what you changed. /health setup tests the script again and writes them anew.",
+    ...lines.values(),
+    "",
+    "",
+  ].join("\n");
+
+/** A candidate as it is installed: without a shebang of its own, and ending with its last line. */
+export function candidateBody(candidate: string): string {
+  // A candidate carrying its own shebang would leave a stray
+  // interpreter line in the middle of the file.
+  const body = candidate.replace(/^#![^\n]*\n?/, "");
+  return body.endsWith("\n") ? body : `${body}\n`;
+}
+
 /**
  * Writes `candidate` to `<root>/.orca/setup` behind a fresh provenance
- * header: the only writer of that header. Refuses an empty candidate or
- * one `bash -n` rejects. The file is composed beside the target and
- * renamed over it, so a concurrent run never sees half a script. Returns
- * the fingerprint written.
+ * header: with `restampSetup` the only writer of that header. Refuses an
+ * empty candidate or one `bash -n` rejects. The file is composed beside the
+ * target and renamed over it, so a concurrent run never sees half a script.
+ * Returns the fingerprint written.
  */
 export async function installSetup(
   exec: Exec,
@@ -866,23 +925,12 @@ export async function installSetup(
   options: InstallOptions,
 ): Promise<string> {
   if (candidate.trim() === "") throw new Error("the candidate is empty");
-  for (const source of options.sources) {
-    if (/\s/.test(source))
-      throw new Error(`source paths may not contain whitespace: "${source}"`);
-  }
-  // Left out here, and not by the fingerprint, which the plugin computes too.
-  const sources = options.sources.filter((source) => !isMarkdown(source));
-  const verified = options.verified ?? "-";
-  if (verified.includes("\n"))
-    throw new Error("the verification record must be a single line");
   const directory = path.join(root, ".orca");
   fs.mkdirSync(directory, { recursive: true });
   const temporary = path.join(directory, `.setup.${randomUUID()}`);
   try {
-    // A candidate carrying its own shebang would leave a stray
-    // interpreter line in the middle of the file.
-    const body = candidate.replace(/^#![^\n]*\n?/, "");
-    fs.writeFileSync(temporary, body.endsWith("\n") ? body : `${body}\n`);
+    const body = candidateBody(candidate);
+    fs.writeFileSync(temporary, body);
     const syntax = await exec.exec("bash", ["-n", temporary], {
       cwd: directory,
     });
@@ -890,33 +938,57 @@ export async function installSetup(
       throw new Error(
         `the candidate is not valid bash: ${syntax.stderr.trim()}`,
       );
-    const rev = await resolveTrunk(exec, root, options.trunk);
-    const manifest = await probeManifest(exec, root, rev, sources);
-    const print = await fingerprint(exec, root, manifest);
-    const inspected = manifest
-      .map((line) => {
-        const [file, oid] = line.split("\t");
-        return `${file}=${oid.slice(0, 12)}`;
-      })
-      .join(" ");
-    const date = (options.date ?? new Date()).toISOString().slice(0, 10);
-    const header = [
-      "#!/usr/bin/env bash",
-      "# orca setup — provisions a fresh worktree; run by Orca on every arrival.",
-      "# Machine-local, never committed. The body is yours to edit; the provenance",
-      "# lines below are read by the drift check, so a change that should",
-      "# re-baseline it goes back through the install of /health setup.",
-      `# derived-from: ${sources.length ? sources.join(" ") : "-"}`,
-      `# fingerprint: ${print}`,
-      `# inspected: ${inspected || "-"}`,
-      `# verified: ${date} ${verified}`,
-      "",
-    ].join("\n");
-    const text = `${header}\n${body.endsWith("\n") ? body : `${body}\n`}`;
+    const { print, lines } = await provenance(exec, root, options);
+    const text = `${freshHead(lines)}${body}`;
     fs.writeFileSync(temporary, text);
     options.before?.(text);
     fs.renameSync(temporary, setupFile(root));
     return print;
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+/**
+ * Writes the installed script `installed` again with new provenance and
+ * nothing else changed: its body to the byte, and whatever else is in its
+ * head. A script without a head gets a fresh one. `options.before` has to
+ * look whether the file is still `installed`: nothing here does.
+ */
+export async function restampSetup(
+  exec: Exec,
+  root: string,
+  installed: string,
+  options: InstallOptions,
+): Promise<void> {
+  const { lines } = await provenance(exec, root, options);
+  const { head, body } = splitSetup(installed);
+  let stamped = freshHead(lines);
+  if (head !== "") {
+    const left = new Map(lines);
+    const written: string[] = [];
+    let end = 0;
+    for (const line of head.split("\n")) {
+      const field = PROVENANCE.exec(line)?.[1] ?? "";
+      const fresh = left.get(field);
+      written.push(fresh ?? line);
+      if (fresh === undefined) continue;
+      left.delete(field);
+      end = written.length;
+    }
+    // A field that somebody took out goes with the others.
+    written.splice(end, 0, ...left.values());
+    stamped = written.join("\n");
+  }
+  // Where a link leads there is the user's file: that is what is written.
+  const target = fs.realpathSync(setupFile(root));
+  const temporary = path.join(path.dirname(target), `.setup.${randomUUID()}`);
+  const text = `${stamped}${body}`;
+  try {
+    fs.writeFileSync(temporary, text);
+    fs.chmodSync(temporary, fs.statSync(target).mode & 0o777);
+    options.before?.(text);
+    fs.renameSync(temporary, target);
   } finally {
     fs.rmSync(temporary, { force: true });
   }

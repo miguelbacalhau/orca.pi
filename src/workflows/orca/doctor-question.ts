@@ -16,7 +16,8 @@ import { atomicText, type Repository } from "./store.ts";
 /**
  * What the doctor asks the user in the chat, as a record of the repository:
  * what it could not work out (`open`), or the setup script and the checks it
- * proved and would install (`proposal`). The record is the question: it is
+ * proved and would install (`proposal`), the checks alone where the installed
+ * script still works and is kept. The record is the question: it is
  * asked again from it, a reply is checked against its id, and an install
  * takes the script and the checks from it and from nowhere else, so what is
  * installed is what was shown. One waits per repository; a newer pass
@@ -24,7 +25,7 @@ import { atomicText, type Repository } from "./store.ts";
  */
 
 /** The version of the record: one of another is not read, and waits for nobody. */
-export const DOCTOR_QUESTION_VERSION = 1;
+export const DOCTOR_QUESTION_VERSION = 2;
 
 const text = Type.String({ minLength: 1 });
 const reason = Type.Object(
@@ -78,16 +79,19 @@ export const doctorQuestionSchema = Type.Union([
       ...base,
       kind: Type.Literal("proposal"),
       trunk: Type.Optional(text),
-      setup: Type.Object(
-        {
-          candidate: text,
-          sources: Type.Array(Type.String()),
-          /** The one line the installed script's header keeps of its proof. */
-          verified: Type.String(),
-          /** What the script expects under `.orca/secrets`, as its author said it. */
-          secrets: Type.String(),
-        },
-        { additionalProperties: false },
+      /** Absent when the installed script is kept: the proposal is the checks alone. */
+      setup: Type.Optional(
+        Type.Object(
+          {
+            candidate: text,
+            sources: Type.Array(Type.String()),
+            /** The one line the installed script's header keeps of its proof. */
+            verified: Type.String(),
+            /** What the script expects under `.orca/secrets`, as its author said it. */
+            secrets: Type.String(),
+          },
+          { additionalProperties: false },
+        ),
       ),
       checks: Type.Object(
         {
@@ -321,7 +325,7 @@ export async function proposalOutdated(
 ): Promise<string | undefined> {
   const rev = at ?? (await resolveTrunk(exec, root, proposal.trunk));
   const now = await proposedAgainst(exec, root, rev, {
-    setup: proposal.setup.sources,
+    setup: proposal.setup?.sources ?? [],
     checks: proposal.checks.sources,
   });
   const changed = [

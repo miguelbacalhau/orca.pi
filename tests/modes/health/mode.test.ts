@@ -276,7 +276,8 @@ describe("the health list", () => {
       "Orca works out the setup script and the",
       "checks again and tries them in a throwaway",
       "worktree. Nothing is installed until you",
-      "reply in the chat.",
+      "reply in the chat. A setup script that is",
+      "only out of date and still works is kept.",
       "enter shows all of it",
       "└┘",
     ]);

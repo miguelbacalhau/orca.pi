@@ -40,6 +40,7 @@ export type {
 export {
   besideMarkdown,
   CHECK_PROBES,
+  candidateBody,
   checkInputs,
   fingerprint,
   installSetup,
@@ -49,6 +50,7 @@ export {
   parseHeader,
   probeManifest,
   resolveTrunk,
+  restampSetup,
   runSetup,
   SETUP_PROBES,
   SETUP_TIMEOUT_MS,
@@ -56,6 +58,7 @@ export {
   scriptBody,
   setupFile,
   setupStatus,
+  sourcePaths,
   splitSetup,
   stampedAlike,
   TIMEOUT_RC,

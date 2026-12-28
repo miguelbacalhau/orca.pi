@@ -1,0 +1,583 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Static, TSchema } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { askedNow, showQuestion } from "../../../src/core/answers/api.ts";
+import {
+  installSetup,
+  parseHeader,
+  setupFile,
+  splitSetup,
+} from "../../../src/core/provision/api.ts";
+import {
+  checksFile,
+  installChecks,
+  type RepoCheck,
+  readChecks,
+} from "../../../src/workflows/orca/checks.ts";
+import {
+  answerDoctor,
+  type DoctorAnswer,
+  type DoctorReply,
+  recordedCheck,
+  runDoctor,
+} from "../../../src/workflows/orca/doctor.ts";
+import { readDoctorQuestion } from "../../../src/workflows/orca/doctor-question.ts";
+import { readLiveFacts } from "../../../src/workflows/orca/health-live.ts";
+import {
+  type InstalledFile,
+  readInstalled,
+  recordInstalled,
+  replacedDirectory,
+} from "../../../src/workflows/orca/installed.ts";
+import type {
+  AgentRequest,
+  StageRunner,
+} from "../../../src/workflows/orca/stage-runner.ts";
+import { commitFile, git } from "../../core/worktree/fixture.ts";
+import { fixture } from "./fixture.ts";
+
+/**
+ * What a pass does with an installed script and installed checks that are
+ * only out of date, and with what the user changed in either.
+ */
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  showQuestion(undefined);
+});
+
+const lint: RepoCheck = {
+  id: "lint",
+  run: "test -f README.md",
+  timeout: 30,
+  gate: "phase",
+};
+const e2e: RepoCheck = {
+  id: "e2e",
+  run: "test -f package.json",
+  timeout: 30,
+  gate: "final",
+};
+
+function answer(overrides: Partial<DoctorAnswer> = {}): DoctorAnswer {
+  return {
+    outcome: "derived",
+    candidate: "echo new\n",
+    check: null,
+    sources: ["package.json"],
+    checks: [lint],
+    checkSources: ["package.json"],
+    report: {
+      whatItDoes: "",
+      excluded: "",
+      warmCost: "",
+      concurrency: "",
+      secretsExpected: "",
+      openQuestions: "None.",
+      checks: "",
+    },
+    ...overrides,
+  };
+}
+const open = (openQuestions: string) => ({
+  ...answer().report,
+  openQuestions,
+});
+
+const RECORD = 'rc=0 check_rc=0 seconds=3 check="test -f README.md"';
+
+async function setup() {
+  const f = await fixture();
+  cleanups.push(f.bare.cleanup);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "orca-keep-home-"));
+  cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }));
+  commitFile(f.bare.main, "package.json", "{}\n");
+  showQuestion(() => undefined);
+  const { root } = f.bare;
+  const script = () => fs.readFileSync(setupFile(root), "utf8");
+  const requests: AgentRequest[] = [];
+  let answers: DoctorAnswer[] = [answer()];
+  let meanwhile = () => {};
+  const agent: StageRunner = async <T extends TSchema>(
+    request: AgentRequest<T>,
+  ): Promise<Static<T>> => {
+    requests.push(request);
+    meanwhile();
+    const next = answers.length > 1 ? answers.shift() : answers[0];
+    return structuredClone(next) as Static<T>;
+  };
+  const entries = <T>(type: string) =>
+    vi
+      .mocked(f.pi.appendEntry)
+      .mock.calls.filter(([kind]) => kind === type)
+      .map(([, data]) => data as T);
+  const deps = { pi: f.pi, agent, home };
+  const put = <T>(
+    which: InstalledFile,
+    install: (before: (text: string) => void) => Promise<T>,
+  ) =>
+    recordInstalled(
+      root,
+      which,
+      (text) => ({ stamped: text, proposed: text }),
+      install,
+    );
+  return {
+    ...f,
+    root,
+    script,
+    requests,
+    deps,
+    task: (i = 0) => JSON.parse(requests[i].prompt),
+    answers: (...next: DoctorAnswer[]) => {
+      answers = next;
+    },
+    /** Runs as the agent is asked, before it answers. */
+    meanwhile: (run: () => void) => {
+      meanwhile = run;
+    },
+    said: () =>
+      entries<{ level: string; text: string; closed: string }>("health:notice"),
+    documents: () =>
+      entries<{ title: string; summary: string; details: string }>(
+        "orca:document",
+      ),
+    /** Installs a script and checks as an approved proposal does. */
+    install: async (
+      body = "echo installed\n",
+      checks: RepoCheck[] = [lint],
+      verified = RECORD,
+    ) => {
+      await put("setup", (before) =>
+        installSetup(f.pi, root, body, {
+          sources: ["package.json"],
+          verified,
+          date: new Date("2026-01-02T00:00:00Z"),
+          before,
+        }),
+      );
+      await put("checks", (before) =>
+        installChecks(f.pi, root, checks, { sources: ["ci.yml"], before }),
+      );
+    },
+    editChecks: (checks: RepoCheck[]) => {
+      const read = readChecks(root);
+      if (read.state !== "valid") throw new Error(read.state);
+      fs.writeFileSync(
+        checksFile(root),
+        `${JSON.stringify({ ...read.file, checks }, null, 1)}\n`,
+      );
+    },
+    checks: () => {
+      const read = readChecks(root);
+      if (read.state !== "valid") throw new Error(read.state);
+      return read.file.checks;
+    },
+    /** Moves the script out of date, and the checks with `both`. */
+    drift: (both = false) => {
+      commitFile(f.bare.main, "package.json", `{"v":"${Math.random()}"}\n`);
+      if (both) commitFile(f.bare.main, "ci.yml", `v: ${Math.random()}\n`);
+    },
+    run: (over: object = {}) =>
+      runDoctor(
+        f.ctx as ExtensionContext,
+        { ...deps, ...over },
+        { verb: "fix", id: "setup" },
+      ),
+    reply: (reply: DoctorReply) => {
+      const question = readDoctorQuestion(f.repo);
+      return answerDoctor(
+        f.ctx as ExtensionContext,
+        deps,
+        f.repo,
+        reply,
+        question && { question: question.id, words: "yes" },
+      );
+    },
+    facts: async () => {
+      const { setup, checks } = await readLiveFacts(f.pi, f.repo);
+      return {
+        setup: setup.state,
+        checks: checks.state,
+        edited: [
+          "edited" in setup ? setup.edited : undefined,
+          "edited" in checks ? checks.edited : undefined,
+        ],
+      };
+    },
+  };
+}
+
+describe("a setup script that is only out of date", () => {
+  it("is kept to the byte when it still works, with new provenance and no agent", async () => {
+    const f = await setup();
+    await f.install();
+    const body = "# mine\necho installed\n\necho more";
+    fs.writeFileSync(
+      setupFile(f.root),
+      `${splitSetup(f.script()).head}${body}`,
+    );
+    const proposed = readInstalled(f.root, "setup")?.proposed;
+    f.drift();
+    expect(await f.facts()).toMatchObject({
+      setup: "drifted",
+      checks: "current",
+    });
+    await f.run();
+    expect(f.requests).toEqual([]);
+    expect(f.documents()).toEqual([]);
+    expect(splitSetup(f.script()).body).toBe(body);
+    const header = parseHeader(f.script());
+    expect(header.derivedFrom).toBe("package.json");
+    // Tested today, with the very command it was tested with before.
+    expect(header.verified).not.toContain("2026-01-02");
+    expect(header.verified).toMatch(
+      /^\d{4}-\d\d-\d\d rc=0 check_rc=0 seconds=\d+ check="test -f README\.md"$/,
+    );
+    // What was tested is what is there. What Orca proposed is as it was, so
+    // the edit is known to the next pass.
+    expect(await f.facts()).toEqual({
+      setup: "current",
+      checks: "current",
+      edited: [false, false],
+    });
+    expect(readInstalled(f.root, "setup")).toEqual({
+      stamped: f.script(),
+      proposed,
+    });
+    expect(f.said()).toHaveLength(1);
+    expect(f.said()[0]).toMatchObject({
+      level: "success",
+      closed:
+        "The setup script still works\nIt stays as it is, and the checks are up to date: there is nothing to install.",
+      text: expect.stringMatching(
+        /ran in \d+ s, and the command that tests it passed: test -f README\.md\./,
+      ),
+    });
+    // Nothing was replaced, so nothing was copied.
+    expect(fs.existsSync(replacedDirectory(f.root))).toBe(false);
+    // Again and again, the baseline stays.
+    f.drift();
+    await f.run();
+    expect(readInstalled(f.root, "setup")?.proposed).toBe(proposed);
+  });
+
+  it("is proven by the checks of each phase where no command is recorded, and by no final check", async () => {
+    const ran = path.join(os.tmpdir(), `orca-ran-${process.pid}`);
+    cleanups.push(() => fs.rmSync(ran, { force: true }));
+    const slow = { ...e2e, run: `echo ran >> '${ran}'` };
+    for (const verified of [
+      "-",
+      'rc=0 check="broken',
+      // The recorded command is a final check: it is not run for this.
+      `rc=0 check=${JSON.stringify(slow.run)}`,
+    ]) {
+      const f = await setup();
+      await f.install("echo installed\n", [lint, slow], verified);
+      f.drift();
+      await f.run();
+      expect(f.requests).toEqual([]);
+      expect(f.said().at(-1)?.text).toContain(
+        "and the checks that run after each phase passed.",
+      );
+      expect((await f.facts()).setup).toBe("current");
+      expect(fs.existsSync(ran)).toBe(false);
+    }
+  });
+
+  it("is kept also when nobody stamped it, and nobody then claims to know its edits", async () => {
+    const f = await setup();
+    await f.install();
+    const mine = "#!/bin/bash\n# by hand\necho mine\n";
+    fs.writeFileSync(setupFile(f.root), mine);
+    expect((await f.facts()).setup).toBe("unstamped");
+    await f.run();
+    expect(f.requests).toEqual([]);
+    expect(splitSetup(f.script()).body).toBe("# by hand\necho mine\n");
+    expect(await f.facts()).toMatchObject({
+      setup: "current",
+      edited: [false, false],
+    });
+    expect(readInstalled(f.root, "setup")).toEqual({ stamped: f.script() });
+  });
+
+  it("goes to the agent as before when nothing can tell whether it works", async () => {
+    const f = await setup();
+    await f.install("echo installed\n", [e2e], "-");
+    f.drift();
+    const before = f.script();
+    await f.run();
+    expect(f.requests).toHaveLength(1);
+    expect(f.task()).not.toHaveProperty("setupKept");
+    expect(f.task()).not.toHaveProperty("setupFailure");
+    expect(f.script()).toBe(before);
+    expect(readDoctorQuestion(f.repo)).toMatchObject({
+      kind: "proposal",
+      setup: { candidate: "echo new\n" },
+    });
+  });
+
+  it("goes to the agent with its failure when it works no more", async () => {
+    const f = await setup();
+    await f.install("echo 'no such tool' >&2; exit 7\n");
+    f.drift();
+    const before = f.script();
+    await f.run();
+    expect(f.script()).toBe(before);
+    expect(f.task().setupFailure).toMatchObject({
+      check: "test -f README.md",
+      verification: { rc: 7, tail: expect.stringContaining("no such tool") },
+    });
+    expect(f.documents().at(-1)?.title).toBe(
+      "Install this setup script and these checks?",
+    );
+    // A phase check that stands in and fails is named.
+    const g = await setup();
+    await g.install("true\n", [{ ...lint, run: "exit 4" }], "-");
+    g.drift();
+    await g.run();
+    expect(g.task().setupFailure.failingChecks).toEqual([
+      expect.objectContaining({ id: "lint", rc: 4 }),
+    ]);
+  });
+
+  it("is the agent's to change when it is current, and in a pass that the user answered", async () => {
+    const f = await setup();
+    await f.install();
+    await f.run();
+    expect(f.requests).toHaveLength(1);
+    expect(f.task()).not.toHaveProperty("setupKept");
+    const before = f.script();
+    f.drift();
+    // The proposal is out of date now: the reply has it worked out again.
+    await f.reply("again");
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    await vi.waitFor(() => expect(f.documents()).toHaveLength(2));
+    expect(f.task(1).userAnswer).toBe("yes");
+    expect(f.script()).toBe(before);
+  });
+
+  it("is not stamped once it changed while it was tested, and by a stopped run neither", async () => {
+    const f = await setup();
+    const gate = path.join(f.root, "gate");
+    const wait = `touch '${gate}'; while [ -f '${gate}' ]; do sleep 0.05; done\n`;
+    await f.install(wait);
+    f.drift();
+    const testing = f.run();
+    await vi.waitFor(() => expect(fs.existsSync(gate)).toBe(true));
+    const edited = `${f.script()}echo mine\n`;
+    fs.writeFileSync(setupFile(f.root), edited);
+    fs.rmSync(gate);
+    await expect(testing).rejects.toThrow(
+      "The installed setup script (.orca/setup) changed while Orca tested it, so nothing more was written.",
+    );
+    expect(f.script()).toBe(edited);
+    expect(f.requests).toEqual([]);
+    // The record is still the one of the install: the edit is known.
+    expect((await f.facts()).edited).toEqual([true, false]);
+
+    const scopes = new Set<{ cancel(): void }>();
+    const stopped = f.run({ scopes });
+    await vi.waitFor(() => expect(fs.existsSync(gate)).toBe(true));
+    for (const scope of scopes) scope.cancel();
+    await expect(stopped).rejects.toThrow();
+    expect(f.script()).toBe(edited);
+  });
+
+  it("is stamped at the commit it was tested at, wherever the main branch goes meanwhile", async () => {
+    const f = await setup();
+    const gate = path.join(f.root, "gate");
+    await f.install(
+      `touch '${gate}'; while [ -f '${gate}' ]; do sleep 0.05; done\n`,
+    );
+    f.drift();
+    const tested = git(f.bare.main, "rev-parse", "HEAD:package.json");
+    const testing = f.run();
+    await vi.waitFor(() => expect(fs.existsSync(gate)).toBe(true));
+    f.drift();
+    fs.rmSync(gate);
+    await testing;
+    expect(parseHeader(f.script()).inspected).toContain(
+      `package.json=${tested.slice(0, 12)}`,
+    );
+    // So the change it was not tested with still counts.
+    expect((await f.facts()).setup).toBe("drifted");
+  });
+
+  it("drops the proposal that waited, which was about the script before", async () => {
+    const f = await setup();
+    await f.install();
+    await f.run();
+    expect(askedNow()).toBeDefined();
+    f.drift();
+    await f.run();
+    expect(readDoctorQuestion(f.repo)).toBeUndefined();
+    expect(askedNow()).toBeUndefined();
+  });
+});
+
+describe("the checks beside a script that is kept", () => {
+  it("are all that is proposed and installed", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    f.answers(
+      answer({
+        candidate: "",
+        checks: [lint, e2e],
+        report: open("The script links no .env.local."),
+      }),
+    );
+    await f.run();
+    const kept = f.script();
+    expect(f.said().map(({ closed }) => closed)).toEqual([
+      "The setup script still works, so it stays as it is\nOrca goes on with the checks.",
+    ]);
+    expect(f.task()).toMatchObject({
+      setupKept: true,
+      currentSetup: kept,
+      status: { state: "current" },
+    });
+    const question = readDoctorQuestion(f.repo);
+    expect(question).toMatchObject({ kind: "proposal" });
+    expect(question).not.toHaveProperty("setup");
+    const [document] = f.documents();
+    expect(document.title).toBe("Install these checks?");
+    // What the agent misses in the script is before the user as they decide.
+    expect(document.summary).toMatch(
+      /^## Setup script: kept as it is\n\nIt was tested again and still works[\s\S]*### What the setup agent left open\n\nThe script links no \.env\.local\./,
+    );
+    expect(document.summary).toMatch(
+      /Reply to install them, or say what to change\. Nothing is installed until you do\.\n$/,
+    );
+    await expect(f.reply("install-setup")).rejects.toThrow(
+      "Nothing installed: this proposal has no setup script, only checks.",
+    );
+    await f.reply("install-both");
+    expect(f.checks()).toEqual([lint, e2e]);
+    expect(f.script()).toBe(kept);
+    expect(f.said().at(-1)?.closed).toMatch(/^Installed 2 checks/);
+    expect(await f.facts()).toMatchObject({
+      setup: "current",
+      checks: "current",
+    });
+  });
+
+  it("are refused once the script they were proven beside is another", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    f.answers(answer({ checks: [lint, e2e] }));
+    await f.run();
+    fs.appendFileSync(setupFile(f.root), "echo mine\n");
+    await expect(f.reply("install-checks")).rejects.toThrow(
+      "the installed setup script (.orca/setup) changed",
+    );
+    expect(f.checks()).toEqual([lint]);
+  });
+
+  it("are stamped again and asked about by nobody when they come out as they are", async () => {
+    const f = await setup();
+    await f.install("echo installed\n", [lint, e2e]);
+    // The user took one out: that is still known afterwards.
+    f.editChecks([lint]);
+    const proposed = readInstalled(f.root, "checks")?.proposed;
+    f.drift(true);
+    f.answers(answer({ report: open("Is a database needed?") }));
+    await f.run();
+    expect(f.documents()).toEqual([]);
+    expect(readDoctorQuestion(f.repo)).toBeUndefined();
+    expect(f.checks()).toEqual([lint]);
+    expect(await f.facts()).toEqual({
+      setup: "current",
+      checks: "current",
+      edited: [false, false],
+    });
+    expect(readInstalled(f.root, "checks")).toEqual({
+      stamped: fs.readFileSync(checksFile(f.root), "utf8"),
+      proposed,
+    });
+    expect(fs.existsSync(replacedDirectory(f.root))).toBe(false);
+    // What the agent left open is said all the same.
+    expect(f.said().at(-1)).toMatchObject({
+      level: "warning",
+      closed:
+        "The checks still pass and stay as they are: there is nothing to install\nThe setup agent left this open:\n  Is a database needed?",
+    });
+  });
+
+  it("are not stamped once they changed while they were tested", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    f.meanwhile(() => f.editChecks([lint, e2e]));
+    await expect(f.run()).rejects.toThrow(
+      "The installed checks file (.orca/checks.json) changed while Orca tested it",
+    );
+    expect(f.checks()).toEqual([lint, e2e]);
+    expect((await f.facts()).checks).toBe("drifted");
+  });
+
+  it("are left alone when none passes, or the kept script fails under them", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    f.answers(answer({ checks: [{ ...lint, run: "exit 3" }] }));
+    await f.run();
+    expect(f.documents()).toEqual([]);
+    expect(f.checks()).toEqual([lint]);
+    expect(f.said().at(-1)).toMatchObject({
+      level: "warning",
+      closed:
+        "No check could be shown to pass, so none is proposed\nThe installed checks stay as they are.\nLeft out, because it could not be shown to pass: lint.",
+    });
+
+    // It worked once and then not again: no repair is asked of the agent.
+    const g = await setup();
+    const once = path.join(g.root, "once");
+    await g.install(`[ ! -f '${once}' ] || exit 5; touch '${once}'\n`);
+    g.drift(true);
+    await g.run();
+    expect(g.requests).toHaveLength(1);
+    expect(g.documents()).toEqual([]);
+    expect(g.said().at(-1)?.closed).toMatch(
+      /^No checks proposed: the setup script passed its test, and then failed when they were tried\nThe script failed with exit code 5/,
+    );
+  });
+
+  it("are asked about when the agent could not work them out", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    f.answers(
+      answer({ outcome: "undetermined", report: open("What runs the tests?") }),
+    );
+    await f.run();
+    expect(f.documents().at(-1)).toMatchObject({
+      title: "Could not work out the checks of this repository",
+      summary: expect.stringMatching(/^What runs the tests\?/),
+    });
+  });
+});
+
+describe("the command a script was tested with", () => {
+  it("is read back to the byte, and only when it reads", () => {
+    const command = 'a "b"\n\tc\\d  e';
+    expect(
+      recordedCheck(`2026-12-28 rc=0 check=${JSON.stringify(command)}`),
+    ).toBe(command);
+    for (const none of [
+      undefined,
+      "2026-12-28 -",
+      "2026-12-28 rc=0 check_rc=0 seconds=3",
+      '2026-12-28 rc=0 check="a',
+      '2026-12-28 rc=0 check="a "b" c"',
+      '2026-12-28 rc=0 check=" "',
+    ])
+      expect(recordedCheck(none)).toBeUndefined();
+  });
+});

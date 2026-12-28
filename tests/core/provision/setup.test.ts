@@ -12,11 +12,13 @@ import {
   provisionSays,
   provisionWarning,
   provisionWorktree,
+  restampSetup,
   runSetup,
   type SetupStatus,
   secretSays,
   setupFile,
   setupStatus,
+  sourcePaths,
   splitSetup,
 } from "../../../src/core/provision/api.ts";
 import {
@@ -409,6 +411,63 @@ describe("header, install and status", () => {
     // Another install is in its place: whatever its body is, nothing is known.
     fs.writeFileSync(file, stamped.replace(/^# orca setup.*$/m, "# another"));
     expect(await edited(stamped)).toBeUndefined();
+  });
+
+  it("stamps a script again with its body, and what else is in its head, to the byte", async () => {
+    const bare = layout();
+    commitFile(bare.main, "package.json", "{}\n");
+    const file = setupFile(bare.root);
+    await installSetup(exec, bare.root, "# deps\nexit 0\n", {
+      sources: ["package.json", "tools"],
+    });
+    const body = "# deps\n# verified: by me\nexit 0  \n\necho no newline";
+    const [head] = fs.readFileSync(file, "utf8").split("# deps\n");
+    // A note of the user's among the provenance, and a line they took out.
+    const edited = `${head
+      .replace("# fingerprint:", "# keep an eye on this\n# fingerprint:")
+      .replace(/^# inspected: .*\n/m, "")}${body}`;
+    fs.writeFileSync(file, edited);
+    fs.chmodSync(file, 0o755);
+    expect((await setupStatus(exec, bare.root)).state).toBe("unstamped");
+    commitFile(bare.main, "package.json", '{"a":1}\n');
+    let placed = "";
+    await restampSetup(exec, bare.root, edited, {
+      sources: sourcePaths(parseHeader(edited).derivedFrom),
+      verified: "rc=0",
+      date: new Date("2026-12-28T12:00:00Z"),
+      before: (text) => {
+        placed = text;
+      },
+    });
+    const text = fs.readFileSync(file, "utf8");
+    expect(text).toBe(placed);
+    expect(splitSetup(text).body).toBe(body);
+    expect(text).toContain("\n# keep an eye on this\n");
+    expect(parseHeader(text)).toMatchObject({
+      derivedFrom: "package.json tools",
+      verified: "2026-12-28 rc=0",
+    });
+    expect(text.match(/^# orca setup/gm)).toHaveLength(1);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o755);
+    expect((await setupStatus(exec, bare.root)).state).toBe("current");
+
+    // One without a head gets one, and refused it stays as it was.
+    const plain = "#!/bin/bash\n# mine\nexit 0\n";
+    fs.writeFileSync(file, plain);
+    const stamp = (before?: () => void) =>
+      restampSetup(exec, bare.root, plain, { sources: [], before });
+    await expect(
+      stamp(() => {
+        throw new Error("changed");
+      }),
+    ).rejects.toThrow("changed");
+    expect(fs.readFileSync(file, "utf8")).toBe(plain);
+    await stamp();
+    expect(splitSetup(fs.readFileSync(file, "utf8")).body).toBe(
+      "# mine\nexit 0\n",
+    );
+    expect((await setupStatus(exec, bare.root)).state).toBe("current");
+    expect(fs.readdirSync(path.join(bare.root, ".orca"))).toEqual(["setup"]);
   });
 
   it("never drifts by Markdown, whatever the header names and wherever it lies", async () => {

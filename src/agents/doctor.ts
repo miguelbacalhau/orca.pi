@@ -159,7 +159,7 @@ none and say so in \`report.checks\`.
 - \`outcome\`: \`derived\`, \`needs-nothing\`, or \`undetermined\` when you could not
   derive something you would stand behind. Never dress a guess up as a derivation.
 - \`candidate\`: the script body without a shebang or header; empty only when
-  undetermined.
+  undetermined, or when the task has \`setupKept\`.
 - \`check\`: the repository's own build or typecheck command, run after a successful
   candidate, or null when you genuinely found none.
 - \`sources\`: repository-relative paths the candidate was derived from, including
@@ -182,7 +182,13 @@ candidate and the checks to fix what it shows, drop a check that is red on the
 trunk itself, or explain in the report why the sources disagree with the
 repository. A check still unproven after the last revision is left out for you. When an \`.orca/setup\` already exists, it is in the task message
 verbatim: treat it as an input and keep the user's hand edits unless the evidence
-says otherwise. When it carries \`knownProblem\`, a validator found that to be
+says otherwise. When it carries \`setupKept\`, the
+controller just proved that script as it is, and keeps it: your \`candidate\` is
+used for nothing, so leave it empty, and derive the checks alone, which are proven
+beside the installed script. Whatever you find that script to lack goes under open
+questions, which the user reads. When it carries \`setupFailure\`, the controller
+just ran the installed script the same way and it failed: that is the evidence for
+what to change in it. When it carries \`knownProblem\`, a validator found that to be
 wrong with what is installed, in a worktree that was really provisioned: it is
 evidence like the rest, to check against the repository, and what you derive
 should not have it. When it carries \`userAnswer\`, the user wrote that in reply

@@ -1480,7 +1480,7 @@ export function createHealthCommand(
       setup: noArgs({
         usage: "",
         description:
-          "work out .orca/setup and .orca/checks.json anew, and ask before installing them",
+          "work out .orca/setup and .orca/checks.json anew, and ask before installing them; a script that is only out of date and still works is kept",
         run: (_rest, ctx) => doctor(ctx, { verb: "fix", id: "setup" }),
       }),
       fix: {

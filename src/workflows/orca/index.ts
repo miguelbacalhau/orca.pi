@@ -1558,7 +1558,7 @@ export default function orcaExtension(
     ...healthToolPresentation("health_answer"),
     executionMode: "sequential",
     description:
-      "Passes on the user's reply to what /health setup asks them in the chat: its proposal of a setup script and checks for this repository, or what it could not work out. Call it only when their message clearly answers that document: `install-both`, `install-setup` or `install-checks` when they say to install, `again` when they say what to change or answer its open questions (Orca works it out again with their own words), `decline` when they clearly do not want it. It is refused unless that message was sent with the document in the chat before them, and it installs exactly what the document showed. Never call it for a question about the proposal or a yes with a condition.",
+      "Passes on the user's reply to what /health setup asks them in the chat: its proposal of a setup script, of checks or of both for this repository, or what it could not work out. Call it only when their message clearly answers that document: `install-both`, `install-setup` or `install-checks` when they say to install, `again` when they say what to change or answer its open questions (Orca works it out again with their own words), `decline` when they clearly do not want it. It is refused unless that message was sent with the document in the chat before them, and it installs exactly what the document showed. Never call it for a question about the proposal or a yes with a condition.",
     parameters: Type.Object(
       {
         reply: Type.Union(DOCTOR_ANSWERS.map((one) => Type.Literal(one))),
@@ -1685,7 +1685,7 @@ export default function orcaExtension(
     ...healthToolPresentation("health_fix"),
     executionMode: "sequential",
     description:
-      "Runs the fix of a health item, as /health setup and /health fix <id> do, and only when the user asks for it: it is refused in a turn that did not come from them, and is not asked about again. `setup` works out the setup script and the checks anew, which takes minutes; an id from health_look runs that item's fix. It installs nothing: what it proposes is put before the user in the chat, and their reply decides (health_answer). For a report that an objective fixes it starts nothing and answers with the data for hub_new. In the hub only.",
+      "Runs the fix of a health item, as /health setup and /health fix <id> do, and only when the user asks for it: it is refused in a turn that did not come from them, and is not asked about again. `setup` works out the setup script and the checks anew, which takes minutes, and keeps a script that is only out of date and still works; an id from health_look runs that item's fix. It installs nothing: what it proposes is put before the user in the chat, and their reply decides (health_answer). For a report that an objective fixes it starts nothing and answers with the data for hub_new. In the hub only.",
     parameters: Type.Object(
       { id: Type.String({ minLength: 1 }) },
       { additionalProperties: false },

@@ -139,7 +139,9 @@ export function setupFinding(
           : setup.state === "drifted"
             ? `The setup script may be out of date too: ${changedLine(setup.changed, "it was")}`
             : undefined;
-    const what = `the checks${setupOpen ? " and the setup script" : ""}`;
+    // One that is there is not made again as long as it works.
+    const there = setupOpen && setup.state !== "absent";
+    const what = `the checks${setupOpen && !there ? " and the setup script" : ""}`;
     return {
       blocking: true,
       headline: hidden.has("checks")
@@ -147,7 +149,7 @@ export function setupFinding(
         : `Builds cannot start: ${block}`,
       lines: [
         ...(setupOpen && also ? [also] : []),
-        `${SETUP_COMMAND} ${checks.state === "absent" ? "works out" : "makes"} ${what}${checks.state === "absent" ? "" : " again"}, tests them, and asks before installing.`,
+        `${SETUP_COMMAND} ${checks.state === "absent" ? "works out" : "makes"} ${what}${checks.state === "absent" ? "" : " again"}, tests them, and asks before installing.${there ? " It tests the setup script first, and keeps it if it still works." : ""}`,
       ],
     };
   }
@@ -170,7 +172,7 @@ export function setupFinding(
           "they were",
           both,
         ),
-        `${SETUP_COMMAND} remakes both, tests them, and asks before installing.`,
+        `${SETUP_COMMAND} keeps the script if it still works, remakes the checks, and asks first.`,
       ],
     };
   }
@@ -198,7 +200,7 @@ export function setupFinding(
       lines: [
         "Orca cannot tell when a script it did not install goes out of date.",
         ...checksToo,
-        `${SETUP_COMMAND} makes a new one from the repository, shows how it differs from yours, and asks before installing.`,
+        `${SETUP_COMMAND} tests yours, and keeps it if it works. If not, it makes a new one, shows how that differs from yours, and asks before installing.`,
       ],
     };
   if (setupOpen && setup.state === "drifted")
@@ -207,7 +209,7 @@ export function setupFinding(
       headline: `Setup script may be out of date${works}`,
       lines: [
         changedLine(setup.changed, "it was"),
-        `${SETUP_COMMAND} remakes it and the checks, tests them, and asks before installing.`,
+        `${SETUP_COMMAND} tests it, and keeps it if it still works. If not, it makes a new one and asks before installing.`,
       ],
     };
   return {
@@ -217,7 +219,7 @@ export function setupFinding(
       ...(checks.state === "drifted"
         ? [changedLine(checks.changed, "they were")]
         : []),
-      `${SETUP_COMMAND} remakes them and the setup script, tests them, and asks before installing.`,
+      `${SETUP_COMMAND} remakes them${setup.state === "current" ? " and the setup script" : ""}, tests them, and asks before installing.`,
     ],
   };
 }
@@ -426,7 +428,7 @@ export function doctorReport(facts: ReportFacts): Said {
     paragraphs.push([
       "Could not read the setup script and the checks, so nobody knows whether a build can start",
       sentence(flat(facts.unread)),
-      `${SETUP_COMMAND} makes both again whatever is there, tests them, and asks before installing.`,
+      `${SETUP_COMMAND} goes through both again, tests them, and asks before installing.`,
     ]);
   if (finding && !finding.blocking)
     paragraphs.push([finding.headline, ...finding.lines]);
@@ -564,6 +566,125 @@ export function failedPass(
       why,
       ...(output.length ? ["Its last output:", ...output] : []),
       again,
+    ].join("\n"),
+  };
+}
+
+/** What Orca found of an installed setup script that it tested again. */
+export interface KeptFacts {
+  /** How long the script ran. */
+  seconds: number;
+  /** The command that tested it; null where the checks that run after each phase did. */
+  check: string | null;
+  /** The checks are up to date too, so there is nothing else to work out. */
+  over: boolean;
+}
+
+/** What the doctor says once it wrote that an installed script still works. */
+export function keptSays(facts: KeptFacts): Said {
+  const by =
+    facts.check === null
+      ? "the checks that run after each phase passed"
+      : `the command that tests it passed: ${flat(facts.check)}`;
+  const headline = `The setup script still works${facts.over ? "" : ", so it stays as it is"}`;
+  const lines = [
+    facts.over
+      ? "It stays as it is, and the checks are up to date: there is nothing to install."
+      : "Orca goes on with the checks.",
+  ];
+  return {
+    level: facts.over ? "success" : "info",
+    closed: [headline, ...lines].join("\n"),
+    text: [
+      headline,
+      ...lines,
+      `In a fresh worktree of the main branch it ran in ${facts.seconds} s, and ${sentence(by)}`,
+      "Only the date and the files it was tested with were written into it.",
+    ].join("\n"),
+  };
+}
+
+/** What the setup agent left open, where nothing else tells it: a model wrote it, so all of it under a line of ours. */
+const leftOpen = (open: string | undefined): string[] =>
+  open === undefined
+    ? []
+    : [
+        "The setup agent left this open:",
+        ...open.split("\n").map((line) => `  ${plainText(line)}`),
+      ];
+
+/** What the doctor says when a script that had just passed its test then failed under the checks. */
+export function failedAgain(
+  verification: Verification,
+  open: string | undefined,
+  report: string,
+): Said {
+  const headline =
+    "No checks proposed: the setup script passed its test, and then failed when they were tried";
+  const why = verificationSays(verification, null);
+  const again = `${SETUP_COMMAND} tries again. The full report is in ${report}`;
+  const output = lastLines(verification.tail, 12);
+  return {
+    level: "warning",
+    closed: [headline, why, ...leftOpen(open), again].join("\n"),
+    text: [
+      headline,
+      why,
+      ...(output.length ? ["Its last output:", ...output] : []),
+      ...leftOpen(open),
+      again,
+    ].join("\n"),
+  };
+}
+
+/** What a pass came to that kept the script and has no checks to propose. */
+export interface NothingProposed {
+  /** The checks came out as they are installed, passed, and stay. Otherwise none could be shown to pass. */
+  kept: boolean;
+  /** Whether the installed ones have one that runs after each phase, without which no build starts. */
+  builds: boolean;
+  /** The checks that could not be shown to pass, by their names. */
+  leftOut: readonly string[];
+  /** What the setup agent left open. */
+  open: string | undefined;
+  report: string;
+}
+
+/** What the doctor says at the end of such a pass, with what the user has to know of it. */
+export function nothingProposed(facts: NothingProposed): Said {
+  const { kept, builds } = facts;
+  const left = [...new Set(facts.leftOut)];
+  const headline = kept
+    ? builds
+      ? "The checks still pass and stay as they are: there is nothing to install"
+      : "The checks still pass, but none runs after each phase, so no build can start"
+    : "No check could be shown to pass, so none is proposed";
+  const lines = (names: string) => [
+    ...(builds
+      ? kept
+        ? []
+        : ["The installed checks stay as they are."]
+      : [
+          'Add a check with "gate": "phase" to .orca/checks.json, or run /health setup again, before starting a build.',
+        ]),
+    ...(left.length
+      ? [
+          `Left out, because ${left.length === 1 ? "it" : "they"} could not be shown to pass: ${names}.`,
+        ]
+      : []),
+    ...leftOpen(facts.open),
+  ];
+  const few =
+    left.length > LISTED
+      ? `${left.length} checks, ${left[0]} among them`
+      : listed(left);
+  return {
+    level: kept && builds && facts.open === undefined ? "success" : "warning",
+    closed: [headline, ...lines(few)].join("\n"),
+    text: [
+      headline,
+      ...lines(listed(left)),
+      `The full report is in ${facts.report}`,
     ].join("\n"),
   };
 }

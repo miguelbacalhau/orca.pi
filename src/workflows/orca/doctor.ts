@@ -22,12 +22,15 @@ import {
   checkInputs,
   countSecrets,
   installSetup,
+  parseHeader,
   proven,
   resolveTrunk,
+  restampSetup,
   type SetupStatus,
   sameScript,
-  scriptBody,
   setupFile,
+  sourcePaths,
+  splitSetup,
   type Verification,
   verified,
   verifySetup,
@@ -44,6 +47,7 @@ import { type DocumentData, ORCA_DOCUMENT, postDocument } from "./approval.ts";
 import { DOCTOR, endTurn, takeCheckSlot } from "./check-slot.ts";
 import {
   type ChecksFile,
+  type ChecksRead,
   type ChecksStatus,
   checkLine,
   checksFile,
@@ -55,7 +59,9 @@ import {
   pathsRefusal,
   type RepoCheck,
   readChecks,
+  recordedChecks,
   repoCheckSchema,
+  sameChecks,
   sameChecksText,
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
@@ -64,6 +70,7 @@ import { fixOf, isDoctorMark, objectiveOf } from "./doctor-fix.ts";
 import {
   assertDestination,
   DOCTOR_QUESTION_VERSION,
+  type DoctorProposal,
   type DoctorQuestion,
   identified,
   type NewDoctorQuestion,
@@ -76,11 +83,15 @@ import {
 import {
   describeItem,
   doctorReport,
+  failedAgain,
   failedPass,
   installedSays,
+  type KeptFacts,
+  keptSays,
   lookItem,
   lookList,
   NOTHING_TO_SET_UP,
+  nothingProposed,
   type Said,
   testedOn,
   unlikeSays,
@@ -95,8 +106,10 @@ import {
   type InstalledFile,
   installedSetup,
   keepReplaced,
-  readSetup,
+  proposedSetup,
+  readInstalled,
   recordInstalled,
+  textOf,
 } from "./installed.ts";
 import { asQuestion } from "./objective-questions.ts";
 import { refusal, refusals } from "./refusals.ts";
@@ -145,9 +158,20 @@ export interface LeftOut {
   why: string;
 }
 
-/** What one deep pass produced. Nothing here has touched `.orca/setup` or `.orca/checks.json`. */
+/**
+ * What one deep pass produced. Nothing of it is installed: `.orca/setup` and
+ * `.orca/checks.json` hold what they held, but for the provenance of what was
+ * proven to be right as it is (`kept`, `checksKept`).
+ */
 export interface Diagnosis {
   answer: DoctorAnswer;
+  /**
+   * The installed script as it lies there now, which was proven and is kept:
+   * the answer's candidate is used for nothing, and `verification` is of this.
+   */
+  kept?: string;
+  /** The proven checks are the installed ones, which are kept too: there is nothing to propose. */
+  checksKept?: true;
   /** The last verification; undefined when the agent was undetermined. */
   verification: Verification | undefined;
   /** How many revision requests the agent received. */
@@ -319,7 +343,7 @@ export function sortChecks(
  */
 export type Answered =
   | { questions: string }
-  | { setup: string; checks: readonly RepoCheck[] };
+  | { setup?: string; checks: readonly RepoCheck[] };
 
 export interface DeriveOptions {
   agent: StageRunner;
@@ -335,6 +359,87 @@ export interface DeriveOptions {
   signal?: AbortSignal;
   /** Wall-clock cap per verification run; the envelope's default otherwise. */
   timeoutMs?: number;
+  /** Hears that the installed script was proven and is kept, right after that is written. */
+  kept?(facts: KeptFacts): void;
+}
+
+/** One line of a command, as two lines of it are compared. */
+const oneLine = (command: string): string =>
+  command.replace(/\s+/g, " ").trim();
+
+/**
+ * What tells whether the installed script still works: the command its
+ * header says it was tested with, or the checks that run after each phase
+ * where it names none that can be read. A final check is run by neither, so
+ * a recorded command that is one is passed over. Undefined when nothing does.
+ */
+function proofOfInstalled(
+  script: string,
+  installed: ChecksRead,
+): { check: string } | { checks: RepoCheck[] } | undefined {
+  const checks = installed.state === "valid" ? installed.file.checks : [];
+  const recorded = recordedCheck(parseHeader(script).verified);
+  if (
+    recorded !== undefined &&
+    !checks.some(
+      ({ gate, run }) => gate === "final" && oneLine(run) === oneLine(recorded),
+    )
+  )
+    return { check: recorded };
+  const phase = checks.filter((check) => check.gate === "phase");
+  return phase.length ? { checks: phase } : undefined;
+}
+
+/** What a revision or a pass is told of a verification. */
+const evidenceOf = (verification: Verification) => ({
+  rc: verification.rc,
+  checkRc: verification.checkRc ?? null,
+  clean: verification.clean,
+  dirty: verification.dirty,
+  seconds: verification.seconds,
+  tail: verification.tail,
+  secrets: verification.secrets,
+});
+
+/** What it is told of each check that was not proven. */
+const failingOf = (
+  leftOut: readonly LeftOut[],
+  verification: Verification | undefined,
+) =>
+  leftOut.map(({ check, why }) => {
+    // The proof under a repeated id is the first entry's.
+    const proof =
+      why === REPEATS
+        ? undefined
+        : verification?.checks.find((p) => p.id === check.id);
+    return {
+      id: check.id,
+      why,
+      ...(proof
+        ? {
+            rc: proof.rc,
+            seconds: proof.seconds,
+            dirty: proof.dirty,
+            tail: proof.tail,
+          }
+        : {}),
+    };
+  });
+
+/** Throws once the installed file `which` is not `text` any more: what was proven is not what lies there. */
+function assertStill(
+  root: string,
+  which: InstalledFile,
+  text: string | null,
+): void {
+  const [file, name] =
+    which === "setup"
+      ? [setupFile(root), "setup script (.orca/setup)"]
+      : [checksFile(root), "checks file (.orca/checks.json)"];
+  if (textOf(file) !== text)
+    throw new Error(
+      `The installed ${name} changed while Orca tested it, so nothing more was written. /health setup starts again from what is there now.`,
+    );
 }
 
 /** The checkout the doctor reads: the one on the trunk branch, else the default, else the session's. */
@@ -354,7 +459,14 @@ async function trunkWorktree(
 }
 
 /**
- * The deep pass: the doctor agent reads the trunk worktree and proposes a
+ * The deep pass. An installed script that is only out of date, or that nobody
+ * stamped, is proven first, as it is: one that still works is kept to the
+ * byte, with new provenance, and only what the checks lack is left to the
+ * agent. Undefined when that is nothing. A pass that was given a problem or
+ * the user's answer, or whose script is current, is asked for another
+ * script, and goes to the agent at once.
+ *
+ * The doctor agent reads the trunk worktree and proposes a
  * provisioning candidate and the repository's checks; this code proves
  * both with `verifySetup` — each check in the provisioned throwaway
  * worktree, green, within its timeout, the tree left clean, stdin closed —
@@ -364,13 +476,14 @@ async function trunkWorktree(
  * validated (`refusedPaths`): refused ones go back the same way, and those
  * still refused after that are dropped, so that the check runs every time.
  * The agent never executes anything, so the verification in the result is
- * our evidence, not its report. Installs nothing.
+ * our evidence, not its report. Installs nothing: what it writes of either
+ * file is the provenance of a content that stays (`restampSetup`).
  */
 export async function deriveSetup(
   ctx: ExtensionContext,
   repo: Repository,
   options: DeriveOptions,
-): Promise<Diagnosis> {
+): Promise<Diagnosis | undefined> {
   const directory = path.join(repo.storage, "doctor");
   fs.mkdirSync(directory, { recursive: true });
   const owner = acquireOwnership(path.join(directory, "owner"));
@@ -382,17 +495,102 @@ export async function deriveSetup(
     // Once: a branch that moves under the pass changes nothing of it.
     const commit = await commitOf(options.exec, repo.root, trunk);
     const cwd = await trunkWorktree(options.exec, ctx, trunk);
-    const current = readSetup(repo.root);
+    const current = textOf(setupFile(repo.root));
     const status = await installedSetup(options.exec, repo.root, commit);
     const installed = readChecks(repo.root);
+    const checksText =
+      installed.state === "valid" ? textOf(checksFile(repo.root)) : null;
+    /** Proves a script and the checks beside it at the pass's one commit. */
+    const prove = (
+      script: string,
+      check: string | null,
+      checks: readonly RepoCheck[],
+    ): Promise<Verification> =>
+      verifySetup(exec, repo.root, script, {
+        check,
+        checks: checks.map(({ id, run, timeout }) => ({
+          id,
+          run,
+          timeoutMs: timeout * 1000,
+        })),
+        turn: async () => {
+          const release = await takeCheckSlot(
+            repo,
+            DOCTOR,
+            scope.signal,
+            (whose) =>
+              ctx.ui.notify(
+                `Working out the setup waits for the checks of ${whose} to finish`,
+                "info",
+              ),
+          );
+          const checks = new ExecutionScope();
+          return { scope: checks, end: () => endTurn(checks, release) };
+        },
+        trunk: commit,
+        signal: scope.signal,
+        timeoutMs: options.timeoutMs,
+      });
+
+    let kept: string | undefined;
+    let failure: object | undefined;
+    const proof =
+      (status.state === "drifted" || status.state === "unstamped") &&
+      current !== null &&
+      splitSetup(current).body.trim() !== "" &&
+      !options.answer &&
+      !options.problem
+        ? proofOfInstalled(current, installed)
+        : undefined;
+    if (proof && current !== null) {
+      const check = "check" in proof ? proof.check : null;
+      const checks = "checks" in proof ? proof.checks : [];
+      const verification = await prove(current, check, checks);
+      const { leftOut } = sortChecks(checks, verification);
+      if (verified(verification) && leftOut.length === 0) {
+        // What Orca proposed last stays the baseline of the user's edits.
+        const proposed = proposedSetup(repo.root, current);
+        await recordInstalled(
+          repo.root,
+          "setup",
+          (text) => {
+            kept = text;
+            return { stamped: text, ...(proposed ? { proposed } : {}) };
+          },
+          (placing) =>
+            restampSetup(options.exec, repo.root, current, {
+              sources: sourcePaths(parseHeader(current).derivedFrom),
+              verified: verifiedRecord(verification, check),
+              trunk: commit,
+              before: (text) => {
+                scope.assertOpen();
+                assertStill(repo.root, "setup", current);
+                placing(text);
+              },
+            }),
+        );
+        const state = await checksStatus(options.exec, repo.root, commit);
+        const over = state.state === "current" && !lacksPhaseCheck(state);
+        options.kept?.({ seconds: verification.seconds, check, over });
+        if (over) return undefined;
+      } else
+        failure = {
+          check,
+          failingChecks: failingOf(leftOut, verification),
+          verification: evidenceOf(verification),
+        };
+    }
     // Resolved once: every revision of this derivation runs on the same row.
     const row = spawnChoice(resolveModels(ctx, repo).tools.setup);
     const task = {
       repositoryRoot: repo.root,
       trunk: trunk ?? null,
       worktree: cwd,
-      currentSetup: current,
-      status,
+      currentSetup: kept ?? current,
+      status:
+        kept === undefined
+          ? status
+          : await installedSetup(options.exec, repo.root, commit),
       currentChecks:
         installed.state === "valid"
           ? installed.file.checks
@@ -400,6 +598,9 @@ export async function deriveSetup(
             ? `invalid: ${installed.reason}`
             : null,
       secrets: describeSecrets(countSecrets(repo.root)),
+      // The installed script was just proven, or just failed: ours, not a report.
+      ...(kept === undefined ? {} : { setupKept: true }),
+      ...(failure ? { setupFailure: failure } : {}),
       ...(options.answer ? { userAnswer: options.answer } : {}),
       // What the pass before wrote: data, which the answer speaks of.
       ...(options.answer && options.answers
@@ -436,9 +637,13 @@ export async function deriveSetup(
         ),
         "answer of the setup agent",
       );
-      if (answer.outcome === "undetermined" || answer.candidate.trim() === "")
+      if (
+        answer.outcome === "undetermined" ||
+        (kept === undefined && answer.candidate.trim() === "")
+      )
         return {
           answer: { ...answer, outcome: "undetermined" },
+          ...(kept === undefined ? {} : { kept }),
           verification: undefined,
           repairs,
           trunk,
@@ -450,43 +655,57 @@ export async function deriveSetup(
       const first = distinct(answer.checks);
       const refused = await refusedPaths(exec, repo.root, commit, first);
       scope.assertOpen();
-      verification = await verifySetup(exec, repo.root, answer.candidate, {
-        check: answer.check,
-        checks: first.map((check) => ({
-          id: check.id,
-          run: check.run,
-          timeoutMs: check.timeout * 1000,
-        })),
-        turn: async () => {
-          const release = await takeCheckSlot(
-            repo,
-            DOCTOR,
-            scope.signal,
-            (whose) =>
-              ctx.ui.notify(
-                `Working out the setup waits for the checks of ${whose} to finish`,
-                "info",
-              ),
-          );
-          const checks = new ExecutionScope();
-          return { scope: checks, end: () => endTurn(checks, release) };
-        },
-        trunk: commit,
-        signal: scope.signal,
-        timeoutMs: options.timeoutMs,
-      });
+      verification = await prove(
+        kept ?? answer.candidate,
+        kept === undefined ? answer.check : null,
+        first,
+      );
       const sorted = sortChecks(answer.checks, verification, refused);
       if (
         (verified(verification) &&
           sorted.leftOut.length === 0 &&
           sorted.alwaysRun.length === 0) ||
-        repairs === REPAIR_ROUNDS
+        repairs === REPAIR_ROUNDS ||
+        // The kept script is not the agent's to repair.
+        (kept !== undefined && !verified(verification))
       ) {
         const unlike = await unlikeTested(options.exec, cwd, commit, [
-          ...new Set([...answer.sources, ...answer.checkSources]),
+          ...new Set([
+            ...(kept === undefined ? answer.sources : []),
+            ...answer.checkSources,
+          ]),
         ]);
+        const same =
+          kept !== undefined &&
+          verified(verification) &&
+          installed.state === "valid" &&
+          sameChecks(installed.file.checks, sorted.proven);
+        if (same) {
+          const { file } = installed;
+          // What Orca proposed last stays the baseline here too.
+          const proposed = recordedChecks(repo.root, file)
+            ? readInstalled(repo.root, "checks")?.proposed
+            : undefined;
+          await recordInstalled(
+            repo.root,
+            "checks",
+            (text) => ({ stamped: text, ...(proposed ? { proposed } : {}) }),
+            (placing) =>
+              installChecks(options.exec, repo.root, file.checks, {
+                sources: answer.checkSources,
+                trunk: commit,
+                before: (text) => {
+                  scope.assertOpen();
+                  assertStill(repo.root, "checks", checksText);
+                  placing(text);
+                },
+              }),
+          );
+        }
         return {
           answer,
+          ...(kept === undefined ? {} : { kept }),
+          ...(same ? { checksKept: true as const } : {}),
           verification,
           repairs,
           trunk,
@@ -500,51 +719,25 @@ export async function deriveSetup(
         instruction: [
           ...(failed
             ? [
-                "Your candidate or some of your checks failed verification in a throwaway worktree. Revise what this evidence shows to be wrong, or answer undetermined and explain in the report why the sources disagree with the repository. A check that is red on the trunk itself cannot gate anything: drop it and name it in report.checks.",
+                `${kept === undefined ? "Your candidate or some" : "Some"} of your checks failed verification in a throwaway worktree. Revise what this evidence shows to be wrong, or answer undetermined and explain in the report why the sources disagree with the repository. A check that is red on the trunk itself cannot gate anything: drop it and name it in report.checks.`,
               ]
             : []),
           ...(sorted.alwaysRun.length
             ? [
-                `${failed ? "A" : "Your candidate and your checks passed verification in a throwaway worktree, but a"} check in refusedPaths has paths that were refused before anything ran; the check itself is proven. Correct its paths by the reason given, or give it none, and it runs every time.`,
+                `${failed ? "A" : `${kept === undefined ? "Your candidate and your" : "Your"} checks passed verification in a throwaway worktree, but a`} check in refusedPaths has paths that were refused before anything ran; the check itself is proven. Correct its paths by the reason given, or give it none, and it runs every time.`,
               ]
             : []),
         ].join(" "),
         previousCandidate: answer.candidate,
         previousCheck: answer.check,
         previousChecks: answer.checks,
-        failingChecks: sorted.leftOut.map(({ check, why }) => {
-          // The proof under a repeated id is the first entry's.
-          const proof =
-            why === REPEATS
-              ? undefined
-              : verification?.checks.find((p) => p.id === check.id);
-          return {
-            id: check.id,
-            why,
-            ...(proof
-              ? {
-                  rc: proof.rc,
-                  seconds: proof.seconds,
-                  dirty: proof.dirty,
-                  tail: proof.tail,
-                }
-              : {}),
-          };
-        }),
+        failingChecks: failingOf(sorted.leftOut, verification),
         refusedPaths: sorted.alwaysRun.map(({ check, why }) => ({
           id: check.id,
           paths: check.paths,
           why,
         })),
-        verification: {
-          rc: verification.rc,
-          checkRc: verification.checkRc ?? null,
-          clean: verification.clean,
-          dirty: verification.dirty,
-          seconds: verification.seconds,
-          tail: verification.tail,
-          secrets: verification.secrets,
-        },
+        verification: evidenceOf(verification),
         repairRoundsLeft: REPAIR_ROUNDS - repairs - 1,
       };
     }
@@ -661,6 +854,14 @@ function fence(language: string, body: string): string {
   return `${ticks}${language}\n${body.replace(/\n$/, "")}\n${ticks}`;
 }
 
+/** What the agent's report leaves open; undefined when it only says that nothing is. */
+function openQuestions(answer: DoctorAnswer): string | undefined {
+  const text = answer.report.openQuestions.trim();
+  return /^(none|nothing|no open questions|n\/a|-)?\.?$/i.test(text)
+    ? undefined
+    : text;
+}
+
 /** The report sections, "What it excluded" first. */
 function reportSections(answer: DoctorAnswer): string {
   const r = answer.report;
@@ -742,21 +943,35 @@ export function renderDiagnosis(
   const candidate =
     current === null
       ? fence("bash", answer.candidate)
-      : fence("diff", lineDiff(scriptBody(current), answer.candidate));
+      : fence("diff", lineDiff(splitSetup(current).body, answer.candidate));
   const evidence = verification
     ? `**Tested in a throwaway worktree:** ${verificationSays(verification, answer.check)}${diagnosis.repairs ? ` This was after ${diagnosis.repairs} repair${diagnosis.repairs === 1 ? "" : "s"}.` : ""}`
     : "**Tested:** no";
+  const missing = openQuestions(answer);
+  const unlike = diagnosis.unlike
+    ? [`**Read otherwise than tested:** ${unlikeSays(diagnosis.unlike)}`]
+    : [];
   const summary = [
-    answer.outcome === "undetermined"
-      ? "## Setup script: could not be worked out"
-      : "## Setup script",
-    evidence,
-    `**Made from:** ${answer.sources.join(", ") || "no file in particular"}`,
-    ...(diagnosis.unlike
-      ? [`**Read otherwise than tested:** ${unlikeSays(diagnosis.unlike)}`]
-      : []),
-    `### What it leaves out, and why\n\n${answer.report.excluded.trim() || "Nothing."}`,
-    `### The script${current === null ? "" : " (changes against the installed .orca/setup)"}\n\n${candidate}`,
+    ...(diagnosis.kept === undefined
+      ? [
+          answer.outcome === "undetermined"
+            ? "## Setup script: could not be worked out"
+            : "## Setup script",
+          evidence,
+          `**Made from:** ${answer.sources.join(", ") || "no file in particular"}`,
+          ...unlike,
+          `### What it leaves out, and why\n\n${answer.report.excluded.trim() || "Nothing."}`,
+          `### The script${current === null ? "" : " (changes against the installed .orca/setup)"}\n\n${candidate}`,
+        ]
+      : [
+          "## Setup script: kept as it is",
+          "It was tested again and still works, so nothing about it is proposed.",
+          ...unlike,
+          // What it found the script to lack is told nowhere else.
+          ...(missing && answer.outcome !== "undetermined"
+            ? [`### What the setup agent left open\n\n${missing}`]
+            : []),
+        ]),
     ...(answer.outcome === "undetermined"
       ? []
       : [renderChecks(diagnosis, installedChecks)]),
@@ -784,12 +999,27 @@ export function renderDiagnosis(
   return { summary: visibleText(summary), details: visibleText(details) };
 }
 
-/** The single-line `verified:` record the header keeps. */
-function verifiedRecord(diagnosis: Diagnosis): string {
-  const v = diagnosis.verification;
-  if (v === undefined) return "-";
-  const check = diagnosis.answer.check;
-  return `rc=${v.rc} check_rc=${v.checkRc ?? "-"} seconds=${v.seconds}${check ? ` check=${JSON.stringify(check.replace(/\s+/g, " "))}` : ""}`;
+/**
+ * The single-line `verified:` record the header keeps. The command is there
+ * as JSON, to the byte, so that a later pass tests the script with that very
+ * one (`recordedCheck`).
+ */
+function verifiedRecord(v: Verification, check: string | null): string {
+  return `rc=${v.rc} check_rc=${v.checkRc ?? "-"} seconds=${v.seconds}${check ? ` check=${JSON.stringify(check)}` : ""}`;
+}
+
+/** The command that a `verified:` line says the script was tested with; undefined when none can be read there. */
+export function recordedCheck(
+  verified: string | undefined,
+): string | undefined {
+  const text = / check=(".*")\s*$/.exec(verified ?? "")?.[1];
+  if (text === undefined) return undefined;
+  try {
+    const check: unknown = JSON.parse(text);
+    return typeof check === "string" && check.trim() !== "" ? check : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A problem a health validator confirmed of the installed setup or checks. */
@@ -923,6 +1153,26 @@ const QUESTION_ASKS = {
   both: "Reply to install both, only the setup script, or only the checks, or say what to change. Nothing is installed until you do.",
   setup:
     "Reply to install it, or say what to change. Nothing is installed until you do.",
+  checks:
+    "Reply to install them, or say what to change. Nothing is installed until you do.",
+} as const;
+
+/** What a proposal would install. */
+const proposes = (question: DoctorProposal): "both" | "setup" | "checks" =>
+  question.setup === undefined
+    ? "checks"
+    : question.checks.proven.length
+      ? "both"
+      : "setup";
+
+/** What each of them is, and which reply installs it, for the model. */
+const PROPOSED = {
+  both: [
+    "a setup script and checks",
+    "`install-both`, `install-setup` or `install-checks`, as they say",
+  ],
+  setup: ["a setup script", "`install-setup`"],
+  checks: ["checks", "`install-checks`"],
 } as const;
 
 /** The document of `question` as the chat asks it. */
@@ -930,9 +1180,7 @@ function questionEntry(question: DoctorQuestion): DocumentData {
   const asks =
     question.kind === "open"
       ? QUESTION_ASKS.open
-      : question.checks.proven.length
-        ? QUESTION_ASKS.both
-        : QUESTION_ASKS.setup;
+      : QUESTION_ASKS[proposes(question)];
   return asQuestion(
     { id: question.id, title: question.document.title },
     question.document,
@@ -945,9 +1193,10 @@ function questionEntry(question: DoctorQuestion): DocumentData {
 function questionNote(question: DoctorQuestion): string {
   const answer =
     "Call health_answer only for a message of the user's that clearly says so, and it goes by that message, not by what you pass: it is refused unless the message was sent with the document in the chat before them. A question about it, or a yes with a condition, decides nothing: answer, and it goes on waiting.";
-  return question.kind === "open"
-    ? `Orca could not work out how to set up a worktree of this repository, and its open questions are in the chat for the user (\`${question.document.title}\`). When their next message answers them, call health_answer with \`again\`: Orca then works it out again with their words. When they clearly do not want to go on, call it with \`decline\`. ${answer}`
-    : `Orca proposes ${question.checks.proven.length ? "a setup script and checks" : "a setup script"} for this repository, and the proposal is in the chat for the user (\`${question.document.title}\`). When their next message says to install, call health_answer with ${question.checks.proven.length ? "`install-both`, `install-setup` or `install-checks`, as they say" : "`install-setup`"}. When they say what to change, call it with \`again\`: Orca works it out again with their words. When they clearly decline, call it with \`decline\`. ${answer}`;
+  if (question.kind === "open")
+    return `Orca could not work out how to set up a worktree of this repository, or its checks, and its open questions are in the chat for the user (\`${question.document.title}\`). When their next message answers them, call health_answer with \`again\`: Orca then works it out again with their words. When they clearly do not want to go on, call it with \`decline\`. ${answer}`;
+  const [what, reply] = PROPOSED[proposes(question)];
+  return `Orca proposes ${what} for this repository, and the proposal is in the chat for the user (\`${question.document.title}\`). When their next message says to install, call health_answer with ${reply}. When they say what to change, call it with \`again\`: Orca works it out again with their words. When they clearly decline, call it with \`decline\`. ${answer}`;
 }
 
 /**
@@ -994,6 +1243,14 @@ function putQuestion(
   );
   // The model hears of it with the user's next message, if it still waits then.
   asksOnly(question.id, undefined, questionNote(question));
+}
+
+/** The question of `repo` that waits, if any, waits no more: a pass left nothing to ask. */
+function dropQuestion(repo: Repository): void {
+  const question = readDoctorQuestion(repo);
+  if (question && withdrawDoctorQuestion(repo, question.id))
+    withdraw(question.id);
+  asksOnly();
 }
 
 /** The entry of the chat of `ctx` with the document that asks `id`, as it shows it now. */
@@ -1079,14 +1336,26 @@ async function deepPass(
     ...(input.answers ? { answers: input.answers } : {}),
     ...(input.problem ? { problem: input.problem } : {}),
     scopes: deps.scopes,
+    kept: (facts) => {
+      say(deps, keptSays(facts));
+      deps.changed?.();
+    },
   });
+  if (!diagnosis) {
+    // Whatever was asked of the setup before is about what was kept since.
+    dropQuestion(repo);
+    return;
+  }
   const { answer, verification } = diagnosis;
   // Bound to the very commit that was read and verified.
   const against = await proposedAgainst(deps.pi, repo.root, diagnosis.commit, {
-    setup: answer.sources,
+    setup: diagnosis.kept === undefined ? answer.sources : [],
     checks: answer.checkSources,
   });
-  const current = readSetup(repo.root);
+  // The checks were proven beside that very script.
+  if (diagnosis.kept !== undefined)
+    assertStill(repo.root, "setup", diagnosis.kept);
+  const current = textOf(setupFile(repo.root));
   const installed = readChecks(repo.root);
   const rendered = renderDiagnosis(
     diagnosis,
@@ -1110,7 +1379,10 @@ async function deepPass(
       at,
       kind: "open",
       document: {
-        title: "Could not work out how to set up a worktree here",
+        title:
+          diagnosis.kept === undefined
+            ? "Could not work out how to set up a worktree here"
+            : "Could not work out the checks of this repository",
         summary: questions,
         details: `${questions}\n\n${rendered.details}`,
       },
@@ -1121,8 +1393,31 @@ async function deepPass(
   if (verification === undefined || !verified(verification)) {
     say(
       deps,
-      failedPass(verification, answer.check, REPAIR_ROUNDS, reportFile),
+      diagnosis.kept === undefined || verification === undefined
+        ? failedPass(verification, answer.check, REPAIR_ROUNDS, reportFile)
+        : failedAgain(verification, openQuestions(answer), reportFile),
     );
+    return;
+  }
+  // The script is kept, and so are the checks, or there are none to offer.
+  if (
+    diagnosis.kept !== undefined &&
+    (diagnosis.checksKept || diagnosis.proven.length === 0)
+  ) {
+    dropQuestion(repo);
+    say(
+      deps,
+      nothingProposed({
+        kept: diagnosis.checksKept === true,
+        builds:
+          installed.state === "valid" &&
+          installed.file.checks.some((check) => check.gate === "phase"),
+        leftOut: diagnosis.leftOut.map(({ check }) => check.id),
+        open: openQuestions(answer),
+        report: reportFile,
+      }),
+    );
+    deps.changed?.();
     return;
   }
   const withChecks = diagnosis.proven.length > 0;
@@ -1133,18 +1428,25 @@ async function deepPass(
     at,
     kind: "proposal",
     document: {
-      title: withChecks
-        ? "Install this setup script and these checks?"
-        : "Install this setup script?",
+      title:
+        diagnosis.kept !== undefined
+          ? "Install these checks?"
+          : withChecks
+            ? "Install this setup script and these checks?"
+            : "Install this setup script?",
       ...rendered,
     },
     ...(diagnosis.trunk === undefined ? {} : { trunk: diagnosis.trunk }),
-    setup: {
-      candidate: answer.candidate,
-      sources: answer.sources,
-      verified: verifiedRecord(diagnosis),
-      secrets: answer.report.secretsExpected.trim(),
-    },
+    ...(diagnosis.kept === undefined
+      ? {
+          setup: {
+            candidate: answer.candidate,
+            sources: answer.sources,
+            verified: verifiedRecord(verification, answer.check),
+            secrets: answer.report.secretsExpected.trim(),
+          },
+        }
+      : {}),
     checks: {
       proven: diagnosis.proven,
       sources: answer.checkSources,
@@ -1222,7 +1524,7 @@ export async function answerDoctor(
         question.kind === "open"
           ? { questions: question.document.summary }
           : {
-              setup: question.setup.candidate,
+              ...(question.setup ? { setup: question.setup.candidate } : {}),
               checks: question.checks.proven,
             },
       ...(question.problem ? { problem: question.problem } : {}),
@@ -1249,6 +1551,11 @@ export async function answerDoctor(
       "Nothing to install: Orca asked what it could not work out, and proposed nothing yet. A reply to that runs it again.",
     );
   const { proven } = question.checks;
+  const script = question.setup;
+  if (reply === "install-setup" && !script)
+    throw new Error(
+      "Nothing installed: this proposal has no setup script, only checks.",
+    );
   if (reply === "install-checks" && proven.length === 0)
     throw new Error(
       "Nothing installed: this proposal has no checks, only a setup script.",
@@ -1317,11 +1624,11 @@ export async function answerDoctor(
       wrote.push(which);
     };
     try {
-      if (reply !== "install-checks")
+      if (reply !== "install-checks" && script)
         await put("setup", (before) =>
-          installSetup(deps.pi, repo.root, question.setup.candidate, {
-            sources: question.setup.sources,
-            verified: question.setup.verified,
+          installSetup(deps.pi, repo.root, script.candidate, {
+            sources: script.sources,
+            verified: script.verified,
             trunk: rev,
             before,
           }),
@@ -1351,7 +1658,7 @@ export async function answerDoctor(
       ...(wrote.includes("checks") ? { checks: proven } : {}),
       leftOut: question.checks.leftOut,
       alwaysRun: question.checks.alwaysRun,
-      secrets: question.setup.secrets,
+      secrets: script?.secrets ?? "",
       secretsDir: path.join(repo.root, ".orca", "secrets"),
       replaced,
     }),

@@ -7,9 +7,7 @@ import type { Exec } from "../../core/execution/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
   type SetupStatus,
-  setupFile,
   setupStatus,
-  splitSetup,
   stampedAlike,
 } from "../../core/provision/api.ts";
 import { storageOf, writeJson } from "./store.ts";
@@ -112,20 +110,20 @@ export function installedSetup(
 }
 
 /**
- * The body Orca last proposed for the installed script `text`, against which
- * the user's edits are told; undefined when that is not known.
+ * What Orca last proposed for the installed script `text`, against which the
+ * user's edits are told; undefined when that is not known.
  */
-export function proposedBody(root: string, text: string): string | undefined {
+export function proposedSetup(root: string, text: string): string | undefined {
   const record = readInstalled(root, "setup");
-  return record?.proposed !== undefined && stampedAlike(text, record.stamped)
-    ? splitSetup(record.proposed).body
+  return record && stampedAlike(text, record.stamped)
+    ? record.proposed
     : undefined;
 }
 
-/** The installed script as it is, or null when there is none. */
-export function readSetup(root: string): string | null {
+/** What `file` holds, or null when it is not there. */
+export function textOf(file: string): string | null {
   try {
-    return fs.readFileSync(setupFile(root), "utf8");
+    return fs.readFileSync(file, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;

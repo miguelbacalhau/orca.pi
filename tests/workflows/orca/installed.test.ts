@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   keepReplaced,
-  proposedBody,
+  proposedSetup,
   REPLACED_KEPT,
   readInstalled,
   recordInstalled,
@@ -76,16 +76,16 @@ describe("the record of what Orca installed", () => {
     }
   });
 
-  it("gives the proposed body only for the script it belongs to", async () => {
+  it("gives the proposed script only for the script it belongs to", async () => {
     const dir = root();
     const installed = script("aaaaaaa", "# first\none\n");
-    expect(proposedBody(dir, installed)).toBeUndefined();
+    expect(proposedSetup(dir, installed)).toBeUndefined();
     await recordInstalled(dir, "setup", both, async (placing) =>
       placing(installed),
     );
-    expect(proposedBody(dir, installed)).toBe("# first\none\n");
+    expect(proposedSetup(dir, installed)).toBe(installed);
     // Edited: still the same install.
-    expect(proposedBody(dir, `${installed}mine\n`)).toBe("# first\none\n");
+    expect(proposedSetup(dir, `${installed}mine\n`)).toBe(installed);
     // Another install, one of the plugin's with the very same provenance
     // under other words, and a script without any.
     for (const other of [
@@ -93,7 +93,7 @@ describe("the record of what Orca installed", () => {
       installed.replace("# orca setup", "# orca setup, by the plugin"),
       "one\n",
     ])
-      expect(proposedBody(dir, other)).toBeUndefined();
+      expect(proposedSetup(dir, other)).toBeUndefined();
     // Of a kept script whose proposal nobody knows, the stamp alone is known.
     await recordInstalled(
       dir,
@@ -102,7 +102,7 @@ describe("the record of what Orca installed", () => {
       async (placing) => placing(installed),
     );
     expect(readInstalled(dir, "setup")).toEqual({ stamped: installed });
-    expect(proposedBody(dir, installed)).toBeUndefined();
+    expect(proposedSetup(dir, installed)).toBeUndefined();
   });
 });
 

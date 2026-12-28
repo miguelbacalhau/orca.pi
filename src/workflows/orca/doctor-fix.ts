@@ -45,8 +45,9 @@ export function fixOf(item: HealthItem): Fix | undefined {
   )
     return {
       route: "setup",
-      propose:
-        "Orca works out the setup script and the checks again from the repository",
+      propose: item.live
+        ? "Orca works out what is missing or out of date again from the repository, but for a setup script that still works"
+        : "Orca works out the setup script and the checks again from the repository",
       prove:
         "it runs the script and each check in a throwaway worktree of the main branch",
       approve: "you reply in the chat to install both, one of them, or neither",

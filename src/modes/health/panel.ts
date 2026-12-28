@@ -135,7 +135,7 @@ const FIXES: Record<Route, string> = {
 /** The same in sentences, for whoever reads before pressing. */
 const PRESSED: Record<Route, string[]> = {
   setup: [
-    "Orca works out the setup script and the checks again and tries them in a throwaway worktree. Nothing is installed until you reply in the chat.",
+    "Orca works out the setup script and the checks again and tries them in a throwaway worktree. Nothing is installed until you reply in the chat. A setup script that is only out of date and still works is kept.",
   ],
   objective: [
     "A new objective is made from this report, and the report is marked done at once, before the fix is built.",

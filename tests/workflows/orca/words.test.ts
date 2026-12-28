@@ -22,8 +22,11 @@ import type { ChecksStatus } from "../../../src/workflows/orca/checks.ts";
 import {
   describeItem,
   doctorReport,
+  failedAgain,
   failedPass,
   installedSays,
+  keptSays,
+  nothingProposed,
   type ReportFacts,
   type Said,
 } from "../../../src/workflows/orca/doctor-words.ts";
@@ -287,6 +290,54 @@ const notices: [string, RowSource, NoticeData][] = [
       ],
     }),
   ],
+  ...(
+    [
+      ["a script that still works", { over: false }],
+      ["a script that still works, with nothing else to do", { over: true }],
+    ] as const
+  ).map(([name, facts]): [string, RowSource, NoticeData] => [
+    name,
+    HEALTH,
+    keptSays({ seconds: 42, check: "make test", ...facts }),
+  ]),
+  [
+    "checks that still pass, with something the agent left open",
+    HEALTH,
+    nothingProposed({
+      kept: true,
+      builds: true,
+      leftOut: ["lint", "e2e", "types", "docs"],
+      open: `The script links no .env.local.\n${CAUSE.slice(0, 200)}`,
+      report: `${ROOT}/.orca/pi/doctor/report.md`,
+    }),
+  ],
+  [
+    "a pass that kept the script and proved no check",
+    HEALTH,
+    nothingProposed({
+      kept: false,
+      builds: false,
+      leftOut: ["lint"],
+      open: undefined,
+      report: `${ROOT}/.orca/pi/doctor/report.md`,
+    }),
+  ],
+  [
+    "a kept script that then failed",
+    HEALTH,
+    failedAgain(
+      {
+        rc: 1,
+        seconds: 12,
+        clean: true,
+        dirty: [],
+        tail: "npm ERR! network",
+        checks: [],
+      } as never,
+      "Does the build need a database?",
+      `${ROOT}/.orca/pi/doctor/report.md`,
+    ),
+  ],
   ["a signal lost", HEALTH, said(lostPill(CAUSE, "ENOSPC: no space left"))],
   ["the draft of a pull request", GIT, draft()],
   [
@@ -513,7 +564,7 @@ describe("what a notice says", () => {
     expect(rowsOf(HEALTH, report, false, 100)).toEqual([
       " Health ! Setup script and checks may be out of date · builds still work",
       "          7 files they were made from have changed, including Makefile and ci.yml.",
-      "          /health setup remakes both, tests them, and asks before installing.",
+      "          /health setup keeps the script if it still works, remakes the checks, and asks first.",
       "",
       "          1 saved report about Orca itself, from an older version (215fb4c); may be fixed:",
       "          Fix phases lost the end of long problem descriptions.",
