@@ -906,8 +906,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   owner lock, and the chat hears of it after: only one that is no link and that is its text to the
   byte (`holds`), since nobody approved a change of anything else. So `setup` is absent from a
   proposal that has checks alone, which is bound to what the kept script was made from too
-  (`kept`), and nothing is asked where the checks come out the same in the same order
-  (`checksKept`): they run one after the other, so another order is another list.
+  (`kept`), and nothing is asked where the checks come out the same in the same order and none that
+  was proposed is left out (`checksKept`): they run one after the other, so another order is
+  another list, and one that failed may have made what the next ones passed with.
 - What is proven or shown is one read of each file, and what replaces a file looks once more
   whether it is still that (`assertStill`, `assertDestination`), as the last thing before the
   rename (`before`), with the temporary file written, every copy made and nothing awaited after.
@@ -920,7 +921,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   them are the user's edits from before that proposal which it left as they were made (`lines`,
   `checks`), so that no install makes one forgotten: what a pass goes by is those and what differs
   from `proposed` (`readHandEdits`), and an install carries on all but what the user approved
-  undoing (`linesCarried`, `checksCarried`). The order of the checks, or of lines, is not carried.
+  undoing (`linesCarried`, `checksCarried`). An edit of the script is by how many the user has more
+  or fewer of a line (`by`), and nothing else: a line they moved is none, and one of two copies that
+  is approved away leaves the other. The order of the checks, or of lines, is not carried.
   A record counts only while it belongs to the installed file, by the script's whole head or the
   checks' `provenance`, since an older Orca and the Claude plugin write these files too. Whatever
   is no sure match is unknown, never "no edits": `edited` of a status is then absent, `proposed`

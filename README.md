@@ -1816,7 +1816,8 @@ top, which say what it was made from and when it was tested, are written anew, t
 and you are asked nothing. A script that is a link to another file is never written this way. With
 checks that are up to date the pass is over there, without an agent. Otherwise the agent works out
 the checks alone, and says what it finds the script to lack. Checks that come out as the installed
-ones, in the same order, are kept in the same way.
+ones, in the same order, are kept in the same way, unless one that the agent proposed beside them
+failed: then you are asked, and told which was left out.
 
 If the script fails, or nothing can tell whether it works, and whenever it is up to date or you said
 what to change, the setup agent works out both, in a deep pass:
