@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Exec } from "../../core/execution/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import {
   type SetupStatus,
   setupFile,
@@ -128,4 +130,50 @@ export function readSetup(root: string): string | null {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+}
+
+/** How many replaced files of each kind are kept. */
+export const REPLACED_KEPT = 10;
+
+/** The directory of the files that an install replaced. */
+export const replacedDirectory = (root: string): string =>
+  path.join(storageOf(root), "doctor", "replaced");
+
+/**
+ * Copies the installed file at `file` to where the replaced ones are kept,
+ * for right before another is put in its place, and returns the copy. It
+ * throws when there is no copy, so that nothing is replaced then. Of each
+ * kind the newest `REPLACED_KEPT` stay.
+ */
+export function keepReplaced(
+  root: string,
+  which: InstalledFile,
+  file: string,
+): string {
+  const directory = replacedDirectory(root);
+  const at = new Date().toISOString().replace(/[-:Z]/g, "").replace("T", "-");
+  const name = `${which}-${at}-${randomUUID().slice(0, 8)}${path.extname(file)}`;
+  const copy = path.join(directory, name);
+  try {
+    fs.mkdirSync(directory, { recursive: true });
+    fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    throw new Error(
+      `the installed ${which === "setup" ? "setup script" : "checks"} could not be copied to ${directory} first (${errorMessage(error)})`,
+    );
+  }
+  try {
+    // By their names, which begin with when. The one just made stays
+    // whatever the clock says.
+    const older = fs
+      .readdirSync(directory)
+      .filter((one) => one.startsWith(`${which}-`) && one !== name)
+      .sort()
+      .reverse();
+    for (const one of older.slice(REPLACED_KEPT - 1))
+      fs.rmSync(path.join(directory, one), { force: true });
+  } catch {
+    // One too many is no reason to install nothing.
+  }
+  return copy;
 }

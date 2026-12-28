@@ -281,6 +281,10 @@ const notices: [string, RowSource, NoticeData][] = [
       alwaysRun: [],
       secrets: ".npmrc\n.env.local",
       secretsDir: `${ROOT}/.orca/secrets`,
+      replaced: [
+        `${ROOT}/.orca/pi/doctor/replaced/setup-20261228-101500.123-ab12cd34`,
+        `${ROOT}/.orca/pi/doctor/replaced/checks-20261228-101500.125-ef56ab78.json`,
+      ],
     }),
   ],
   ["a signal lost", HEALTH, said(lostPill(CAUSE, "ENOSPC: no space left"))],

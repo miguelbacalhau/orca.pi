@@ -596,6 +596,8 @@ export interface InstalledFacts {
   /** What the script expects under `.orca/secrets`, in its author's words. */
   secrets: string;
   secretsDir: string;
+  /** Where the files are that the install replaced by others. */
+  replaced: readonly string[];
 }
 
 /** What the doctor says once it installed something. */
@@ -642,23 +644,36 @@ export function installedSays(facts: InstalledFacts): Said {
   const headline = usable
     ? `Installed ${listed(what)}`
     : `Installed ${listed(what)}. Builds still need a check that runs after each phase`;
-  if (!secrets)
-    return {
-      level: usable ? "success" : "warning",
-      text: [headline, ...lines].join("\n"),
-    };
+  const kept = facts.replaced.length
+    ? [
+        "What was there before is kept in:",
+        ...facts.replaced.map((file) => `  ${file}`),
+      ]
+    : [];
+  const level = usable ? "success" : "warning";
+  if (!secrets && !kept.length)
+    return { level, text: [headline, ...lines].join("\n") };
   return {
-    level: usable ? "success" : "warning",
+    level,
     closed: [
       headline,
       ...lines,
-      "The script expects secrets that you add yourself, under .orca/secrets.",
+      ...(secrets
+        ? [
+            "The script expects secrets that you add yourself, under .orca/secrets.",
+          ]
+        : []),
     ].join("\n"),
     text: [
       headline,
       ...lines,
-      `The script expects secrets that you add yourself, under ${facts.secretsDir}:`,
-      ...secrets.split("\n").map((line) => `  ${line}`),
+      ...(secrets
+        ? [
+            `The script expects secrets that you add yourself, under ${facts.secretsDir}:`,
+            ...secrets.split("\n").map((line) => `  ${line}`),
+          ]
+        : []),
+      ...kept,
     ].join("\n"),
   };
 }

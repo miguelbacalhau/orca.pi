@@ -52,6 +52,7 @@ export {
   runSetup,
   SETUP_PROBES,
   SETUP_TIMEOUT_MS,
+  sameScript,
   scriptBody,
   setupFile,
   setupStatus,

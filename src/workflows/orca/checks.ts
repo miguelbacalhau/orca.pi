@@ -261,6 +261,16 @@ export function sameChecks(
   return added.length + removed.length + changed.length === 0;
 }
 
+/** Whether two texts of a checks file hold the same checks; one that does not read is like no other. */
+export function sameChecksText(a: string, b: string): boolean {
+  const [one, other] = [parseChecks(a), parseChecks(b)];
+  return (
+    one.state === "valid" &&
+    other.state === "valid" &&
+    sameChecks(one.file.checks, other.file.checks)
+  );
+}
+
 /**
  * What Orca's record says of the installed checks `file`: those it last
  * wrote there, and those it last proposed when that is known. Undefined when

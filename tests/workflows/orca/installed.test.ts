@@ -3,9 +3,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  keepReplaced,
   proposedBody,
+  REPLACED_KEPT,
   readInstalled,
   recordInstalled,
+  replacedDirectory,
 } from "../../../src/workflows/orca/installed.ts";
 import { storageOf } from "../../../src/workflows/orca/store.ts";
 
@@ -100,5 +103,38 @@ describe("the record of what Orca installed", () => {
     );
     expect(readInstalled(dir, "setup")).toEqual({ stamped: installed });
     expect(proposedBody(dir, installed)).toBeUndefined();
+  });
+});
+
+describe("the files an install replaced", () => {
+  it("are kept, the newest ten of each kind", () => {
+    const dir = root();
+    const from = path.join(dir, "checks.json");
+    const kept = replacedDirectory(dir);
+    fs.mkdirSync(kept, { recursive: true });
+    // From a clock that ran ahead: the copy just made is no older for it.
+    for (let i = 0; i < REPLACED_KEPT + 2; i++)
+      fs.writeFileSync(
+        path.join(kept, `setup-99990101-00000${i % 10}-${i}`),
+        "",
+      );
+    let copy = "";
+    for (let i = 0; i < REPLACED_KEPT + 2; i++) {
+      fs.writeFileSync(from, `${i}\n`);
+      copy = keepReplaced(dir, "checks", from);
+      expect(fs.readFileSync(copy, "utf8")).toBe(`${i}\n`);
+    }
+    const names = () => fs.readdirSync(kept);
+    expect(
+      names().filter((name) => /^checks-.*\.json$/.test(name)),
+    ).toHaveLength(REPLACED_KEPT);
+    expect(names().filter((name) => name.startsWith("setup-"))).toHaveLength(
+      REPLACED_KEPT + 2,
+    );
+    copy = keepReplaced(dir, "setup", from);
+    expect(names()).toContain(path.basename(copy));
+    expect(names().filter((name) => name.startsWith("setup-"))).toHaveLength(
+      REPLACED_KEPT,
+    );
   });
 });

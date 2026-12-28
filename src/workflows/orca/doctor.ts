@@ -25,7 +25,9 @@ import {
   proven,
   resolveTrunk,
   type SetupStatus,
+  sameScript,
   scriptBody,
+  setupFile,
   type Verification,
   verified,
   verifySetup,
@@ -44,6 +46,7 @@ import {
   type ChecksFile,
   type ChecksStatus,
   checkLine,
+  checksFile,
   checksReadiness,
   checksStatus,
   countChecks,
@@ -53,6 +56,7 @@ import {
   type RepoCheck,
   readChecks,
   repoCheckSchema,
+  sameChecksText,
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
@@ -90,6 +94,7 @@ import type { HealthItem, HealthListing } from "./health-view.ts";
 import {
   type InstalledFile,
   installedSetup,
+  keepReplaced,
   readSetup,
   recordInstalled,
 } from "./installed.ts";
@@ -1260,6 +1265,7 @@ export async function answerDoctor(
     );
   }
   const wrote: InstalledFile[] = [];
+  const replaced: string[] = [];
   try {
     // One commit of the main branch, taken once: its files are compared
     // with those the proposal was proved on, and both installed files are
@@ -1283,6 +1289,15 @@ export async function answerDoctor(
       if (signal?.aborted) throw new Error("the run was stopped");
       assertDestination(repo.root, question, which);
     };
+    /** What is there is kept elsewhere before other content takes its place. */
+    const replacing = (which: InstalledFile, text: string): void => {
+      const [file, same] =
+        which === "setup"
+          ? [setupFile(repo.root), sameScript]
+          : [checksFile(repo.root), sameChecksText];
+      if (fs.existsSync(file) && !same(fs.readFileSync(file, "utf8"), text))
+        replaced.push(keepReplaced(repo.root, which, file));
+    };
     /** Has `install` put the proposed `which` in place, which is then what Orca proposed last. */
     const put = async (
       which: InstalledFile,
@@ -1295,6 +1310,7 @@ export async function answerDoctor(
         (placing) =>
           install((text) => {
             before(which);
+            replacing(which, text);
             placing(text);
           }),
       );
@@ -1337,6 +1353,7 @@ export async function answerDoctor(
       alwaysRun: question.checks.alwaysRun,
       secrets: question.setup.secrets,
       secretsDir: path.join(repo.root, ".orca", "secrets"),
+      replaced,
     }),
   );
   // Only what was installed can have fixed it; it shows again if it did not.

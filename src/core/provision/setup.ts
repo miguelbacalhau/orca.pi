@@ -345,6 +345,16 @@ export function stampedAlike(a: string, b: string): boolean {
   return head !== "" && head === splitSetup(b).head;
 }
 
+/** Whether two scripts say the same but for their provenance: what one has beside it the other has too. */
+export function sameScript(a: string, b: string): boolean {
+  const own = (text: string) => {
+    const { head, body } = splitSetup(text);
+    const lines = head.split("\n").filter((line) => !PROVENANCE.test(line));
+    return `${lines.join("\n")}\0${body}`;
+  };
+  return own(a) === own(b);
+}
+
 /** The script with its leading shebang, comment header, and blank lines removed. */
 export function scriptBody(text: string): string {
   const lines = text.split("\n");

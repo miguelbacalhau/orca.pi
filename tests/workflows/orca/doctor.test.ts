@@ -72,7 +72,10 @@ import {
   readMarks,
   writeEntry,
 } from "../../../src/workflows/orca/health-store.ts";
-import { installedSetup } from "../../../src/workflows/orca/installed.ts";
+import {
+  installedSetup,
+  replacedDirectory,
+} from "../../../src/workflows/orca/installed.ts";
 import { refusals } from "../../../src/workflows/orca/refusals.ts";
 import type {
   AgentRequest,
@@ -1701,6 +1704,53 @@ describe("/health status", () => {
     await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
     await reply(f, deps, "install-setup");
     expect(await edited()).toEqual([false, true]);
+  });
+
+  it("keeps what it replaces, and replaces nothing that it cannot keep", async () => {
+    const f = await setup();
+    const kept = replacedDirectory(f.bare.root);
+    const first = doctorAgent(answer({ checks: [good] }));
+    await pass(f, { pi: f.pi, agent: first.agent, home: f.home });
+    // There was nothing to replace, and nothing says so.
+    expect(fs.existsSync(kept)).toBe(false);
+    expect(f.said().at(-1)?.text).not.toContain("kept in");
+    const file = setupFile(f.bare.root);
+    fs.appendFileSync(file, "echo mine\n");
+    const [script, checks] = [file, checksFile(f.bare.root)].map((one) =>
+      fs.readFileSync(one, "utf8"),
+    );
+    const deps = {
+      pi: f.pi,
+      agent: doctorAgent(answer({ candidate: "echo new\n", checks: [good] }))
+        .agent,
+      home: f.home,
+    };
+    // Where the copies would go is a file: neither of the two is touched.
+    fs.writeFileSync(kept, "");
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    await expect(reply(f, deps, "install-both")).rejects.toThrow(
+      /^Nothing was installed: the installed setup script could not be copied to .*replaced first \(E/,
+    );
+    expect(fs.readFileSync(file, "utf8")).toBe(script);
+    expect(fs.readFileSync(checksFile(f.bare.root), "utf8")).toBe(checks);
+    expect((await installedSetup(f.pi, f.bare.root)) as object).toMatchObject({
+      edited: true,
+    });
+    fs.rmSync(kept);
+
+    // The checks come out as they were: only the script is another.
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    await reply(f, deps, "install-both");
+    const [copy, ...more] = fs.readdirSync(kept);
+    expect(more).toEqual([]);
+    expect(fs.readFileSync(path.join(kept, copy), "utf8")).toBe(script);
+    expect(fs.readFileSync(file, "utf8")).toMatch(/\necho new\n$/);
+    // Only the opened text names the copy.
+    const said = f.said().at(-1);
+    expect(said?.text).toContain(
+      `What was there before is kept in:\n  ${path.join(kept, copy)}`,
+    );
+    expect(said?.closed).not.toContain(copy);
   });
 
   it("rejects a check that dirties the tree and shows the diff against the installed checks", async () => {
