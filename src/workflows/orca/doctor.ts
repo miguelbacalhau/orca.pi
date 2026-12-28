@@ -713,6 +713,8 @@ export async function deriveSetup(
           verified(verification) &&
           installed.state === "valid" &&
           writable &&
+          // One that was left out ran too, and may have made what these need.
+          sorted.leftOut.length === 0 &&
           sameChecks(installed.file.checks, sorted.proven);
         if (same) {
           const { file } = installed;

@@ -659,6 +659,23 @@ describe("the checks beside a script that is kept", () => {
     expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
   });
 
+  it("are asked about when one that ran beside them was left out", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    const before = fs.readFileSync(checksFile(f.root), "utf8");
+    // It may have made what the others then needed.
+    const build = { ...lint, id: "build", run: "exit 3" };
+    f.answers(answer({ checks: [build, lint] }));
+    await f.run();
+    expect(fs.readFileSync(checksFile(f.root), "utf8")).toBe(before);
+    expect(f.documents()).toHaveLength(1);
+    expect(f.documents()[0]).toMatchObject({
+      title: "Install these checks?",
+      summary: expect.stringMatching(/### Left out, and why\n\n- `build`/),
+    });
+  });
+
   it("are not stamped once they changed while they were tested", async () => {
     const f = await setup();
     await f.install();
