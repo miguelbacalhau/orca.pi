@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   instructionExcludes,
+  isSkillFile,
   projectSkillPaths,
   projectSkills,
   readProjectInstructions,
@@ -203,6 +204,155 @@ describe("projectSkillPaths", () => {
       path.join(top, "packages", ".claude", "skills", "release", "SKILL.md"),
     ]);
     expect(projectSkills(top)).toEqual([".old", "audit", "mine", "release"]);
+  });
+});
+
+describe("isSkillFile", () => {
+  const skill = ".claude/skills/verify/SKILL.md";
+
+  it("is one that lies in the worktree's .claude/skills, there already or yet to be made", () => {
+    const top = worktree({ [skill]: "x", ".claude/skills/verify/run.sh": "x" });
+    const at = (file: string) => isSkillFile(path.join(top, file), top);
+    expect(at(skill)).toBe(true);
+    expect(at(".claude/skills/verify/run.sh")).toBe(true);
+    expect(at(".claude/skills/new/deep/SKILL.md")).toBe(true);
+    // Named through a link to the worktree, it is the same file.
+    const link = path.join(worktree(), "link");
+    fs.symlinkSync(top, link);
+    expect(isSkillFile(path.join(link, skill), top)).toBe(true);
+    expect(isSkillFile(path.join(top, skill), link)).toBe(true);
+    // The first skill of a repository that has no .claude yet.
+    const bare = worktree();
+    expect(isSkillFile(path.join(bare, skill), bare)).toBe(true);
+  });
+
+  it("is nothing else of .claude, of the worktree or of another", () => {
+    const other = worktree({ [skill]: "x" });
+    const top = worktree({
+      [skill]: "x",
+      ".claude/settings.json": "{}",
+      ".claude/hooks/pre.sh": "x",
+      ".claude/skills-old/a.md": "x",
+      "packages/app/.claude/skills/a/SKILL.md": "x",
+      "src/a.ts": "x",
+    });
+    for (const file of [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".claude/hooks/pre.sh",
+      ".claude/skills-old/a.md",
+      ".claude/skills",
+      ".claude/skills/verify",
+      ".claude/skills/verify/SKILL.md/x",
+      ".claude/skills/verify/.claude/settings.json",
+      ".claude/skills/verify/.git/hooks/pre-commit",
+      "packages/app/.claude/skills/a/SKILL.md",
+      "src/a.ts",
+    ])
+      expect(isSkillFile(path.join(top, file), top), file).toBe(false);
+    expect(isSkillFile(path.join(other, skill), top)).toBe(false);
+    expect(isSkillFile(skill, top)).toBe(false);
+    expect(isSkillFile("", top)).toBe(false);
+    expect(isSkillFile(`~/${skill}`, top)).toBe(false);
+  });
+
+  it("is none that a `..` or a link leads out to", () => {
+    const outside = worktree({ "secret.md": "x", "dir/a.md": "x" });
+    const top = worktree({ [skill]: "x", ".claude/settings.json": "{}" });
+    const skills = path.join(top, ".claude", "skills");
+    // Joined by hand: path.join would resolve the `..` first.
+    expect(isSkillFile(`${skills}/../settings.json`, top)).toBe(false);
+    expect(isSkillFile(`${skills}/verify/../verify/SKILL.md`, top)).toBe(false);
+    const link = (to: string, name: string) => {
+      fs.symlinkSync(to, path.join(skills, name));
+      return path.join(skills, name);
+    };
+    expect(isSkillFile(link("../settings.json", "s.md"), top)).toBe(false);
+    expect(
+      isSkillFile(link(path.join(outside, "secret.md"), "o.md"), top),
+    ).toBe(false);
+    const dir = link(path.join(outside, "dir"), "linked");
+    expect(isSkillFile(path.join(dir, "a.md"), top)).toBe(false);
+    expect(isSkillFile(path.join(dir, "new", "b.md"), top)).toBe(false);
+    // What writing through it would make is not there to be looked at.
+    expect(isSkillFile(link("../settings.local.json", "d.md"), top)).toBe(
+      false,
+    );
+    // A link from one skill to another stays inside.
+    expect(isSkillFile(link("verify/SKILL.md", "same.md"), top)).toBe(true);
+  });
+
+  it("goes by where the system writes, not by Node's reading of a link's `..`", () => {
+    const outside = worktree({ "deep/a.md": "x", x: "outside" });
+    const top = worktree({ ".claude/skills/x": "inside" });
+    const skills = path.join(top, ".claude", "skills");
+    fs.symlinkSync(path.join(outside, "deep"), path.join(skills, "l"));
+    fs.symlinkSync("l/../x", path.join(skills, "m"));
+    const file = path.join(skills, "m");
+    expect(fs.readFileSync(file, "utf8")).toBe("outside");
+    expect(isSkillFile(file, top)).toBe(false);
+    // The same, through a directory in which the file is yet to be made.
+    fs.mkdirSync(path.join(outside, "d"));
+    fs.mkdirSync(path.join(skills, "d"));
+    fs.symlinkSync("l/../d", path.join(skills, "n"));
+    expect(isSkillFile(path.join(skills, "n", "new.md"), top)).toBe(false);
+  });
+
+  it("is none that only a link from elsewhere leads to a skill", () => {
+    const top = worktree({
+      [skill]: "x",
+      ".claude/skills/verify/settings.json": "{}",
+      ".claude/skills/verify/hooks/pre.sh": "x",
+      "src/a.ts": "x",
+    });
+    const link = (to: string, name: string) =>
+      fs.symlinkSync(to, path.join(top, name));
+    link("skills/verify/settings.json", ".claude/settings.json");
+    link("skills/verify/hooks", ".claude/hooks");
+    link("../.claude/skills/verify/SKILL.md", "src/b.md");
+    for (const file of [
+      ".claude/settings.json",
+      ".claude/hooks/pre.sh",
+      ".claude/hooks/new.sh",
+      "src/b.md",
+    ])
+      expect(isSkillFile(path.join(top, file), top), file).toBe(false);
+    // Named as the skill's files they are, all of them may be edited.
+    expect(
+      isSkillFile(path.join(top, ".claude/skills/verify/settings.json"), top),
+    ).toBe(true);
+    // Inside a skill, a `.claude` or a `.git` that leads back to one.
+    fs.symlinkSync("..", path.join(top, ".claude/skills/verify/.claude"));
+    expect(
+      isSkillFile(
+        path.join(top, ".claude/skills/verify/.claude/verify/SKILL.md"),
+        top,
+      ),
+    ).toBe(false);
+    // And a link back to the worktree itself makes no second top.
+    fs.symlinkSync(top, path.join(top, ".claude/skills/verify/back"));
+    expect(
+      isSkillFile(path.join(top, ".claude/skills/verify/back", skill), top),
+    ).toBe(false);
+  });
+
+  it("is none under a `skills` or a `.claude` that is itself a link", () => {
+    const outside = worktree({ "verify/SKILL.md": "x", [skill]: "x" });
+    const linked = worktree({ ".claude/settings.json": "{}" });
+    fs.symlinkSync(outside, path.join(linked, ".claude", "skills"));
+    expect(isSkillFile(path.join(linked, skill), linked)).toBe(false);
+    expect(
+      isSkillFile(path.join(linked, ".claude/skills/new/SKILL.md"), linked),
+    ).toBe(false);
+    // `skills` as its own `.claude`: settings.json would be a skill's file.
+    const self = worktree({ ".claude/settings.json": "{}" });
+    fs.symlinkSync(".", path.join(self, ".claude", "skills"));
+    expect(
+      isSkillFile(path.join(self, ".claude/skills/settings.json"), self),
+    ).toBe(false);
+    const whole = worktree();
+    fs.symlinkSync(path.join(outside, ".claude"), path.join(whole, ".claude"));
+    expect(isSkillFile(path.join(whole, skill), whole)).toBe(false);
   });
 });
 

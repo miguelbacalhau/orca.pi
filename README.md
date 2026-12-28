@@ -1062,6 +1062,15 @@ What a Claude Code stage sees:
   inspection gets it too, to try what was built, under the same rule. Every other call is denied, and a stage whose Claude
   Code reports a different tool set fails instead of running. A few more are offered and may be
   missing: Yield, which waits for background work, to every stage, and TaskStop to those with Bash.
+- **The project's skills are files it may edit.** Claude Code asks a person before any change
+  under `.claude`. Orca answers for you, for stages that have Edit or Write: yes for a file that
+  really lies in the worktree's `.claude/skills`, no for settings, hooks and everything else, and
+  no where an `ask` rule of the project's wants a person to look. The project's `deny` rules, and
+  a hook of its that denies, hold as ever. A hook that only asks does not stop an edit of a
+  skill: Claude Code does not say that one asked.
+- **No trailer that names Claude.** Orca turns off the attribution that Claude Code otherwise
+  asks for at the end of a commit message or a pull request. What belongs there is your
+  repository's to say, in its instructions.
 - **The web where it helps.** The implementer, spikes and research also get WebSearch and
   WebFetch. Planning, audits, reviews and the final inspection do not: they judge what is in
   front of them. On the `pi` harness no stage has web tools. The session's own model asks through

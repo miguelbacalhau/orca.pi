@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  answerPermission,
   type ClaudeSdk,
   type ClaudeSpawnOptions,
   claudeTools,
@@ -14,6 +15,7 @@ import {
   parseVersion,
   thinkingOptions,
   toolMismatch,
+  withoutShadowWarning,
 } from "../../../../src/core/subagents/harness/claude.ts";
 import {
   type HostedProcess,
@@ -470,6 +472,8 @@ describe("the claude adapter's launch options", () => {
       thinking: { type: "disabled" },
       outputFormat: { type: "json_schema", schema },
       settings: {
+        // Commit messages are the repository's: no trailer that names Claude.
+        attribution: { commit: "", pr: "" },
         syncClaudeAiSkills: false,
         syncClaudeAiPlugins: false,
         autoMemoryEnabled: false,
@@ -723,6 +727,155 @@ describe("the claude adapter's launch options", () => {
       },
     ]);
     await session?.close();
+  });
+
+  it("answers what Claude Code asks for a stage that edits, and leaves every other stage to dontAsk", async () => {
+    const cwd = worktree({ ".claude/skills/release/SKILL.md": "x" });
+    const optionsOf = async (overrides: Partial<HarnessLaunch>) => {
+      const { adapter, seen } = harness();
+      const session = await adapter.launch?.(
+        launchOf(cwd, overrides),
+        context(cwd).context,
+      );
+      await session?.close();
+      return seen.options ?? {};
+    };
+    for (const tools of [WRITE, ["edit"], ["read", "write"]]) {
+      const options = await optionsOf({ tools });
+      expect(options.permissionMode).toBe("default");
+      const ask = options.canUseTool as ReturnType<typeof answerPermission>;
+      const input = {
+        file_path: path.join(cwd, ".claude/skills/release/SKILL.md"),
+        content: "y",
+      };
+      await expect(ask("Write", input)).resolves.toEqual({
+        behavior: "allow",
+        // Nobody was asked, which Claude Code is told.
+        decisionClassification: "config",
+      });
+    }
+    for (const overrides of [
+      { tools: READ },
+      { tools: [...READ, "bash"] },
+      { tools: WRITE, exact: true, model: "claude-haiku-5-5" },
+    ]) {
+      const options = await optionsOf(overrides);
+      expect(options.permissionMode).toBe("dontAsk");
+      expect(options).not.toHaveProperty("canUseTool");
+    }
+  });
+
+  it("goes by the worktree that the system reaches, through a link whose target has a `..`", async () => {
+    const skill = ".claude/skills/release/SKILL.md";
+    // `m` leads to `wt` beside `deep`, and Node's own reading to the other.
+    const real = temp();
+    const near = temp();
+    for (const dir of [real, near]) {
+      write(path.join(dir, "wt", skill), "x");
+      write(path.join(dir, "wt", ".git"), "gitdir: /elsewhere\n");
+    }
+    fs.mkdirSync(path.join(real, "deep"));
+    fs.symlinkSync(path.join(real, "deep"), path.join(near, "l"));
+    fs.symlinkSync("l/../wt", path.join(near, "m"));
+    const cwd = path.join(near, "m");
+    const { adapter, seen } = harness();
+    const session = await adapter.launch?.(
+      launchOf(cwd, { tools: WRITE }),
+      context(cwd).context,
+    );
+    const ask = seen.options?.canUseTool as ReturnType<typeof answerPermission>;
+    const behavior = async (dir: string) =>
+      (await ask("Edit", { file_path: path.join(dir, skill) })).behavior;
+    expect(await behavior(cwd)).toBe("allow");
+    expect(await behavior(path.join(real, "wt"))).toBe("allow");
+    expect(await behavior(path.join(near, "wt"))).toBe("deny");
+    await session?.close();
+  });
+
+  it("says yes to an edit of a skill alone, and to none that the project wants a person to see", async () => {
+    const cwd = worktree({
+      ".claude/skills/release/SKILL.md": "x",
+      ".claude/settings.json": "{}",
+    });
+    const answer = answerPermission(cwd);
+    const file = path.join(cwd, ".claude/skills/release/SKILL.md");
+    const behavior = async (...asked: Parameters<typeof answer>) =>
+      (await answer(...asked)).behavior;
+    for (const tool of ["Edit", "Write"]) {
+      expect(await behavior(tool, { file_path: file })).toBe("allow");
+      expect(
+        await behavior(
+          tool,
+          { file_path: file },
+          { decisionReasonType: "safetyCheck" },
+        ),
+      ).toBe("allow");
+      for (const ask of [
+        { matchedAskRule: { source: "projectSettings", toolName: tool } },
+        { decisionReasonType: "rule" },
+        { decisionReasonType: "hook" },
+      ])
+        expect(await behavior(tool, { file_path: file }, ask)).toBe("deny");
+      expect(
+        await answer(tool, {
+          file_path: path.join(cwd, ".claude/settings.json"),
+        }),
+      ).toEqual({
+        behavior: "deny",
+        decisionClassification: "config",
+        message: expect.stringContaining("only those in the worktree's own"),
+      });
+      expect(await behavior(tool, {})).toBe("deny");
+      expect(await behavior(tool, { file_path: 1 })).toBe("deny");
+    }
+    for (const tool of ["Bash", "Read", "NotebookEdit", "mcp__db__write"])
+      expect(await behavior(tool, { file_path: file, command: "ls" })).toBe(
+        "deny",
+      );
+  });
+
+  it("keeps the SDK's warning about pre-approved tools off the screen, and no other", async () => {
+    const emitted: unknown[][] = [];
+    const emit = process.emitWarning;
+    const standIn = ((...args: unknown[]) => {
+      emitted.push(args);
+    }) as typeof emit;
+    process.emitWarning = standIn;
+    try {
+      const code = "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED";
+      const cwd = worktree();
+      const fake = fakeSdk();
+      const { adapter } = harness(
+        {},
+        {
+          loadSdk: async () => ({
+            query(params) {
+              process.emitWarning("shadowed", { code });
+              process.emitWarning("shadowed", "Warning", code);
+              process.emitWarning("old", { code: "OTHER" });
+              process.emitWarning("plain");
+              return fake.sdk.query(params);
+            },
+          }),
+        },
+      );
+      const session = await adapter.launch?.(
+        launchOf(cwd, { tools: WRITE }),
+        context(cwd).context,
+      );
+      expect(emitted).toEqual([["old", { code: "OTHER" }], ["plain"]]);
+      // Nothing of it stays, after a call that throws either.
+      expect(process.emitWarning).toBe(standIn);
+      expect(() =>
+        withoutShadowWarning(() => {
+          throw new Error("no");
+        }),
+      ).toThrow("no");
+      expect(process.emitWarning).toBe(standIn);
+      await session?.close();
+    } finally {
+      process.emitWarning = emit;
+    }
   });
 
   it("fails the launch when Claude Code did not take the servers a stage passed", async () => {

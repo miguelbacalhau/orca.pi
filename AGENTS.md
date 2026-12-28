@@ -1170,7 +1170,14 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   launch and records on the first `session.input`. A project file is read only through
   `projectFile`: a regular file that resolves inside the worktree. A launch without Read takes
   its prompts verbatim (`verbatimPrompts`), since an `@path` in one attaches that file whatever the
-  grants are. Never write or read workspace trust in `~/.claude.json`.
+  grants are. Claude Code asks before any change under `.claude`, which no allow rule and no hook
+  answers, so a launch with Edit or Write that is not `exact` runs in the `default` mode with
+  `answerPermission` as its `canUseTool`: yes to an edit of a file that `isSkillFile` finds in the
+  worktree's `.claude/skills`, no at once to all else, as `dontAsk`, the mode of every other
+  launch, says it. Widen neither. The SDK's warning about that callback is held back for the one
+  call of `query` that gives it (`withoutShadowWarning`): patch no global for longer. Claude Code's
+  own `attribution` is off, since a commit's trailers are the repository's to say. Never write or
+  read workspace trust in `~/.claude.json`.
 - `core/claude-provider` offers Claude Code as the model of Pi's own session. Pi owns the history and runs every tool: Claude Code gets no
   tool, setting or memory of its own, and a call waits in an in-process MCP server (`live.ts`) for
   Pi's result. The main conversation continues its one process only while Pi's history is exactly

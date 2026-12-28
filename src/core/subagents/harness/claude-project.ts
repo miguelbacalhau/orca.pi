@@ -185,6 +185,63 @@ export function projectSkillPaths(cwd: string): string[] {
     });
 }
 
+/** What Claude Code or git acts on wherever it lies, in a skill's directory too. */
+const ACTED_ON = new Set([".claude", ".git"]);
+
+/** Whether `within`, a path relative to a worktree's top, names a skill's file. */
+function namesSkillFile(within: string): boolean {
+  const [claude, skills, ...rest] = within.split(path.sep);
+  return (
+    claude === ".claude" &&
+    skills === "skills" &&
+    rest.length > 0 &&
+    !rest.some((part) => ACTED_ON.has(part.toLowerCase()))
+  );
+}
+
+/**
+ * Whether `file`, a path that a tool call names, is a file of the
+ * `.claude/skills` at the top of the worktree `top`, there already or yet to
+ * be made. Both must say so: the path as it is named, whose directory for the
+ * worktree may be another name of it, and where the path really leads. So a
+ * link leads neither from a skill to anything else nor from anything else,
+ * settings say, to a skill. A file that is not there goes by its nearest
+ * ancestor that is. The system itself resolves the links (`native`): Node's
+ * own resolution takes a `..` in a link's target back before the link in front
+ * of it is followed, and so may name another file than a write reaches.
+ *
+ * What is no sure yes is a no: a relative path, which only the caller could
+ * resolve, one with a `..`, for the same reason, a link that leads nowhere,
+ * and what is there and is no regular file.
+ */
+export function isSkillFile(file: string, top: string): boolean {
+  if (!path.isAbsolute(file) || file.split(/[\\/]/).includes(".."))
+    return false;
+  const named = path.resolve(file);
+  try {
+    const root = fs.realpathSync.native(top);
+    let there = named;
+    while (fs.lstatSync(there, { throwIfNoEntry: false }) === undefined)
+      there = path.dirname(there);
+    const found = fs.realpathSync.native(there);
+    const rest = path.relative(there, named);
+    const kind = fs.statSync(found);
+    if (!(rest === "" ? kind.isFile() : kind.isDirectory())) return false;
+    if (!namesSkillFile(path.relative(root, path.join(found, rest))))
+      return false;
+    // The outermost directory that is the worktree: one further in would be a
+    // link back to it, and what comes before that is part of the name.
+    let at: string | undefined;
+    for (let dir = there; ; dir = path.dirname(dir)) {
+      if (fs.realpathSync.native(dir) === root) at = dir;
+      if (path.dirname(dir) === dir) break;
+    }
+    return at !== undefined && namesSkillFile(path.relative(at, named));
+  } catch {
+    return false;
+  }
+}
+
 /** The `.mcp.json` servers a stage passes, and the ones it had to leave out. */
 export interface ProjectMcp {
   /** Server name to its configuration, variables expanded. */

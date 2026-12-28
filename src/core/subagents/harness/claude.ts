@@ -26,6 +26,7 @@ import type { ThinkingLevel } from "../types.ts";
 import { createClaudeNormalizer, totalTokens } from "./claude-events.ts";
 import {
   instructionExcludes,
+  isSkillFile,
   projectSkills,
   readProjectInstructions,
   readProjectMcp,
@@ -93,6 +94,8 @@ const TOOLS: Readonly<Record<string, string>> = {
 };
 /** The grants that make a stage one that may change things. */
 const WRITING = new Set(["Bash", "Edit", "Write"]);
+/** Of those, the ones that name the one file they change. */
+const EDITING = new Set(["Edit", "Write"]);
 /** What `web` adds. */
 const WEB_TOOLS = ["WebSearch", "WebFetch"];
 /** Listed beside a passed server that offers resources; they reach only it. */
@@ -661,6 +664,78 @@ export function spawnClaude(host: ProcessHost, spawn: ClaudeSpawnOptions) {
   return { hosted, process: sdkProcess(hosted, spawn.signal) };
 }
 
+/** As much as is read here of what Claude Code says about a call it asks for. */
+interface PermissionAsk {
+  /** An `ask` rule of the settings is behind it: it wants a person's yes. */
+  matchedAskRule?: unknown;
+  /** Why it asks, as the SDK passes it on beside its declared fields. */
+  decisionReasonType?: unknown;
+}
+
+/**
+ * The answer to a call that Claude Code would ask a person about, as a
+ * `canUseTool` for the worktree `top`. Claude Code asks before any change
+ * under `.claude`, whatever is pre-approved and whatever a hook says, and a
+ * project's skills are files of the project like any other: an edit of one
+ * that Claude Code itself is what asks about gets a yes. All else gets a no
+ * at once, as `dontAsk` gives it: there is nobody to ask. So does an edit
+ * that a rule or a hook of the project's wants a person to see, as far as
+ * Claude Code says so: of a hook that asks about a skill it does not (seen
+ * on 2.1.358), while one that denies, as a deny rule, is never asked about.
+ * Each answer says that it is the host's own (`config`): without that a yes
+ * reads as a sign that a person is there.
+ */
+export function answerPermission(top: string) {
+  return async (
+    tool: string,
+    input: Record<string, unknown>,
+    ask: PermissionAsk = {},
+  ): Promise<Record<string, unknown>> => {
+    const edits = EDITING.has(tool);
+    if (
+      edits &&
+      typeof input.file_path === "string" &&
+      ask.matchedAskRule === undefined &&
+      ask.decisionReasonType !== "rule" &&
+      ask.decisionReasonType !== "hook" &&
+      isSkillFile(input.file_path, top)
+    )
+      return { behavior: "allow", decisionClassification: "config" };
+    return {
+      behavior: "deny",
+      decisionClassification: "config",
+      message: `This ${tool} call needs an approval, and nobody is here to give one.${
+        edits
+          ? " Of the files under .claude, only those in the worktree's own .claude/skills can be changed, each named by its absolute path."
+          : ""
+      } Do not work around it: if the task needs it, say so in your answer.`,
+    };
+  };
+}
+
+/** The SDK's warning that pre-approved tools never reach `canUseTool`. */
+const SHADOWED = "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED";
+
+/**
+ * `start()`, without that one warning: it says what the adapter means, and
+ * Node prints a warning on stderr, over Pi's screen. The SDK gives it while
+ * its `query` is called, so it is held back for just that call, in which
+ * nothing else runs, and every other warning goes through.
+ */
+export function withoutShadowWarning<T>(start: () => T): T {
+  const emit = process.emitWarning;
+  process.emitWarning = ((...args: Parameters<typeof emit>) => {
+    const [, options, code] = args as unknown[];
+    if ((isObject(options) ? options.code : code) === SHADOWED) return;
+    Reflect.apply(emit, process, args);
+  }) as typeof emit;
+  try {
+    return start();
+  } finally {
+    process.emitWarning = emit;
+  }
+}
+
 export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
   const { available, prepare, launchEnv } = claudeRuntime(deps);
   const exitGrace = deps.exitGraceMs ?? EXIT_GRACE_MS;
@@ -728,7 +803,8 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     const top = worktreeDirectories(request.cwd)[0] ?? request.cwd;
     let root = top;
     try {
-      root = fs.realpathSync(top);
+      // The system's own resolution, by which `isSkillFile` goes too.
+      root = fs.realpathSync.native(top);
     } catch {}
 
     const controller = new AbortController();
@@ -746,8 +822,11 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       pathToClaudeCodeExecutable: executable,
       persistSession: false,
       abortController: controller,
-      // Denies every call nothing pre-approved: there is nobody to ask.
-      permissionMode: "dontAsk",
+      // Denies every call nothing pre-approved: there is nobody to ask. A
+      // stage that edits has the same said by the adapter, but for a skill.
+      ...(granted.some((tool) => EDITING.has(tool)) && !request.exact
+        ? { permissionMode: "default", canUseTool: answerPermission(root) }
+        : { permissionMode: "dontAsk" }),
       // Explicit: unset beside a custom spawn, the settings go on argv.
       settingsDelivery: "initialize",
       // Each block's deltas, for the live view; only whole messages are kept.
@@ -766,6 +845,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       ...(serverNames.length > 0 ? { mcpServers: mcp.servers } : {}),
       ...(skills === undefined ? {} : { skills }),
       settings: {
+        // Empty hides it: what a commit's message ends with is the
+        // repository's to say, and Claude Code would have it name Claude.
+        attribution: { commit: "", pr: "" },
         // An exact launch only reads, and a project's hook is a command:
         // none runs, nor its status line. The project's settings still
         // load, since its deny rules are among them. No fallback either,
@@ -812,7 +894,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     };
 
     const input = createInput();
-    const query = sdk.query({ prompt: input.messages, options });
+    const query = withoutShadowWarning(() =>
+      sdk.query({ prompt: input.messages, options }),
+    );
 
     let initialized: unknown;
     try {
