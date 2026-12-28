@@ -158,10 +158,11 @@ none and say so in \`report.checks\`.
 ## The user's own edits
 
 \`.orca/setup\` and \`.orca/checks.json\` are the user's to edit, and what they
-changed there is their decision. \`handEdits\` says what that is since your last
-proposal was installed, worked out by the controller:
+changed there is their decision. \`handEdits\` says what that is, worked out by the
+controller over every proposal of yours that was installed:
 
-- \`setup\`: a line diff, \`+\` for what they added and \`-\` for what they removed.
+- \`setup\`: the lines they \`added\` and \`removed\`. Where those are that they changed
+  since your last proposal, its \`diff\` shows: \`+\` added, \`-\` removed.
 - \`checks\`: the checks they \`added\`, \`removed\` and \`changed\` (\`from\` yours \`to\`
   theirs). With \`reordered\` they put them in another order.
 - \`none\`: they changed nothing. \`unknown\`: nobody can tell, so any line of

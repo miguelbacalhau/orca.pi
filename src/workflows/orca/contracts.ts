@@ -30,6 +30,33 @@ const text = Type.String({ minLength: 1 });
 export const identifier = Type.String({
   pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,100}$",
 });
+
+/**
+ * `.orca/checks.json`: the repository's checks, beside `.orca/setup`,
+ * machine-local and never committed. The doctor derives and proves them;
+ * the controller runs them and gates on their exit codes. `phase` checks
+ * gate every item (each review round, every publication); `final` checks
+ * run only in final acceptance.
+ */
+export const repoCheckSchema = Type.Object(
+  {
+    id: identifier,
+    /** A shell command, run as `bash -c <run>`. */
+    run: Type.String({ minLength: 1 }),
+    /** Seconds. */
+    timeout: Type.Integer({ minimum: 1, maximum: 3600 }),
+    gate: Type.Union([Type.Literal("phase"), Type.Literal("final")]),
+    /**
+     * The repository paths a final check reads: files or directories. Final
+     * acceptance leaves the check out where an objective changed none of
+     * them. Without it the check always runs.
+     */
+    paths: Type.Optional(
+      Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+    ),
+  },
+  { additionalProperties: false },
+);
 const strings = Type.Array(text);
 const nonempty = Type.Array(text, { minItems: 1 });
 export const commandSchema = Type.Object(

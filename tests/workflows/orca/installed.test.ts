@@ -4,12 +4,12 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   keepReplaced,
-  proposedSetup,
   pruneReplaced,
   REPLACED_KEPT,
   readInstalled,
   recordInstalled,
   replacedDirectory,
+  setupRecord,
 } from "../../../src/workflows/orca/installed.ts";
 import { storageOf } from "../../../src/workflows/orca/store.ts";
 
@@ -80,13 +80,13 @@ describe("the record of what Orca installed", () => {
   it("gives the proposed script only for the script it belongs to", async () => {
     const dir = root();
     const installed = script("aaaaaaa", "# first\none\n");
-    expect(proposedSetup(dir, installed)).toBeUndefined();
+    expect(setupRecord(dir, installed)?.proposed).toBeUndefined();
     await recordInstalled(dir, "setup", both, async (placing) =>
       placing(installed),
     );
-    expect(proposedSetup(dir, installed)).toBe(installed);
+    expect(setupRecord(dir, installed)?.proposed).toBe(installed);
     // Edited: still the same install.
-    expect(proposedSetup(dir, `${installed}mine\n`)).toBe(installed);
+    expect(setupRecord(dir, `${installed}mine\n`)?.proposed).toBe(installed);
     // Another install, one of the plugin's with the very same provenance
     // under other words, and a script without any.
     for (const other of [
@@ -94,7 +94,7 @@ describe("the record of what Orca installed", () => {
       installed.replace("# orca setup", "# orca setup, by the plugin"),
       "one\n",
     ])
-      expect(proposedSetup(dir, other)).toBeUndefined();
+      expect(setupRecord(dir, other)?.proposed).toBeUndefined();
     // Of a kept script whose proposal nobody knows, the stamp alone is known.
     await recordInstalled(
       dir,
@@ -103,7 +103,7 @@ describe("the record of what Orca installed", () => {
       async (placing) => placing(installed),
     );
     expect(readInstalled(dir, "setup")).toEqual({ stamped: installed });
-    expect(proposedSetup(dir, installed)).toBeUndefined();
+    expect(setupRecord(dir, installed)?.proposed).toBeUndefined();
   });
 });
 

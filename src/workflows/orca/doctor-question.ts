@@ -10,7 +10,8 @@ import {
   resolveTrunk,
   setupFile,
 } from "../../core/provision/api.ts";
-import { checksFile, repoCheckSchema, sourceDigests } from "./checks.ts";
+import { checksFile, sourceDigests } from "./checks.ts";
+import { repoCheckSchema } from "./contracts.ts";
 import { atomicText, type Repository } from "./store.ts";
 
 /**

@@ -9,36 +9,10 @@ import {
   isMarkdown,
   resolveTrunk,
 } from "../../core/provision/api.ts";
-import { type Command, identifier } from "./contracts.ts";
-import { readInstalled } from "./installed.ts";
+import { type Command, repoCheckSchema } from "./contracts.ts";
+import { type Installed, readInstalled } from "./installed.ts";
 import { atomicText } from "./store.ts";
 
-/**
- * `.orca/checks.json`: the repository's checks, beside `.orca/setup`,
- * machine-local and never committed. The doctor derives and proves them;
- * the controller runs them and gates on their exit codes. `phase` checks
- * gate every item (each review round, every publication); `final` checks
- * run only in final acceptance.
- */
-export const repoCheckSchema = Type.Object(
-  {
-    id: identifier,
-    /** A shell command, run as `bash -c <run>`. */
-    run: Type.String({ minLength: 1 }),
-    /** Seconds. */
-    timeout: Type.Integer({ minimum: 1, maximum: 3600 }),
-    gate: Type.Union([Type.Literal("phase"), Type.Literal("final")]),
-    /**
-     * The repository paths a final check reads: files or directories. Final
-     * acceptance leaves the check out where an objective changed none of
-     * them. Without it the check always runs.
-     */
-    paths: Type.Optional(
-      Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
-    ),
-  },
-  { additionalProperties: false },
-);
 export type RepoCheck = Static<typeof repoCheckSchema>;
 
 /**
@@ -241,29 +215,26 @@ export function sameChecks(
 }
 
 /**
- * What Orca's record says of the installed checks `file`: those it last
- * wrote there, and those it last proposed when that is known. Undefined when
- * the record is of another file: its provenance is not the one it was
- * written with.
+ * Orca's record of the installed checks `file`. Undefined when it is of
+ * another file: its provenance is not the one it was written with.
  */
-export function recordedChecks(
+export function checksRecord(
   root: string,
   file: ChecksFile,
-): { stamped: RepoCheck[]; proposed?: RepoCheck[] } | undefined {
+): Installed | undefined {
   const record = readInstalled(root, "checks");
   const stamped = record && parseChecks(record.stamped);
   if (stamped?.state !== "valid") return undefined;
   const provenance = ({ provenance: { derivedAt, sources } }: ChecksFile) =>
     JSON.stringify([derivedAt, Object.entries(sources).sort()]);
-  if (provenance(file) !== provenance(stamped.file)) return undefined;
-  const proposed =
-    record?.proposed === undefined ? undefined : parseChecks(record.proposed);
-  return {
-    stamped: stamped.file.checks,
-    ...(proposed?.state === "valid" ? { proposed: proposed.file.checks } : {}),
-  };
+  return provenance(file) === provenance(stamped.file) ? record : undefined;
 }
 
+/** The checks in one of the texts of a record; undefined when it has none that read. */
+export function checksIn(text: string | undefined): RepoCheck[] | undefined {
+  const read = text === undefined ? undefined : parseChecks(text);
+  return read?.state === "valid" ? read.file.checks : undefined;
+}
 /** What is known of installed checks beside their state. */
 interface Edited {
   /** Whether they are others than those Orca last wrote there. Absent when nobody knows: that is never "no". */
@@ -298,7 +269,7 @@ export async function checksStatus(
 ): Promise<ChecksStatus> {
   const read = readChecks(root);
   if (read.state !== "valid") return read;
-  const wrote = recordedChecks(root, read.file)?.stamped;
+  const wrote = checksIn(checksRecord(root, read.file)?.stamped);
   const known = {
     file: read.file,
     ...(wrote ? { edited: !sameChecks(wrote, read.file.checks) } : {}),

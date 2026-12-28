@@ -10,6 +10,7 @@ import {
   setupStatus,
   stampedAlike,
 } from "../../core/provision/api.ts";
+import { repoCheckSchema } from "./contracts.ts";
 import { storageOf, writeJson } from "./store.ts";
 
 /**
@@ -24,6 +25,15 @@ import { storageOf, writeJson } from "./store.ts";
 /** The version of the records: one of another is not read, and nothing is known. */
 export const INSTALLED_VERSION = 1;
 
+const line = Type.Object(
+  {
+    line: Type.String(),
+    /** How often the script had it after the edit. */
+    count: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
 const installedSchema = Type.Object(
   {
     version: Type.Literal(INSTALLED_VERSION),
@@ -35,10 +45,37 @@ const installedSchema = Type.Object(
      * provenance than this. Absent when nobody knows it any more.
      */
     proposed: Type.Optional(Type.String()),
+    /**
+     * What the user had changed before `proposed` was, and it left as they
+     * have it: in the lines of the script, or in the checks. No difference
+     * between the texts shows it any more.
+     */
+    lines: Type.Optional(
+      Type.Object(
+        { added: Type.Array(line), removed: Type.Array(line) },
+        { additionalProperties: false },
+      ),
+    ),
+    checks: Type.Optional(
+      Type.Object(
+        {
+          added: Type.Array(repoCheckSchema),
+          removed: Type.Array(repoCheckSchema),
+          changed: Type.Array(
+            Type.Object(
+              { from: repoCheckSchema, to: repoCheckSchema },
+              { additionalProperties: false },
+            ),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
 export type Installed = Omit<Static<typeof installedSchema>, "version">;
+export type LineEdits = NonNullable<Installed["lines"]>;
 
 /** The two files a record is kept of. */
 export type InstalledFile = "setup" | "checks";
@@ -109,15 +146,10 @@ export function installedSetup(
   return setupStatus(exec, root, trunk, readInstalled(root, "setup")?.stamped);
 }
 
-/**
- * What Orca last proposed for the installed script `text`, against which the
- * user's edits are told; undefined when that is not known.
- */
-export function proposedSetup(root: string, text: string): string | undefined {
+/** The record of the installed script `text`; undefined when it is of another. */
+export function setupRecord(root: string, text: string): Installed | undefined {
   const record = readInstalled(root, "setup");
-  return record && stampedAlike(text, record.stamped)
-    ? record.proposed
-    : undefined;
+  return record && stampedAlike(text, record.stamped) ? record : undefined;
 }
 
 /** What `file` holds, or null when it is not there. */

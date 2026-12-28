@@ -849,7 +849,11 @@ describe("what the user changed by hand", () => {
     // Current now, so the user wants it worked out again.
     await f.run();
     expect(f.task().handEdits).toEqual({
-      setup: { diff: "  echo one\n+ echo mine\n- echo two" },
+      setup: {
+        added: ["echo mine"],
+        removed: ["echo two"],
+        diff: "  echo one\n+ echo mine\n- echo two",
+      },
       checks: {
         added: [mine],
         removed: [docs],
@@ -877,6 +881,58 @@ describe("what the user changed by hand", () => {
     await f.run();
     expect(f.task(1).handEdits).toEqual({ setup: "none", checks: "none" });
     expect(f.documents().at(-1)?.summary).toMatch(/^## Setup script/);
+  });
+
+  it("is known to every later pass, until the user approves its undoing", async () => {
+    const f = await setup();
+    const top = () => f.documents().at(-1)?.summary.split("\n## ")[0];
+    await f.install("echo one\n", [lint, e2e]);
+    fs.appendFileSync(setupFile(f.root), "echo mine\n");
+    f.editChecks([lint]);
+    // A proposal that honours both. The script goes in alone, then the checks.
+    f.answers(answer({ candidate: "echo new\necho mine\n", checks: [lint] }));
+    await f.run();
+    expect(top()).toMatch(/^## Setup script/);
+    await f.reply("install-setup");
+    await f.run();
+    await f.reply("install-checks");
+    // Out of date and stamped again, which is no install.
+    f.drift(true);
+    await f.run();
+    expect(f.task(2)).toMatchObject({ setupKept: true });
+    expect(await f.facts()).toEqual({
+      setup: "current",
+      checks: "current",
+      edited: [false, false],
+    });
+    f.answers(answer({ candidate: "echo new\n", checks: [lint, e2e] }));
+    await f.run();
+    expect(f.task(3).handEdits).toEqual({
+      setup: { added: ["echo mine"], removed: [] },
+      checks: { added: [], removed: [e2e], changed: [] },
+    });
+    expect(top()).toBe(
+      [
+        "**This would undo what was changed by hand:**",
+        "",
+        "- The setup script loses a line that was added: `echo mine`",
+        "- A check that was removed comes back: `e2e (final, 30s): test -f package.json`",
+        "",
+      ].join("\n"),
+    );
+    // Approved for the checks alone: that one is over, and the other is not.
+    await f.reply("install-checks");
+    f.answers(answer({ candidate: "echo new\n", checks: [lint] }));
+    await f.run();
+    expect(f.task(4).handEdits).toEqual({
+      setup: { added: ["echo mine"], removed: [] },
+      checks: "none",
+    });
+    expect(top()).not.toContain("check");
+    await f.reply("install-setup");
+    await f.run();
+    expect(f.task(5).handEdits).toEqual({ setup: "none", checks: "none" });
+    expect(top()).toMatch(/^## Setup script/);
   });
 
   it("is told of the checks alone where the script is kept", async () => {

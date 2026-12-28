@@ -19,6 +19,7 @@ import { visibleText } from "../../core/layout/api.ts";
 import { announce, errorMessage } from "../../core/notice/api.ts";
 import {
   type CheckProof,
+  candidateBody,
   checkInputs,
   countSecrets,
   installSetup,
@@ -52,6 +53,7 @@ import {
   checkLine,
   checksFile,
   checksReadiness,
+  checksRecord,
   checksSnapshot,
   checksStatus,
   countChecks,
@@ -61,16 +63,16 @@ import {
   pathsRefusal,
   type RepoCheck,
   readChecks,
-  recordedChecks,
-  repoCheckSchema,
   sameChecks,
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
-import { validate } from "./contracts.ts";
+import { repoCheckSchema, validate } from "./contracts.ts";
 import {
+  checksCarried,
   editsForAgent,
   type HandEdits,
   lineDiff,
+  linesCarried,
   readHandEdits,
   undoneBy,
 } from "./doctor-edits.ts";
@@ -113,13 +115,13 @@ import { decide, reopen } from "./health-store.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
 import {
   holds,
+  type Installed,
   type InstalledFile,
   installedSetup,
   keepReplaced,
-  proposedSetup,
   pruneReplaced,
-  readInstalled,
   recordInstalled,
+  setupRecord,
   textOf,
 } from "./installed.ts";
 import { asQuestion } from "./objective-questions.ts";
@@ -574,14 +576,14 @@ export async function deriveSetup(
       const verification = await prove(current, check, checks);
       const { leftOut } = sortChecks(checks, verification);
       if (verified(verification) && leftOut.length === 0) {
-        // What Orca proposed last stays the baseline of the user's edits.
-        const proposed = proposedSetup(repo.root, current);
+        // All that tells the user's edits stays: only the stamp is another.
+        const known = setupRecord(repo.root, current);
         await recordInstalled(
           repo.root,
           "setup",
           (text) => {
             kept = text;
-            return { stamped: text, ...(proposed ? { proposed } : {}) };
+            return { ...known, stamped: text };
           },
           (placing) =>
             restampSetup(options.exec, repo.root, current, {
@@ -712,14 +714,11 @@ export async function deriveSetup(
           sameChecks(installed.file.checks, sorted.proven);
         if (same) {
           const { file } = installed;
-          // What Orca proposed last stays the baseline here too.
-          const proposed = recordedChecks(repo.root, file)
-            ? readInstalled(repo.root, "checks")?.proposed
-            : undefined;
+          const known = checksRecord(repo.root, file);
           await recordInstalled(
             repo.root,
             "checks",
-            (text) => ({ stamped: text, ...(proposed ? { proposed } : {}) }),
+            (text) => ({ ...known, stamped: text }),
             (placing) =>
               installChecks(options.exec, repo.root, file.checks, {
                 sources: answer.checkSources,
@@ -1623,15 +1622,19 @@ export async function answerDoctor(
       if (text !== null && (!holds(file, text) || other(text)))
         copies.set(which, keepReplaced(repo.root, which, file));
     };
-    /** Has `install` put the proposed `which` in place, which is then what Orca proposed last. */
+    /**
+     * Has `install` put the proposed `which` in place, which is then what
+     * Orca proposed last. `carried` are the user's edits that it honours.
+     */
     const put = async (
       which: InstalledFile,
+      carried: Pick<Installed, "lines" | "checks">,
       install: (before: (text: string) => void) => Promise<unknown>,
     ): Promise<void> => {
       await recordInstalled(
         repo.root,
         which,
-        (text) => ({ stamped: text, proposed: text }),
+        (text) => ({ stamped: text, proposed: text, ...carried }),
         (placing) =>
           install((text) => {
             going();
@@ -1648,6 +1651,8 @@ export async function answerDoctor(
     };
     const newScript = reply === "install-checks" ? undefined : script;
     const newChecks = reply !== "install-setup" && proven.length > 0;
+    const there = readChecks(repo.root);
+    const edits = readHandEdits(repo.root, textOf(setupFile(repo.root)), there);
     try {
       going();
       // Both copies before the first file is replaced: without one, neither is.
@@ -1661,21 +1666,31 @@ export async function answerDoctor(
           );
         });
       if (newScript)
-        await put("setup", (before) =>
-          installSetup(deps.pi, repo.root, newScript.candidate, {
-            sources: newScript.sources,
-            verified: newScript.verified,
-            trunk: rev,
-            before,
-          }),
+        await put(
+          "setup",
+          linesCarried(edits.setup, candidateBody(newScript.candidate)),
+          (before) =>
+            installSetup(deps.pi, repo.root, newScript.candidate, {
+              sources: newScript.sources,
+              verified: newScript.verified,
+              trunk: rev,
+              before,
+            }),
         );
       if (newChecks)
-        await put("checks", (before) =>
-          installChecks(deps.pi, repo.root, proven, {
-            sources: question.checks.sources,
-            trunk: rev,
-            before,
-          }),
+        await put(
+          "checks",
+          checksCarried(
+            edits.checks,
+            there.state === "valid" ? there.file.checks : [],
+            proven,
+          ),
+          (before) =>
+            installChecks(deps.pi, repo.root, proven, {
+              sources: question.checks.sources,
+              trunk: rev,
+              before,
+            }),
         );
     } catch (error) {
       // What was copied and then stayed where it was is no replaced file.

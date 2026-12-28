@@ -4,7 +4,11 @@ import {
   type RepoCheck,
 } from "../../../src/workflows/orca/checks.ts";
 import {
+  checksCarried,
+  editsAfter,
   lineDiff,
+  lineEdits,
+  linesCarried,
   undoneBy,
 } from "../../../src/workflows/orca/doctor-edits.ts";
 import { undoneSays } from "../../../src/workflows/orca/doctor-words.ts";
@@ -26,7 +30,15 @@ const none = {
 
 describe("what a proposal undoes of a script that was edited", () => {
   const undone = (proposed: string, installed: string, next: string) =>
-    undoneBy({ setup: { proposed, installed } }, installed, null, next, []);
+    undoneBy(
+      {
+        setup: { proposed, installed, ...lineEdits(proposed, installed) },
+      },
+      installed,
+      null,
+      next,
+      [],
+    );
 
   it("is nothing while the edits are kept, whatever else is new", () => {
     expect(undone("a\nb\n", "a\nmine\n", "a\nmine\n")).toEqual(none);
@@ -136,5 +148,84 @@ describe("what a proposal undoes of checks that were edited", () => {
       "**This would undo what was changed by hand:**\n\n- The setup script loses a line that was added: `` echo `date` ``\n- A check that was added or changed is not among those proposed: `b (phase, 30s): one ⏎ two`",
     ]);
     expect(undoneSays(none)).toEqual([]);
+  });
+});
+
+describe("the edits that outlive an install", () => {
+  /** What is known after `installed` was edited, and `next` then put in its place. */
+  const over = (
+    before: Parameters<typeof lineEdits>[2],
+    proposed: string,
+    installed: string,
+    next: string,
+  ) =>
+    linesCarried(
+      { proposed, installed, ...lineEdits(proposed, installed, before) },
+      next,
+    ).lines;
+
+  it("are the lines that the new script leaves as they were made", () => {
+    const first = over(undefined, "a\nb\n", "a\nmine\n", "a\nmine\nnew\n");
+    expect(first).toEqual({
+      added: [{ line: "mine", count: 1 }],
+      removed: [{ line: "b", count: 0 }],
+    });
+    // Nothing edited since: they go on, over as many installs as there are.
+    const text = "a\nmine\nnew\n";
+    expect(over(first, text, text, "mine\na\n")).toEqual(first);
+    // Approved away, one of them is over, and the other is not.
+    expect(over(first, text, text, "a\nnew\n")).toEqual({
+      added: [],
+      removed: first?.removed,
+    });
+    expect(over(first, text, text, "a\nb\n")).toBeUndefined();
+    // Reversed by hand, each is what was done to it last.
+    expect(over(first, text, "a\nb\nnew\n", "a\nb\n")).toEqual({
+      added: [{ line: "b", count: 1 }],
+      removed: [{ line: "mine", count: 0 }],
+    });
+    // One copy more of a line that others have too.
+    expect(over(undefined, "a\nb\n", "a\nb\na\n", "a\na\n")).toEqual({
+      added: [{ line: "a", count: 2 }],
+      removed: [],
+    });
+    expect(over(undefined, "a\nb\n", "a\nb\na\n", "a\n")).toBeUndefined();
+  });
+
+  it("are as many as fit, the newest", () => {
+    const old = Array.from({ length: 600 }, (_, i) => `old ${i}`).join("\n");
+    const removed = over(undefined, `${old}\na\n`, "a\n", "a\n")?.removed;
+    expect(removed).toHaveLength(500);
+    expect(removed?.at(-1)?.line).toBe("old 599");
+  });
+
+  it("are the checks that the new ones leave as they were made", () => {
+    const check = (id: string, run = `make ${id}`): RepoCheck => ({
+      id,
+      run,
+      timeout: 30,
+      gate: "phase",
+    });
+    const [a, b, c] = ["a", "b", "c"].map((id) => check(id));
+    const a2 = check("a", "make a FAST=1");
+    const is = [a2, c];
+    const edits = checkEdits([a, b], is);
+    const carried = checksCarried(edits, is, [c, a2, check("d")]).checks;
+    expect(carried).toEqual({
+      added: [c],
+      removed: [b],
+      changed: [{ from: a, to: a2 }],
+    });
+    // Approved away: the removed one by its name or by its line.
+    for (const back of [b, check("again", b.run)])
+      expect(checksCarried(edits, is, [a, back])).toEqual({});
+    // Not touched since, they are known as before, and one that was put back
+    // or taken out by hand as what was done to it last.
+    expect(editsAfter(carried, checkEdits(is, is))).toEqual(carried);
+    expect(editsAfter(carried, checkEdits(is, [a, b]))).toEqual({
+      added: [b],
+      removed: [c],
+      changed: [{ from: a2, to: a }],
+    });
   });
 });
