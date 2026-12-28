@@ -395,7 +395,8 @@ function proofOfInstalled(
   installed: ChecksRead,
 ): { check: string } | { checks: RepoCheck[] } | undefined {
   const checks = installed.state === "valid" ? installed.file.checks : [];
-  const recorded = recordedCheck(parseHeader(script).verified);
+  // Its head alone: a command in the body is no record.
+  const recorded = recordedCheck(parseHeader(splitSetup(script).head).verified);
   if (
     recorded !== undefined &&
     !checks.some(
@@ -596,7 +597,9 @@ export async function deriveSetup(
           },
           (placing) =>
             restampSetup(options.exec, repo.root, current, {
-              sources: sourcePaths(parseHeader(current).derivedFrom),
+              sources: sourcePaths(
+                parseHeader(splitSetup(current).head).derivedFrom,
+              ),
               verified: verifiedRecord(verification, check),
               trunk: commit,
               before: (text) => {

@@ -317,6 +317,23 @@ describe("a setup script that is only out of date", () => {
     }
   });
 
+  it("is not proven by a command that its body names", async () => {
+    const f = await setup();
+    await f.install();
+    const ran = path.join(os.tmpdir(), `orca-body-${process.pid}`);
+    cleanups.push(() => fs.rmSync(ran, { force: true }));
+    const mine = `cat > /dev/null <<'EOF'\n# derived-from: none.txt\n# verified: local check=${JSON.stringify(`echo ran > '${ran}'`)}\nEOF\n`;
+    fs.writeFileSync(setupFile(f.root), mine);
+    await f.run();
+    expect(fs.existsSync(ran)).toBe(false);
+    expect(f.said().at(-1)?.text).toContain(
+      "and the checks that run after each phase passed.",
+    );
+    expect(splitSetup(f.script()).body).toBe(mine);
+    // Nor is it made from what its body names.
+    expect(parseHeader(f.script()).derivedFrom).toBe("-");
+  });
+
   it("is kept also when nobody stamped it, and nobody then claims to know its edits", async () => {
     const f = await setup();
     await f.install();
