@@ -466,6 +466,40 @@ describe("a setup script that is only out of date", () => {
     expect(f.script()).toBe(edited);
   });
 
+  it("is not stamped by checks that changed while they tested it", async () => {
+    const f = await setup();
+    const gate = path.join(f.root, "gate");
+    await f.install(
+      `touch '${gate}'; while [ -f '${gate}' ]; do sleep 0.05; done\n`,
+      [lint],
+      "-",
+    );
+    f.drift();
+    const before = f.script();
+    const testing = f.run();
+    await vi.waitFor(() => expect(fs.existsSync(gate)).toBe(true));
+    f.editChecks([{ ...lint, run: "false" }]);
+    fs.rmSync(gate);
+    await expect(testing).rejects.toThrow(
+      "The installed checks file (.orca/checks.json) changed while Orca tested it, so nothing more was written.",
+    );
+    expect(f.script()).toBe(before);
+    expect(f.requests).toEqual([]);
+    expect(f.said()).toEqual([]);
+  });
+
+  it("is stamped by checks that are a link, which are only read", async () => {
+    const f = await setup();
+    await f.install("echo installed\n", [lint], "-");
+    const own = path.join(f.root, "own.json");
+    fs.renameSync(checksFile(f.root), own);
+    fs.symlinkSync(own, checksFile(f.root));
+    f.drift();
+    await f.run();
+    expect(f.requests).toEqual([]);
+    expect((await f.facts()).setup).toBe("current");
+  });
+
   it("is stamped at the commit it was tested at, wherever the main branch goes meanwhile", async () => {
     const f = await setup();
     const gate = path.join(f.root, "gate");

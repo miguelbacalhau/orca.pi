@@ -447,18 +447,23 @@ const failingOf = (
 /**
  * Throws once the installed file `which` is not `text` any more, to the byte:
  * what was proven is not what lies there. For right before a write, with
- * nothing between the two.
+ * nothing between the two. A file that is `only` read may be a link.
  */
 function assertStill(
   root: string,
   which: InstalledFile,
   text: string | null,
+  only?: "read",
 ): void {
   const [file, name] =
     which === "setup"
       ? [setupFile(root), "setup script (.orca/setup)"]
       : [checksFile(root), "checks file (.orca/checks.json)"];
-  if (text === null ? textOf(file) !== null : !holds(file, text))
+  if (
+    text === null || only === "read"
+      ? textOf(file) !== text
+      : !holds(file, text)
+  )
     throw new Error(
       `The installed ${name} changed while Orca tested it, so nothing more was written. /health setup starts again from what is there now.`,
     );
@@ -606,6 +611,9 @@ export async function deriveSetup(
                 going();
                 placing(text);
                 assertStill(repo.root, "setup", current);
+                // They are the proof only where no command was recorded.
+                if ("checks" in proof)
+                  assertStill(repo.root, "checks", checksText, "read");
               },
             }),
         );
