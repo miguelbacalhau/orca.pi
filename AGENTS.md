@@ -921,23 +921,24 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `checks`), so that no install makes one forgotten: what a pass goes by is those and what differs
   from `proposed` (`readHandEdits`), and an install carries on all but what the user approved
   undoing (`linesCarried`, `checksCarried`). The order of the checks, or of lines, is not carried.
-  A record counts only while it belongs to the installed file, by the script's whole head or the checks'
-  `provenance`, since an older Orca and the Claude plugin write these files too. Whatever is no
-  sure match is unknown, never "no edits": `edited` of a status is then absent, `proposed` stays
-  absent over a new stamp, and every surface says so. Every install and stamp goes through
+  A record counts only while it belongs to the installed file, by the script's whole head or the
+  checks' `provenance`, since an older Orca and the Claude plugin write these files too. Whatever
+  is no sure match is unknown, never "no edits": `edited` of a status is then absent, `proposed`
+  stays absent over a new stamp, and every surface says so. Every install and stamp goes through
   `recordInstalled`, which drops the record right before the file is replaced and writes it after,
-  so a crash between the two leaves an unknown one. An install copies all that it
-  replaces with another text before the first file is replaced (`keepReplaced`), and replaces
-  nothing when that fails.
+  so a crash between the two leaves an unknown one. An install copies all that it replaces with
+  another text before the first file is replaced (`keepReplaced`), and replaces nothing when that
+  fails.
 - What a proposal would undo of the user's edits is worked out by `undoneBy` (`doctor-edits.ts`,
   pure), from the files and never from what the agent says of it, and is the first thing in the
   document (`undoneSays`). It refuses nothing. The agent has the edits as `handEdits`.
 - Markdown makes neither file out of date (`isMarkdown` of `core/provision`), in a directory
   neither, whose one digest leaves it out whether there is any or not (`directoryDigests`). A
   checks file from before has the digest of the whole listing, which is compared as well and says
-  no more than that nothing moved. The header's lines and the fingerprint's algorithm are shared with the
-  Claude plugin, so change neither: Markdown is left out of `derived-from` as it is written, and
-  of an older header as it is read. `proposedAgainst` still counts every file, Markdown too.
+  no more than that nothing moved. The header's lines and the fingerprint's algorithm are shared
+  with the Claude plugin, so change neither: Markdown is left out of `derived-from` as it is
+  written, and of an older header as it is read. `proposedAgainst` still counts every file,
+  Markdown too.
 - A check's `paths` are the doctor agent's finding, which the user reviews with the check
   (`renderChecks` says so): nothing proves them complete, and `verifySetup` knows nothing of
   them. They are only validated (`refusedPaths`: `pathsRefusal`, or `checkInputs` at the trunk),

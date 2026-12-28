@@ -1811,11 +1811,12 @@ when setup or checks drift from their sources; the [health list](#health) says w
 `/health setup` begins with the script that is there. When it is out of date, or was written by
 hand so that nobody can tell, Orca first runs it in a throwaway worktree at the trunk tip, with the
 command it was tested with last, or else with the installed checks that gate a phase. Final checks
-are never run for this. If it still works it is kept to the byte: only the comment lines at its top,
-which say what it was made from and when it was tested, are written anew, the chat says so, and you
-are asked nothing. A script that is a link to another file is never written this way. With checks that are up to date the pass is over there, without an agent.
-Otherwise the agent works out the checks alone, and says what it finds the script to lack. Checks
-that come out as the installed ones, in the same order, are kept in the same way.
+are never run for this. If it still works it is kept to the byte: only the comment lines at its
+top, which say what it was made from and when it was tested, are written anew, the chat says so,
+and you are asked nothing. A script that is a link to another file is never written this way. With
+checks that are up to date the pass is over there, without an agent. Otherwise the agent works out
+the checks alone, and says what it finds the script to lack. Checks that come out as the installed
+ones, in the same order, are kept in the same way.
 
 If the script fails, or nothing can tell whether it works, and whenever it is up to date or you said
 what to change, the setup agent works out both, in a deep pass:
