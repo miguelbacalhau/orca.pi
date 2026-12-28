@@ -723,7 +723,7 @@ export function nothingProposed(facts: NothingProposed): Said {
   const left = [...new Set(facts.leftOut)];
   const headline = kept
     ? builds
-      ? "The checks still pass and stay as they are: there is nothing to install"
+      ? "The checks passed on the commit of the main branch that was tested, so they stay as they are"
       : "The checks still pass, but none runs after each phase, so no build can start"
     : "No check could be shown to pass, so none is proposed";
   const lines = (names: string) => [

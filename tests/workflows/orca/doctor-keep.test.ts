@@ -702,7 +702,7 @@ describe("the checks beside a script that is kept", () => {
     expect(f.said().at(-1)).toMatchObject({
       level: "warning",
       closed:
-        "The checks still pass and stay as they are: there is nothing to install\nThe setup agent left this open:\n  Is a database needed?",
+        "The checks passed on the commit of the main branch that was tested, so they stay as they are\nThe setup agent left this open:\n  Is a database needed?",
     });
   });
 
