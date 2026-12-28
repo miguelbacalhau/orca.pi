@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   keepReplaced,
   proposedSetup,
+  pruneReplaced,
   REPLACED_KEPT,
   readInstalled,
   recordInstalled,
@@ -122,6 +123,7 @@ describe("the files an install replaced", () => {
     for (let i = 0; i < REPLACED_KEPT + 2; i++) {
       fs.writeFileSync(from, `${i}\n`);
       copy = keepReplaced(dir, "checks", from);
+      pruneReplaced(dir, "checks", copy);
       expect(fs.readFileSync(copy, "utf8")).toBe(`${i}\n`);
     }
     const names = () => fs.readdirSync(kept);
@@ -132,6 +134,7 @@ describe("the files an install replaced", () => {
       REPLACED_KEPT + 2,
     );
     copy = keepReplaced(dir, "setup", from);
+    pruneReplaced(dir, "setup", copy);
     expect(names()).toContain(path.basename(copy));
     expect(names().filter((name) => name.startsWith("setup-"))).toHaveLength(
       REPLACED_KEPT,

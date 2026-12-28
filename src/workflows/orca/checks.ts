@@ -92,26 +92,38 @@ export type ChecksRead =
   | { state: "valid"; file: ChecksFile };
 
 /** The installed file, validated; never throws. */
-export function readChecks(root: string): ChecksRead {
-  let text: string;
+export const readChecks = (root: string): ChecksRead =>
+  checksSnapshot(root).read;
+
+/** `readChecks` beside the very text it read, null when there was none to read. */
+export function checksSnapshot(root: string): {
+  read: ChecksRead;
+  text: string | null;
+} {
   try {
-    text = fs.readFileSync(checksFile(root), "utf8");
+    const text = fs.readFileSync(checksFile(root), "utf8");
+    return { read: parseChecks(text), text };
   } catch (error) {
     // Only a file that is not there is absent: one that cannot be opened is
     // there, and whoever would write a new one has to know.
     const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT"
-      ? { state: "absent" }
-      : {
-          state: "invalid",
-          reason: `it cannot be opened (${code ?? "unknown error"}): fix its permissions, or delete it`,
-        };
+    return {
+      text: null,
+      read:
+        code === "ENOENT"
+          ? { state: "absent" }
+          : {
+              state: "invalid",
+              reason: `it cannot be opened (${code ?? "unknown error"}): fix its permissions, or delete it`,
+            },
+    };
   }
-  return parseChecks(text);
 }
 
 /** What the text of a checks file comes to. */
-function parseChecks(text: string): Exclude<ChecksRead, { state: "absent" }> {
+export function parseChecks(
+  text: string,
+): Exclude<ChecksRead, { state: "absent" }> {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -226,16 +238,6 @@ export function sameChecks(
   b: readonly RepoCheck[],
 ): boolean {
   return a.length === b.length && a.every((one, i) => sameCheck(one, b[i]));
-}
-
-/** Whether two texts of a checks file hold the same checks; one that does not read is like no other. */
-export function sameChecksText(a: string, b: string): boolean {
-  const [one, other] = [parseChecks(a), parseChecks(b)];
-  return (
-    one.state === "valid" &&
-    other.state === "valid" &&
-    sameChecks(one.file.checks, other.file.checks)
-  );
 }
 
 /**
@@ -360,8 +362,7 @@ export async function installChecks(
   const refusal = checks.map(pathsRefusal).find(Boolean);
   if (refusal !== undefined) throw new Error(refusal);
   const text = `${JSON.stringify(file, null, 2)}\n`;
-  options.before?.(text);
-  atomicText(checksFile(root), text);
+  atomicText(checksFile(root), text, () => options.before?.(text));
   return file;
 }
 

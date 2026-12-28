@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -24,7 +25,11 @@ import {
   recordedCheck,
   runDoctor,
 } from "../../../src/workflows/orca/doctor.ts";
-import { readDoctorQuestion } from "../../../src/workflows/orca/doctor-question.ts";
+import {
+  identified,
+  readDoctorQuestion,
+  writeDoctorQuestion,
+} from "../../../src/workflows/orca/doctor-question.ts";
 import { readLiveFacts } from "../../../src/workflows/orca/health-live.ts";
 import {
   type InstalledFile,
@@ -50,6 +55,21 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   showQuestion(undefined);
 });
+
+const real = createRequire(import.meta.url)("node:fs") as typeof fs;
+/** Has a function of the file system do what `make` makes of it, until the test is over. */
+function stub<K extends "readFileSync" | "copyFileSync">(
+  name: K,
+  make: (was: (typeof fs)[K]) => unknown,
+): void {
+  const was = real[name];
+  const put = (value: unknown) => {
+    (real as Record<K, unknown>)[name] = value;
+    syncBuiltinESMExports();
+  };
+  put(make(was));
+  cleanups.push(() => put(was));
+}
 
 const lint: RepoCheck = {
   id: "lint",
@@ -152,10 +172,11 @@ async function setup() {
       body = "echo installed\n",
       checks: RepoCheck[] = [lint],
       verified = RECORD,
+      sources = ["package.json"],
     ) => {
       await put("setup", (before) =>
         installSetup(f.pi, root, body, {
-          sources: ["package.json"],
+          sources,
           verified,
           date: new Date("2026-01-02T00:00:00Z"),
           before,
@@ -189,11 +210,11 @@ async function setup() {
         { ...deps, ...over },
         { verb: "fix", id: "setup" },
       ),
-    reply: (reply: DoctorReply) => {
+    reply: (reply: DoctorReply, over: object = {}) => {
       const question = readDoctorQuestion(f.repo);
       return answerDoctor(
         f.ctx as ExtensionContext,
-        deps,
+        { ...deps, ...over },
         f.repo,
         reply,
         question && { question: question.id, words: "yes" },
@@ -293,12 +314,13 @@ describe("a setup script that is only out of date", () => {
   it("is kept also when nobody stamped it, and nobody then claims to know its edits", async () => {
     const f = await setup();
     await f.install();
-    const mine = "#!/bin/bash\n# by hand\necho mine\n";
+    const mine = "#!/bin/bash -e\n# by hand\necho mine\n";
     fs.writeFileSync(setupFile(f.root), mine);
     expect((await f.facts()).setup).toBe("unstamped");
     await f.run();
     expect(f.requests).toEqual([]);
     expect(splitSetup(f.script()).body).toBe("# by hand\necho mine\n");
+    expect(f.script()).toMatch(/^#!\/bin\/bash -e\n# orca setup/);
     expect(await f.facts()).toMatchObject({
       setup: "current",
       edited: [false, false],
@@ -320,6 +342,38 @@ describe("a setup script that is only out of date", () => {
       kind: "proposal",
       setup: { candidate: "echo new\n" },
     });
+  });
+
+  it("goes to the agent as before when it is a link, or no text", async () => {
+    const f = await setup();
+    await f.install();
+    // The user's own file, which the link only leads to.
+    const own = path.join(f.root, "bootstrap.sh");
+    fs.renameSync(setupFile(f.root), own);
+    fs.symlinkSync(own, setupFile(f.root));
+    f.drift();
+    const before = f.script();
+    await f.run();
+    expect(f.requests).toHaveLength(1);
+    expect(f.task()).not.toHaveProperty("setupKept");
+    expect(fs.readFileSync(own, "utf8")).toBe(before);
+    // What is replaced by a yes is the link, and what it led to is copied.
+    await f.reply("install-setup");
+    expect(fs.readFileSync(own, "utf8")).toBe(before);
+    expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
+
+    const g = await setup();
+    await g.install();
+    const bytes = Buffer.concat([
+      fs.readFileSync(setupFile(g.root)),
+      Buffer.from([0x23, 0x20, 0xff, 0x0a]),
+    ]);
+    fs.writeFileSync(setupFile(g.root), bytes);
+    g.drift();
+    await g.run();
+    expect(g.requests).toHaveLength(1);
+    expect(g.task()).not.toHaveProperty("setupKept");
+    expect(fs.readFileSync(setupFile(g.root)).equals(bytes)).toBe(true);
   });
 
   it("goes to the agent with its failure when it works no more", async () => {
@@ -409,6 +463,41 @@ describe("a setup script that is only out of date", () => {
     expect((await f.facts()).setup).toBe("drifted");
   });
 
+  it("is neither tested nor stamped for a session that ended, whatever it had begun", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift();
+    const before = f.script();
+    const live = () => {
+      throw new Error("the session ended");
+    };
+    await expect(f.run({ live })).rejects.toThrow("the session ended");
+    expect(f.script()).toBe(before);
+    // As it ends while the agent works, nothing is asked or recorded either.
+    f.drift(true);
+    let over = false;
+    f.meanwhile(() => {
+      over = true;
+    });
+    const said = () => f.said().length + f.documents().length;
+    let had = 0;
+    await expect(
+      f.run({
+        live: () => {
+          if (over) live();
+          had = said();
+        },
+      }),
+    ).rejects.toThrow("the session ended");
+    expect(f.requests).toHaveLength(1);
+    expect(said()).toBe(had + 1);
+    expect(readDoctorQuestion(f.repo)).toBeUndefined();
+    expect((await f.facts()).checks).toBe("drifted");
+    expect(
+      fs.existsSync(path.join(f.repo.storage, "doctor", "report.md")),
+    ).toBe(false);
+  });
+
   it("drops the proposal that waited, which was about the script before", async () => {
     const f = await setup();
     await f.install();
@@ -418,6 +507,29 @@ describe("a setup script that is only out of date", () => {
     await f.run();
     expect(readDoctorQuestion(f.repo)).toBeUndefined();
     expect(askedNow()).toBeUndefined();
+  });
+
+  it("leaves a question that another pass asked as this one ended", async () => {
+    const f = await setup();
+    await f.install();
+    await f.run();
+    const waited = readDoctorQuestion(f.repo);
+    if (waited?.kind !== "proposal") throw new Error("no proposal");
+    const { id: _id, ...content } = waited;
+    const other = identified({ ...content, at: "2026-12-28T12:00:00.000Z" });
+    f.drift(true);
+    const owner = path.join(f.repo.storage, "doctor", "owner");
+    let put = false;
+    await f.run({
+      live: () => {
+        if (put || f.requests.length < 2 || fs.existsSync(owner)) return;
+        put = true;
+        writeDoctorQuestion(f.repo, other);
+      },
+    });
+    expect(put).toBe(true);
+    expect(f.said().at(-1)?.closed).toMatch(/^The checks still pass/);
+    expect(readDoctorQuestion(f.repo)?.id).toBe(other.id);
   });
 });
 
@@ -466,6 +578,21 @@ describe("the checks beside a script that is kept", () => {
       setup: "current",
       checks: "current",
     });
+  });
+
+  it("are refused once a file that the kept script was made from changed", async () => {
+    const f = await setup();
+    commitFile(f.bare.main, "tools/bootstrap", "one\n");
+    await f.install("echo installed\n", [lint], RECORD, ["tools/bootstrap"]);
+    commitFile(f.bare.main, "tools/bootstrap", "two\n");
+    f.drift(true);
+    f.answers(answer({ checks: [lint, e2e] }));
+    await f.run();
+    commitFile(f.bare.main, "tools/bootstrap", "three\n");
+    await expect(f.reply("install-checks")).rejects.toThrow(
+      "the files it was made from changed on the main branch",
+    );
+    expect(f.checks()).toEqual([lint]);
   });
 
   it("are refused once the script they were proven beside is another", async () => {
@@ -537,6 +664,39 @@ describe("the checks beside a script that is kept", () => {
     expect((await f.facts()).checks).toBe("drifted");
   });
 
+  it("are what was tested, and not what an editor saved as they were read", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    const owner = path.join(f.repo.storage, "doctor", "owner");
+    const file = checksFile(f.root);
+    let saved = false;
+    stub("readFileSync", (was) => (...args: Parameters<typeof was>) => {
+      const read = was(...args);
+      if (!saved && args[0] === file && fs.existsSync(owner)) {
+        saved = true;
+        f.editChecks([lint, e2e]);
+      }
+      return read;
+    });
+    await f.run();
+    expect(saved).toBe(true);
+    expect(f.checks()).toEqual([lint, e2e]);
+    expect(f.documents()).toHaveLength(1);
+  });
+
+  it("are not stamped beside a script that changed meanwhile", async () => {
+    const f = await setup();
+    await f.install();
+    f.drift(true);
+    const before = fs.readFileSync(checksFile(f.root), "utf8");
+    f.meanwhile(() => fs.appendFileSync(setupFile(f.root), "echo mine\n"));
+    await expect(f.run()).rejects.toThrow(
+      "The installed setup script (.orca/setup) changed while Orca tested it",
+    );
+    expect(fs.readFileSync(checksFile(f.root), "utf8")).toBe(before);
+  });
+
   it("are left alone when none passes, or the kept script fails under them", async () => {
     const f = await setup();
     await f.install();
@@ -576,6 +736,92 @@ describe("the checks beside a script that is kept", () => {
       title: "Could not work out the checks of this repository",
       summary: expect.stringMatching(/^What runs the tests\?/),
     });
+  });
+});
+
+describe("what an install replaces", () => {
+  /** Proposes another script and other checks over installed ones. */
+  async function proposed() {
+    const f = await setup();
+    await f.install();
+    f.answers(answer({ checks: [lint, e2e] }));
+    await f.run();
+    return f;
+  }
+  const files = (f: Awaited<ReturnType<typeof setup>>) =>
+    [setupFile(f.root), checksFile(f.root)].map((file) =>
+      fs.readFileSync(file, "utf8"),
+    );
+
+  it("is copied before anything is replaced, or nothing is", async () => {
+    const f = await proposed();
+    const before = files(f);
+    stub("copyFileSync", (was) => (...args: Parameters<typeof was>) => {
+      if (path.basename(String(args[1])).startsWith("checks-"))
+        throw new Error("no space");
+      return was(...args);
+    });
+    await expect(f.reply("install-both")).rejects.toThrow(
+      /^Nothing was installed: the installed checks could not be copied/,
+    );
+    expect(files(f)).toEqual(before);
+    // The one that was made is of no file that was replaced.
+    expect(fs.readdirSync(replacedDirectory(f.root))).toEqual([]);
+  });
+
+  it("is what was shown, also when it is saved right after it was copied", async () => {
+    const f = await proposed();
+    const [, checks] = files(f);
+    const edited = `${f.script()}echo mine\n`;
+    let saved = false;
+    const copied = () =>
+      fs.existsSync(replacedDirectory(f.root)) &&
+      fs.readdirSync(replacedDirectory(f.root)).length > 0;
+    await expect(
+      f.reply("install-both", {
+        live: () => {
+          if (saved || !copied()) return;
+          saved = true;
+          fs.writeFileSync(setupFile(f.root), edited);
+        },
+      }),
+    ).rejects.toThrow(/^Nothing was installed: the installed setup script/);
+    expect(saved).toBe(true);
+    expect(files(f)).toEqual([edited, checks]);
+    expect(fs.readdirSync(replacedDirectory(f.root))).toEqual([]);
+    expect((await f.facts()).edited).toEqual([true, false]);
+  });
+
+  it("is named where only the first of two could be replaced", async () => {
+    const f = await proposed();
+    const [script, checks] = files(f);
+    await expect(
+      f.reply("install-both", {
+        live: () => {
+          if (f.script() !== script) throw new Error("the session ended");
+        },
+      }),
+    ).rejects.toThrow(
+      /^Only the setup script was installed: the session ended\. The script from before is kept in .*replaced\/setup-/,
+    );
+    expect(files(f)[1]).toBe(checks);
+    expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
+  });
+
+  it("leaves checks out that go in alone, beside a script that changed since", async () => {
+    const f = await proposed();
+    const [, checks] = files(f);
+    let looks = 0;
+    await expect(
+      f.reply("install-checks", {
+        // The last look before the write, long after the proposal was judged.
+        live: () => {
+          if (++looks === 4)
+            fs.appendFileSync(setupFile(f.root), "echo mine\n");
+        },
+      }),
+    ).rejects.toThrow(/^Nothing was installed: the installed setup script/);
+    expect(files(f)[1]).toBe(checks);
   });
 });
 

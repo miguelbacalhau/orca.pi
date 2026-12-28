@@ -61,7 +61,15 @@ export function digest(value: unknown): string {
 export function id(prefix: string): string {
   return `${prefix}-${randomUUID()}`;
 }
-export function atomicText(file: string, value: string): void {
+/**
+ * Writes `file` whole or not at all. `before` is called once all is ready,
+ * with nothing left but the rename: it throws to keep what is there.
+ */
+export function atomicText(
+  file: string,
+  value: string,
+  before?: () => void,
+): void {
   durableDirectory(path.dirname(file));
   const temporary = `${file}.${randomUUID()}.tmp`;
   const fd = fs.openSync(temporary, "wx", 0o600);
@@ -70,6 +78,12 @@ export function atomicText(file: string, value: string): void {
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+  try {
+    before?.();
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
   }
   fs.renameSync(temporary, file);
   syncDirectory(path.dirname(file));

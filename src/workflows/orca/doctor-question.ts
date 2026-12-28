@@ -93,6 +93,11 @@ export const doctorQuestionSchema = Type.Union([
           { additionalProperties: false },
         ),
       ),
+      /**
+       * What the script that is kept was made from, in a proposal of checks
+       * alone: they were proven beside it, and hold no longer than it does.
+       */
+      kept: Type.Optional(Type.Array(Type.String())),
       checks: Type.Object(
         {
           /** The checks that passed: none means that no checks are offered. */
@@ -325,7 +330,7 @@ export async function proposalOutdated(
 ): Promise<string | undefined> {
   const rev = at ?? (await resolveTrunk(exec, root, proposal.trunk));
   const now = await proposedAgainst(exec, root, rev, {
-    setup: proposal.setup?.sources ?? [],
+    setup: proposal.setup?.sources ?? proposal.kept ?? [],
     checks: proposal.checks.sources,
   });
   const changed = [

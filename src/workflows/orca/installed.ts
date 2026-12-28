@@ -64,8 +64,8 @@ export function readInstalled(
 /**
  * Runs `put`, which puts `which` in its place, and keeps the record of what
  * was put there, as `record` makes it from the file's text. `put` calls
- * `placing` right before that, with nothing awaited between: the record from
- * before goes then, so that whatever cuts this off leaves a file of which
+ * `placing` right before that, with nothing between the two but the last look
+ * at what is replaced: the record from before goes then, so that whatever cuts this off leaves a file of which
  * nothing is known, and none that reads as edited by hand. Where nothing was
  * put in place the record is as it was. One that cannot be written is
  * none: the file is installed all the same.
@@ -130,6 +130,22 @@ export function textOf(file: string): string | null {
   }
 }
 
+/**
+ * Whether `file` holds `text` to the byte and is no link. What does not come
+ * back as the bytes it was read from is not, so only a file of which this is
+ * true can be written again with nothing lost.
+ */
+export function holds(file: string, text: string): boolean {
+  try {
+    return (
+      fs.lstatSync(file).isFile() &&
+      fs.readFileSync(file).equals(Buffer.from(text))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** How many replaced files of each kind are kept. */
 export const REPLACED_KEPT = 10;
 
@@ -139,9 +155,8 @@ export const replacedDirectory = (root: string): string =>
 
 /**
  * Copies the installed file at `file` to where the replaced ones are kept,
- * for right before another is put in its place, and returns the copy. It
- * throws when there is no copy, so that nothing is replaced then. Of each
- * kind the newest `REPLACED_KEPT` stay.
+ * for before another is put in its place, and returns the copy. It throws
+ * when there is no copy, so that nothing is replaced then.
  */
 export function keepReplaced(
   root: string,
@@ -160,18 +175,29 @@ export function keepReplaced(
       `the installed ${which === "setup" ? "setup script" : "checks"} could not be copied to ${directory} first (${errorMessage(error)})`,
     );
   }
+  return copy;
+}
+
+/** Of the replaced files of a kind the newest `REPLACED_KEPT` stay, for once `copy` is one of them. */
+export function pruneReplaced(
+  root: string,
+  which: InstalledFile,
+  copy: string,
+): void {
+  const directory = replacedDirectory(root);
   try {
     // By their names, which begin with when. The one just made stays
     // whatever the clock says.
     const older = fs
       .readdirSync(directory)
-      .filter((one) => one.startsWith(`${which}-`) && one !== name)
+      .filter(
+        (one) => one.startsWith(`${which}-`) && one !== path.basename(copy),
+      )
       .sort()
       .reverse();
     for (const one of older.slice(REPLACED_KEPT - 1))
       fs.rmSync(path.join(directory, one), { force: true });
   } catch {
-    // One too many is no reason to install nothing.
+    // One too many is no harm.
   }
-  return copy;
 }

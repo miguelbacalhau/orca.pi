@@ -345,14 +345,19 @@ export function stampedAlike(a: string, b: string): boolean {
   return head !== "" && head === splitSetup(b).head;
 }
 
-/** Whether two scripts say the same but for their provenance: what one has beside it the other has too. */
-export function sameScript(a: string, b: string): boolean {
+/**
+ * Whether installing `candidate` over the script `installed` puts another
+ * one in its place: something beside its provenance is not the same.
+ */
+export function replacesScript(installed: string, candidate: string): boolean {
+  // Any provenance will do: it is what is not compared.
+  const next = freshHead(new Map([["verified", "# verified: -"]]));
   const own = (text: string) => {
     const { head, body } = splitSetup(text);
     const lines = head.split("\n").filter((line) => !PROVENANCE.test(line));
     return `${lines.join("\n")}\0${body}`;
   };
-  return own(a) === own(b);
+  return own(installed) !== own(`${next}${candidateBody(candidate)}`);
 }
 
 /** The script with its leading shebang, comment header, and blank lines removed. */
@@ -889,9 +894,12 @@ async function provenance(
 }
 
 /** The head of a script that Orca installs. */
-const freshHead = (lines: ReadonlyMap<string, string>): string =>
+const freshHead = (
+  lines: ReadonlyMap<string, string>,
+  shebang = "#!/usr/bin/env bash",
+): string =>
   [
-    "#!/usr/bin/env bash",
+    shebang,
     "# orca setup — provisions a fresh worktree; run by Orca on every arrival.",
     "# Machine-local, never committed. The body is yours to edit. The provenance",
     "# lines below are Orca's: by them it tells when the script goes out of date and",
@@ -950,8 +958,10 @@ export async function installSetup(
 /**
  * Writes the installed script `installed` again with new provenance and
  * nothing else changed: its body to the byte, and whatever else is in its
- * head. A script without a head gets a fresh one. `options.before` has to
- * look whether the file is still `installed`: nothing here does.
+ * head. A script without a head gets a fresh one under its own shebang.
+ * `options.before` has to look whether the file is still `installed`, to the
+ * byte: nothing here does. A link is refused, since where it leads is
+ * somebody's file.
  */
 export async function restampSetup(
   exec: Exec,
@@ -961,7 +971,7 @@ export async function restampSetup(
 ): Promise<void> {
   const { lines } = await provenance(exec, root, options);
   const { head, body } = splitSetup(installed);
-  let stamped = freshHead(lines);
+  let stamped = freshHead(lines, /^#![^\n]*/.exec(installed)?.[0]);
   if (head !== "") {
     const left = new Map(lines);
     const written: string[] = [];
@@ -978,13 +988,15 @@ export async function restampSetup(
     written.splice(end, 0, ...left.values());
     stamped = written.join("\n");
   }
-  // Where a link leads there is the user's file: that is what is written.
-  const target = fs.realpathSync(setupFile(root));
+  const target = setupFile(root);
+  const there = fs.lstatSync(target);
+  if (!there.isFile())
+    throw new Error(`${target} is a link, which is not written`);
   const temporary = path.join(path.dirname(target), `.setup.${randomUUID()}`);
   const text = `${stamped}${body}`;
   try {
     fs.writeFileSync(temporary, text);
-    fs.chmodSync(temporary, fs.statSync(target).mode & 0o777);
+    fs.chmodSync(temporary, there.mode & 0o777);
     options.before?.(text);
     fs.renameSync(temporary, target);
   } finally {

@@ -452,7 +452,7 @@ describe("header, install and status", () => {
     expect((await setupStatus(exec, bare.root)).state).toBe("current");
 
     // One without a head gets one, and refused it stays as it was.
-    const plain = "#!/bin/bash\n# mine\nexit 0\n";
+    const plain = "#!/bin/bash -e\n# mine\nexit 0\n";
     fs.writeFileSync(file, plain);
     const stamp = (before?: () => void) =>
       restampSetup(exec, bare.root, plain, { sources: [], before });
@@ -466,8 +466,20 @@ describe("header, install and status", () => {
     expect(splitSetup(fs.readFileSync(file, "utf8")).body).toBe(
       "# mine\nexit 0\n",
     );
+    expect(fs.readFileSync(file, "utf8")).toMatch(
+      /^#!\/bin\/bash -e\n# orca setup/,
+    );
     expect((await setupStatus(exec, bare.root)).state).toBe("current");
     expect(fs.readdirSync(path.join(bare.root, ".orca"))).toEqual(["setup"]);
+    // Where a link leads is somebody's file, which is theirs.
+    const own = path.join(bare.root, "own");
+    fs.renameSync(file, own);
+    fs.symlinkSync(own, file);
+    const before = fs.readFileSync(own, "utf8");
+    await expect(
+      restampSetup(exec, bare.root, before, { sources: [] }),
+    ).rejects.toThrow("is a link");
+    expect(fs.readFileSync(own, "utf8")).toBe(before);
   });
 
   it("never drifts by Markdown, whatever the header names and wherever it lies", async () => {

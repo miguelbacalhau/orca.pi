@@ -24,10 +24,10 @@ import {
   installSetup,
   parseHeader,
   proven,
+  replacesScript,
   resolveTrunk,
   restampSetup,
   type SetupStatus,
-  sameScript,
   setupFile,
   sourcePaths,
   splitSetup,
@@ -52,17 +52,18 @@ import {
   checkLine,
   checksFile,
   checksReadiness,
+  checksSnapshot,
   checksStatus,
   countChecks,
   installChecks,
   lacksPhaseCheck,
+  parseChecks,
   pathsRefusal,
   type RepoCheck,
   readChecks,
   recordedChecks,
   repoCheckSchema,
   sameChecks,
-  sameChecksText,
 } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
@@ -111,10 +112,12 @@ import { HEALTH_NOTICE } from "./health-runner.ts";
 import { decide, reopen } from "./health-store.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
 import {
+  holds,
   type InstalledFile,
   installedSetup,
   keepReplaced,
   proposedSetup,
+  pruneReplaced,
   readInstalled,
   recordInstalled,
   textOf,
@@ -367,8 +370,10 @@ export interface DeriveOptions {
   signal?: AbortSignal;
   /** Wall-clock cap per verification run; the envelope's default otherwise. */
   timeoutMs?: number;
-  /** Hears that the installed script was proven and is kept, right after that is written. */
+  /** Hears that the installed script was proven and is kept, after that is written. */
   kept?(facts: KeptFacts): void;
+  /** Throws once the session that asked has ended: the pass then begins and writes nothing. */
+  live?(): void;
 }
 
 /** One line of a command, as two lines of it are compared. */
@@ -434,7 +439,11 @@ const failingOf = (
     };
   });
 
-/** Throws once the installed file `which` is not `text` any more: what was proven is not what lies there. */
+/**
+ * Throws once the installed file `which` is not `text` any more, to the byte:
+ * what was proven is not what lies there. For right before a write, with
+ * nothing between the two.
+ */
 function assertStill(
   root: string,
   which: InstalledFile,
@@ -444,7 +453,7 @@ function assertStill(
     which === "setup"
       ? [setupFile(root), "setup script (.orca/setup)"]
       : [checksFile(root), "checks file (.orca/checks.json)"];
-  if (textOf(file) !== text)
+  if (text === null ? textOf(file) !== null : !holds(file, text))
     throw new Error(
       `The installed ${name} changed while Orca tested it, so nothing more was written. /health setup starts again from what is there now.`,
     );
@@ -492,11 +501,17 @@ export async function deriveSetup(
   repo: Repository,
   options: DeriveOptions,
 ): Promise<Diagnosis | undefined> {
+  options.live?.();
   const directory = path.join(repo.storage, "doctor");
   fs.mkdirSync(directory, { recursive: true });
   const owner = acquireOwnership(path.join(directory, "owner"));
   const scope = new ExecutionScope(options.signal);
   options.scopes?.add(scope);
+  /** For right before a write: a pass that was stopped, or whose session ended, makes none. */
+  const going = () => {
+    options.live?.();
+    scope.assertOpen();
+  };
   try {
     const exec: Exec = { exec: scopedExec(scope) };
     const trunk = await resolveTrunk(options.exec, repo.root);
@@ -505,9 +520,10 @@ export async function deriveSetup(
     const cwd = await trunkWorktree(options.exec, ctx, trunk);
     const current = textOf(setupFile(repo.root));
     const status = await installedSetup(options.exec, repo.root, commit);
-    const installed = readChecks(repo.root);
-    const checksText =
-      installed.state === "valid" ? textOf(checksFile(repo.root)) : null;
+    // One read: what is proven is what the file is held to before a write.
+    const { read: installed, text: checksText } = checksSnapshot(repo.root);
+    const writable =
+      checksText !== null && holds(checksFile(repo.root), checksText);
     /** Proves a script and the checks beside it at the pass's one commit. */
     const prove = (
       script: string,
@@ -546,6 +562,8 @@ export async function deriveSetup(
       (status.state === "drifted" || status.state === "unstamped") &&
       current !== null &&
       splitSetup(current).body.trim() !== "" &&
+      // A link, or bytes that are no text, cannot be written again as they are.
+      holds(setupFile(repo.root), current) &&
       !options.answer &&
       !options.problem
         ? proofOfInstalled(current, installed)
@@ -571,9 +589,9 @@ export async function deriveSetup(
               verified: verifiedRecord(verification, check),
               trunk: commit,
               before: (text) => {
-                scope.assertOpen();
-                assertStill(repo.root, "setup", current);
+                going();
                 placing(text);
+                assertStill(repo.root, "setup", current);
               },
             }),
         );
@@ -690,6 +708,7 @@ export async function deriveSetup(
           kept !== undefined &&
           verified(verification) &&
           installed.state === "valid" &&
+          writable &&
           sameChecks(installed.file.checks, sorted.proven);
         if (same) {
           const { file } = installed;
@@ -706,9 +725,10 @@ export async function deriveSetup(
                 sources: answer.checkSources,
                 trunk: commit,
                 before: (text) => {
-                  scope.assertOpen();
-                  assertStill(repo.root, "checks", checksText);
+                  going();
                   placing(text);
+                  assertStill(repo.root, "setup", kept ?? null);
+                  assertStill(repo.root, "checks", checksText);
                 },
               }),
           );
@@ -1216,13 +1236,8 @@ function putQuestion(
   const before = writeDoctorQuestion(repo, question);
   if (before) withdraw(before.id);
   asksOnly();
-  // A session that ended, or one whose chat is another's, shows nothing: the
-  // record waits, and the next session of this repository asks from it.
-  try {
-    deps.live?.();
-  } catch {
-    return;
-  }
+  // One whose chat is another's shows nothing: the record waits, and the next
+  // session of this repository asks from it.
   if (deps.asks?.() === false) return;
   postDocument(deps.pi, questionEntry(question));
   deps.heard?.(
@@ -1233,12 +1248,14 @@ function putQuestion(
   asksOnly(question.id, undefined, questionNote(question));
 }
 
-/** The question of `repo` that waits, if any, waits no more: a pass left nothing to ask. */
-function dropQuestion(repo: Repository): void {
-  const question = readDoctorQuestion(repo);
-  if (question && withdrawDoctorQuestion(repo, question.id))
-    withdraw(question.id);
-  asksOnly();
+/**
+ * Question `id` of `repo`, which waited as a pass began, waits no more: that
+ * left nothing to ask. One that another pass put there since stays, here and
+ * in the record.
+ */
+function dropQuestion(repo: Repository, id: string | undefined): void {
+  if (id !== undefined) withdrawDoctorQuestion(repo, id);
+  if (asked !== readDoctorQuestion(repo)?.id) asksOnly();
 }
 
 /** The entry of the chat of `ctx` with the document that asks `id`, as it shows it now. */
@@ -1311,6 +1328,9 @@ async function deepPass(
   repo: Repository,
   input: PassInput = {},
 ): Promise<void> {
+  // Whoever asked read for a while: a session that ended begins nothing.
+  deps.live?.();
+  const waited = readDoctorQuestion(repo)?.id;
   tell(
     ctx,
     deps,
@@ -1324,22 +1344,31 @@ async function deepPass(
     ...(input.answers ? { answers: input.answers } : {}),
     ...(input.problem ? { problem: input.problem } : {}),
     scopes: deps.scopes,
+    live: deps.live,
     kept: (facts) => {
+      deps.live?.();
       say(deps, keptSays(facts));
       deps.changed?.();
     },
   });
+  deps.live?.();
   if (!diagnosis) {
     // Whatever was asked of the setup before is about what was kept since.
-    dropQuestion(repo);
+    dropQuestion(repo, waited);
     return;
   }
   const { answer, verification } = diagnosis;
+  const kept =
+    diagnosis.kept === undefined
+      ? undefined
+      : sourcePaths(parseHeader(diagnosis.kept).derivedFrom);
   // Bound to the very commit that was read and verified.
   const against = await proposedAgainst(deps.pi, repo.root, diagnosis.commit, {
-    setup: diagnosis.kept === undefined ? answer.sources : [],
+    setup: kept ?? answer.sources,
     checks: answer.checkSources,
   });
+  // Nothing is awaited from here on.
+  deps.live?.();
   // The checks were proven beside that very script.
   if (diagnosis.kept !== undefined)
     assertStill(repo.root, "setup", diagnosis.kept);
@@ -1393,7 +1422,7 @@ async function deepPass(
     diagnosis.kept !== undefined &&
     (diagnosis.checksKept || diagnosis.proven.length === 0)
   ) {
-    dropQuestion(repo);
+    dropQuestion(repo, waited);
     say(
       deps,
       nothingProposed({
@@ -1426,7 +1455,7 @@ async function deepPass(
       ...rendered,
     },
     ...(diagnosis.trunk === undefined ? {} : { trunk: diagnosis.trunk }),
-    ...(diagnosis.kept === undefined
+    ...(kept === undefined
       ? {
           setup: {
             candidate: answer.candidate,
@@ -1435,7 +1464,7 @@ async function deepPass(
             secrets: answer.report.secretsExpected.trim(),
           },
         }
-      : {}),
+      : { kept }),
     checks: {
       proven: diagnosis.proven,
       sources: answer.checkSources,
@@ -1561,7 +1590,8 @@ export async function answerDoctor(
     );
   }
   const wrote: InstalledFile[] = [];
-  const replaced: string[] = [];
+  /** What is replaced, where it is kept. */
+  const copies = new Map<InstalledFile, string>();
   try {
     // One commit of the main branch, taken once: its files are compared
     // with those the proposal was proved on, and both installed files are
@@ -1580,19 +1610,18 @@ export async function answerDoctor(
       );
     }
     settle();
-    /** Right before a file is replaced: the run goes on, and what is there is as it was shown. */
-    const before = (which: InstalledFile): void => {
+    /** For before each write: the run goes on, and so does the session. */
+    const going = (): void => {
       if (signal?.aborted) throw new Error("the run was stopped");
-      assertDestination(repo.root, question, which);
+      deps.live?.();
     };
-    /** What is there is kept elsewhere before other content takes its place. */
-    const replacing = (which: InstalledFile, text: string): void => {
-      const [file, same] =
-        which === "setup"
-          ? [setupFile(repo.root), sameScript]
-          : [checksFile(repo.root), sameChecksText];
-      if (fs.existsSync(file) && !same(fs.readFileSync(file, "utf8"), text))
-        replaced.push(keepReplaced(repo.root, which, file));
+    /** Copies the installed `which` first when `other` says that its text is not what takes its place. */
+    const keep = (which: InstalledFile, other: (text: string) => boolean) => {
+      const file =
+        which === "setup" ? setupFile(repo.root) : checksFile(repo.root);
+      const text = textOf(file);
+      if (text !== null && (!holds(file, text) || other(text)))
+        copies.set(which, keepReplaced(repo.root, which, file));
     };
     /** Has `install` put the proposed `which` in place, which is then what Orca proposed last. */
     const put = async (
@@ -1605,24 +1634,42 @@ export async function answerDoctor(
         (text) => ({ stamped: text, proposed: text }),
         (placing) =>
           install((text) => {
-            before(which);
-            replacing(which, text);
+            going();
             placing(text);
+            // Checks that go in alone go beside the script that was shown.
+            if (!wrote.includes("setup"))
+              assertDestination(repo.root, question, "setup");
+            assertDestination(repo.root, question, which);
           }),
       );
       wrote.push(which);
+      const copy = copies.get(which);
+      if (copy !== undefined) pruneReplaced(repo.root, which, copy);
     };
+    const newScript = reply === "install-checks" ? undefined : script;
+    const newChecks = reply !== "install-setup" && proven.length > 0;
     try {
-      if (reply !== "install-checks" && script)
+      going();
+      // Both copies before the first file is replaced: without one, neither is.
+      if (newScript)
+        keep("setup", (text) => replacesScript(text, newScript.candidate));
+      if (newChecks)
+        keep("checks", (text) => {
+          const read = parseChecks(text);
+          return (
+            read.state !== "valid" || !sameChecks(read.file.checks, proven)
+          );
+        });
+      if (newScript)
         await put("setup", (before) =>
-          installSetup(deps.pi, repo.root, script.candidate, {
-            sources: script.sources,
-            verified: script.verified,
+          installSetup(deps.pi, repo.root, newScript.candidate, {
+            sources: newScript.sources,
+            verified: newScript.verified,
             trunk: rev,
             before,
           }),
         );
-      if (reply !== "install-setup" && proven.length > 0)
+      if (newChecks)
         await put("checks", (before) =>
           installChecks(deps.pi, repo.root, proven, {
             sources: question.checks.sources,
@@ -1631,8 +1678,15 @@ export async function answerDoctor(
           }),
         );
     } catch (error) {
+      // What was copied and then stayed where it was is no replaced file.
+      for (const [which, copy] of copies)
+        if (!wrote.includes(which)) {
+          copies.delete(which);
+          fs.rmSync(copy, { force: true });
+        }
+      const [copy] = copies.values();
       throw new Error(
-        `${wrote.length ? "Only the setup script was installed" : "Nothing was installed"}: ${errorMessage(error)}. The proposal is over; /health setup makes a new one.`,
+        `${wrote.length ? "Only the setup script was installed" : "Nothing was installed"}: ${errorMessage(error)}. ${copy ? `The script from before is kept in ${copy}. ` : ""}The proposal is over; /health setup makes a new one.`,
       );
     } finally {
       if (wrote.length) deps.changed?.();
@@ -1649,7 +1703,7 @@ export async function answerDoctor(
       alwaysRun: question.checks.alwaysRun,
       secrets: script?.secrets ?? "",
       secretsDir: path.join(repo.root, ".orca", "secrets"),
-      replaced,
+      replaced: [...copies.values()],
     }),
   );
   // Only what was installed can have fixed it; it shows again if it did not.
@@ -1752,6 +1806,7 @@ export async function runDoctor(
   } catch (error) {
     // Health records that do not read keep nobody from the setup they asked for.
     if (!(repo && wantsSetup)) throw error;
+    deps.live?.();
     say(deps, {
       level: "warning",
       text: `The saved reports could not be read: ${errorMessage(error)}\nThe setup script and the checks are worked out all the same.`,
