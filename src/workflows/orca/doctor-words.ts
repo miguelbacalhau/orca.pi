@@ -577,9 +577,11 @@ export function failedPass(
   };
 }
 
-/** `text` as code within a line of Markdown, whatever it holds. */
+/** `text` as code within a line of Markdown, whatever it holds, but for a password in a URL. */
 function code(text: string): string {
-  const line = text.replace(/\s*\n\s*/g, " ⏎ ").trim();
+  const line = withoutCredentials(text)
+    .replace(/\s*\n\s*/g, " ⏎ ")
+    .trim();
   const longest = Math.max(
     0,
     ...(line.match(/`+/g) ?? []).map((ticks) => ticks.length),

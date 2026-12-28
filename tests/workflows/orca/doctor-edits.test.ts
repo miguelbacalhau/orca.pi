@@ -148,6 +148,20 @@ describe("what a proposal undoes of checks that were edited", () => {
       "**This would undo what was changed by hand:**\n\n- The setup script loses a line that was added: `` echo `date` ``\n- A check that was added or changed is not among those proposed: `b (phase, 30s): one ⏎ two`",
     ]);
     expect(undoneSays(none)).toEqual([]);
+    // Said for the eye: the password is in what is approved below it alone.
+    const [says] = undoneSays({
+      ...none,
+      lost: ["curl https://name:example@host.invalid/"],
+      checks: [
+        {
+          how: "lost",
+          check: check("c", "curl https://me:example@a.invalid/"),
+        },
+      ],
+    });
+    expect(says).toContain("`curl https://host.invalid/`");
+    expect(says).toContain("curl https://a.invalid/`");
+    expect(says).not.toContain("example");
   });
 });
 
