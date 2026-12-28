@@ -49,7 +49,11 @@ export async function repository(exec: Exec, cwd: string): Promise<Repository> {
 /** The repository whose real common directory is `commonDir`. */
 export function repositoryAt(commonDir: string): Repository {
   const root = path.dirname(commonDir);
-  return { commonDir, root, storage: path.join(root, ".orca", "pi") };
+  return { commonDir, root, storage: storageOf(root) };
+}
+/** Where Orca keeps its records of the repository at `root`. */
+export function storageOf(root: string): string {
+  return path.join(root, ".orca", "pi");
 }
 export function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");

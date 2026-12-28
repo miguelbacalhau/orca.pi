@@ -11,6 +11,7 @@ import {
   sourceDigests,
   toCommand,
 } from "../../../src/workflows/orca/checks.ts";
+import { recordInstalled } from "../../../src/workflows/orca/installed.ts";
 import {
   type BareRepo,
   commitFile,
@@ -87,6 +88,42 @@ describe(".orca/checks.json", () => {
       expect(further.changed).toEqual(drifted.changed);
       expect(further.current).not.toBe(drifted.current);
     }
+  });
+
+  it("says whether the checks were edited only of the file Orca wrote", async () => {
+    const bare = layout();
+    const edited = async () => {
+      const status = await checksStatus(exec, bare.root);
+      if (status.state !== "current") throw new Error(status.state);
+      return status.edited;
+    };
+    const file = await recordInstalled(
+      bare.root,
+      "checks",
+      (text) => ({ stamped: text, proposed: text }),
+      (before) =>
+        installChecks(exec, bare.root, checks, {
+          sources: ["package.json"],
+          before,
+        }),
+    );
+    expect(await edited()).toBe(false);
+    // Laid out otherwise, or in another order, they are the same checks.
+    write(bare.root, { ...file, checks: [...checks].reverse() });
+    expect(await edited()).toBe(false);
+    write(bare.root, { ...file, checks: checks.slice(1) });
+    expect(await edited()).toBe(true);
+    write(bare.root, {
+      ...file,
+      checks: [{ ...checks[0], timeout: 1 }, ...checks.slice(1)],
+    });
+    expect(await edited()).toBe(true);
+    // Another provenance, so another install: nothing is known of it.
+    write(bare.root, {
+      ...file,
+      provenance: { ...file.provenance, derivedAt: "2026-01-01" },
+    });
+    expect(await edited()).toBeUndefined();
   });
 
   it("never drifts by Markdown, in a file from before it was left out either", async () => {

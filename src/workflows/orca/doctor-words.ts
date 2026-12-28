@@ -222,12 +222,27 @@ export function setupFinding(
   };
 }
 
-/** When the installed script was tested and how long that took, from its header's record. */
-function tested(verified: string | undefined): string {
+/** The day the header of an installed script says it was tested on. */
+export function testedOn(verified: string | undefined): string | undefined {
   const [date = ""] = (verified ?? "").split(" ");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : undefined;
+}
+
+/**
+ * When the installed script was tested and how long that took, from its
+ * header's record: of the text that was tested, which the installed one may
+ * not be any more.
+ */
+function tested(
+  setup: Extract<SetupStatus, { state: "current" | "drifted" }>,
+): string {
+  const { verified } = setup.header;
+  const date = testedOn(verified);
+  if (date === undefined)
+    return setup.edited ? " · edited by hand since Orca installed it" : "";
+  if (setup.edited) return ` · edited by hand since it was tested on ${date}`;
   const seconds = /\bseconds=(\d+)/.exec(verified ?? "")?.[1];
-  return ` · tested ${date}${seconds === undefined ? "" : `, which took ${seconds} s`}`;
+  return ` · tested ${date}${seconds === undefined ? "" : `, which took ${seconds} s`}${setup.edited === undefined ? ", maybe edited since" : ""}`;
 }
 
 /** The installed files, the changed ones by file, and the secrets: what a report holds when it is opened. */
@@ -255,13 +270,13 @@ function installedLines(
   const script =
     setup.state === "absent"
       ? "Setup script: none (.orca/setup)"
-      : `Setup script: .orca/setup · ${many(setup.lines, "line")}${setup.state === "unstamped" ? " · edited by hand" : tested(setup.header.verified)}`;
+      : `Setup script: .orca/setup · ${many(setup.lines, "line")}${setup.state === "unstamped" ? " · edited by hand" : tested(setup)}`;
   const list =
     checks.state === "absent"
       ? "Checks: none (.orca/checks.json)"
       : checks.state === "invalid"
         ? `Checks: .orca/checks.json cannot be read (${unreadable(checks.reason)})`
-        : `Checks: .orca/checks.json · ${countChecks(checks.file.checks)} · made ${checks.file.provenance.derivedAt.slice(0, 10)}`;
+        : `Checks: .orca/checks.json · ${countChecks(checks.file.checks)} · made ${checks.file.provenance.derivedAt.slice(0, 10)}${checks.edited ? ", edited by hand since" : ""}`;
   const folder = `Secrets folder: ${secrets === undefined ? "none" : secrets === 0 ? "empty" : many(secrets, "file")} (.orca/secrets)`;
   return [...changed, ...(changed.length ? [""] : []), script, list, folder];
 }

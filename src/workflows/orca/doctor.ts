@@ -26,8 +26,6 @@ import {
   resolveTrunk,
   type SetupStatus,
   scriptBody,
-  setupFile,
-  setupStatus,
   type Verification,
   verified,
   verifySetup,
@@ -80,6 +78,7 @@ import {
   lookList,
   NOTHING_TO_SET_UP,
   type Said,
+  testedOn,
   unlikeSays,
   verificationSays,
 } from "./doctor-words.ts";
@@ -88,6 +87,12 @@ import { liveIssues, readLiveFacts } from "./health-live.ts";
 import { HEALTH_NOTICE } from "./health-runner.ts";
 import { decide, reopen } from "./health-store.ts";
 import type { HealthItem, HealthListing } from "./health-view.ts";
+import {
+  type InstalledFile,
+  installedSetup,
+  readSetup,
+  recordInstalled,
+} from "./installed.ts";
 import { asQuestion } from "./objective-questions.ts";
 import { refusal, refusals } from "./refusals.ts";
 import { readTools, type StageRunner } from "./stage-runner.ts";
@@ -372,9 +377,8 @@ export async function deriveSetup(
     // Once: a branch that moves under the pass changes nothing of it.
     const commit = await commitOf(options.exec, repo.root, trunk);
     const cwd = await trunkWorktree(options.exec, ctx, trunk);
-    const file = setupFile(repo.root);
-    const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
-    const status = await setupStatus(options.exec, repo.root);
+    const current = readSetup(repo.root);
+    const status = await installedSetup(options.exec, repo.root, commit);
     const installed = readChecks(repo.root);
     // Resolved once: every revision of this derivation runs on the same row.
     const row = spawnChoice(resolveModels(ctx, repo).tools.setup);
@@ -557,8 +561,15 @@ export function describeSecrets(count: number | undefined): string {
 /** The setup script's half of the readiness line; anything but `current` warns. */
 function setupReadiness(status: SetupStatus): string {
   switch (status.state) {
-    case "current":
-      return `Worktree setup: up to date (tested ${status.header.verified?.split(" ")[0] ?? "at an unknown date"})`;
+    case "current": {
+      const date = testedOn(status.header.verified);
+      const day = date === undefined ? "at an unknown date" : date;
+      return `Worktree setup: up to date (${
+        status.edited
+          ? `edited by hand since it was tested${date === undefined ? "" : ` on ${date}`}`
+          : `tested ${day}${status.edited === undefined ? ", maybe edited since" : ""}`
+      })`;
+    }
     case "absent":
       return "Worktree setup: no setup script yet, so new worktrees get only the files git tracks";
     case "unstamped":
@@ -593,7 +604,7 @@ export async function readinessSummary(
 ): Promise<string> {
   try {
     return readinessLine(
-      await setupStatus(exec, root, trunk),
+      await installedSetup(exec, root, trunk),
       await checksStatus(exec, root, trunk),
     );
   } catch (error) {
@@ -1070,8 +1081,7 @@ async function deepPass(
     setup: answer.sources,
     checks: answer.checkSources,
   });
-  const file = setupFile(repo.root);
-  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  const current = readSetup(repo.root);
   const installed = readChecks(repo.root);
   const rendered = renderDiagnosis(
     diagnosis,
@@ -1249,7 +1259,7 @@ export async function answerDoctor(
       "Nothing installed: the setup of this repository is being worked out right now. Reply again once it is over.",
     );
   }
-  const wrote: ("setup" | "checks")[] = [];
+  const wrote: InstalledFile[] = [];
   try {
     // One commit of the main branch, taken once: its files are compared
     // with those the proposal was proved on, and both installed files are
@@ -1269,28 +1279,45 @@ export async function answerDoctor(
     }
     settle();
     /** Right before a file is replaced: the run goes on, and what is there is as it was shown. */
-    const before = (which: "setup" | "checks") => (): void => {
+    const before = (which: InstalledFile): void => {
       if (signal?.aborted) throw new Error("the run was stopped");
       assertDestination(repo.root, question, which);
     };
+    /** Has `install` put the proposed `which` in place, which is then what Orca proposed last. */
+    const put = async (
+      which: InstalledFile,
+      install: (before: (text: string) => void) => Promise<unknown>,
+    ): Promise<void> => {
+      await recordInstalled(
+        repo.root,
+        which,
+        (text) => ({ stamped: text, proposed: text }),
+        (placing) =>
+          install((text) => {
+            before(which);
+            placing(text);
+          }),
+      );
+      wrote.push(which);
+    };
     try {
-      if (reply !== "install-checks") {
-        await installSetup(deps.pi, repo.root, question.setup.candidate, {
-          sources: question.setup.sources,
-          verified: question.setup.verified,
-          trunk: rev,
-          before: before("setup"),
-        });
-        wrote.push("setup");
-      }
-      if (reply !== "install-setup" && proven.length > 0) {
-        await installChecks(deps.pi, repo.root, proven, {
-          sources: question.checks.sources,
-          trunk: rev,
-          before: before("checks"),
-        });
-        wrote.push("checks");
-      }
+      if (reply !== "install-checks")
+        await put("setup", (before) =>
+          installSetup(deps.pi, repo.root, question.setup.candidate, {
+            sources: question.setup.sources,
+            verified: question.setup.verified,
+            trunk: rev,
+            before,
+          }),
+        );
+      if (reply !== "install-setup" && proven.length > 0)
+        await put("checks", (before) =>
+          installChecks(deps.pi, repo.root, proven, {
+            sources: question.checks.sources,
+            trunk: rev,
+            before,
+          }),
+        );
     } catch (error) {
       throw new Error(
         `${wrote.length ? "Only the setup script was installed" : "Nothing was installed"}: ${errorMessage(error)}. The proposal is over; /health setup makes a new one.`,

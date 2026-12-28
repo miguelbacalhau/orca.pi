@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Exec, probeOwnership } from "../../core/execution/api.ts";
-import { type SetupStatus, setupStatus } from "../../core/provision/api.ts";
+import type { SetupStatus } from "../../core/provision/api.ts";
 import { type ChecksStatus, checksStatus, countChecks } from "./checks.ts";
+import { installedSetup } from "./installed.ts";
 import { sessionLock } from "./objective-owner.ts";
 import {
   executorLock,
@@ -96,7 +97,7 @@ export async function readLiveFacts(
   repo: Repository,
 ): Promise<LiveFacts> {
   return {
-    setup: await setupStatus(exec, repo.root),
+    setup: await installedSetup(exec, repo.root),
     checks: await checksStatus(exec, repo.root),
     locks: legacyLocks(repo),
   };

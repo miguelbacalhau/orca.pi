@@ -11,6 +11,7 @@ import {
   resolveTrunk,
 } from "../../core/provision/api.ts";
 import { type Command, identifier } from "./contracts.ts";
+import { readInstalled } from "./installed.ts";
 import { atomicText } from "./store.ts";
 
 /**
@@ -107,6 +108,11 @@ export function readChecks(root: string): ChecksRead {
           reason: `it cannot be opened (${code ?? "unknown error"}): fix its permissions, or delete it`,
         };
   }
+  return parseChecks(text);
+}
+
+/** What the text of a checks file comes to. */
+function parseChecks(text: string): Exclude<ChecksRead, { state: "absent" }> {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -218,18 +224,85 @@ async function movedByMarkdown(
   return false;
 }
 
+/** How one list of checks differs from another, by id: their order is none. */
+export interface CheckEdits {
+  added: RepoCheck[];
+  removed: RepoCheck[];
+  changed: { from: RepoCheck; to: RepoCheck }[];
+}
+
+/** Whether two checks are one in all that a check has. */
+export const sameCheck = (a: RepoCheck, b: RepoCheck): boolean =>
+  checkLine(a) === checkLine(b);
+
+/** What makes `after` of `before`. */
+export function checkEdits(
+  before: readonly RepoCheck[],
+  after: readonly RepoCheck[],
+): CheckEdits {
+  const was = new Map(before.map((check) => [check.id, check]));
+  const is = new Set(after.map((check) => check.id));
+  return {
+    added: after.filter((check) => !was.has(check.id)),
+    removed: before.filter((check) => !is.has(check.id)),
+    changed: after.flatMap((to) => {
+      const from = was.get(to.id);
+      return from && !sameCheck(from, to) ? [{ from, to }] : [];
+    }),
+  };
+}
+
+/** Whether two lists have the same checks, in whatever order. */
+export function sameChecks(
+  a: readonly RepoCheck[],
+  b: readonly RepoCheck[],
+): boolean {
+  const { added, removed, changed } = checkEdits(a, b);
+  return added.length + removed.length + changed.length === 0;
+}
+
+/**
+ * What Orca's record says of the installed checks `file`: those it last
+ * wrote there, and those it last proposed when that is known. Undefined when
+ * the record is of another file: its provenance is not the one it was
+ * written with.
+ */
+export function recordedChecks(
+  root: string,
+  file: ChecksFile,
+): { stamped: RepoCheck[]; proposed?: RepoCheck[] } | undefined {
+  const record = readInstalled(root, "checks");
+  const stamped = record && parseChecks(record.stamped);
+  if (stamped?.state !== "valid") return undefined;
+  const provenance = ({ provenance: { derivedAt, sources } }: ChecksFile) =>
+    JSON.stringify([derivedAt, Object.entries(sources).sort()]);
+  if (provenance(file) !== provenance(stamped.file)) return undefined;
+  const proposed =
+    record?.proposed === undefined ? undefined : parseChecks(record.proposed);
+  return {
+    stamped: stamped.file.checks,
+    ...(proposed?.state === "valid" ? { proposed: proposed.file.checks } : {}),
+  };
+}
+
+/** What is known of installed checks beside their state. */
+interface Edited {
+  /** Whether they are others than those Orca last wrote there. Absent when nobody knows: that is never "no". */
+  edited?: boolean;
+}
+
 /** Whether the installed checks still match their sources at the trunk tip. */
 export type ChecksStatus =
   | { state: "absent" }
   | { state: "invalid"; reason: string }
-  | { state: "current"; file: ChecksFile }
-  | {
+  | ({ state: "current"; file: ChecksFile } & Edited)
+  | ({
       state: "drifted";
       file: ChecksFile;
       changed: string[];
       /** A digest of what the trunk holds of the sources now, Markdown aside. */
       current: string;
-    };
+    } & Edited);
 
 /**
  * Read-only: whether `.orca/checks.json` exists, validates, and still
@@ -245,6 +318,11 @@ export async function checksStatus(
 ): Promise<ChecksStatus> {
   const read = readChecks(root);
   if (read.state !== "valid") return read;
+  const wrote = recordedChecks(root, read.file)?.stamped;
+  const known = {
+    file: read.file,
+    ...(wrote ? { edited: !sameChecks(wrote, read.file.checks) } : {}),
+  };
   const recorded = read.file.provenance.sources;
   const rev = await resolveTrunk(exec, root, trunk);
   const now = await provenanceDigests(exec, root, rev, Object.keys(recorded));
@@ -262,13 +340,13 @@ export async function checksStatus(
   return changed.length
     ? {
         state: "drifted",
-        file: read.file,
+        ...known,
         changed,
         current: createHash("sha256")
           .update(JSON.stringify(Object.entries(now).sort()))
           .digest("hex"),
       }
-    : { state: "current", file: read.file };
+    : { state: "current", ...known };
 }
 
 export interface InstallChecksOptions {
@@ -277,10 +355,10 @@ export interface InstallChecksOptions {
   trunk?: string;
   date?: Date;
   /**
-   * Called right before the file is put in its place, with nothing awaited
-   * between the two: it throws to keep what is installed.
+   * Called with the file's text right before it is put in its place, with
+   * nothing awaited between the two: it throws to keep what is installed.
    */
-  before?: () => void;
+  before?: (text: string) => void;
 }
 
 /**
@@ -305,8 +383,9 @@ export async function installChecks(
     throw new Error("the checks do not match the checks.json schema");
   const refusal = checks.map(pathsRefusal).find(Boolean);
   if (refusal !== undefined) throw new Error(refusal);
-  options.before?.();
-  atomicText(checksFile(root), `${JSON.stringify(file, null, 2)}\n`);
+  const text = `${JSON.stringify(file, null, 2)}\n`;
+  options.before?.(text);
+  atomicText(checksFile(root), text);
   return file;
 }
 
@@ -346,7 +425,7 @@ export function checksReadiness(status: ChecksStatus): string {
     return "Checks: none runs after each phase, so no build can start";
   switch (status.state) {
     case "current":
-      return `Checks: up to date (${countChecks(status.file.checks)})`;
+      return `Checks: up to date (${countChecks(status.file.checks)}${status.edited ? ", edited by hand since they were tested" : ""})`;
     case "absent":
       return "Checks: none yet, so no build can start";
     case "invalid":

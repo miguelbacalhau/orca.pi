@@ -55,6 +55,8 @@ export {
   scriptBody,
   setupFile,
   setupStatus,
+  splitSetup,
+  stampedAlike,
   TIMEOUT_RC,
 } from "./setup.ts";
 export type {

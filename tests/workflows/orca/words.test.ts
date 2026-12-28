@@ -74,6 +74,7 @@ const setup = (changed: string[]): SetupStatus => ({
   changed,
   header: { verified: "2026-12-20 rc=0 check_rc=0 seconds=42" },
   lines: 37,
+  edited: false,
 });
 const checks = (changed: string[]): ChecksStatus => ({
   state: "drifted",
@@ -227,6 +228,28 @@ const notices: [string, RowSource, NoticeData][] = [
         setup: { state: "absent" },
         checks: { state: "absent" },
         secrets: undefined,
+      }),
+    ),
+  ],
+  [
+    "/health status, both edited by hand",
+    HEALTH,
+    doctorReport(
+      facts([], {
+        setup: { ...setup(nine.setup), edited: true } as SetupStatus,
+        checks: { ...checks(nine.checks), edited: true } as ChecksStatus,
+        secrets: 0,
+      }),
+    ),
+  ],
+  [
+    "/health status, of a script nobody knows to be the one that was tested",
+    HEALTH,
+    doctorReport(
+      facts([], {
+        setup: { ...setup(nine.setup), edited: undefined } as SetupStatus,
+        checks: checks(nine.checks),
+        secrets: 0,
       }),
     ),
   ],

@@ -1,0 +1,104 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  proposedBody,
+  readInstalled,
+  recordInstalled,
+} from "../../../src/workflows/orca/installed.ts";
+import { storageOf } from "../../../src/workflows/orca/store.ts";
+
+const made: string[] = [];
+afterEach(() => {
+  for (const dir of made.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+function root(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-installed-"));
+  made.push(dir);
+  return dir;
+}
+const file = (dir: string) =>
+  path.join(storageOf(dir), "doctor", "installed-setup.json");
+
+const script = (stamp: string, body: string) =>
+  `#!/usr/bin/env bash\n# orca setup\n# derived-from: -\n# fingerprint: ${stamp}\n# inspected: -\n# verified: 2026-12-28 rc=0\n\n${body}`;
+const both = (text: string) => ({ stamped: text, proposed: text });
+
+describe("the record of what Orca installed", () => {
+  it("holds what was put in place, and nothing while that is being done", async () => {
+    const dir = root();
+    const first = script("aaaaaaa", "one\n");
+    const second = script("bbbbbbb", "two\n");
+    await recordInstalled(dir, "setup", both, async (placing) =>
+      placing(first),
+    );
+    expect(readInstalled(dir, "setup")).toEqual(both(first));
+    // The other file has a record of its own.
+    expect(readInstalled(dir, "checks")).toBeUndefined();
+    // A crash right after the file was replaced leaves none, and never the
+    // record of the file before, by which the new one would read as edited.
+    let during: unknown = "unread";
+    await recordInstalled(dir, "setup", both, async (placing) => {
+      placing(second);
+      during = readInstalled(dir, "setup");
+    });
+    expect(during).toBeUndefined();
+    expect(readInstalled(dir, "setup")).toEqual(both(second));
+    // An install that was refused, before or at the last step, changes nothing.
+    for (const placed of [false, true])
+      await expect(
+        recordInstalled(dir, "setup", both, async (placing) => {
+          if (placed) placing(first);
+          throw new Error("refused");
+        }),
+      ).rejects.toThrow("refused");
+    expect(readInstalled(dir, "setup")).toEqual(both(second));
+  });
+
+  it("is none when it does not read, or is of another version", async () => {
+    const dir = root();
+    await recordInstalled(dir, "setup", both, async (placing) =>
+      placing(script("aaaaaaa", "one\n")),
+    );
+    const record = JSON.parse(fs.readFileSync(file(dir), "utf8"));
+    for (const other of [
+      "{",
+      JSON.stringify({ ...record, version: 0 }),
+      JSON.stringify({ version: record.version }),
+    ]) {
+      fs.writeFileSync(file(dir), other);
+      expect(readInstalled(dir, "setup")).toBeUndefined();
+    }
+  });
+
+  it("gives the proposed body only for the script it belongs to", async () => {
+    const dir = root();
+    const installed = script("aaaaaaa", "# first\none\n");
+    expect(proposedBody(dir, installed)).toBeUndefined();
+    await recordInstalled(dir, "setup", both, async (placing) =>
+      placing(installed),
+    );
+    expect(proposedBody(dir, installed)).toBe("# first\none\n");
+    // Edited: still the same install.
+    expect(proposedBody(dir, `${installed}mine\n`)).toBe("# first\none\n");
+    // Another install, one of the plugin's with the very same provenance
+    // under other words, and a script without any.
+    for (const other of [
+      script("bbbbbbb", "one\n"),
+      installed.replace("# orca setup", "# orca setup, by the plugin"),
+      "one\n",
+    ])
+      expect(proposedBody(dir, other)).toBeUndefined();
+    // Of a kept script whose proposal nobody knows, the stamp alone is known.
+    await recordInstalled(
+      dir,
+      "setup",
+      (text) => ({ stamped: text }),
+      async (placing) => placing(installed),
+    );
+    expect(readInstalled(dir, "setup")).toEqual({ stamped: installed });
+    expect(proposedBody(dir, installed)).toBeUndefined();
+  });
+});

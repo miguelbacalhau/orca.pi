@@ -63,6 +63,7 @@ import {
   withdrawDoctorQuestion,
 } from "../../../src/workflows/orca/doctor-question.ts";
 import { describeItem } from "../../../src/workflows/orca/doctor-words.ts";
+import { readLiveFacts } from "../../../src/workflows/orca/health-live.ts";
 import {
   decide,
   fileSignal,
@@ -71,6 +72,7 @@ import {
   readMarks,
   writeEntry,
 } from "../../../src/workflows/orca/health-store.ts";
+import { installedSetup } from "../../../src/workflows/orca/installed.ts";
 import { refusals } from "../../../src/workflows/orca/refusals.ts";
 import type {
   AgentRequest,
@@ -368,8 +370,9 @@ describe("/health status", () => {
       /^\d{4}-\d{2}-\d{2} rc=0 check_rc=0 seconds=\d+ check="test -f README\.md"$/,
     );
     expect(text.endsWith("\necho installing\n")).toBe(true);
-    expect(await setupStatus(f.pi, f.bare.root)).toMatchObject({
+    expect(await installedSetup(f.pi, f.bare.root)).toMatchObject({
       state: "current",
+      edited: false,
     });
     expect(f.said().at(-1)).toEqual({
       level: "success",
@@ -1652,6 +1655,54 @@ describe("/health status", () => {
     }
   });
 
+  it("knows of each file by itself what the user changed, whichever was installed", async () => {
+    const f = await setup();
+    const first = doctorAgent(answer({ checks: [good, final] }));
+    await pass(f, { pi: f.pi, agent: first.agent, home: f.home });
+    const file = setupFile(f.bare.root);
+    const edited = async () => {
+      const { setup, checks } = await readLiveFacts(f.pi, f.repo);
+      if (setup.state !== "current" || checks.state !== "current")
+        throw new Error("not current");
+      return [setup.edited, checks.edited];
+    };
+    expect(await edited()).toEqual([false, false]);
+    fs.appendFileSync(file, "echo mine\n");
+    expect(await edited()).toEqual([true, false]);
+    // The status says so, and claims a test of no text that was not tested.
+    await runDoctor(
+      f.ctx,
+      { pi: f.pi, agent: first.agent, home: f.home },
+      { verb: "list" },
+    );
+    expect(f.said().at(-1)).toMatchObject({
+      level: "success",
+      text: expect.stringMatching(
+        /\nSetup script: \.orca\/setup · 2 lines · edited by hand since it was tested on \d{4}-\d\d-\d\d\n/,
+      ),
+    });
+    // Only the checks are installed anew: the script's edit is known as before.
+    const deps = {
+      pi: f.pi,
+      agent: doctorAgent(answer({ checks: [good] })).agent,
+      home: f.home,
+    };
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    await reply(f, deps, "install-checks");
+    expect(await edited()).toEqual([true, false]);
+    // And the other way around.
+    const checks = readChecks(f.bare.root);
+    if (checks.state !== "valid") throw new Error(checks.state);
+    fs.writeFileSync(
+      checksFile(f.bare.root),
+      JSON.stringify({ ...checks.file, checks: [good, final] }),
+    );
+    expect(await edited()).toEqual([true, true]);
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    await reply(f, deps, "install-setup");
+    expect(await edited()).toEqual([false, true]);
+  });
+
   it("rejects a check that dirties the tree and shows the diff against the installed checks", async () => {
     const f = await setup();
     fs.mkdirSync(path.dirname(checksFile(f.bare.root)), { recursive: true });
@@ -1976,11 +2027,24 @@ describe("readinessLine", () => {
     fingerprint: "abc1234",
     header: { verified: "2026-09-24 rc=0" },
     lines: 1,
+    edited: false,
   };
 
   it("names both files, quietly when both are current", () => {
     expect(readinessLine(setup, current)).toBe(
       "Worktree setup: up to date (tested 2026-09-24) · Checks: up to date (2 checks (1 only at the end of a build))",
+    );
+  });
+
+  it("calls no script tested that is another than the one that was", () => {
+    expect(readinessLine({ ...setup, edited: true }, current)).toMatch(
+      /^Worktree setup: up to date \(edited by hand since it was tested on 2026-09-24\) · /,
+    );
+    expect(readinessLine({ ...setup, edited: undefined }, current)).toMatch(
+      /^Worktree setup: up to date \(tested 2026-09-24, maybe edited since\) · /,
+    );
+    expect(readinessLine(setup, { ...current, edited: true })).toMatch(
+      /Checks: up to date \(2 checks \(1 only at the end of a build\), edited by hand since they were tested\)$/,
     );
   });
 

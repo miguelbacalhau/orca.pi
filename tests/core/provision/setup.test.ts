@@ -17,6 +17,7 @@ import {
   secretSays,
   setupFile,
   setupStatus,
+  splitSetup,
 } from "../../../src/core/provision/api.ts";
 import {
   type BareRepo,
@@ -364,6 +365,50 @@ describe("header, install and status", () => {
       fingerprint: fp,
       changed: ["package-lock.json"],
     });
+  });
+
+  it("splits a script into its head and its body, to the byte", () => {
+    const head =
+      "#!/usr/bin/env bash\n# orca setup\n# derived-from: -\n# verified: x\n\n";
+    // The body keeps the comment it begins with, one that reads like a field too.
+    const body = "# verified: by hand\n\nexit 0";
+    expect(splitSetup(`${head}${body}`)).toEqual({ head, body });
+    expect(splitSetup(head)).toEqual({ head, body: "" });
+    // Without provenance all of it is the body, but the shebang.
+    expect(splitSetup("#!/bin/sh\n# mine\nexit 0\n")).toEqual({
+      head: "",
+      body: "# mine\nexit 0\n",
+    });
+  });
+
+  it("says whether the script was edited only while it knows the install it is of", async () => {
+    const bare = layout();
+    let stamped = "";
+    await installSetup(exec, bare.root, "exit 0\n", {
+      sources: [],
+      before: (text) => {
+        stamped = text;
+      },
+    });
+    const file = setupFile(bare.root);
+    expect(fs.readFileSync(file, "utf8")).toBe(stamped);
+    const edited = async (against?: string) => {
+      const status = await setupStatus(exec, bare.root, undefined, against);
+      if (status.state !== "current" && status.state !== "drifted")
+        throw new Error(status.state);
+      return status.edited;
+    };
+    expect(await edited()).toBeUndefined();
+    expect(await edited(stamped)).toBe(false);
+    fs.appendFileSync(file, "# mine\n");
+    expect(await edited(stamped)).toBe(true);
+    expect(await edited()).toBeUndefined();
+    // Drifted as well: the two have nothing to do with each other.
+    commitFile(bare.main, "package.json", "{}\n");
+    expect(await edited(stamped)).toBe(true);
+    // Another install is in its place: whatever its body is, nothing is known.
+    fs.writeFileSync(file, stamped.replace(/^# orca setup.*$/m, "# another"));
+    expect(await edited(stamped)).toBeUndefined();
   });
 
   it("never drifts by Markdown, whatever the header names and wherever it lies", async () => {

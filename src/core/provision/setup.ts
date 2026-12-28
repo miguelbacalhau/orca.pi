@@ -275,6 +275,11 @@ export interface SetupHeader {
   verified?: string;
 }
 
+/** A provenance line: its field and its value. */
+const PROVENANCE = /^# (derived-from|fingerprint|inspected|verified): (.*)$/;
+/** How far into a script its provenance is looked for. */
+const HEADER_LINES = 40;
+
 /** Reads the provenance fields from the first 40 lines of a setup script. */
 export function parseHeader(text: string): SetupHeader {
   const header: SetupHeader = {};
@@ -284,9 +289,8 @@ export function parseHeader(text: string): SetupHeader {
     inspected: "inspected",
     verified: "verified",
   };
-  for (const line of text.split("\n").slice(0, 40)) {
-    const match =
-      /^# (derived-from|fingerprint|inspected|verified): (.*)$/.exec(line);
+  for (const line of text.split("\n").slice(0, HEADER_LINES)) {
+    const match = PROVENANCE.exec(line);
     if (match === null) continue;
     const key = fields[match[1]];
     if (header[key] === undefined) header[key] = match[2];
@@ -305,6 +309,40 @@ export function isStamped(header: SetupHeader): boolean {
     /^[0-9a-f]{7,}$/.test(header.fingerprint) &&
     header.inspected !== undefined
   );
+}
+
+/**
+ * A script in its two parts, to the byte. `head` is what it begins with up to
+ * its last provenance line and the blank line after that; `body` is the rest,
+ * a comment it begins with included. A script without provenance has no
+ * head, and its body is all of it but the shebang, which every head brings.
+ */
+export function splitSetup(text: string): { head: string; body: string } {
+  const lines = text.split("\n");
+  const seen = new Set<string>();
+  let end = 0;
+  for (const [i, line] of lines.slice(0, HEADER_LINES).entries()) {
+    if (!line.startsWith("#") && line.trim() !== "") break;
+    const field = PROVENANCE.exec(line)?.[1];
+    // A field counts once, as for whoever reads the header.
+    if (field === undefined || seen.has(field)) continue;
+    seen.add(field);
+    end = i + 1;
+  }
+  if (end === 0) return { head: "", body: text.replace(/^#![^\n]*\n?/, "") };
+  if (lines[end] === "") end++;
+  const body = lines.slice(end).join("\n");
+  return { head: text.slice(0, text.length - body.length), body };
+}
+
+/**
+ * Whether two scripts were put in place by the same install: their heads are
+ * one, the words around the provenance too, which are other ones in what the
+ * Claude orca plugin writes.
+ */
+export function stampedAlike(a: string, b: string): boolean {
+  const { head } = splitSetup(a);
+  return head !== "" && head === splitSetup(b).head;
 }
 
 /** The script with its leading shebang, comment header, and blank lines removed. */
@@ -652,17 +690,26 @@ export function sourcePaths(derivedFrom: string | undefined): string[] {
   return derivedFrom.split(/\s+/).filter((entry) => entry !== "");
 }
 
+/** What is known of an installed script beside its state. */
+interface Edited {
+  /**
+   * Whether its body is another than the one that was tested as the header
+   * says. Absent when nobody knows: that is never "no".
+   */
+  edited?: boolean;
+}
+
 /** Whether the installed script matches the repo's provisioning inputs at the trunk tip. */
 export type SetupStatus =
   | { state: "absent" }
   | { state: "unstamped"; lines: number }
-  | {
+  | ({
       state: "current";
       fingerprint: string;
       header: SetupHeader;
       lines: number;
-    }
-  | {
+    } & Edited)
+  | ({
       state: "drifted";
       /** The fingerprint the header recorded. */
       fingerprint: string;
@@ -672,7 +719,7 @@ export type SetupStatus =
       changed: string[];
       header: SetupHeader;
       lines: number;
-    };
+    } & Edited);
 
 function bodyLines(text: string): number {
   return scriptBody(text)
@@ -686,11 +733,15 @@ function bodyLines(text: string): number {
  * bare repository's default branch when omitted). Drift names each probed
  * path whose object id or existence moved. A change of Markdown is none: a
  * header from before `derived-from` left it out may still name it.
+ *
+ * `stamped` is the whole script as Orca last wrote it, by which an edit since
+ * is known. Without it, or when it is of another install, nothing is said.
  */
 export async function setupStatus(
   exec: Exec,
   root: string,
   trunk?: string,
+  stamped?: string,
 ): Promise<SetupStatus> {
   let text: string;
   try {
@@ -702,6 +753,13 @@ export async function setupStatus(
   const lines = bodyLines(text);
   if (!isStamped(header) || header.fingerprint === undefined)
     return { state: "unstamped", lines };
+  const known = {
+    header,
+    lines,
+    ...(stamped !== undefined && stampedAlike(text, stamped)
+      ? { edited: splitSetup(text).body !== splitSetup(stamped).body }
+      : {}),
+  };
   const rev = await resolveTrunk(exec, root, trunk);
   const manifest = await probeManifest(
     exec,
@@ -711,7 +769,7 @@ export async function setupStatus(
   );
   const current = await fingerprint(exec, root, manifest);
   if (current === header.fingerprint)
-    return { state: "current", fingerprint: current, header, lines };
+    return { state: "current", fingerprint: current, ...known };
   // The recorded values are 12-character prefixes; compare like for like.
   const recorded = new Map(
     (header.inspected ?? "")
@@ -744,12 +802,7 @@ export async function setupStatus(
     )
       changed.push(file);
   if (moved.length > 0 && changed.length === 0)
-    return {
-      state: "current",
-      fingerprint: header.fingerprint,
-      header,
-      lines,
-    };
+    return { state: "current", fingerprint: header.fingerprint, ...known };
   // Without any Markdown this is the fingerprint itself.
   const beside = await besideMarkdown(
     exec,
@@ -768,8 +821,7 @@ export async function setupStatus(
     fingerprint: header.fingerprint,
     current: await fingerprint(exec, root, settled),
     changed,
-    header,
-    lines,
+    ...known,
   };
 }
 
@@ -784,10 +836,10 @@ export interface InstallOptions {
   /** The date written into `verified:`; today when omitted. */
   date?: Date;
   /**
-   * Called right before the script is put in its place, with nothing
-   * awaited between the two: it throws to keep what is installed.
+   * Called with the whole file right before it is put in its place, with
+   * nothing awaited between the two: it throws to keep what is installed.
    */
-  before?: () => void;
+  before?: (text: string) => void;
 }
 
 /**
@@ -850,11 +902,9 @@ export async function installSetup(
       `# verified: ${date} ${verified}`,
       "",
     ].join("\n");
-    fs.writeFileSync(
-      temporary,
-      `${header}\n${body.endsWith("\n") ? body : `${body}\n`}`,
-    );
-    options.before?.();
+    const text = `${header}\n${body.endsWith("\n") ? body : `${body}\n`}`;
+    fs.writeFileSync(temporary, text);
+    options.before?.(text);
     fs.renameSync(temporary, setupFile(root));
     return print;
   } finally {
