@@ -676,6 +676,28 @@ describe("the checks beside a script that is kept", () => {
     });
   });
 
+  it("are tested in the order a build runs them, and stay in their own", async () => {
+    const f = await setup();
+    commitFile(f.bare.main, ".gitignore", "out\n");
+    const build = { ...e2e, id: "build", run: "touch out" };
+    await f.install("echo installed\n", [build, lint]);
+    f.drift(true);
+    f.answers(answer({ checks: [build, lint] }));
+    await f.run();
+    expect(f.documents()).toEqual([]);
+    expect(f.checks()).toEqual([build, lint]);
+    // What a final check made is not there after a phase.
+    const needs = { ...lint, id: "needs", run: "test -f out" };
+    await f.install("echo installed\n", [build, needs]);
+    f.drift(true);
+    f.answers(answer({ checks: [build, needs] }));
+    await f.run();
+    expect(f.documents()).toHaveLength(1);
+    expect(f.documents()[0].summary).toMatch(
+      /### Left out, and why\n\n- `needs`/,
+    );
+  });
+
   it("are not stamped once they changed while they were tested", async () => {
     const f = await setup();
     await f.install();

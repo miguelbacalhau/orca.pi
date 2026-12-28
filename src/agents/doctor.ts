@@ -115,7 +115,8 @@ repository-relative paths the checks were derived from; they join the checks'
 drift provenance. When a \`.orca/checks.json\` already exists, its checks are in
 the task message as \`currentChecks\`, and what the user changed in them is in
 \`handEdits.checks\` (see The user's own edits). They run one after the other in the
-order of the list: keep the order that is there, and put a new one where it has to be.
+order of the list, the \`phase\` ones before the \`final\` ones: keep the order that
+is there, and put a new one where it has to be.
 
 A \`final\` check may also say what it reads: \`paths\`, a list of files and
 directories from the repository's root. Final acceptance then leaves the check

@@ -528,7 +528,11 @@ export async function deriveSetup(
     const { read: installed, text: checksText } = checksSnapshot(repo.root);
     const writable =
       checksText !== null && holds(checksFile(repo.root), checksText);
-    /** Proves a script and the checks beside it at the pass's one commit. */
+    /**
+     * Proves a script and the checks beside it at the pass's one commit: those
+     * of each phase first, as a build runs them, with nothing there yet that a
+     * final one makes.
+     */
     const prove = (
       script: string,
       check: string | null,
@@ -536,7 +540,10 @@ export async function deriveSetup(
     ): Promise<Verification> =>
       verifySetup(exec, repo.root, script, {
         check,
-        checks: checks.map(({ id, run, timeout }) => ({
+        checks: [
+          ...checks.filter(({ gate }) => gate === "phase"),
+          ...checks.filter(({ gate }) => gate === "final"),
+        ].map(({ id, run, timeout }) => ({
           id,
           run,
           timeoutMs: timeout * 1000,

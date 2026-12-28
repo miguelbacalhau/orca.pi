@@ -908,7 +908,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   proposal that has checks alone, which is bound to what the kept script was made from too
   (`kept`), and nothing is asked where the checks come out the same in the same order and none that
   was proposed is left out (`checksKept`): they run one after the other, so another order is
-  another list, and one that failed may have made what the next ones passed with.
+  another list, and one that failed may have made what the next ones passed with. They are proven
+  as a build runs them, the `phase` ones first (`prove`), and listed and installed as they were given.
 - What is proven or shown is one read of each file, and what replaces a file looks once more
   whether it is still that (`assertStill`, `assertDestination`), as the last thing before the
   rename (`before`), with the temporary file written, every copy made and nothing awaited after.
