@@ -334,6 +334,17 @@ describe("a setup script that is only out of date", () => {
     expect(parseHeader(f.script()).derivedFrom).toBe("-");
   });
 
+  it("is kept also when it does nothing, and that is enough", async () => {
+    const f = await setup();
+    await f.install();
+    fs.writeFileSync(setupFile(f.root), "#!/bin/bash\n");
+    await f.run();
+    expect(f.requests).toEqual([]);
+    expect(f.script()).toMatch(/^#!\/bin\/bash\n# orca setup/);
+    expect(splitSetup(f.script()).body).toBe("");
+    expect((await f.facts()).setup).toBe("current");
+  });
+
   it("is kept also when nobody stamped it, and nobody then claims to know its edits", async () => {
     const f = await setup();
     await f.install();

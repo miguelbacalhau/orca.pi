@@ -578,7 +578,6 @@ export async function deriveSetup(
     const proof =
       (status.state === "drifted" || status.state === "unstamped") &&
       current !== null &&
-      splitSetup(current).body.trim() !== "" &&
       // A link, or bytes that are no text, cannot be written again as they are.
       holds(setupFile(repo.root), current) &&
       !options.answer &&
