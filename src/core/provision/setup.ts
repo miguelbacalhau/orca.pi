@@ -797,15 +797,12 @@ export async function setupStatus(
   const current = await fingerprint(exec, root, manifest);
   if (current === header.fingerprint)
     return { state: "current", fingerprint: current, ...known };
-  // The recorded values are 12-character prefixes; compare like for like.
+  // The recorded values are 12-character prefixes; compare like for like. An
+  // entry ends with its value, since a name may have spaces.
   const recorded = new Map(
-    (header.inspected ?? "")
-      .split(/\s+/)
-      .filter((pair) => pair !== "" && pair !== "-")
-      .map((pair) => {
-        const at = pair.lastIndexOf("=");
-        return [pair.slice(0, at), pair.slice(at + 1)] as const;
-      }),
+    [
+      ...(header.inspected ?? "").matchAll(/(\S.*?)=([0-9a-f]{12})(?=\s|$)/g),
+    ].map(([, file, oid]) => [file, oid] as const),
   );
   const now = new Map(
     manifest.map((line) => {

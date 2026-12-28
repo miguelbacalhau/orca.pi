@@ -553,6 +553,27 @@ describe("header, install and status", () => {
       expect(status).not.toEqual(drifted[i]);
   });
 
+  it("never drifts by Markdown beside a file with spaces in its name", async () => {
+    const bare = layout();
+    commitFile(bare.main, ".github/workflows/ci.yml", "one\n");
+    commitFile(bare.main, ".github/workflows/CI Build.yml", "one\n");
+    await installSetup(exec, bare.root, "exit 0\n", {
+      sources: [".github/workflows/ci.yml"],
+    });
+    expect(fs.readFileSync(setupFile(bare.root), "utf8")).toContain(
+      ".github/workflows/CI Build.yml=",
+    );
+    commitFile(bare.main, ".github/workflows/README.md", "one\n");
+    expect(await setupStatus(exec, bare.root)).toMatchObject({
+      state: "current",
+    });
+    commitFile(bare.main, ".github/workflows/CI Build.yml", "two\n");
+    expect(await setupStatus(exec, bare.root)).toMatchObject({
+      state: "drifted",
+      changed: [".github/workflows/CI Build.yml"],
+    });
+  });
+
   it("matches git hash-object over the plugin's manifest bytes", async () => {
     const bare = layout();
     commitFile(bare.main, "go.mod", "module x\n");
