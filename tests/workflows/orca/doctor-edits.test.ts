@@ -75,10 +75,13 @@ describe("what a proposal undoes of a script that was edited", () => {
   });
 
   it("is unknown only where the script would change", () => {
-    const unknown = (next: string | null) =>
-      undoneBy({ setup: "unknown" }, "a\n", null, next, []).unknown;
+    const unknown = (next: string | null, installed = "a\n") =>
+      undoneBy({ setup: "unknown" }, installed, null, next, []).unknown;
     expect(unknown("b\n")).toEqual(["setup"]);
     expect(unknown("a")).toEqual([]);
+    // What it has above the commands counts where it goes.
+    expect(unknown("a", "#!/usr/bin/env bash\na\n")).toEqual([]);
+    expect(unknown("a", "#!/bin/bash -e\na\n")).toEqual(["setup"]);
     expect(unknown(null)).toEqual([]);
   });
 });

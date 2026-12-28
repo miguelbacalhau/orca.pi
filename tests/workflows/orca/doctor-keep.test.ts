@@ -1023,6 +1023,18 @@ describe("what the user changed by hand", () => {
     f.answers(answer({ candidate: "echo installed\n" }));
     await f.run();
     expect(f.documents()[1].summary).toMatch(/^## Setup script/);
+    // The same commands under a head of the user's own, which would go.
+    fs.writeFileSync(
+      setupFile(f.root),
+      f.script().replace(/^#!.*\n/, "#!/bin/bash -e\n# ask me first\n"),
+    );
+    await f.run();
+    expect(f.documents()[2].summary).toMatch(
+      /^\*\*Orca cannot tell what was edited by hand in the installed setup script:\*\*/,
+    );
+    expect(f.documents()[2].summary).toContain(
+      "\n- #!/bin/bash -e\n- # ask me first\n",
+    );
     // A record of another install counts for nothing.
     await f.install();
     fs.writeFileSync(
@@ -1030,7 +1042,7 @@ describe("what the user changed by hand", () => {
       f.script().replace(/^# orca setup.*$/m, "# orca setup, by a plugin"),
     );
     await f.run();
-    expect(f.task(2).handEdits).toEqual({ setup: "unknown", checks: "none" });
+    expect(f.task(3).handEdits).toEqual({ setup: "unknown", checks: "none" });
   });
 });
 

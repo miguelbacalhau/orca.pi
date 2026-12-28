@@ -1,4 +1,8 @@
-import { candidateBody, splitSetup } from "../../core/provision/api.ts";
+import {
+  candidateBody,
+  scriptChange,
+  splitSetup,
+} from "../../core/provision/api.ts";
 import {
   type CheckEdits,
   type ChecksRead,
@@ -323,11 +327,11 @@ export function undoneBy(
     unknown: [],
   };
   if (candidate !== null && current !== null) {
-    const body = candidateBody(candidate);
     if (edits.setup === "unknown") {
-      if (splitSetup(current).body !== body) undone.unknown.push("setup");
+      const { before, after } = scriptChange(current, candidate);
+      if (before !== after) undone.unknown.push("setup");
     } else if (edits.setup)
-      Object.assign(undone, undoneLines(edits.setup, body));
+      Object.assign(undone, undoneLines(edits.setup, candidateBody(candidate)));
   }
   // Without a check that passed none is proposed, and the installed ones stay.
   if (next.length > 0) {

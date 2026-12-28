@@ -346,18 +346,32 @@ export function stampedAlike(a: string, b: string): boolean {
 }
 
 /**
- * Whether installing `candidate` over the script `installed` puts another
- * one in its place: something beside its provenance is not the same.
+ * What installing `candidate` over the script `installed` changes, provenance
+ * aside, as two texts, which are one when that is nothing: the bodies, each
+ * under the rest of its head where that of `installed` has a line that goes.
  */
-export function replacesScript(installed: string, candidate: string): boolean {
+export function scriptChange(
+  installed: string,
+  candidate: string,
+): { before: string; after: string } {
   // Any provenance will do: it is what is not compared.
-  const next = freshHead(new Map([["verified", "# verified: -"]]));
-  const own = (text: string) => {
-    const { head, body } = splitSetup(text);
-    const lines = head.split("\n").filter((line) => !PROVENANCE.test(line));
-    return `${lines.join("\n")}\0${body}`;
-  };
-  return own(installed) !== own(`${next}${candidateBody(candidate)}`);
+  const head = freshHead(new Map([["verified", "# verified: -"]]));
+  const [was, will] = [installed, `${head}${candidateBody(candidate)}`].map(
+    (text) => {
+      const { head, body } = splitSetup(text);
+      const own = head || text.slice(0, text.length - body.length);
+      const lines = own.split("\n").filter((line) => !PROVENANCE.test(line));
+      return { head: lines, body };
+    },
+  );
+  return was.head.every(
+    (line) => line.trim() === "" || will.head.includes(line),
+  )
+    ? { before: was.body, after: will.body }
+    : {
+        before: was.head.join("\n") + was.body,
+        after: will.head.join("\n") + will.body,
+      };
 }
 
 /** The script with its leading shebang, comment header, and blank lines removed. */

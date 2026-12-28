@@ -25,10 +25,10 @@ import {
   installSetup,
   parseHeader,
   proven,
-  replacesScript,
   resolveTrunk,
   restampSetup,
   type SetupStatus,
+  scriptChange,
   setupFile,
   sourcePaths,
   splitSetup,
@@ -926,7 +926,7 @@ function proofSays(proof: CheckProof): string {
 
 /**
  * The proposal's summary and full document. The candidate is shown
- * verbatim, as a diff against the installed body when one exists; the
+ * verbatim, as a diff of what takes the place of an installed one; the
  * checks likewise against the installed `.orca/checks.json`. What of the
  * user's own `edits` it would undo comes before everything else.
  */
@@ -949,10 +949,12 @@ export function renderDiagnosis(
             diagnosis.proven,
           ),
         );
+  const change =
+    current === null ? null : scriptChange(current, answer.candidate);
   const candidate =
-    current === null
+    change === null
       ? fence("bash", answer.candidate)
-      : fence("diff", lineDiff(splitSetup(current).body, answer.candidate));
+      : fence("diff", lineDiff(change.before, change.after));
   const evidence = verification
     ? `**Tested in a throwaway worktree:** ${verificationSays(verification, answer.check)}${diagnosis.repairs ? ` This was after ${diagnosis.repairs} repair${diagnosis.repairs === 1 ? "" : "s"}.` : ""}`
     : "**Tested:** no";
@@ -1664,7 +1666,10 @@ export async function answerDoctor(
       going();
       // Both copies before the first file is replaced: without one, neither is.
       if (newScript)
-        keep("setup", (text) => replacesScript(text, newScript.candidate));
+        keep("setup", (text) => {
+          const { before, after } = scriptChange(text, newScript.candidate);
+          return before !== after;
+        });
       if (newChecks)
         keep("checks", (text) => {
           const read = parseChecks(text);
