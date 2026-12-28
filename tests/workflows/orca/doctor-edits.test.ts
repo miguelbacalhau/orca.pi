@@ -32,7 +32,11 @@ describe("what a proposal undoes of a script that was edited", () => {
   const undone = (proposed: string, installed: string, next: string) =>
     undoneBy(
       {
-        setup: { proposed, installed, ...lineEdits(proposed, installed) },
+        setup: {
+          proposed,
+          installed,
+          lines: lineEdits(proposed, installed),
+        },
       },
       installed,
       null,
@@ -177,43 +181,49 @@ describe("the edits that outlive an install", () => {
     next: string,
   ) =>
     linesCarried(
-      { proposed, installed, ...lineEdits(proposed, installed, before) },
+      { proposed, installed, lines: lineEdits(proposed, installed, before) },
       next,
     ).lines;
 
   it("are the lines that the new script leaves as they were made", () => {
     const first = over(undefined, "a\nb\n", "a\nmine\n", "a\nmine\nnew\n");
-    expect(first).toEqual({
-      added: [{ line: "mine", count: 1 }],
-      removed: [{ line: "b", count: 0 }],
-    });
+    expect(first).toEqual([
+      { line: "mine", by: 1 },
+      { line: "b", by: -1 },
+    ]);
     // Nothing edited since: they go on, over as many installs as there are.
     const text = "a\nmine\nnew\n";
     expect(over(first, text, text, "mine\na\n")).toEqual(first);
     // Approved away, one of them is over, and the other is not.
-    expect(over(first, text, text, "a\nnew\n")).toEqual({
-      added: [],
-      removed: first?.removed,
-    });
+    expect(over(first, text, text, "a\nnew\n")).toEqual([
+      { line: "b", by: -1 },
+    ]);
     expect(over(first, text, text, "a\nb\n")).toBeUndefined();
-    // Reversed by hand, each is what was done to it last.
-    expect(over(first, text, "a\nb\nnew\n", "a\nb\n")).toEqual({
-      added: [{ line: "b", count: 1 }],
-      removed: [{ line: "mine", count: 0 }],
-    });
-    // One copy more of a line that others have too.
-    expect(over(undefined, "a\nb\n", "a\nb\na\n", "a\na\n")).toEqual({
-      added: [{ line: "a", count: 2 }],
-      removed: [],
-    });
-    expect(over(undefined, "a\nb\n", "a\nb\na\n", "a\n")).toBeUndefined();
+    // Taken back by hand, neither is one any more.
+    expect(over(first, text, "a\nb\nnew\n", "a\nb\n")).toBeUndefined();
   });
 
-  it("are as many as fit, the newest", () => {
+  it("are as many of a line as are left", () => {
+    // Two added and one approved away: the other is theirs still.
+    const one = over(undefined, "a\n", "a\nb\nb\n", "a\nb\n");
+    expect(one).toEqual([{ line: "b", by: 1 }]);
+    expect(over(one, "a\nb\n", "a\nb\n", "a\n")).toBeUndefined();
+    // Two removed and one back.
+    expect(over(undefined, "a\nb\nb\n", "a\n", "a\nb\n")).toEqual([
+      { line: "b", by: -1 },
+    ]);
+    // What Orca adds to theirs is not theirs.
+    expect(over(undefined, "a\n", "a\nb\n", "b\na\nb\n")).toEqual(one);
+  });
+
+  it("are none of a line that was only moved", () => {
+    expect(over(undefined, "a\nb\n", "b\na\n", "a\nb\n")).toBeUndefined();
+    expect(over(undefined, "a\nb\n", "b\na\n", "b\na\n")).toBeUndefined();
+  });
+
+  it("are all of them, however many", () => {
     const old = Array.from({ length: 600 }, (_, i) => `old ${i}`).join("\n");
-    const removed = over(undefined, `${old}\na\n`, "a\n", "a\n")?.removed;
-    expect(removed).toHaveLength(500);
-    expect(removed?.at(-1)?.line).toBe("old 599");
+    expect(over(undefined, `${old}\na\n`, "a\n", "a\n")).toHaveLength(600);
   });
 
   it("are the checks that the new ones leave as they were made", () => {

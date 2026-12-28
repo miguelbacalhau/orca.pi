@@ -162,7 +162,8 @@ changed there is their decision. \`handEdits\` says what that is, worked out by 
 controller over every proposal of yours that was installed:
 
 - \`setup\`: the lines they \`added\` and \`removed\`. Where those are that they changed
-  since your last proposal, its \`diff\` shows: \`+\` added, \`-\` removed.
+  since your last proposal, its \`diff\` shows: \`+\` added, \`-\` removed, and a line
+  that is both was moved.
 - \`checks\`: the checks they \`added\`, \`removed\` and \`changed\` (\`from\` yours \`to\`
   theirs). With \`reordered\` they put them in another order.
 - \`none\`: they changed nothing. \`unknown\`: nobody can tell, so any line of

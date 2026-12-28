@@ -80,44 +80,42 @@ export function lineDiff(before: string, after: string): string {
  */
 export interface HandEdits {
   /**
-   * The body as Orca proposed it last and as it is, and every line that the
-   * user added or removed: between those two, and before. Each has how often
-   * the script had it then.
+   * The body as Orca proposed it last and as it is, and by how many the user
+   * has more or fewer of a line, from between those two and from before.
    */
-  setup?: "unknown" | ({ proposed: string; installed: string } & LineEdits);
+  setup?: "unknown" | { proposed: string; installed: string; lines: LineEdits };
   checks?: "unknown" | CheckEdits;
 }
 
-/** How often a line is in `text`. */
-function countIn(text: string): (line: string) => number {
+const clamp = (value: number, least: number, most: number): number =>
+  Math.min(most, Math.max(least, value));
+
+/** How often each line is in `text`. */
+function counts(text: string): Map<string, number> {
   const lines = new Map<string, number>();
   for (const line of text.split("\n"))
     lines.set(line, (lines.get(line) ?? 0) + 1);
-  return (line) => lines.get(line) ?? 0;
+  return lines;
 }
 
 /**
- * The lines the user changed from `proposed` to `installed`, after those
- * they had changed `before`. What they did to a line last is what counts of
- * it. Blank lines are nobody's edit.
+ * By how many the user has more or fewer of each line in `installed` than in
+ * `proposed`, on top of what they had `before`. So one that they took back,
+ * or only moved, is no edit. Blank lines are nobody's.
  */
 export function lineEdits(
   proposed: string,
   installed: string,
-  before: LineEdits = { added: [], removed: [] },
+  before: LineEdits = [],
 ): LineEdits {
-  const is = countIn(installed);
-  const edit = diffLines(proposed, installed).filter(
-    ({ op, line }) => op !== " " && line.trim() !== "",
-  );
-  const touched = new Set(edit.map(({ line }) => line));
-  const all = (op: DiffLine["op"], earlier: LineEdits["added"]) => [
-    ...earlier.filter(({ line }) => !touched.has(line)),
-    ...[
-      ...new Set(edit.filter((one) => one.op === op).map(({ line }) => line)),
-    ].map((line) => ({ line, count: is(line) })),
-  ];
-  return { added: all("+", before.added), removed: all("-", before.removed) };
+  const by = new Map(before.map((edit) => [edit.line, edit.by]));
+  const add = (line: string, count: number) =>
+    by.set(line, (by.get(line) ?? 0) + count);
+  for (const [line, count] of counts(installed)) add(line, count);
+  for (const [line, count] of counts(proposed)) add(line, -count);
+  return [...by]
+    .filter(([line, by]) => by !== 0 && line.trim() !== "")
+    .map(([line, by]) => ({ line, by }));
 }
 
 /** `edits` of the checks after those the user had made `before`: what they did to a check last counts. */
@@ -158,7 +156,7 @@ export function readHandEdits(
       edits.setup = {
         proposed,
         installed,
-        ...lineEdits(proposed, installed, record.lines),
+        lines: lineEdits(proposed, installed, record.lines),
       };
     }
   }
@@ -181,6 +179,8 @@ export function readHandEdits(
 
 /** `edits` as the setup agent is told of them. */
 export function editsForAgent({ setup, checks }: HandEdits): object {
+  const lines = (edits: LineEdits, sign: number) =>
+    edits.filter(({ by }) => by * sign > 0).map(({ line }) => line);
   const none = (one: CheckEdits) =>
     one.added.length + one.removed.length + one.changed.length === 0 &&
     !one.reordered;
@@ -191,12 +191,11 @@ export function editsForAgent({ setup, checks }: HandEdits): object {
           setup:
             setup === "unknown"
               ? setup
-              : setup.proposed === setup.installed &&
-                  setup.added.length + setup.removed.length === 0
+              : setup.proposed === setup.installed && setup.lines.length === 0
                 ? "none"
                 : {
-                    added: setup.added.map(({ line }) => line),
-                    removed: setup.removed.map(({ line }) => line),
+                    added: lines(setup.lines, 1),
+                    removed: lines(setup.lines, -1),
                     ...(setup.proposed === setup.installed
                       ? {}
                       : { diff: lineDiff(setup.proposed, setup.installed) }),
@@ -234,38 +233,43 @@ export type UndoneCheck =
  * what else is new around it is not called gone.
  */
 function undoneLines(
-  edits: { proposed: string; installed: string } & LineEdits,
+  {
+    proposed,
+    installed,
+    lines,
+  }: Exclude<HandEdits["setup"], "unknown" | undefined>,
   next: string,
 ): Pick<Undone, "lost" | "back" | "moved"> {
-  const { proposed, installed } = edits;
-  const [was, is, will] = [proposed, installed, next].map(countIn);
-  // One that the user moved since the last proposal is both added and
-  // removed. It is moved back when it is on the other side again of a line
-  // that they put it past: told of lines that are there once, since of others
-  // nobody can say which is which.
-  const removed = new Set(edits.removed.map(({ line }) => line));
+  const [was, is, will] = [proposed, installed, next].map(counts);
+  const more = (line: string) => (will.get(line) ?? 0) - (is.get(line) ?? 0);
+  // One that the user moved since the last proposal is moved back when it is
+  // on the other side again of a line that they put it past: told of lines
+  // that are there once, since of others nobody can say which is which.
   const single = (line: string) =>
-    was(line) === 1 && is(line) === 1 && will(line) === 1;
+    [was, is, will].every((count) => count.get(line) === 1);
   const [before, now, then] = [proposed, installed, next].map((text) => {
     const lines = text.split("\n");
     return (a: string, b: string) => lines.indexOf(a) < lines.indexOf(b);
   });
-  const others = [...new Set(installed.split("\n"))].filter(single);
-  const names = (lines: LineEdits["added"]) => lines.map(({ line }) => line);
+  const others = [...is.keys()].filter(single);
   return {
-    lost: names(edits.added.filter(({ line, count }) => will(line) < count)),
-    back: names(edits.removed.filter(({ line, count }) => will(line) > count)),
-    moved: names(edits.added).filter(
-      (line) =>
-        removed.has(line) &&
-        single(line) &&
+    lost: lines
+      .filter(({ line, by }) => by > 0 && more(line) < 0)
+      .map(({ line }) => line),
+    back: lines
+      .filter(({ line, by }) => by < 0 && more(line) > 0)
+      .map(({ line }) => line),
+    moved: diffLines(proposed, installed)
+      .filter(({ op, line }) => op === "+" && single(line))
+      .map(({ line }) => line)
+      .filter((line) =>
         others.some(
           (other) =>
             other !== line &&
             before(line, other) !== now(line, other) &&
             then(line, other) !== now(line, other),
         ),
-    ),
+      ),
   };
 }
 
@@ -347,32 +351,28 @@ export function undoneBy(
   return undone;
 }
 
-/** Most edits of one kind that a record carries on: the newest. */
-const CARRIED = 500;
-
 /**
  * What the record of an install of the script `next` carries on of the
- * user's `edits`: every one that `next` leaves as they have it. One that it
- * undoes is over, since they approved that with the notice before them.
+ * user's `edits`: all that `next` leaves of them. What it undoes is over,
+ * since they approved that with the notice before them.
  */
 export function linesCarried(
   edits: HandEdits["setup"],
   next: string,
 ): Pick<Installed, "lines"> {
   if (edits === undefined || edits === "unknown") return {};
-  const will = countIn(next);
-  const added = edits.added.filter(({ line, count }) => will(line) >= count);
-  const removed = edits.removed.filter(
-    ({ line, count }) => will(line) <= count,
-  );
-  return added.length + removed.length === 0
-    ? {}
-    : {
-        lines: {
-          added: added.slice(-CARRIED),
-          removed: removed.slice(-CARRIED),
-        },
+  const [is, will] = [edits.installed, next].map(counts);
+  const lines = edits.lines
+    .map(({ line, by }) => {
+      const left = by + (will.get(line) ?? 0) - (is.get(line) ?? 0);
+      // More of what they added, or less of what they removed, is Orca's.
+      return {
+        line,
+        by: by > 0 ? clamp(left, 0, by) : clamp(left, by, 0),
       };
+    })
+    .filter(({ by }) => by !== 0);
+  return lines.length === 0 ? {} : { lines };
 }
 
 /** The same of the checks `next` in the place of those `installed`. */
@@ -390,11 +390,5 @@ export function checksCarried(
   );
   return added.length + changed.length + removed.length === 0
     ? {}
-    : {
-        checks: {
-          added: added.slice(-CARRIED),
-          removed: removed.slice(-CARRIED),
-          changed: changed.slice(-CARRIED),
-        },
-      };
+    : { checks: { added, removed, changed } };
 }

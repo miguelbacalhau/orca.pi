@@ -27,15 +27,6 @@ import { storageOf, writeJson } from "./store.ts";
 /** The version of the records: one of another is not read, and nothing is known. */
 export const INSTALLED_VERSION = 1;
 
-const line = Type.Object(
-  {
-    line: Type.String(),
-    /** How often the script had it after the edit. */
-    count: Type.Integer({ minimum: 0 }),
-  },
-  { additionalProperties: false },
-);
-
 const installedSchema = Type.Object(
   {
     version: Type.Literal(INSTALLED_VERSION),
@@ -53,9 +44,15 @@ const installedSchema = Type.Object(
      * between the texts shows it any more.
      */
     lines: Type.Optional(
-      Type.Object(
-        { added: Type.Array(line), removed: Type.Array(line) },
-        { additionalProperties: false },
+      Type.Array(
+        Type.Object(
+          {
+            line: Type.String(),
+            /** How many more of it they have than Orca proposed: less than none for one they removed. */
+            by: Type.Integer(),
+          },
+          { additionalProperties: false },
+        ),
       ),
     ),
     checks: Type.Optional(
