@@ -2,11 +2,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  type ChecksStatus,
   checksFile,
   checksStatus,
   installChecks,
   type RepoCheck,
   readChecks,
+  sourceDigests,
   toCommand,
 } from "../../../src/workflows/orca/checks.ts";
 import {
@@ -85,6 +87,55 @@ describe(".orca/checks.json", () => {
       expect(further.changed).toEqual(drifted.changed);
       expect(further.current).not.toBe(drifted.current);
     }
+  });
+
+  it("never drifts by Markdown, in a file from before it was left out either", async () => {
+    const bare = layout();
+    commitFile(bare.main, "README.md", "one\n");
+    commitFile(bare.main, "tools/notes.md", "one\n");
+    commitFile(bare.main, "tools/run", "one\n");
+    const sources = ["package.json", "README.md", "tools"];
+    const file = await installChecks(exec, bare.root, checks, { sources });
+    expect(Object.keys(file.provenance.sources)).toEqual([
+      "package.json",
+      "tools",
+    ]);
+    // What an Orca from before wrote: every source, a directory whole.
+    const before = {
+      ...file,
+      provenance: {
+        ...file.provenance,
+        sources: await sourceDigests(exec, bare.root, "main", sources),
+      },
+    };
+    expect(before.provenance.sources.tools).not.toBe(
+      file.provenance.sources.tools,
+    );
+    const statuses = async () => {
+      const both: ChecksStatus[] = [];
+      for (const one of [file, before]) {
+        write(bare.root, one);
+        both.push(await checksStatus(exec, bare.root));
+      }
+      return both;
+    };
+    const states = async () => (await statuses()).map(({ state }) => state);
+    expect(await states()).toEqual(["current", "current"]);
+    commitFile(bare.main, "README.md", "two\n");
+    commitFile(bare.main, "tools/notes.md", "two\n");
+    commitFile(bare.main, "tools/notes.md", "three\n");
+    expect(await states()).toEqual(["current", "current"]);
+    // Beside a real change only that one is named, and more Markdown makes
+    // of the drift no other one, which would bring back a dismissed warning.
+    commitFile(bare.main, "tools/run", "two\n");
+    const drifted = await statuses();
+    for (const status of drifted)
+      expect(status).toMatchObject({ state: "drifted", changed: ["tools"] });
+    commitFile(bare.main, "tools/more.md", "one\n");
+    expect(await statuses()).toEqual(drifted);
+    commitFile(bare.main, "tools/run", "three\n");
+    for (const [i, status] of (await statuses()).entries())
+      expect(status).not.toEqual(drifted[i]);
   });
 
   it("is invalid when it is not JSON, mismatches the schema, or repeats an id", () => {

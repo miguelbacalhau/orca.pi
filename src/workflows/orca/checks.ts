@@ -4,7 +4,12 @@ import * as path from "node:path";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Exec } from "../../core/execution/api.ts";
-import { resolveTrunk } from "../../core/provision/api.ts";
+import {
+  besideMarkdown,
+  isMarkdown,
+  onlyMarkdown,
+  resolveTrunk,
+} from "../../core/provision/api.ts";
 import { type Command, identifier } from "./contracts.ts";
 import { atomicText } from "./store.ts";
 
@@ -146,6 +151,73 @@ export async function sourceDigests(
   return digests;
 }
 
+/**
+ * `sourceDigests` as the provenance keeps them: Markdown counts for nothing.
+ * A directory that holds some has the digest of what else is in it, and `-`
+ * when there is nothing else.
+ */
+async function provenanceDigests(
+  exec: Exec,
+  root: string,
+  rev: string | undefined,
+  sources: readonly string[],
+): Promise<Record<string, string>> {
+  const kept = sources.filter((source) => !isMarkdown(source));
+  const digests = await sourceDigests(exec, root, rev, kept);
+  for (const [source, rest] of await besideMarkdown(exec, root, rev, kept))
+    digests[source] = rest ?? "-";
+  return digests;
+}
+
+/** How many commits of a directory are looked through for what a file from before was made from. */
+const LOOK_BACK = 20;
+
+/**
+ * Whether the directory `source` moved by Markdown alone since `recorded`,
+ * the digest of its whole listing, which provenance held before it left
+ * Markdown out. The digest names no object, so the listing it is of is
+ * looked for in the directory's own history. Not found is no yes.
+ */
+async function movedByMarkdown(
+  exec: Exec,
+  root: string,
+  rev: string,
+  source: string,
+  recorded: string,
+): Promise<boolean> {
+  const git = (...args: string[]) =>
+    exec.exec("git", ["--literal-pathspecs", ...args], { cwd: root });
+  const type = await git("cat-file", "-t", `${rev}:${source}`);
+  if (type.code === 0 && type.stdout.trim() !== "tree") return false;
+  const log = await git(
+    "log",
+    "--format=%H",
+    `--max-count=${LOOK_BACK}`,
+    rev,
+    "--",
+    source,
+  );
+  if (log.code !== 0) return false;
+  for (const commit of [rev, ...log.stdout.split("\n").filter(Boolean)]) {
+    const then = await sourceDigests(exec, root, commit, [source]);
+    if (then[source] === recorded)
+      return onlyMarkdown(
+        await git(
+          "diff-tree",
+          "-r",
+          "-z",
+          "--name-only",
+          "--no-renames",
+          commit,
+          rev,
+          "--",
+          source,
+        ),
+      );
+  }
+  return false;
+}
+
 /** Whether the installed checks still match their sources at the trunk tip. */
 export type ChecksStatus =
   | { state: "absent" }
@@ -155,7 +227,7 @@ export type ChecksStatus =
       state: "drifted";
       file: ChecksFile;
       changed: string[];
-      /** A digest of what the trunk holds of the sources now. */
+      /** A digest of what the trunk holds of the sources now, Markdown aside. */
       current: string;
     };
 
@@ -163,7 +235,8 @@ export type ChecksStatus =
  * Read-only: whether `.orca/checks.json` exists, validates, and still
  * matches the sources its provenance recorded at `trunk` (the bare
  * repository's default branch when omitted). Drift names each source
- * whose content moved or that appeared or went away.
+ * whose content moved or that appeared or went away. A change of Markdown
+ * is no drift, whatever the file's provenance names.
  */
 export async function checksStatus(
   exec: Exec,
@@ -174,10 +247,18 @@ export async function checksStatus(
   if (read.state !== "valid") return read;
   const recorded = read.file.provenance.sources;
   const rev = await resolveTrunk(exec, root, trunk);
-  const now = await sourceDigests(exec, root, rev, Object.keys(recorded));
-  const changed = Object.keys(recorded)
-    .filter((source) => recorded[source] !== now[source])
-    .sort();
+  const now = await provenanceDigests(exec, root, rev, Object.keys(recorded));
+  const changed: string[] = [];
+  for (const source of Object.keys(now).sort()) {
+    if (recorded[source] === now[source]) continue;
+    if (
+      rev !== undefined &&
+      recorded[source] !== "-" &&
+      (await movedByMarkdown(exec, root, rev, source, recorded[source]))
+    )
+      continue;
+    changed.push(source);
+  }
   return changed.length
     ? {
         state: "drifted",
@@ -216,7 +297,7 @@ export async function installChecks(
   const file: ChecksFile = {
     provenance: {
       derivedAt: (options.date ?? new Date()).toISOString(),
-      sources: await sourceDigests(exec, root, rev, options.sources),
+      sources: await provenanceDigests(exec, root, rev, options.sources),
     },
     checks: [...checks],
   };

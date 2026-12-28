@@ -4,13 +4,16 @@ import * as path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   checkInputs,
+  fingerprint,
   installSetup,
   isStamped,
   parseHeader,
+  probeManifest,
   provisionSays,
   provisionWarning,
   provisionWorktree,
   runSetup,
+  type SetupStatus,
   secretSays,
   setupFile,
   setupStatus,
@@ -361,6 +364,73 @@ describe("header, install and status", () => {
       fingerprint: fp,
       changed: ["package-lock.json"],
     });
+  });
+
+  it("never drifts by Markdown, whatever the header names and wherever it lies", async () => {
+    const bare = layout();
+    commitFile(bare.main, "package.json", "{}\n");
+    commitFile(bare.main, "README.md", "one\n");
+    commitFile(bare.main, "tools/notes.md", "one\n");
+    commitFile(bare.main, "tools/install", "one\n");
+    await installSetup(exec, bare.root, "exit 0\n", {
+      sources: ["package.json", "README.md", "tools"],
+    });
+    const file = setupFile(bare.root);
+    const text = fs.readFileSync(file, "utf8");
+    // It is left out as the header is written, in the plugin's own format.
+    expect(parseHeader(text).derivedFrom).toBe("package.json tools");
+    expect(text).not.toContain("README.md");
+    // A header from before names it, and was stamped over it.
+    const manifest = await probeManifest(exec, bare.root, "main", [
+      "README.md",
+      "tools",
+    ]);
+    const old = text
+      .replace("package.json tools", "package.json README.md tools")
+      .replace(
+        /^# fingerprint: .*$/m,
+        `# fingerprint: ${await fingerprint(exec, bare.root, manifest)}`,
+      )
+      .replace(
+        /^# inspected: .*$/m,
+        `# inspected: ${manifest
+          .map((line) => line.split("\t"))
+          .map(([name, oid]) => `${name}=${oid.slice(0, 12)}`)
+          .join(" ")}`,
+      );
+    const states = async () => {
+      const both: SetupStatus[] = [];
+      for (const one of [text, old]) {
+        fs.writeFileSync(file, one);
+        both.push(await setupStatus(exec, bare.root));
+      }
+      return both;
+    };
+    expect((await states()).map(({ state }) => state)).toEqual([
+      "current",
+      "current",
+    ]);
+    // A change, a file that goes and a directory that appears.
+    commitFile(bare.main, "README.md", "two\n");
+    commitFile(bare.main, "tools/notes.md", "two\n");
+    commitFile(bare.main, ".github/workflows/README.md", "one\n");
+    expect((await states()).map(({ state }) => state)).toEqual([
+      "current",
+      "current",
+    ]);
+    // Beside a real change only that one is named, and what the drift is
+    // told apart by (a dismissal is bound to it) is as it was after more Markdown.
+    commitFile(bare.main, "tools/install", "two\n");
+    const drifted = await states();
+    for (const status of drifted)
+      expect(status).toMatchObject({ state: "drifted", changed: ["tools"] });
+    commitFile(bare.main, "README.md", "three\n");
+    commitFile(bare.main, "tools/more.MD", "one\n");
+    expect(await states()).toEqual(drifted);
+    commitFile(bare.main, "tools/install", "three\n");
+    const further = await states();
+    for (const [i, status] of further.entries())
+      expect(status).not.toEqual(drifted[i]);
   });
 
   it("matches git hash-object over the plugin's manifest bytes", async () => {

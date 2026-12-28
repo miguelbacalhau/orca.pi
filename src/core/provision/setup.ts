@@ -566,8 +566,88 @@ export async function fingerprint(
     .digest("hex");
 }
 
+/**
+ * Whether `file` is Markdown, by its name. What a file was made from never
+ * goes out of date by one: the setup agent reads the README, and its next
+ * typo says nothing about how a worktree is set up.
+ */
+export const isMarkdown = (file: string): boolean => /\.md$/i.test(file);
+
+/**
+ * The directories among `paths` that hold Markdown at `rev`, each with a
+ * digest of everything else in it, null when there is nothing else.
+ */
+export async function besideMarkdown(
+  exec: Exec,
+  root: string,
+  rev: string | undefined,
+  paths: readonly string[],
+): Promise<Map<string, string | null>> {
+  const found = new Map<string, string | null>();
+  if (rev === undefined || paths.length === 0) return found;
+  const entries = (
+    await git(exec, root, [
+      "--literal-pathspecs",
+      "ls-tree",
+      "-r",
+      "-z",
+      "--full-tree",
+      rev,
+      "--",
+      ...paths,
+    ])
+  )
+    .split("\0")
+    .filter((entry) => entry !== "");
+  const nameOf = (entry: string) => entry.slice(entry.indexOf("\t") + 1);
+  for (const directory of paths) {
+    const inside = entries.filter((entry) =>
+      nameOf(entry).startsWith(`${directory}/`),
+    );
+    const rest = inside.filter((entry) => !isMarkdown(nameOf(entry)));
+    if (rest.length === inside.length) continue;
+    found.set(
+      directory,
+      rest.length === 0
+        ? null
+        : createHash("sha256").update(rest.join("\0")).digest("hex"),
+    );
+  }
+  return found;
+}
+
+/** Whether git answered, and named no file but Markdown in its NUL-separated listing. */
+export const onlyMarkdown = (result: { code: number; stdout: string }) =>
+  result.code === 0 &&
+  result.stdout.split("\0").every((file) => file === "" || isMarkdown(file));
+
+/**
+ * Whether what is at `file` moved from the object `was` to `is` by Markdown
+ * alone: it is Markdown itself, or a directory in which nothing else changed.
+ * An object that git no longer has, or no directory, is no yes.
+ */
+async function movedByMarkdown(
+  exec: Exec,
+  root: string,
+  file: string,
+  was: string | undefined,
+  is: string | undefined,
+): Promise<boolean> {
+  if (isMarkdown(file)) return true;
+  const trees = [was, is].filter((oid) => oid !== undefined);
+  return onlyMarkdown(
+    await exec.exec(
+      "git",
+      trees.length === 2
+        ? ["diff-tree", "-r", "-z", "--name-only", "--no-renames", ...trees]
+        : ["ls-tree", "-r", "-z", "--name-only", "--full-tree", ...trees],
+      { cwd: root },
+    ),
+  );
+}
+
 /** The paths the header's `derived-from` names; `-` names none. */
-function sourcePaths(derivedFrom: string | undefined): string[] {
+export function sourcePaths(derivedFrom: string | undefined): string[] {
   if (derivedFrom === undefined || derivedFrom === "-") return [];
   return derivedFrom.split(/\s+/).filter((entry) => entry !== "");
 }
@@ -586,9 +666,9 @@ export type SetupStatus =
       state: "drifted";
       /** The fingerprint the header recorded. */
       fingerprint: string;
-      /** The fingerprint the trunk tip has now. */
+      /** What the trunk tip has now, Markdown aside: another once anything else moves. */
       current: string;
-      /** Probed paths whose object id or existence moved. */
+      /** Probed paths whose object id or existence moved, but for those that Markdown alone moved. */
       changed: string[];
       header: SetupHeader;
       lines: number;
@@ -604,7 +684,8 @@ function bodyLines(text: string): number {
  * Read-only and fast: whether `.orca/setup` exists, carries provenance,
  * and still matches the repository's provisioning inputs at `trunk` (the
  * bare repository's default branch when omitted). Drift names each probed
- * path whose object id or existence moved.
+ * path whose object id or existence moved. A change of Markdown is none: a
+ * header from before `derived-from` left it out may still name it.
  */
 export async function setupStatus(
   exec: Exec,
@@ -647,13 +728,45 @@ export async function setupStatus(
       return [file, oid.slice(0, 12)] as const;
     }),
   );
-  const changed = [...new Set([...recorded.keys(), ...now.keys()])]
+  const moved = [...new Set([...recorded.keys(), ...now.keys()])]
     .filter((file) => recorded.get(file) !== now.get(file))
     .sort();
+  const changed: string[] = [];
+  for (const file of moved)
+    if (
+      !(await movedByMarkdown(
+        exec,
+        root,
+        file,
+        recorded.get(file),
+        now.get(file),
+      ))
+    )
+      changed.push(file);
+  if (moved.length > 0 && changed.length === 0)
+    return {
+      state: "current",
+      fingerprint: header.fingerprint,
+      header,
+      lines,
+    };
+  // Without any Markdown this is the fingerprint itself.
+  const beside = await besideMarkdown(
+    exec,
+    root,
+    rev,
+    manifest.map((line) => line.split("\t")[0]),
+  );
+  const settled = manifest.flatMap((line) => {
+    const [file] = line.split("\t");
+    const rest = beside.get(file);
+    if (isMarkdown(file) || rest === null) return [];
+    return [rest === undefined ? line : `${file}\t${rest}`];
+  });
   return {
     state: "drifted",
     fingerprint: header.fingerprint,
-    current,
+    current: await fingerprint(exec, root, settled),
     changed,
     header,
     lines,
@@ -663,7 +776,7 @@ export async function setupStatus(
 // ---- install -------------------------------------------------------------
 
 export interface InstallOptions {
-  /** Repository paths the candidate was derived from; they join the fingerprint. */
+  /** Repository paths the candidate was derived from; they join the fingerprint, Markdown aside. */
   sources: readonly string[];
   /** One line recording the verification, e.g. `rc=0 check_rc=0 seconds=94 check="bun run ci"`. */
   verified?: string;
@@ -695,6 +808,8 @@ export async function installSetup(
     if (/\s/.test(source))
       throw new Error(`source paths may not contain whitespace: "${source}"`);
   }
+  // Left out here, and not by the fingerprint, which the plugin computes too.
+  const sources = options.sources.filter((source) => !isMarkdown(source));
   const verified = options.verified ?? "-";
   if (verified.includes("\n"))
     throw new Error("the verification record must be a single line");
@@ -714,7 +829,7 @@ export async function installSetup(
         `the candidate is not valid bash: ${syntax.stderr.trim()}`,
       );
     const rev = await resolveTrunk(exec, root, options.trunk);
-    const manifest = await probeManifest(exec, root, rev, options.sources);
+    const manifest = await probeManifest(exec, root, rev, sources);
     const print = await fingerprint(exec, root, manifest);
     const inspected = manifest
       .map((line) => {
@@ -729,7 +844,7 @@ export async function installSetup(
       "# Machine-local, never committed. The body is yours to edit; the provenance",
       "# lines below are read by the drift check, so a change that should",
       "# re-baseline it goes back through the install of /health setup.",
-      `# derived-from: ${options.sources.length ? options.sources.join(" ") : "-"}`,
+      `# derived-from: ${sources.length ? sources.join(" ") : "-"}`,
       `# fingerprint: ${print}`,
       `# inspected: ${inspected || "-"}`,
       `# verified: ${date} ${verified}`,
