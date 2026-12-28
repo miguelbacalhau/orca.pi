@@ -108,18 +108,22 @@ export function readInstalled(
  * at what is replaced: the record from before goes then, so that whatever
  * cuts this off leaves a file of which nothing is known, and none that reads
  * as edited by hand. Where nothing was put in place it throws, and the record
- * is as it was. Once the file is there it is installed, whatever failed after
- * that, and also when no record can be written.
+ * is as it was. Once `put` has called `placed` the file is installed, whatever
+ * fails after that, and also when no record can be written.
  */
 export async function recordInstalled(
   root: string,
   which: InstalledFile,
   record: (text: string) => Installed,
-  put: (placing: (text: string) => void) => Promise<unknown>,
+  put: (
+    placing: (text: string) => void,
+    placed: () => void,
+  ) => Promise<unknown>,
 ): Promise<void> {
   const file = recordFile(root, which);
   let before: Installed | undefined;
   let placed: string | undefined;
+  let there = false;
   const write = (value: Installed) => {
     try {
       writeJson(file, { version: INSTALLED_VERSION, ...value });
@@ -128,13 +132,18 @@ export async function recordInstalled(
     }
   };
   try {
-    await put((text) => {
-      before = readInstalled(root, which);
-      fs.rmSync(file, { force: true });
-      placed = text;
-    });
+    await put(
+      (text) => {
+        before = readInstalled(root, which);
+        fs.rmSync(file, { force: true });
+        placed = text;
+      },
+      () => {
+        there = true;
+      },
+    );
   } catch (error) {
-    if (placed === undefined || !holds(installedFile(root, which), placed)) {
+    if (!there) {
       if (before) write(before);
       throw error;
     }

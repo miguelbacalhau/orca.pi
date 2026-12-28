@@ -65,10 +65,9 @@ afterEach(() => {
 
 const real = createRequire(import.meta.url)("node:fs") as typeof fs;
 /** Has a function of the file system do what `make` makes of it, until the test is over. */
-function stub<K extends "readFileSync" | "copyFileSync" | "renameSync">(
-  name: K,
-  make: (was: (typeof fs)[K]) => unknown,
-): void {
+function stub<
+  K extends "readFileSync" | "copyFileSync" | "renameSync" | "fsyncSync",
+>(name: K, make: (was: (typeof fs)[K]) => unknown): void {
   const was = real[name];
   const put = (value: unknown) => {
     (real as Record<K, unknown>)[name] = value;
@@ -856,15 +855,23 @@ describe("what an install replaces", () => {
 
   it("is installed once it is in place, whatever fails after that", async () => {
     const f = await proposed();
+    let there = false;
     stub("renameSync", (was) => (...args: Parameters<typeof was>) => {
       was(...args);
-      if (args[1] === checksFile(f.root)) throw new Error("no sync");
+      if (args[1] === checksFile(f.root)) there = true;
+    });
+    stub("fsyncSync", (was) => (fd: number) => {
+      if (!there) return was(fd);
+      there = false;
+      // And edited at once.
+      f.editChecks([e2e]);
+      throw new Error("no sync");
     });
     await f.reply("install-checks");
-    expect(f.checks()).toEqual([lint, e2e]);
+    expect(f.checks()).toEqual([e2e]);
     expect(f.said().at(-1)?.closed).toMatch(/^Installed 2 checks/);
     expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
-    expect((await f.facts()).edited).toEqual([false, false]);
+    expect((await f.facts()).edited).toEqual([false, true]);
   });
 
   it("leaves the checks out once the script it just wrote is another", async () => {

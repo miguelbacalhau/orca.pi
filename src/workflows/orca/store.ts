@@ -63,12 +63,14 @@ export function id(prefix: string): string {
 }
 /**
  * Writes `file` whole or not at all. `before` is called once all is ready,
- * with nothing left but the rename: it throws to keep what is there.
+ * with nothing left but the rename: it throws to keep what is there. `placed`
+ * is called right after the rename, whatever fails then.
  */
 export function atomicText(
   file: string,
   value: string,
   before?: () => void,
+  placed?: () => void,
 ): void {
   durableDirectory(path.dirname(file));
   const temporary = `${file}.${randomUUID()}.tmp`;
@@ -86,6 +88,7 @@ export function atomicText(
     throw error;
   }
   fs.renameSync(temporary, file);
+  placed?.();
   syncDirectory(path.dirname(file));
 }
 export function writeJson(file: string, value: unknown): void {

@@ -730,8 +730,9 @@ export async function deriveSetup(
             repo.root,
             "checks",
             (text) => ({ ...known, stamped: text }),
-            (placing) =>
+            (placing, placed) =>
               installChecks(options.exec, repo.root, file.checks, {
+                placed,
                 sources: answer.checkSources,
                 trunk: commit,
                 before: (text) => {
@@ -1644,7 +1645,10 @@ export async function answerDoctor(
     const put = async (
       which: InstalledFile,
       carried: Pick<Installed, "lines" | "checks">,
-      install: (before: (text: string) => void) => Promise<unknown>,
+      install: (
+        before: (text: string) => void,
+        placed: () => void,
+      ) => Promise<unknown>,
     ): Promise<void> => {
       await recordInstalled(
         repo.root,
@@ -1653,13 +1657,13 @@ export async function answerDoctor(
           against[which] = digestOf(text);
           return { stamped: text, proposed: text, ...carried };
         },
-        (placing) =>
+        (placing, placed) =>
           install((text) => {
             going();
             placing(text);
             assertDestination(repo.root, against, "setup");
             assertDestination(repo.root, against, which);
-          }),
+          }, placed),
       );
       wrote.push(which);
       const copy = copies.get(which);
@@ -1704,8 +1708,9 @@ export async function answerDoctor(
             there.state === "valid" ? there.file.checks : [],
             proven,
           ),
-          (before) =>
+          (before, placed) =>
             installChecks(deps.pi, repo.root, proven, {
+              placed,
               sources: question.checks.sources,
               trunk: rev,
               before,

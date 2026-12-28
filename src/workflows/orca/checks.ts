@@ -308,6 +308,8 @@ export interface InstallChecksOptions {
    * nothing awaited between the two: it throws to keep what is installed.
    */
   before?: (text: string) => void;
+  /** Called once it is in its place, whatever fails after that. */
+  placed?: () => void;
 }
 
 /**
@@ -333,7 +335,12 @@ export async function installChecks(
   const refusal = checks.map(pathsRefusal).find(Boolean);
   if (refusal !== undefined) throw new Error(refusal);
   const text = `${JSON.stringify(file, null, 2)}\n`;
-  atomicText(checksFile(root), text, () => options.before?.(text));
+  atomicText(
+    checksFile(root),
+    text,
+    () => options.before?.(text),
+    options.placed,
+  );
   return file;
 }
 
