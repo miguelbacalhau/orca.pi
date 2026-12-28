@@ -180,7 +180,9 @@ export function readHandEdits(
 /** `edits` as the setup agent is told of them. */
 export function editsForAgent({ setup, checks }: HandEdits): object {
   const lines = (edits: LineEdits, sign: number) =>
-    edits.filter(({ by }) => by * sign > 0).map(({ line }) => line);
+    edits.flatMap(({ line, by }) =>
+      Array<string>(Math.max(0, by * sign)).fill(line),
+    );
   const none = (one: CheckEdits) =>
     one.added.length + one.removed.length + one.changed.length === 0 &&
     !one.reordered;

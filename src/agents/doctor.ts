@@ -162,7 +162,7 @@ none and say so in \`report.checks\`.
 changed there is their decision. \`handEdits\` says what that is, worked out by the
 controller over every proposal of yours that was installed:
 
-- \`setup\`: the lines they \`added\` and \`removed\`. Where those are that they changed
+- \`setup\`: the lines they \`added\` and \`removed\`, each as often as they did. Where those are that they changed
   since your last proposal, its \`diff\` shows: \`+\` added, \`-\` removed, and a line
   that is both was moved.
 - \`checks\`: the checks they \`added\`, \`removed\` and \`changed\` (\`from\` yours \`to\`

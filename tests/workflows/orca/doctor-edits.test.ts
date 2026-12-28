@@ -6,6 +6,7 @@ import {
 import {
   checksCarried,
   editsAfter,
+  editsForAgent,
   lineDiff,
   lineEdits,
   linesCarried,
@@ -169,6 +170,20 @@ describe("what a proposal undoes of checks that were edited", () => {
     expect(says).toContain("`curl https://host.invalid/`");
     expect(says).toContain("curl https://a.invalid/`");
     expect(says).not.toContain("example");
+  });
+});
+
+describe("what the setup agent is told of an edited script", () => {
+  it("has a line as often as it was added or removed", () => {
+    const text = "a\nb\nb\n";
+    const lines = [
+      { line: "b", by: 2 },
+      { line: "c", by: -2 },
+      { line: "d", by: -1 },
+    ];
+    expect(
+      editsForAgent({ setup: { proposed: text, installed: text, lines } }),
+    ).toEqual({ setup: { added: ["b", "b"], removed: ["c", "c", "d"] } });
   });
 });
 
