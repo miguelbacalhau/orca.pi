@@ -286,27 +286,26 @@ function broughtBack(
     a.run.trim() === b.run.trim();
   const goesOn = (one: RepoCheck, list: readonly RepoCheck[]) =>
     list.some((other) => other.id === one.id && sameLine(other, one));
+  const left = [...removed];
+  const undoes = new Map<RepoCheck, RepoCheck>();
+  const match = (check: RepoCheck, is: (one: RepoCheck) => boolean) => {
+    const at = left.findIndex(is);
+    if (at !== -1) undoes.set(check, left.splice(at, 1)[0]);
+  };
+  // By its name first, so that one that returns under its own is never taken
+  // for another, whatever the order they are proposed in.
+  for (const check of next)
+    if (!there.has(check.id)) match(check, (one) => one.id === check.id);
   // Under another name it is the same check by the line it runs, be that the
   // name of a check that is there. One that is there may have another name
   // too, so each of those accounts for one proposed with its line and no more.
   const renamed = installed.filter((one) => !goesOn(one, next));
-  const more = next.filter((check) => {
-    if (goesOn(check, installed)) return false;
+  for (const check of next) {
+    if (undoes.has(check) || goesOn(check, installed)) continue;
     const was = renamed.findIndex((one) => sameLine(one, check));
     if (was !== -1) renamed.splice(was, 1);
-    return was === -1;
-  });
-  // By its name first, so that one that returns under another name is never
-  // taken for one that returns under its own.
-  const left = [...removed];
-  const undoes = new Map<RepoCheck, RepoCheck>();
-  const match = (check: RepoCheck, is: (one: RepoCheck) => boolean) => {
-    const at = undoes.has(check) ? -1 : left.findIndex(is);
-    if (at !== -1) undoes.set(check, left.splice(at, 1)[0]);
-  };
-  for (const check of next)
-    if (!there.has(check.id)) match(check, (one) => one.id === check.id);
-  for (const check of more) match(check, (one) => sameLine(one, check));
+    else match(check, (one) => sameLine(one, check));
+  }
   return next.flatMap((check) => {
     const removal = undoes.get(check);
     return removal ? [{ check, removal }] : [];

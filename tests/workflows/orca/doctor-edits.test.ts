@@ -284,6 +284,15 @@ describe("the edits that outlive an install", () => {
       expect(checksCarried(both, [twin], [twin, back])).toEqual({
         checks: { added: [], removed: [gone], changed: [] },
       });
+    // In whatever order, also as the one that stayed goes by another name.
+    const other = check("other", "x");
+    for (const proposed of [
+      [one, other],
+      [other, one],
+    ])
+      expect(checksCarried(both, [twin], proposed)).toEqual({
+        checks: { added: [], removed: [two], changed: [] },
+      });
     // Not touched since, they are known as before, and one that was put back
     // or taken out by hand as what was done to it last.
     expect(editsAfter(carried, checkEdits(is, is))).toEqual(carried);
