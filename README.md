@@ -1858,10 +1858,9 @@ sources the checks came from fingerprinted under `provenance`.
 - Fine-grained ids beat one aggregate, because a failing check names itself in the evidence
   repair gets.
 - Each check is proven in the provisioned throwaway worktree, the `phase` ones first, as a build
-  runs them. It must exit 0 on the trunk,
-  finish within its timeout (in seconds), run with stdin closed, and leave `git status` and the
-  tracked bytes untouched. A check still failing after the repair rounds is left out and named
-  in the report.
+  runs them. It must exit 0 on the trunk, finish within its timeout (in seconds), run with stdin
+  closed, and leave `git status` and the tracked bytes untouched. A check still failing after the
+  repair rounds is left out and named in the report.
 - The setup agent gives a `final` check `paths` only where it pays: the check is slow and
   reads a part of the repository. They are what the agent found the check to depend on, and in
   any doubt it gives none. Nothing proves them: Orca checks only how they are written and that
