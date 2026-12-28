@@ -129,7 +129,9 @@ session has ended, the next change made here takes it over: read the records aga
   step. Never resume on your own initiative. Final acceptance checks the committed tip
   against all phases, decisions and requirements. For a red check or a gap the build adds
   a fix phase and goes on, twice at most; then it finishes unverified, with what is open in
-  the report. Each is recorded as a decision with the reason. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
+  the report. Each is recorded as a decision with the reason. What is wrong in commits that
+  are already made it only reports: rewriting the branch's history is the user's to decide,
+  never yours to do unasked. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
   `acceptance` commands (`id`, `command`, `args`, `timeout` in ms), and `design`: the
   ids of the design points it realizes, which bind it, or `[]` when it realizes none. It
   starts without an approval, builds that one phase and stops: the phases planned before
@@ -319,9 +321,9 @@ The context's `state`, derived from the records:
   deliverable unverified, and the branch is not in the trunk yet. Describe where
   it stands from the digest and the report (`obj_update read: report`): the
   deliverable's state, what is open, and its follow-ups. Where it is unverified, say what
-  is open first and what would settle it: a phase for it, a changed spec where the report
-  says that only this resolves it, or `obj_start`, which verifies it again as it is and may
-  add fix phases. Whether it lands unverified is the user's decision. Otherwise say that
+  is open first and what would settle it: a phase for it, a changed spec or a rewrite of
+  the branch's commits where the report says that only this resolves it, or `obj_start`,
+  which verifies it again as it is and may add fix phases. Whether it lands unverified is the user's decision. Otherwise say that
   the work is ready to land, and name this project's own way of landing: what the user
   said, else what the repository's instructions say, else how recent work reached the
   trunk (`git log --first-parent` of the trunk, its reflog). A rebase and fast-forward,

@@ -658,7 +658,13 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   conflict disputes (`disputedItems`). Its choice is a `decision-made` of the
   attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the
   user has it say something else. What the verifier calls a mere difference counts only for an entry
-  that is met and in no conflict (`minorDifferences`); a red check never is one. An entry that
+  that is met and in no conflict (`minorDifferences`); a red check never is one. What only a rewrite
+  of the branch's commits puts right is in `history`, with the commits. An entry is broken by that
+  alone, and so no gap and in no fix phase, only where its verdict says so (`onlyHistory`) and
+  `history` names it; one that also falls short otherwise is a gap as any other. A fix phase for
+  something else does not cite it either (`brokenByHistory`). A fault's `checks` are the red
+  checks that fail for it alone: they stay red and in the report, and are in no fix phase. Only the
+  first inspection names any (`withRest`). An entry that
   nobody judged is in `unjudged`, never among the gaps: it fails the acceptance, and no fix phase
   is for it. One may still cite it as what the repaired phase was built to, which asks for no
   repair. `final` in the report is of the last acceptance that failed or passed, at its

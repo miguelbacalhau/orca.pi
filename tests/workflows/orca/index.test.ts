@@ -3776,6 +3776,7 @@ describe("Orca objectives", () => {
             })),
             differences: [],
             conflicts: [],
+            history: [],
             blockers: [],
           } as never;
         default:

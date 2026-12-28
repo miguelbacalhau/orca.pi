@@ -70,6 +70,27 @@ does. No fix phase is given them, because it would have to pick a side: the user
 reads of them in the report. Work that is hard, large or merely left undone is
 no conflict.
 
+\`history\` holds what is wrong in the commits that are there and that no new
+commit can put right, only a rewrite of the branch's history: a commit message
+that breaks a rule the delivery is held to, or something in an earlier commit
+that may be in no commit at all, as a secret. Name the entries it breaks, the
+problem, and every commit that has it. No fix phase is given it, since nobody
+who builds may rewrite a commit: the user reads of it in the report. The test is
+whether one more commit on top could put it right. Where it could, it does not
+belong there, however ugly, large or late that commit would be: code, a test, a
+document or a file that is wrong at the tip is a shortfall, whichever commit
+brought it in, and so is one that is missing. Nor is the order or the size of
+the commits a fault, unless an entry asks for another.
+An entry that a fault of the history breaks is not met. Set \`onlyHistory\` on
+its \`coverage\` entry when nothing else keeps it from being met. Where the
+delivery itself falls short of it too, leave that out, and have the evidence say
+what a new commit has to deliver. A fault in \`history\` is no blocker beside it.
+A failed check that only such a fault makes fail, as one that lints the commit
+messages, goes into its \`checks\` by the check's id: every one, a second check
+that runs the same command too. Read what the check printed first. One that a new
+commit could make pass, in part even, is left out of it. With \`judge\` in the
+request leave \`checks\` out.
+
 A design point whose only shortfall is what a failed check in the request
 already shows is that regression: the controller restores it through a fix
 phase. Mark the point not met, and do not also return a blocker for it.
@@ -91,7 +112,7 @@ itself no evidence that an entry is unmet.
 
 Cite concrete evidence for each requirement, design point and constraint.
 A blocker is what else stands in the way, under the entry it breaks: not what
-\`coverage\` or \`conflicts\` says already.
+\`coverage\`, \`conflicts\` or \`history\` says already.
 ${specAlone}
 
 The request's \`reports\` are what the implementer of each finished phase

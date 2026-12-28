@@ -124,6 +124,7 @@ async function build(hook: Hook = () => undefined) {
           })),
           differences: [],
           conflicts: [],
+          history: [],
           blockers: [],
         } as Static<T>;
       default:

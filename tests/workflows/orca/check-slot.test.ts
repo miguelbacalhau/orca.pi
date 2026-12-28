@@ -356,6 +356,7 @@ const builder =
         })),
         differences: [],
         conflicts: [],
+        history: [],
         blockers: [],
       },
     };

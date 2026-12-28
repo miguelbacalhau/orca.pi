@@ -23,6 +23,7 @@ import {
 import {
   type ActiveLoop,
   adHocRefusal,
+  brokenByHistory,
   builderReports,
   buildOf,
   disputedItems,
@@ -214,11 +215,14 @@ interface Script {
   unmet?: string[];
   /** Those it says it judged by running the product. */
   tried?: string[];
+  /** Those of `unmet` that nothing but the commits keeps from being met. */
+  onlyHistory?: string[];
   /** The entries its `run`-th answer (from 0) leaves out. */
   omits?: (run: number) => string[];
   /** What else the verifier returns. */
   blockers?: Assessment["blockers"];
   conflicts?: Assessment["conflicts"];
+  history?: Assessment["history"];
   differences?: Assessment["differences"];
 }
 function scripted(script: Script = {}) {
@@ -305,9 +309,13 @@ function scripted(script: Script = {}) {
                 met: !script.unmet?.includes(id),
                 evidence: id,
                 by: script.tried?.includes(id) ? "trying" : "reading",
+                ...(script.onlyHistory?.includes(id)
+                  ? { onlyHistory: true }
+                  : {}),
               })),
             differences: script.differences ?? [],
             conflicts: script.conflicts ?? [],
+            history: script.history ?? [],
             blockers: script.blockers ?? [],
           } as Static<T>;
         }
@@ -550,6 +558,7 @@ describe("what a final acceptance found", () => {
     })),
     differences: [],
     conflicts: [],
+    history: [],
     blockers: [],
     ...more,
   });
@@ -577,6 +586,7 @@ describe("what a final acceptance found", () => {
       regressions: [],
       gaps: [],
       conflicts: [],
+      history: [],
       unjudged: [],
     });
     expect(failureLine(failure)).toBe("");
@@ -606,6 +616,7 @@ describe("what a final acceptance found", () => {
         { id: "D1", text: "D1: writes CRLF" },
       ],
       conflicts: [{ ids: ["G2", "D3"], why: "the code follows D3" }],
+      history: [],
       unjudged: [{ id: "G2", text: "G2 Endings" }],
     });
     expect(failureLine(failure)).toBe(
@@ -694,6 +705,186 @@ describe("what a final acceptance found", () => {
     ]);
     expect(leftOut(whole, ["R1", "R2", "G1", "G2", "C1"])).toEqual([]);
   });
+  /** A trailer in the message of each of `commits`, which breaks `ids`. */
+  const trailer = (ids: string[], ...commits: string[]) => ({
+    ids,
+    problem: "the message has a trailer that is not allowed.",
+    commits,
+  });
+  /** `ids` not met, and only for what `history` says. */
+  const only = (ids: string[], assessment: Assessment): Assessment => ({
+    ...assessment,
+    coverage: assessment.coverage.map((c) =>
+      ids.includes(c.briefId) ? { ...c, met: false, onlyHistory: true } : c,
+    ),
+  });
+  const REWRITE =
+    "only a rewrite of the branch's history puts right what is wrong in its commits";
+  it("has no fix phase for what is wrong in the commits, and says why", () => {
+    const history = [trailer(["C1"], SHA)];
+    const failure = failed(only(["C1"], covered(all, { history })));
+    expect(failure.gaps).toEqual([]);
+    expect(failureLine(failure)).toBe(
+      `C1 (Write no other file): the message has a trailer that is not allowed (in commit ${SHA.slice(0, 7)})`,
+    );
+    expect(choose(failure)).toEqual({ option: "unverified", reason: REWRITE });
+    // It fails the acceptance also where the entry was called met, or it is none's.
+    for (const ids of [["C1"], ["outcome"]]) {
+      const said = failed(covered(all, { history: [trailer(ids, SHA)] }));
+      expect(failureLine(said)).toContain("a trailer that is not allowed");
+      expect(choose(said)).toEqual({ option: "unverified", reason: REWRITE });
+    }
+    // Many commits are a count with an example.
+    const many = ["a1", "b2", "c3", "d4"].map((c) => c.repeat(20));
+    const line = (commits: string[]) =>
+      failureLine(
+        failed(covered(all, { history: [trailer(["C1"], ...commits)] })),
+      );
+    expect(line(many)).toContain("(in commit a1a1a1a and 3 more)");
+    expect(line(many.slice(2))).toContain("(in commits c3c3c3c, d4d4d4d)");
+  });
+  it("says each kind of thing that no fix phase can do anything about", () => {
+    const { G2: _, ...some } = all;
+    const history = [trailer(["C1"], SHA)];
+    const conflicts = [{ ids: ["R1", "D3"], why: "they demand opposites" }];
+    const reason = (met: Record<string, boolean>, more: Partial<Assessment>) =>
+      choose(failed(only(["C1"], covered(met, more)))).reason;
+    const spec = "only a changed spec resolves the conflict";
+    const left = "no fix phase can judge what the verifier left out";
+    expect(reason(all, { history, conflicts })).toBe(`${spec}, and ${REWRITE}`);
+    expect(reason(some, { history })).toBe(`${REWRITE}, and ${left}`);
+    expect(reason(some, { history, conflicts })).toBe(
+      `${spec}, ${REWRITE}, and ${left}`,
+    );
+  });
+  it("still repairs an entry that also falls short otherwise, and what else is open", () => {
+    const history = [trailer(["C1", "R1"], SHA)];
+    // Without the mark the entry has a gap of its own.
+    const both = failed(
+      only(["R1"], covered({ ...all, C1: false, R2: false }, { history })),
+    );
+    expect(both.gaps.map((g) => g.id)).toEqual(["R2", "C1"]);
+    expect(choose(both, none)).toMatchObject({
+      option: "fix",
+      open: ["R2", "C1"],
+    });
+    expect([...brokenByHistory(both)]).toEqual(["R1"]);
+    // The mark alone excuses nothing: the fault has to be named.
+    const unnamed = failed(only(["C1"], covered(all)));
+    expect(unnamed.gaps.map((g) => g.id)).toEqual(["C1"]);
+    // Nor does it for an entry that another judgment has short.
+    const twice = only(["C1"], covered(all, { history }));
+    twice.coverage.push({
+      ...{ briefId: "C1", met: false, evidence: "writes c", by: "reading" },
+    });
+    expect(failed(twice).gaps).toMatchObject([{ id: "C1", why: "writes c" }]);
+    // What a blocker says is a gap, and a red check is red.
+    const blocked = covered(all, {
+      history,
+      blockers: [{ briefId: "C1", problem: "x", by: "reading" }],
+    });
+    expect(failed(blocked).gaps.map((g) => g.id)).toEqual(["C1"]);
+    expect(choose(failed(covered(all, { history }), ["A2"]))).toMatchObject({
+      option: "fix",
+      open: ["check A2"],
+    });
+  });
+  it("has no fix phase for a check that is red for the commits alone, and copies it into none", () => {
+    const fault = { ...trailer(["outcome"], SHA), checks: ["A2", "A1", "X"] };
+    const history = [fault];
+    const failure = failed(covered(all, { history }), ["A2"]);
+    // It is red all the same; what did not fail here is not named for it.
+    expect(failure.regressions).toEqual(["A2"]);
+    expect(failure.history[0].checks).toEqual(["A2"]);
+    expect(failureLine(failure)).toMatch(/^check A2; outcome: /);
+    expect(choose(failure)).toEqual({ option: "unverified", reason: REWRITE });
+    // One that was accepted is no regression, and nothing to excuse.
+    const known = verifyFailure(
+      [{ id: "A2", ok: false, detail: "" }],
+      covered(all, { history }),
+      new Map([["A2", "known"]]),
+      spec,
+    );
+    expect(known.history[0].checks).toEqual([]);
+    // Another red check is repaired, and a gap that A2 would prove is proven otherwise.
+    const more = failed(covered({ ...all, G2: false }, { history }), [
+      ...["A1", "A2", "final"],
+    ]);
+    const only = { ...more, history: [{ ...more.history[0], checks: ["A2"] }] };
+    expect(choose(only)).toMatchObject({
+      option: "fix",
+      open: ["check A1", "check final", "G2"],
+    });
+    const proof = (excused: string[]) =>
+      fixPhase(
+        plan,
+        "P2",
+        { failing: [], gaps: more.gaps },
+        commands,
+        spec,
+        new Set(),
+        new Set(excused.map((id) => `check ${id}`)),
+      ).acceptance.map((c) => c.id);
+    expect(proof([])).toEqual(["P3-A2"]);
+    expect(proof(["A2"])).toEqual(["P3-final"]);
+    expect(proof(["A2", "final"])).toEqual(["P3-A1"]);
+    expect(proof(["A1", "A2", "final"])).toEqual([]);
+  });
+  it("cites nothing in a fix phase that only the commits break, and proves it all the same", () => {
+    const history = [trailer(["R1", "D1", "G1"], SHA)];
+    const failure = failed(
+      only(["R1", "G1"], covered({ ...all, R2: false }, { history })),
+    );
+    const phases = plan.phases.map((p) =>
+      p.id === "P2"
+        ? { ...p, requirements: ["R1", "R2"], decisions: ["D1", "D3"] }
+        : p,
+    );
+    const fix = fixPhase(
+      { ...plan, phases },
+      "P2",
+      { failing: [], gaps: failure.gaps },
+      commands,
+      { requirements, design },
+      disputedItems(failure, phases),
+      brokenByHistory(failure),
+    );
+    expect(fix).toMatchObject({
+      title: "Fix R2 after P2",
+      requirements: ["R2"],
+      decisions: ["D3"],
+      design: ["G2"],
+      acceptance: [{ id: "P3-A2" }],
+    });
+    expect(fix.goal).not.toContain("trailer");
+  });
+  it("takes from a second inspection what the commits break of what it was asked for", () => {
+    const { C1: _c, G2: _g, ...judged } = all;
+    const first = covered(judged, { history: [trailer(["C1"], "a1")] });
+    const rest = only(
+      ["C1"],
+      covered(
+        { C1: false, G2: true },
+        {
+          history: [
+            trailer(["C1"], "a1"),
+            { ...trailer(["C1"], "b2"), checks: ["A1"] },
+            trailer(["C1", "R1"], "c3"),
+            trailer(["R1"], "d4"),
+          ],
+        },
+      ),
+    );
+    const whole = withRest(first, rest, ["C1", "G2"]);
+    expect(whole.history.map((h) => [h.ids, h.commits])).toEqual([
+      [["C1"], ["a1"]],
+      [["C1"], ["b2"]],
+      [["C1"], ["c3"]],
+    ]);
+    expect(failed(whole).gaps).toEqual([]);
+    // It excuses no check that the first one did not.
+    expect(failed(whole, ["A1"]).history.flatMap((h) => h.checks)).toEqual([]);
+  });
   it("takes whatever else was judged and is not met for a gap", () => {
     const failure = failed(covered({ ...all, D2: false, D1: true }));
     expect(failure.gaps).toEqual([
@@ -728,6 +919,8 @@ describe("what a final acceptance found", () => {
     expect(minor(covered(all, blocked))).toEqual(["G1"]);
     const torn = { ...said, conflicts: [{ ids: ["G1", "D1"], why: "x" }] };
     expect(minor(covered(all, torn))).toEqual(["R2"]);
+    const broken = { ...said, history: [trailer(["G1"], SHA)] };
+    expect(minor(covered(all, broken))).toEqual(["R2"]);
     // A constraint is an entry as the others are.
     expect(minor(covered(all, { differences: [difference("C1")] }))).toEqual([
       "C1",
@@ -2806,7 +2999,12 @@ describe("LoopExecutor", () => {
                     ...{ briefId, evidence, met: false, by: "reading" },
                   })),
                 ],
-                ...{ differences: [], conflicts: [], blockers: [] },
+                ...{
+                  differences: [],
+                  conflicts: [],
+                  history: [],
+                  blockers: [],
+                },
               }
             : undefined,
       });
@@ -6716,6 +6914,102 @@ describe("LoopExecutor", () => {
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
     await run(s);
     expect(calls("verify")[1].prompt).toContain("D1 replaces G7");
+  });
+
+  const fault = {
+    ids: ["C1"],
+    problem: "the message names a tool as an author, which AGENTS.md forbids.",
+    commits: [SHA, "c".repeat(40)],
+  };
+  it("adds no fix phase for what is wrong in the commits, and tells the user what it takes", async () => {
+    const { agent, calls } = scripted({
+      ...{ unmet: ["C1"], onlyHistory: ["C1"], history: [fault] },
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    expect(outcome.reason).toContain(
+      "No further fix phase: only a rewrite of the branch's history puts right what is wrong in its commits.",
+    );
+    expect(calls("verify")).toHaveLength(1);
+    const line = `C1 (Write nothing outside a.txt and b.txt): the message names a tool as an author, which AGENTS.md forbids. No new commit puts this right, since it is in what is already committed (${SHA}, ${"c".repeat(40)}): it takes a rewrite of the branch's history, which is yours to decide`;
+    expect(loadReport(s.repo, s.key)).toMatchObject({
+      deliverable: { state: "unverified", restorable: true },
+      final: { open: [line], entries: ["C1"] },
+    });
+    expect(report(s)).toContain(`- ${line}`);
+    expect(report(s)).not.toContain("only a changed spec");
+    expect(
+      loadDecisions(s.repo, s.key).filter((d) => d.state === "open"),
+    ).toEqual([]);
+  });
+
+  it("ends with a check that is red for the commits alone, which stays red in the report", async () => {
+    const script: Script = {
+      history: [{ ...fault, ids: ["outcome"], checks: ["e2e"] }],
+    };
+    const { agent, calls } = scripted(script);
+    const s = await setup(agent, { e2e: "false" });
+    const { outcome } = await run(s);
+    expect(calls("verify")).toHaveLength(1);
+    expect(s.plan()?.phases).toHaveLength(2);
+    expect(outcome.reason).toContain("Final acceptance failed: check e2e");
+    expect(outcome.reason).toContain("only a rewrite of the branch's history");
+    const { final, deliverable } = loadReport(s.repo, s.key);
+    expect(deliverable.state).toBe("unverified");
+    expect(final?.checks).toEqual(["e2e"]);
+    expect(final?.open).toEqual([
+      "Check e2e is red",
+      expect.stringMatching(/Red for this alone: e2e$/),
+    ]);
+  });
+
+  it("repairs what else is open first, and ends with the commits as they are", async () => {
+    const script: Script = {
+      ...{ unmet: ["C1", "R2"], onlyHistory: ["C1"], history: [fault] },
+      hook(request, { item }) {
+        if (
+          request.stage === "implement" &&
+          (item as { id: string }).id === "P3"
+        )
+          script.unmet = ["C1"];
+        return undefined;
+      },
+    };
+    const { agent, calls } = scripted(script);
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2", "P3"]);
+    expect(s.state("P3")).toMatchObject({ title: "Fix R2 after P2" });
+    expect(s.state("P3")?.goal).not.toContain("author");
+    expect(s.state("P4")).toBeUndefined();
+    expect(calls("verify")).toHaveLength(2);
+    expect(outcome.reason).toContain("only a rewrite of the branch's history");
+    expect(loadReport(s.repo, s.key).final?.entries).toEqual(["C1"]);
+  });
+
+  it("settles once what is wrong in the commits after it was cut off, from the same answer", async () => {
+    const { agent, calls } = scripted({
+      ...{ unmet: ["C1"], onlyHistory: ["C1"], history: [fault] },
+    });
+    const s = await setup(agent);
+    const spy = vi
+      .spyOn(objectiveStore, "settleFinalAcceptance")
+      .mockImplementation(() => {
+        throw new Error("gone");
+      });
+    try {
+      expect((await run(s)).outcome.reason).toBe("gone");
+    } finally {
+      spy.mockRestore();
+    }
+    const { outcome } = await run(s, { resume: true });
+    expect(outcome.reason).toContain("only a rewrite of the branch's history");
+    expect(calls("verify")).toHaveLength(1);
+    expect(settled(s)).toHaveLength(1);
+    expect(finals(s)).toHaveLength(1);
+    expect(s.plan()?.phases).toHaveLength(2);
+    expect(loadReport(s.repo, s.key).final?.open).toHaveLength(1);
   });
 
   it("fails nothing for what is met in another way than the spec says, and lists it with the reason", async () => {

@@ -354,6 +354,12 @@ export const verificationSchema = Type.Object(
         met: Type.Boolean(),
         evidence: text,
         by: foundBy,
+        onlyHistory: Type.Optional(
+          Type.Boolean({
+            description:
+              "Only for an entry that is not met: true when `history` names it and nothing else keeps it from being met. Left out when the delivery itself falls short there too, which `evidence` then says.",
+          }),
+        ),
       }),
       {
         description:
@@ -379,6 +385,23 @@ export const verificationSchema = Type.Object(
       {
         description:
           "What no change of the code resolves, only another spec: entries (R*, G*, C*, D*) that contradict each other, or one that cannot be met. `ids` names them all.",
+      },
+    ),
+    history: Type.Array(
+      Type.Object({
+        ids: Type.Array(identifier, { minItems: 1 }),
+        problem: text,
+        commits: Type.Array(text, { minItems: 1 }),
+        checks: Type.Optional(
+          Type.Array(identifier, {
+            description:
+              "The ids of the failed checks in the request that fail for this fault alone, as a commit linter does. Every one of them, and none that a new commit could make pass. Left out when there is none.",
+          }),
+        ),
+      }),
+      {
+        description:
+          "What is wrong in the commits that are there and that no new commit can put right, only a rewrite of the branch's history: a commit message that breaks a rule, or something that may be in no commit at all. `ids` are the entries it breaks (`outcome` when it is none of them), `problem` what is wrong, `commits` the hash of each commit that has it. Never what a new commit can change. Empty when there is none.",
       },
     ),
     blockers: Type.Array(

@@ -2198,7 +2198,8 @@ function phaseWorkflow(run: PhaseRun) {
  * 9: the inspector of a final acceptance judges the constraints too, each
  * under its id, and what it left out is asked for once more. The answer of a
  * generation 8 one has no word on a constraint that it did not find broken,
- * which here would read as never judged.
+ * which here would read as never judged. It also tells apart what only a
+ * rewrite of the branch's commits puts right.
  */
 const GENERATION = 9;
 /**
@@ -2445,6 +2446,18 @@ export interface VerifyFailure {
   /** What only another spec resolves: the entries concerned, and why. */
   conflicts: Array<{ ids: string[]; why: string }>;
   /**
+   * What is wrong in the branch's commits, which no new one puts right: the
+   * entries concerned with what each asks for, the problem, and the commits.
+   */
+  history: Array<{
+    ids: string[];
+    entries: string;
+    problem: string;
+    commits: string[];
+    /** Those of `regressions` that are red for it alone. */
+    checks: string[];
+  }>;
+  /**
    * The entries that nobody judged: the verifier left them out, and again as
    * it was asked for them alone. No gap, since nothing says that anything is
    * missing there, and no pass. No fix phase can do anything about it.
@@ -2453,6 +2466,9 @@ export interface VerifyFailure {
 }
 type Assessment = Static<typeof verificationSchema>;
 type Conflict = Assessment["conflicts"][number];
+/** Whether two lists name the same, in whatever order. */
+const sameNames = (a: readonly string[], b: readonly string[]) =>
+  [...new Set(a)].sort().join() === [...new Set(b)].sort().join();
 /** Those of `ids` that `assessment` has no verdict on, met or not. */
 export const leftOut = (
   assessment: Assessment,
@@ -2472,8 +2488,7 @@ export function withRest(
 ): Assessment {
   const about = ({ briefId }: { briefId: string }) => asked.includes(briefId);
   const same = (a: Conflict, b: Conflict) =>
-    a.why === b.why &&
-    [...new Set(a.ids)].sort().join() === [...new Set(b.ids)].sort().join();
+    a.why === b.why && sameNames(a.ids, b.ids);
   return {
     coverage: [...first.coverage, ...rest.coverage.filter(about)],
     differences: [...first.differences, ...rest.differences.filter(about)],
@@ -2485,6 +2500,24 @@ export function withRest(
           c.ids.some((id) => asked.includes(id)) &&
           !first.conflicts.some((known) => same(known, c)),
       ),
+    ],
+    // A fault stands by itself for each entry it breaks, so one that the
+    // first inspection judged is not broken by the word of the second. Nor does
+    // the second excuse a red check: that is no entry it was asked for, and the
+    // first had every check before it.
+    history: [
+      ...first.history,
+      ...rest.history.flatMap((fault) => {
+        const ids = fault.ids.filter((id) => asked.includes(id));
+        const known = first.history.some(
+          (h) =>
+            h.problem === fault.problem &&
+            sameNames(h.ids, ids) &&
+            sameNames(h.commits, fault.commits),
+        );
+        const { checks: _, ...told } = fault;
+        return ids.length && !known ? [{ ...told, ids }] : [];
+      }),
     ],
     blockers: [...first.blockers, ...rest.blockers.filter(about)],
   };
@@ -2509,9 +2542,18 @@ export function verifyFailure(
     .map((c) => c.id);
   const asking = (e: { text?: string }) =>
     e.text ? { asks: clip(e.text.replace(/\s+/g, " "), 80) } : {};
+  // Broken by nothing but the commits that are there: that is in `history`,
+  // and no gap, since nothing that is built now can close it. Only where the
+  // verifier says so and names the fault.
+  const faulted = new Set(assessment.history.flatMap((h) => h.ids));
   // Met by every judgment of it: two that disagree is not met.
   const unmet = (id: string, text: string): Gap[] => {
-    const short = assessment.coverage.filter((c) => c.briefId === id && !c.met);
+    const short = assessment.coverage.filter(
+      (c) =>
+        c.briefId === id &&
+        !c.met &&
+        !(c.onlyHistory && faulted.has(c.briefId)),
+    );
     if (!short.length) return [];
     return [
       {
@@ -2524,6 +2566,11 @@ export function verifyFailure(
   };
   const entries = [...requirements, ...design, ...constraints].map((e) => e.id);
   const missing = new Set(leftOut(assessment, entries));
+  const named: Gap[] = [
+    ...requirements.map((r) => ({ id: r.id, text: r.id, ...asking(r) })),
+    ...design.map((g) => ({ id: g.id, text: `${g.id} ${g.title}` })),
+    ...constraints.map((c) => ({ id: c.id, text: c.id, ...asking(c) })),
+  ];
   // Whatever else was judged and is not met: a decision.
   const others = new Set(
     assessment.coverage
@@ -2556,25 +2603,33 @@ export function verifyFailure(
         })),
     ],
     conflicts: assessment.conflicts,
-    unjudged: [
-      ...requirements.map((r) => ({ id: r.id, text: r.id, ...asking(r) })),
-      ...design.map((g) => ({ id: g.id, text: `${g.id} ${g.title}` })),
-      ...constraints.map((c) => ({ id: c.id, text: c.id, ...asking(c) })),
-    ].filter((e) => missing.has(e.id)),
+    history: assessment.history.map(({ ids, problem, commits, checks }) => ({
+      ids,
+      entries: ids
+        .map((id) => named.find((e) => e.id === id) ?? { id, text: id })
+        .map(gapLine)
+        .join(", "),
+      // Put into a sentence of ours.
+      problem: problem.trim().replace(/\.$/, ""),
+      commits: [...new Set(commits)],
+      // One that is not red here, or that is accepted, is none of it.
+      checks: regressions.filter((id) => checks?.includes(id)),
+    })),
+    unjudged: named.filter((e) => missing.has(e.id)),
   };
 }
 /**
  * The differences that cost nobody anything, for the report. One of an entry
- * that is a gap, in a conflict or not judged is none, whatever is said to be
- * lost.
+ * that is a gap, in a conflict, broken by the history or not judged is none,
+ * whatever is said to be lost.
  */
 export function minorDifferences(
   assessment: Assessment,
-  { gaps, conflicts, unjudged }: VerifyFailure,
+  { gaps, conflicts, history, unjudged }: VerifyFailure,
 ): FinalFindings["minor"] {
   const open = new Set([
     ...[...gaps, ...unjudged].map((g) => g.id),
-    ...conflicts.flatMap((c) => c.ids),
+    ...[...conflicts, ...history].flatMap((c) => c.ids),
   ]);
   return assessment.differences
     .filter((d) => !open.has(d.briefId))
@@ -2589,6 +2644,22 @@ const conflictLine = ({ ids, why }: VerifyFailure["conflicts"][number]) =>
 /** A gap with what the entry asks for, since the user knows none by its id. */
 const gapLine = ({ text, asks }: Gap): string =>
   asks ? `${text} (${asks})` : text;
+/** A commit as it is shown: a whole hash is cut, whatever else is named is not. */
+const shownCommit = (commit: string) =>
+  /^[0-9a-f]{8,}$/.test(commit) ? commit.slice(0, 7) : commit;
+/** A fault of the commits in a line; more than three commits are a count with an example. */
+const historyLine = ({
+  entries,
+  problem,
+  commits,
+}: VerifyFailure["history"][number]): string => {
+  const [first, ...more] = commits.map(shownCommit);
+  const where =
+    more.length > 2
+      ? `commit ${first} and ${more.length} more`
+      : `commit${more.length ? "s" : ""} ${[first, ...more].join(", ")}`;
+  return `${entries}: ${problem} (in ${where})`;
+};
 /** The entries nobody judged, by id: more than three are a count with an example. */
 const unjudgedLine = (unjudged: readonly Gap[]): string =>
   unjudged.length > 3
@@ -2596,12 +2667,14 @@ const unjudgedLine = (unjudged: readonly Gap[]): string =>
     : `not judged: ${unjudged.map((g) => g.id).join(", ")}`;
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
-  const { regressions, uncompared, gaps, conflicts, unjudged } = failure;
+  const { regressions, uncompared, gaps, conflicts, history, unjudged } =
+    failure;
   return [
     ...regressions.map((id) => `check ${id}`),
     ...(uncompared ? [uncompared] : []),
     ...gaps.map(gapLine),
     ...conflicts.map(conflictLine),
+    ...history.map(historyLine),
     ...(unjudged.length ? [unjudgedLine(unjudged)] : []),
   ].join("; ");
 }
@@ -2615,6 +2688,10 @@ const openItems = (failure: VerifyFailure): string[] => [
   ),
   ...failure.conflicts.map(
     (c) => `${conflictLine(c)} (only a changed spec resolves it)`,
+  ),
+  ...failure.history.map(
+    (h) =>
+      `${h.entries}: ${h.problem}. No new commit puts this right, since it is in what is already committed (${h.commits.join(", ")}): it takes a rewrite of the branch's history, which is yours to decide${h.checks.length ? `. Red for this alone: ${h.checks.join(", ")}` : ""}`,
   ),
   ...failure.unjudged.map(
     (g) =>
@@ -2672,10 +2749,42 @@ export function disputedItems(
       .flatMap((p) => p.acceptance.map((c) => checkItem(c.id))),
   ]);
 }
+/**
+ * What nothing breaks but the commits that are there, as `finalChoice` names
+ * what is open: entries, and the checks that are red for that alone.
+ */
+export function brokenByHistory({
+  gaps,
+  history,
+}: VerifyFailure): ReadonlySet<string> {
+  const short = new Set(gaps.map((g) => g.id));
+  return new Set([
+    ...history.flatMap((h) => h.ids).filter((id) => !short.has(id)),
+    ...history.flatMap((h) => h.checks.map(checkItem)),
+  ]);
+}
 const realizes = (phase: Phase, entries: ReadonlySet<string>) =>
   [...phase.requirements, ...phase.design, ...phase.decisions].some((e) =>
     entries.has(e),
   );
+/** Why no fix phase can do anything about a failure of which nothing is repairable. */
+function beyondRepair({ conflicts, history, unjudged }: VerifyFailure): string {
+  const why = [
+    ...(history.length
+      ? [
+          "only a rewrite of the branch's history puts right what is wrong in its commits",
+        ]
+      : []),
+    ...(unjudged.length
+      ? ["no fix phase can judge what the verifier left out"]
+      : []),
+  ];
+  if (!why.length) return "only a changed spec resolves what is open";
+  if (conflicts.length)
+    why.unshift("only a changed spec resolves the conflict");
+  const last = why.pop();
+  return why.length ? `${why.join(", ")}, and ${last}` : String(last);
+}
 /** What the build does about a failed final acceptance, and why. */
 export type FinalChoice = { reason: string } & (
   | { option: "fix"; open: string[] }
@@ -2690,6 +2799,8 @@ export type FinalChoice = { reason: string } & (
  * Finished it is when all that is open:
  * - only another spec resolves: a fix phase would have to pick a side, so
  *   nothing in dispute (`disputedItems`) goes into one, and the rest does;
+ * - only a rewrite of the branch's commits puts right: no phase may do that,
+ *   so what is wrong with nothing else goes into none (`brokenByHistory`);
  * - nobody judged: there is nothing in it to repair, only to look at again;
  * - was handed to a fix phase that this build built, and is open still. That
  *   goes by the ids of the checks, requirements and design points, never by
@@ -2703,24 +2814,18 @@ export function finalChoice(
   { added, tried }: ReturnType<typeof fixesSoFar>,
   refusal: (open: string[]) => string | undefined,
 ): FinalChoice {
+  const committed = brokenByHistory(failure);
   const repairable = [
     ...new Set([
       ...failure.regressions.map(checkItem),
       ...failure.gaps.map((g) => g.id),
     ]),
-  ].filter((item) => !disputed.has(item));
+  ].filter((item) => !disputed.has(item) && !committed.has(item));
   const finish = (reason: string): FinalChoice => ({
     option: "unverified",
     reason,
   });
-  if (!repairable.length)
-    return finish(
-      !failure.unjudged.length
-        ? "only a changed spec resolves what is open"
-        : failure.conflicts.length
-          ? "only a changed spec resolves the conflict, and no fix phase can judge what the verifier left out"
-          : "no fix phase can judge what the verifier left out",
-    );
+  if (!repairable.length) return finish(beyondRepair(failure));
   const open = repairable.filter((id) => !tried.includes(id));
   if (!open.length)
     return finish(
@@ -2761,7 +2866,8 @@ function lastDone(
  * the phases behind all of it did, bound by the design points they cite that
  * the spec still has: one that nobody judged binds there as one that is met
  * does, and asks for no repair. Of what is `disputed` it cites and proves nothing, and
- * it is told to leave that alone.
+ * it is told to leave that alone. Nor does it cite or prove what only the commits that
+ * are there break (`committed`), which nobody could repair or make pass in it.
  */
 export function fixPhase(
   plan: InstalledPlan,
@@ -2773,6 +2879,7 @@ export function fixPhase(
     design: readonly { id: string }[];
   },
   disputed: ReadonlySet<string>,
+  committed: ReadonlySet<string> = new Set(),
 ): AdHocPhase {
   const id = nextPhaseId(plan);
   const ids = failing.map((c) => c.id);
@@ -2786,15 +2893,23 @@ export function fixPhase(
     ...ids,
     ...realizing.flatMap((p) => p.acceptance.map((c) => c.id)),
   ]);
-  const chosen = commands.filter(
-    (c) => proving.has(c.id) && !disputed.has(checkItem(c.id)),
-  );
   const last = plan.finalAcceptance.map((c) => c.id);
+  const passable = commands.filter((c) => !committed.has(checkItem(c.id)));
+  // For want of a better one, whatever can pass: a phase has some check.
+  const chosen =
+    [
+      passable.filter(
+        (c) => proving.has(c.id) && !disputed.has(checkItem(c.id)),
+      ),
+      passable.filter((c) => last.includes(c.id)),
+      passable.filter((c) => !disputed.has(checkItem(c.id))),
+    ].find((some) => some.length) ?? [];
   const torn = [...disputed].filter((item) => !item.startsWith(checkItem("")));
   const flat = (value: string) => value.trim().replace(/\s+/g, " ");
+  const leaves = (e: string) => disputed.has(e) || committed.has(e);
   const cited = (known: readonly { id: string }[], more: string[]) =>
     [...new Set([...more, ...entries])].filter(
-      (e) => known.some((k) => k.id === e) && !disputed.has(e),
+      (e) => known.some((k) => k.id === e) && !leaves(e),
     );
   // Every gap says what it is, whole, since nothing else tells the implementer,
   // and what is missing is often the end of what the verifier saw. What the
@@ -2836,16 +2951,16 @@ export function fixPhase(
       : room > 0
         ? `${found} ${clip(output, room)}`
         : `${found} What the checks wrote is left out here: run them.`,
-    acceptance: (chosen.length
-      ? chosen
-      : commands.filter((c) => last.includes(c.id))
-    ).map((c) => ({ ...c, id: `${id}-${c.id}`.slice(0, 100) })),
+    acceptance: chosen.map((c) => ({
+      ...c,
+      id: `${id}-${c.id}`.slice(0, 100),
+    })),
     requirements: cited(
       spec.requirements,
       owners.flatMap((p) => p.requirements),
     ),
     decisions: [...new Set(owners.flatMap((p) => p.decisions))].filter(
-      (e) => !disputed.has(e),
+      (e) => !leaves(e),
     ),
     design: cited(
       spec.design,
@@ -4674,6 +4789,7 @@ export class LoopExecutor {
             ...new Set([
               ...failure.gaps.map((g) => g.id),
               ...failure.conflicts.flatMap((c) => c.ids),
+              ...failure.history.flatMap((h) => h.ids),
               ...failure.unjudged.map((g) => g.id),
             ]),
           ],
@@ -4727,9 +4843,14 @@ export class LoopExecutor {
             finalCommands(manifest.options, plan, notRun),
             judged.objective,
             disputed,
+            brokenByHistory(failure),
           );
-        const refusal = (open: readonly string[]) =>
-          adHocRefusal(judged, phaseFor(open), new Set(), "verify");
+        const refusal = (open: readonly string[]) => {
+          const phase = phaseFor(open);
+          return phase.acceptance.length
+            ? adHocRefusal(judged, phase, new Set(), "verify")
+            : "no check that can pass is left to prove it with";
+        };
         const decideNow = (): FinalMade => {
           const choice = finalChoice(
             failure,

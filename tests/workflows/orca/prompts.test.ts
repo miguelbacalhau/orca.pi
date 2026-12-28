@@ -356,6 +356,13 @@ describe("agent instructions", () => {
     expect(verify).toContain("Each constraint (C*) has a coverage entry");
     expect(verify).toContain("every R*, G* and C* has its entry");
     expect(verify).toContain("When the request has `judge`");
+    // What only a rewrite of the commits puts right, and nothing else.
+    expect(verify).toContain("no new commit can put right");
+    expect(verify).toContain(
+      "whether one more commit on top could put it right",
+    );
+    expect(verify).toContain("Set `onlyHistory` on its `coverage` entry");
+    expect(verify).toContain("goes into its `checks` by the check's id");
     expect(verify).toContain("give a verdict on no other");
   });
 

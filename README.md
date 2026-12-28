@@ -1408,6 +1408,10 @@ When it fails:
 - Then it finishes, and the deliverable is unverified. The report lists all that is open.
 - A conflict that only another spec resolves gets no fix phase, and neither does a red check of a phase
   that realizes an entry in the conflict. The rest is still repaired first.
+- A fault in the commits themselves, such as a commit message that breaks one of your rules, gets no
+  fix phase either: no new commit changes one that is there, and Orca rewrites none. Neither does a
+  check that is red for that alone, such as a commit linter. The report says
+  what is wrong and in which commits. Whether to rewrite the branch's history is yours to decide.
 - An entry that both inspections left out is reported as not judged. The deliverable is then
   unverified, and no fix phase is added for it, since there is nothing in it to repair. `/obj start`
   verifies again.
