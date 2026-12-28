@@ -114,6 +114,13 @@ describe("what a proposal undoes of checks that were edited", () => {
     expect(undone([a, b], [a], [a, spaced])).toEqual([
       { how: "back", check: spaced },
     ]);
+    // Also beside another check with its line, which stays as it is, and not
+    // when that one alone goes on under another name.
+    const twin = check("twin", `${b.run}\n`);
+    expect(undone([a, b, twin], [a, twin], [a, twin, renamed])).toEqual([
+      { how: "back", check: renamed },
+    ]);
+    expect(undone([a, b, twin], [a, twin], [a, renamed])).toEqual([]);
     // Under the name of one that is there too.
     const taken = { ...a, run: b.run };
     expect(undone([a, b], [a], [taken])).toEqual([

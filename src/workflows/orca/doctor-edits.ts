@@ -282,14 +282,25 @@ function broughtBack(
   next: readonly RepoCheck[],
 ): RepoCheck[] {
   const there = new Set(installed.map(({ id }) => id));
-  const lines = new Set(installed.map(({ run }) => run.trim()));
+  const sameLine = (a: RepoCheck, b: RepoCheck) =>
+    a.run.trim() === b.run.trim();
+  const goesOn = (one: RepoCheck, list: readonly RepoCheck[]) =>
+    list.some((other) => other.id === one.id && sameLine(other, one));
   // Under another name it is the same check by the line it runs, be that the
-  // name of a check that is there.
-  return next.filter(({ id, run }) =>
+  // name of a check that is there. One that is there may have another name
+  // too, so each of those accounts for one proposed with its line and no more.
+  const renamed = installed.filter((one) => !goesOn(one, next));
+  const more = next.filter((check) => {
+    if (goesOn(check, installed)) return false;
+    const was = renamed.findIndex((one) => sameLine(one, check));
+    if (was !== -1) renamed.splice(was, 1);
+    return was === -1;
+  });
+  return next.filter((check) =>
     removed.some(
       (one) =>
-        (one.id === id && !there.has(id)) ||
-        (one.run.trim() === run.trim() && !lines.has(run.trim())),
+        (one.id === check.id && !there.has(check.id)) ||
+        (sameLine(one, check) && more.includes(check)),
     ),
   );
 }
