@@ -84,6 +84,13 @@ import { commitFile, git } from "../../core/worktree/fixture.ts";
 import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 
+// A pass asks git dozens of times: not through the gate. What is told here of
+// processes is about scripts and checks, which go through it.
+vi.mock("../../../src/core/execution/api.ts", async (original) => {
+  const { gitUngated } = await import("../../core/execution/ungated.ts");
+  return gitUngated(await original());
+});
+
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();

@@ -45,6 +45,13 @@ import { commitFile, git } from "../../core/worktree/fixture.ts";
 import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 
+// A pass asks git dozens of times, and none of these tests is about who owns
+// a process: git runs without the gate, the scripts and checks through it.
+vi.mock("../../../src/core/execution/api.ts", async (original) => {
+  const { gitUngated } = await import("../../core/execution/ungated.ts");
+  return gitUngated(await original());
+});
+
 /**
  * What a pass does with an installed script and installed checks that are
  * only out of date, and with what the user changed in either.
