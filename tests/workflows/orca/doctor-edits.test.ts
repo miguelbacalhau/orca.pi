@@ -273,6 +273,17 @@ describe("the edits that outlive an install", () => {
     // Approved away: the removed one by its name or by its line.
     for (const back of [b, check("again", b.run), check("again", `${b.run}\n`)])
       expect(checksCarried(edits, is, [a, back])).toEqual({});
+    // One that returns is one removal undone, of several with its line, and
+    // its own rather than the first.
+    const [one, two, twin] = ["one", "two", "twin"].map((id) => check(id, "x"));
+    const both = checkEdits([one, two, twin], [twin]);
+    for (const [back, gone] of [
+      [one, two],
+      [two, one],
+    ])
+      expect(checksCarried(both, [twin], [twin, back])).toEqual({
+        checks: { added: [], removed: [gone], changed: [] },
+      });
     // Not touched since, they are known as before, and one that was put back
     // or taken out by hand as what was done to it last.
     expect(editsAfter(carried, checkEdits(is, is))).toEqual(carried);

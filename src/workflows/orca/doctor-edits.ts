@@ -275,12 +275,12 @@ function undoneLines(
   };
 }
 
-/** Those of `next` that the user had removed. */
+/** Those of `next` that the user had removed, each with the one removal it undoes. */
 function broughtBack(
   { removed }: Pick<CheckEdits, "removed">,
   installed: readonly RepoCheck[],
   next: readonly RepoCheck[],
-): RepoCheck[] {
+): { check: RepoCheck; removal: RepoCheck }[] {
   const there = new Set(installed.map(({ id }) => id));
   const sameLine = (a: RepoCheck, b: RepoCheck) =>
     a.run.trim() === b.run.trim();
@@ -296,13 +296,21 @@ function broughtBack(
     if (was !== -1) renamed.splice(was, 1);
     return was === -1;
   });
-  return next.filter((check) =>
-    removed.some(
-      (one) =>
-        (one.id === check.id && !there.has(check.id)) ||
-        (sameLine(one, check) && more.includes(check)),
-    ),
-  );
+  // By its name first, so that one that returns under another name is never
+  // taken for one that returns under its own.
+  const left = [...removed];
+  const undoes = new Map<RepoCheck, RepoCheck>();
+  const match = (check: RepoCheck, is: (one: RepoCheck) => boolean) => {
+    const at = undoes.has(check) ? -1 : left.findIndex(is);
+    if (at !== -1) undoes.set(check, left.splice(at, 1)[0]);
+  };
+  for (const check of next)
+    if (!there.has(check.id)) match(check, (one) => one.id === check.id);
+  for (const check of more) match(check, (one) => sameLine(one, check));
+  return next.flatMap((check) => {
+    const removal = undoes.get(check);
+    return removal ? [{ check, removal }] : [];
+  });
 }
 
 /** The checks of the user's `edits` to `installed` that `next` undoes. */
@@ -313,7 +321,7 @@ function undoneChecks(
 ): UndoneCheck[] {
   const there = new Set(installed.map(({ id }) => id));
   const fresh = next.filter(({ id }) => !there.has(id));
-  const back = broughtBack(edits, installed, next);
+  const back = broughtBack(edits, installed, next).map(({ check }) => check);
   const theirs = [...edits.added, ...edits.changed.map(({ to }) => to)];
   return [
     ...back.map((check) => ({ how: "back" as const, check })),
@@ -398,8 +406,9 @@ export function checksCarried(
   const stays = (check: RepoCheck) => next.some((one) => sameCheck(one, check));
   const added = edits.added.filter(stays);
   const changed = edits.changed.filter(({ to }) => stays(to));
+  const back = broughtBack(edits, installed, next);
   const removed = edits.removed.filter(
-    (one) => broughtBack({ removed: [one] }, installed, next).length === 0,
+    (one) => !back.some(({ removal }) => removal === one),
   );
   return added.length + changed.length + removed.length === 0
     ? {}
