@@ -655,9 +655,9 @@ export async function directoryDigests(
     .filter((entry) => entry !== "");
   const nameOf = (entry: string) => entry.slice(entry.indexOf("\t") + 1);
   for (const directory of paths) {
-    const inside = entries.filter((entry) =>
-      nameOf(entry).startsWith(`${directory}/`),
-    );
+    // As it was named, which may be with a slash at its end.
+    const prefix = `${directory.replace(/\/+$/, "")}/`;
+    const inside = entries.filter((entry) => nameOf(entry).startsWith(prefix));
     if (inside.length === 0) continue;
     const rest = inside.filter((entry) => !isMarkdown(nameOf(entry)));
     found.set(

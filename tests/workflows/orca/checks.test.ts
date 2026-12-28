@@ -137,11 +137,12 @@ describe(".orca/checks.json", () => {
     commitFile(bare.main, "README.md", "one\n");
     commitFile(bare.main, "tools/run", "one\n");
     const file = await installChecks(exec, bare.root, checks, {
-      sources: ["package.json", "README.md", "tools"],
+      sources: ["package.json", "README.md", "tools", "tools/"],
     });
-    expect(Object.keys(file.provenance.sources)).toEqual([
+    expect(Object.keys(file.provenance.sources).sort()).toEqual([
       "package.json",
       "tools",
+      "tools/",
     ]);
     const status = () => checksStatus(exec, bare.root);
     // The first Markdown of a directory, more of it, and the last that goes.
@@ -156,7 +157,10 @@ describe(".orca/checks.json", () => {
     // dismissed warning.
     commitFile(bare.main, "tools/run", "two\n");
     const drifted = await status();
-    expect(drifted).toMatchObject({ state: "drifted", changed: ["tools"] });
+    expect(drifted).toMatchObject({
+      state: "drifted",
+      changed: ["tools", "tools/"],
+    });
     commitFile(bare.main, "tools/more.md", "one\n");
     expect(await status()).toEqual(drifted);
     commitFile(bare.main, "tools/run", "three\n");
