@@ -994,7 +994,8 @@ are said to the objective itself: go in first, or
     opened, the state of the setup, the checks and the secrets and which Orca answers. Of
     many saved reports it names the newest: the view has them all.
   - `/health setup` works out the setup script and the checks anew, also when nothing is
-    wrong. See [Worktree provisioning and checks](#worktree-provisioning-and-checks).
+    wrong. A setup script that is only out of date, or that nobody stamped, is tested first
+    and kept as it is when it still works. See [Worktree provisioning and checks](#worktree-provisioning-and-checks).
   - `/health fix <id>` runs the fix of that item. A report's id may be shortened while it
     names one.
   - `/health done <id>`, `dismiss <id>` and `reopen <id>` record what you decided.
@@ -1683,7 +1684,8 @@ repository as it is, and stores nowhere:
 
 - `.orca/checks.json` is missing, does not read, or has no check that gates a phase: no build
   can start. This is the one kind that stops a build, and it is on top.
-- `.orca/checks.json` or `.orca/setup` drifted from what it was derived from.
+- `.orca/checks.json` or `.orca/setup` drifted from what it was derived from. A
+  change of Markdown (`.md`) alone never counts, a README's included.
 - `.orca/setup` is missing, or hand-written, so that nothing can tell when it is stale.
 - A lock of an objective that an Orca from before the owner records left behind.
 
@@ -1727,7 +1729,7 @@ press anything.
 | `d` | mark it done: `/health done <id>` |
 | `x` | hide it: `/health dismiss <id>` |
 | `u` | take that back: `/health reopen <id>` |
-| `s` | work out the setup script and the checks anew: `/health setup`, whatever is listed |
+| `s` | work out the setup script and the checks anew, but for a script that is only out of date and still works: `/health setup`, whatever is listed |
 | `r` | read everything again |
 | `?` | the keys, and which Orca runs |
 | `esc` | back from an item, and from the list, close |
@@ -1805,7 +1807,17 @@ stays while something works in it, a shell of yours too.
 Setup must leave tracked files unchanged and the worktree clean. Run `/health setup`
 when setup or checks drift from their sources; the [health list](#health) says when they do.
 
-`/health setup` has the repository's setup agent work, in a deep pass:
+`/health setup` begins with the script that is there. When it is out of date, or was written by
+hand so that nobody can tell, Orca first runs it in a throwaway worktree at the trunk tip, with the
+command it was tested with last, or else with the installed checks that gate a phase. Final checks
+are never run for this. If it still works it is kept to the byte: only the comment lines at its top,
+which say what it was made from and when it was tested, are written anew, the chat says so, and you
+are asked nothing. With checks that are up to date the pass is over there, without an agent.
+Otherwise the agent works out the checks alone, and says what it finds the script to lack. Checks
+that come out as the installed ones are kept in the same way.
+
+If the script fails, or nothing can tell whether it works, and whenever it is up to date or you said
+what to change, the setup agent works out both, in a deep pass:
 
 1. A read-only agent reads the repository's own evidence: an existing setup script, the
    devcontainer, CI, lockfiles, package scripts, the README.
@@ -1813,6 +1825,18 @@ when setup or checks drift from their sources; the [health list](#health) says w
    repository's build or typecheck, and a clean-tree check, with at most two repair rounds.
 3. Only a verified candidate is offered, as a diff against the installed script. Only your
    approval writes `.orca/setup`, with its provenance header.
+
+Both files are yours to edit, and Orca keeps a copy of what it installed to know what you changed:
+
+- The agent is told of your edits and to keep them, and never to add again what you removed.
+- Orca compares the proposal with them itself. One that would undo an edit says so above
+  everything else, and names each line and each check. It is still yours to approve.
+- For a file that another tool or an older Orca installed, Orca cannot tell what you edited, and
+  says that instead.
+- `/health status` says when a file was edited since it was tested.
+- Before an install replaces either file with another, the old one is copied to
+  `<root>/.orca/pi/doctor/replaced/`, which keeps the newest 10 of each. The opened `Health` row of
+  the install names the copy. Where it cannot be written, nothing is replaced.
 
 The pass never writes into `.orca/secrets/`; its report names the files the install expects.
 
@@ -1845,7 +1869,8 @@ sources the checks came from fingerprinted under `provenance`.
   analysis supports them: in doubt it gives the check none, and its report says so.
 - The approval shows both files, with the checks as a diff against the installed ones, each with
   what it reads, and says that Orca has not verified the paths to be complete. The agent's
-  report says what it based them on. You can approve both files, or either one on its own.
+  report says what it based them on. You can approve both files, or either one on its own. Where
+  the script was kept, it shows the checks alone.
 
 A phase still carries its own acceptance commands.
 

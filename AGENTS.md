@@ -897,6 +897,32 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
   `checks.ts`, the doctor's deep pass, which `/orca init` and a fix reach alike. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
+- A pass first proves an installed script that is `drifted` or `unstamped` (`prove` in
+  `deriveSetup`), and keeps one that works to the byte, only while there is neither a known problem
+  nor an answer of the user's: then, as with a `current` one, the agent is free. The proof goes by
+  the command its `verified:` line has, which is there as JSON to the byte (`recordedCheck`), and
+  which is passed over where it is an installed final check, or else by the installed phase checks;
+  never run a final check for it. A kept file is stamped again at the pass's one commit, under the
+  owner lock and only while it is the one that was read (`assertStill`), and the chat hears of it
+  after. So `setup` is absent from a proposal that has checks alone, and nothing is asked where the
+  checks come out the same (`checksKept`).
+- `installed.ts` alone says what Orca put into `.orca/setup` and `.orca/checks.json`, in a record
+  for each under `.orca/pi/doctor/`: `stamped`, the text that was tested and written last, and
+  `proposed`, the one Orca proposed last, which a new stamp over a user's edit never moves. It
+  counts only while it belongs to the installed file, by the script's whole head or the checks'
+  `provenance`, since an older Orca and the Claude plugin write these files too. Whatever is no
+  sure match is unknown, never "no edits": `edited` of a status is then absent, `proposed` stays
+  absent over a new stamp, and every surface says so. Every install and stamp goes through
+  `recordInstalled`, which drops the record right before the file is replaced and writes it after,
+  so a crash between the two leaves an unknown one. An install that replaces a text with
+  another copies the old one first (`keepReplaced`), and replaces nothing when that fails.
+- What a proposal would undo of the user's edits is worked out by `undoneBy` (`doctor-edits.ts`,
+  pure), from the files and never from what the agent says of it, and is the first thing in the
+  document (`undoneSays`). It refuses nothing. The agent has the edits as `handEdits`.
+- Markdown makes neither file out of date (`isMarkdown` of `core/provision`), in a directory of
+  `derived-from` neither. The header's lines and the fingerprint's algorithm are shared with the
+  Claude plugin, so change neither: Markdown is left out of `derived-from` as it is written, and
+  of an older header as it is read. `proposedAgainst` still counts every file, Markdown too.
 - A check's `paths` are the doctor agent's finding, which the user reviews with the check
   (`renderChecks` says so): nothing proves them complete, and `verifySetup` knows nothing of
   them. They are only validated (`refusedPaths`: `pathsRefusal`, or `checkInputs` at the trunk),
