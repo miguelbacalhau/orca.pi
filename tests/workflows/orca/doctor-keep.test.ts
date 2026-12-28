@@ -596,7 +596,7 @@ describe("a setup script that is only out of date", () => {
       },
     });
     expect(put).toBe(true);
-    expect(f.said().at(-1)?.closed).toMatch(/^The checks still pass/);
+    expect(f.said().at(-1)?.closed).toMatch(/^The checks passed on the commit/);
     expect(readDoctorQuestion(f.repo)?.id).toBe(other.id);
   });
 });
