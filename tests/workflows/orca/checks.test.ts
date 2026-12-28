@@ -97,7 +97,7 @@ describe(".orca/checks.json", () => {
       if (status.state !== "current") throw new Error(status.state);
       return status.edited;
     };
-    const file = await recordInstalled(
+    await recordInstalled(
       bare.root,
       "checks",
       (text) => ({ stamped: text, proposed: text }),
@@ -107,6 +107,9 @@ describe(".orca/checks.json", () => {
           before,
         }),
     );
+    const installed = readChecks(bare.root);
+    if (installed.state !== "valid") throw new Error(installed.state);
+    const { file } = installed;
     expect(await edited()).toBe(false);
     // Laid out otherwise they are the same checks. In another order they are
     // not: they run in it, and one may need what another left.

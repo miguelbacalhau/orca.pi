@@ -243,9 +243,13 @@ export function withdrawDoctorQuestion(repo: Repository, id: string): boolean {
   });
 }
 
+/** What an installed file is told by in `against`. */
+export const digestOf = (content: string | Buffer): string =>
+  createHash("sha256").update(content).digest("hex");
+
 const sha = (file: string): string | null => {
   try {
-    return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    return digestOf(fs.readFileSync(file));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -302,19 +306,19 @@ export async function proposedAgainst(
 }
 
 /**
- * Throws when the installed file `which` is not the one `proposal` was shown
- * against: for right before it is replaced, with nothing awaited after.
+ * Throws when the installed file `which` is not the one of `against`: for
+ * right before it is replaced, with nothing awaited after.
  */
 export function assertDestination(
   root: string,
-  proposal: DoctorProposal,
+  against: DoctorProposal["against"],
   which: "setup" | "checks",
 ): void {
   const [file, name] =
     which === "setup"
       ? [setupFile(root), "the installed setup script (.orca/setup)"]
       : [checksFile(root), "the installed checks (.orca/checks.json)"];
-  if (sha(file) !== proposal.against[which])
+  if (sha(file) !== against[which])
     throw new Error(`${name} changed while the proposal was installed`);
 }
 

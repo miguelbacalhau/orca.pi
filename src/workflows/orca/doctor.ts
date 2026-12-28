@@ -82,6 +82,7 @@ import {
   DOCTOR_QUESTION_VERSION,
   type DoctorProposal,
   type DoctorQuestion,
+  digestOf,
   identified,
   type NewDoctorQuestion,
   proposalOutdated,
@@ -117,6 +118,7 @@ import {
   holds,
   type Installed,
   type InstalledFile,
+  installedFile,
   installedSetup,
   keepReplaced,
   pruneReplaced,
@@ -1616,12 +1618,14 @@ export async function answerDoctor(
     };
     /** Copies the installed `which` first when `other` says that its text is not what takes its place. */
     const keep = (which: InstalledFile, other: (text: string) => boolean) => {
-      const file =
-        which === "setup" ? setupFile(repo.root) : checksFile(repo.root);
+      const file = installedFile(repo.root, which);
       const text = textOf(file);
       if (text !== null && (!holds(file, text) || other(text)))
         copies.set(which, keepReplaced(repo.root, which, file));
     };
+    // The checks go only beside the script they were proven with: the one that
+    // was shown, or the one just put there.
+    const against = { ...question.against };
     /**
      * Has `install` put the proposed `which` in place, which is then what
      * Orca proposed last. `carried` are the user's edits that it honours.
@@ -1634,15 +1638,16 @@ export async function answerDoctor(
       await recordInstalled(
         repo.root,
         which,
-        (text) => ({ stamped: text, proposed: text, ...carried }),
+        (text) => {
+          against[which] = digestOf(text);
+          return { stamped: text, proposed: text, ...carried };
+        },
         (placing) =>
           install((text) => {
             going();
             placing(text);
-            // Checks that go in alone go beside the script that was shown.
-            if (!wrote.includes("setup"))
-              assertDestination(repo.root, question, "setup");
-            assertDestination(repo.root, question, which);
+            assertDestination(repo.root, against, "setup");
+            assertDestination(repo.root, against, which);
           }),
       );
       wrote.push(which);

@@ -65,7 +65,7 @@ afterEach(() => {
 
 const real = createRequire(import.meta.url)("node:fs") as typeof fs;
 /** Has a function of the file system do what `make` makes of it, until the test is over. */
-function stub<K extends "readFileSync" | "copyFileSync">(
+function stub<K extends "readFileSync" | "copyFileSync" | "renameSync">(
   name: K,
   make: (was: (typeof fs)[K]) => unknown,
 ): void {
@@ -144,9 +144,9 @@ async function setup() {
       .mock.calls.filter(([kind]) => kind === type)
       .map(([, data]) => data as T);
   const deps = { pi: f.pi, agent, home };
-  const put = <T>(
+  const put = (
     which: InstalledFile,
-    install: (before: (text: string) => void) => Promise<T>,
+    install: (before: (text: string) => void) => Promise<unknown>,
   ) =>
     recordInstalled(
       root,
@@ -813,6 +813,38 @@ describe("what an install replaces", () => {
     );
     expect(files(f)[1]).toBe(checks);
     expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
+  });
+
+  it("is installed once it is in place, whatever fails after that", async () => {
+    const f = await proposed();
+    stub("renameSync", (was) => (...args: Parameters<typeof was>) => {
+      was(...args);
+      if (args[1] === checksFile(f.root)) throw new Error("no sync");
+    });
+    await f.reply("install-checks");
+    expect(f.checks()).toEqual([lint, e2e]);
+    expect(f.said().at(-1)?.closed).toMatch(/^Installed 2 checks/);
+    expect(fs.readdirSync(replacedDirectory(f.root))).toHaveLength(1);
+    expect((await f.facts()).edited).toEqual([false, false]);
+  });
+
+  it("leaves the checks out once the script it just wrote is another", async () => {
+    const f = await proposed();
+    const [script, checks] = files(f);
+    let edited = false;
+    await expect(
+      f.reply("install-both", {
+        live: () => {
+          if (edited || f.script() === script) return;
+          edited = true;
+          fs.appendFileSync(setupFile(f.root), "exit 1\n");
+        },
+      }),
+    ).rejects.toThrow(
+      /^Only the setup script was installed: the installed setup script/,
+    );
+    expect(edited).toBe(true);
+    expect(files(f)[1]).toBe(checks);
   });
 
   it("leaves checks out that go in alone, beside a script that changed since", async () => {

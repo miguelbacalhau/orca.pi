@@ -7,9 +7,11 @@ import type { Exec } from "../../core/execution/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
   type SetupStatus,
+  setupFile,
   setupStatus,
   stampedAlike,
 } from "../../core/provision/api.ts";
+import { checksFile } from "./checks.ts";
 import { repoCheckSchema } from "./contracts.ts";
 import { storageOf, writeJson } from "./store.ts";
 
@@ -80,6 +82,10 @@ export type LineEdits = NonNullable<Installed["lines"]>;
 /** The two files a record is kept of. */
 export type InstalledFile = "setup" | "checks";
 
+/** Where `which` is installed. */
+export const installedFile = (root: string, which: InstalledFile): string =>
+  which === "setup" ? setupFile(root) : checksFile(root);
+
 const recordFile = (root: string, which: InstalledFile): string =>
   path.join(storageOf(root), "doctor", `installed-${which}.json`);
 
@@ -102,17 +108,18 @@ export function readInstalled(
  * Runs `put`, which puts `which` in its place, and keeps the record of what
  * was put there, as `record` makes it from the file's text. `put` calls
  * `placing` right before that, with nothing between the two but the last look
- * at what is replaced: the record from before goes then, so that whatever cuts this off leaves a file of which
- * nothing is known, and none that reads as edited by hand. Where nothing was
- * put in place the record is as it was. One that cannot be written is
- * none: the file is installed all the same.
+ * at what is replaced: the record from before goes then, so that whatever
+ * cuts this off leaves a file of which nothing is known, and none that reads
+ * as edited by hand. Where nothing was put in place it throws, and the record
+ * is as it was. Once the file is there it is installed, whatever failed after
+ * that, and also when no record can be written.
  */
-export async function recordInstalled<T>(
+export async function recordInstalled(
   root: string,
   which: InstalledFile,
   record: (text: string) => Installed,
-  put: (placing: (text: string) => void) => Promise<T>,
-): Promise<T> {
+  put: (placing: (text: string) => void) => Promise<unknown>,
+): Promise<void> {
   const file = recordFile(root, which);
   let before: Installed | undefined;
   let placed: string | undefined;
@@ -124,17 +131,18 @@ export async function recordInstalled<T>(
     }
   };
   try {
-    const result = await put((text) => {
+    await put((text) => {
       before = readInstalled(root, which);
       fs.rmSync(file, { force: true });
       placed = text;
     });
-    if (placed !== undefined) write(record(placed));
-    return result;
   } catch (error) {
-    if (before) write(before);
-    throw error;
+    if (placed === undefined || !holds(installedFile(root, which), placed)) {
+      if (before) write(before);
+      throw error;
+    }
   }
+  if (placed !== undefined) write(record(placed));
 }
 
 /** `setupStatus` of `root`, which knows by the record whether the script was edited since it was tested. */
