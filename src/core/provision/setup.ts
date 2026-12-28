@@ -354,8 +354,16 @@ export function scriptChange(
   installed: string,
   candidate: string,
 ): { before: string; after: string } {
-  // Any provenance will do: it is what is not compared.
-  const head = freshHead(new Map([["verified", "# verified: -"]]));
+  // Any provenance will do, since it is not compared, but all of it: a line
+  // like one of its fields is then the body's, as in what is installed.
+  const head = freshHead(
+    new Map(
+      ["derived-from", "fingerprint", "inspected", "verified"].map((field) => [
+        field,
+        `# ${field}: -`,
+      ]),
+    ),
+  );
   const [was, will] = [installed, `${head}${candidateBody(candidate)}`].map(
     (text) => {
       const { head, body } = splitSetup(text);

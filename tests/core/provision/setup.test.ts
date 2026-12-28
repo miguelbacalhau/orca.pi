@@ -15,6 +15,7 @@ import {
   restampSetup,
   runSetup,
   type SetupStatus,
+  scriptChange,
   secretSays,
   setupFile,
   setupStatus,
@@ -480,6 +481,17 @@ describe("header, install and status", () => {
       restampSetup(exec, bare.root, before, { sources: [] }),
     ).rejects.toThrow("is a link");
     expect(fs.readFileSync(own, "utf8")).toBe(before);
+  });
+
+  it("shows what a candidate begins with as it is installed", async () => {
+    const bare = layout();
+    commitFile(bare.main, "package.json", "{}\n");
+    const candidate = "# note\n# derived-from: Bootstrap\necho new\n";
+    const { after } = scriptChange("echo old\n", candidate);
+    await installSetup(exec, bare.root, candidate, { sources: [] });
+    const text = fs.readFileSync(setupFile(bare.root), "utf8");
+    expect(splitSetup(text).body).toBe(candidate);
+    expect(after).toBe(candidate);
   });
 
   it("never drifts by Markdown, whatever the header names and wherever it lies", async () => {
