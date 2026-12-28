@@ -307,7 +307,7 @@ const notices: [string, RowSource, NoticeData][] = [
     nothingProposed({
       kept: true,
       builds: true,
-      leftOut: ["lint", "e2e", "types", "docs"],
+      leftOut: [],
       open: `The script links no .env.local.\n${CAUSE.slice(0, 200)}`,
       report: `${ROOT}/.orca/pi/doctor/report.md`,
     }),
@@ -318,7 +318,7 @@ const notices: [string, RowSource, NoticeData][] = [
     nothingProposed({
       kept: false,
       builds: false,
-      leftOut: ["lint"],
+      leftOut: ["lint", "e2e", "types", "docs"],
       open: undefined,
       report: `${ROOT}/.orca/pi/doctor/report.md`,
     }),
