@@ -28,6 +28,8 @@ export interface HarnessRequest {
    * no skill, and no other model than `model`.
    */
   exact?: boolean;
+  /** Every shell the launch gives a command writes its pid and the time there (`agentShells`). */
+  shells?: string;
   /** Built-in tool grants; an empty list means none, absent means unrestricted. */
   tools?: readonly string[];
   /**

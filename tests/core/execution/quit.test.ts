@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   acquireOwnership,
   beginQuit,
@@ -25,6 +25,7 @@ import {
   servesClient,
   withLock,
 } from "../../../src/core/execution/api.ts";
+import { ownStarted } from "../../../src/core/execution/quit.ts";
 
 /**
  * A process that quits: real children, since ending them is what it is about.
@@ -173,6 +174,37 @@ describe("a process that quits", () => {
     beginQuit();
     await closed(mine);
     await vi.waitFor(() => expect(groupAlive(grandchild)).toBe(false), wait);
+  });
+
+  it("kills what an agent's shell left in its group once the shell is gone, and no group whose leader began after it", async () => {
+    const file = path.join(temp(), "pid");
+    // The shell ends, and what it started in the background goes on.
+    const shell = leader(
+      `(trap '' TERM; sleep 600) & echo $! > ${JSON.stringify(file)}`,
+    );
+    const end = closed(shell);
+    const left = await pidIn(file);
+    await end;
+    onTestFinished(() => {
+      // What a quit that failed left there.
+      try {
+        process.kill(-shell.pid, "SIGKILL");
+      } catch {}
+    });
+    const later = leader();
+    const at = Date.now();
+    disowned.push(
+      ownStarted(() => [
+        { pid: shell.pid, at },
+        // The id of a shell that ended long ago is another's by now.
+        { pid: later.pid, at: at - 60_000 },
+      ]),
+    );
+    expect(alive(left)).toBe(true);
+    beginQuit();
+    await vi.waitFor(() => expect(groupAlive(shell.pid)).toBe(false), wait);
+    expect(groupAlive(later.pid)).toBe(true);
+    process.kill(-later.pid, "SIGKILL");
   });
 
   it("gives a session of ours longer than a child, and no longer", async () => {

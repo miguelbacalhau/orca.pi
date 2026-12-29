@@ -20,7 +20,7 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { ownChild } from "../../execution/api.ts";
+import { ownChild, shellWord } from "../../execution/api.ts";
 import type { TokenUsage } from "../events.ts";
 import type { ThinkingLevel } from "../types.ts";
 import { createClaudeNormalizer, totalTokens } from "./claude-events.ts";
@@ -646,7 +646,11 @@ export function prepareClaude(
 }
 
 /** Starts the `claude` the SDK asks for on `host`, as its `SpawnedProcess`. */
-export function spawnClaude(host: ProcessHost, spawn: ClaudeSpawnOptions) {
+export function spawnClaude(
+  host: ProcessHost,
+  spawn: ClaudeSpawnOptions,
+  more: NodeJS.ProcessEnv = {},
+) {
   // The host refuses a cwd that is not the target worktree; one the SDK
   // left out could be anything.
   if (spawn.cwd === undefined)
@@ -656,12 +660,31 @@ export function spawnClaude(host: ProcessHost, spawn: ClaudeSpawnOptions) {
     args: spawn.args,
     cwd: spawn.cwd,
     // The SDK's: this process's environment, credentials included.
-    env: spawn.env as NodeJS.ProcessEnv,
+    env: { ...spawn.env, ...more } as NodeJS.ProcessEnv,
     duplex: true,
   });
   if (hosted.stdin === null)
     throw new Error("the process host gave Claude Code no stdin");
   return { hosted, process: sdkProcess(hosted, spawn.signal) };
+}
+
+/**
+ * What has Claude Code run `CLAUDE_ENV_FILE` in the shell of every command
+ * before it, which so writes itself down in `shells`; the user's own such file
+ * runs first.
+ */
+function notedShells(
+  shells: string | undefined,
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  if (shells === undefined) return {};
+  const file = `${shells}.sh`;
+  const theirs = env.CLAUDE_ENV_FILE;
+  fs.writeFileSync(
+    file,
+    `${theirs ? `[ -r ${shellWord(theirs)} ] && . ${shellWord(theirs)}\n` : ""}echo "$$ $(date +%s)" >> ${shellWord(shells)}\n`,
+  );
+  return { CLAUDE_ENV_FILE: file };
 }
 
 /** As much as is read here of what Claude Code says about a call it asks for. */
@@ -881,7 +904,11 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         : { outputFormat: { type: "json_schema", schema } }),
       spawnClaudeCodeProcess(spawn: ClaudeSpawnOptions) {
         try {
-          const started = spawnClaude(context.host, spawn);
+          const started = spawnClaude(
+            context.host,
+            spawn,
+            notedShells(request.shells, env),
+          );
           hosted = started.hosted;
           void started.hosted.closed.then(reportClosed);
           return started.process;

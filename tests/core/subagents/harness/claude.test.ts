@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -1719,6 +1720,37 @@ describe("a claude session", () => {
     expect(seen.interrupts).toBe(1);
     expect(sdkAborted(seen.options)).toBe(true);
     await session.exited;
+  });
+
+  it("has every shell write itself down where the launch says, after the user's own file for that", async () => {
+    const cwd = worktree();
+    const shells = path.join(cwd, "it's started");
+    const theirs = path.join(cwd, "theirs.sh");
+    fs.writeFileSync(theirs, "export THEIRS=1\n");
+    const { adapter } = harness(
+      { spawn: true },
+      { env: { CLAUDE_ENV_FILE: theirs } },
+    );
+    const { context: ctx, host } = context(cwd);
+    const running = adapter.run(
+      { ...launchOf(cwd, { shells }), prompt: "go" },
+      ctx,
+    );
+    await vi.waitFor(() => expect(host.spawns).toHaveLength(1));
+    host.close({ code: 0 });
+    await running;
+    const env = host.spawns[0]?.env;
+    expect(env?.ANTHROPIC_API_KEY).toBe("passed-through");
+    const said = execFileSync(
+      "/bin/bash",
+      ["-c", '. "$1"; echo "$$ $THEIRS"', "x", env?.CLAUDE_ENV_FILE ?? ""],
+      { encoding: "utf8" },
+    );
+    const [pid] = said.split(" ");
+    expect(said).toBe(`${pid} 1\n`);
+    expect(fs.readFileSync(shells, "utf8")).toMatch(
+      new RegExp(`^${pid} \\d{10}\\n$`),
+    );
   });
 
   it("starts nothing when the launch was cancelled during the SDK's import", async () => {

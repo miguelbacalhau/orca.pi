@@ -4,7 +4,9 @@ import {
   family,
   type Listed,
   listProcessesNow,
+  type Started,
   signalGroup,
+  startedBy,
 } from "./groups.ts";
 
 /**
@@ -87,6 +89,8 @@ interface Descendant extends Listed {
 interface Quit {
   shape: 3;
   groups: Set<Group>;
+  /** What says which shells an agent started; none in a load from before. */
+  shells?: Set<() => Started[]>;
   /** Children that lead no group, by what ends each. */
   children: Set<() => void>;
   /** What descended from a listed group since the quit began, by `identity`. */
@@ -141,9 +145,19 @@ const identity = ({ pid, born }: Listed): string => `${pid}:${born}`;
  * Returns the listing, or undefined when the system did not give one in time.
  */
 function look(quit: Quit): Listed[] | undefined {
-  if (quit.groups.size === 0 && quit.below.size === 0) return [];
+  const shells = [...(quit.shells ?? [])].flatMap((started) => started());
+  if (quit.groups.size === 0 && quit.below.size === 0 && shells.length === 0)
+    return [];
   const listed = listProcessesNow();
   if (!listed) return undefined;
+  // Their own shell is gone: only its group says whose they are.
+  for (const process of startedBy(listed, shells))
+    if (!quit.below.has(identity(process)))
+      quit.below.set(identity(process), {
+        ...process,
+        lasting: false,
+        late: false,
+      });
   const there = new Map(listed.map((process) => [identity(process), process]));
   // What was noted and is still there may have started more since, though
   // its own parent is gone, and may be in another group by now.
@@ -366,6 +380,20 @@ export function ownGroup(
     },
     { swept: () => group.swept },
   );
+}
+
+/**
+ * Has whatever runs in the groups of the shells that `started` tells of end
+ * as this process quits, until what it returns is called.
+ */
+export function ownStarted(started: () => Started[]): () => void {
+  const quit = state();
+  hook(quit);
+  quit.shells ??= new Set();
+  quit.shells.add(started);
+  return () => {
+    quit.shells?.delete(started);
+  };
 }
 
 /**

@@ -124,3 +124,4 @@ export {
 export { ManualRecovery } from "./recovery.ts";
 export type { OwnedChild } from "./scope.ts";
 export { ExecutionScope } from "./scope.ts";
+export { agentShells, type Shells } from "./shells.ts";

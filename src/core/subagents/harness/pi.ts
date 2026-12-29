@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { projectSkillPaths } from "./claude-project.ts";
@@ -21,6 +22,7 @@ import { createJsonlReader } from "./jsonl.ts";
 import { piOutage } from "./outage.ts";
 import { findOnPath } from "./path.ts";
 import { createPiNormalizer } from "./pi-events.ts";
+import { SHELLS_VARIABLE } from "./pi-shells.ts";
 import type {
   Availability,
   HarnessAdapter,
@@ -33,6 +35,14 @@ import type {
 
 /** The child command, resolved through PATH (which `bun run` extends). */
 export const PI_BINARY = "pi";
+
+/** The extension by which a child writes down the shells it starts. */
+const SHELLS = fileURLToPath(new URL("./pi-shells.ts", import.meta.url));
+/** What tells it where, beside this process's environment. */
+const shellsEnv = ({ shells }: Pick<HarnessLaunch, "shells">) =>
+  shells === undefined
+    ? {}
+    : { env: { ...process.env, [SHELLS_VARIABLE]: shells } };
 
 /**
  * Providers that pi's own built-in extensions register, by provider id.
@@ -103,6 +113,7 @@ export function piArgs(
   args.push("--no-extensions");
   const builtin = builtinProviders[request.model?.split("/")[0] ?? ""];
   if (builtin !== undefined) args.push("-e", builtin);
+  if (request.shells !== undefined) args.push("-e", SHELLS);
   if (request.approve) args.push("--approve");
   // Pi installs a package the project's settings name and that is missing,
   // whatever else is turned off: an exact launch changes nothing, so it
@@ -283,6 +294,7 @@ async function launchPi(
     child = context.host.spawn({
       command: PI_BINARY,
       args: piArgs(request, promptFile?.file),
+      ...shellsEnv(request),
       duplex: true,
     });
   } catch (error) {
@@ -494,6 +506,7 @@ export const piAdapter: HarnessAdapter = {
       const child = context.host.spawn({
         command: PI_BINARY,
         args: piArgs(request, promptFile?.file),
+        ...shellsEnv(request),
         duplex: true,
       });
       // With no message in argv, pi's first prompt is its stdin up to EOF,

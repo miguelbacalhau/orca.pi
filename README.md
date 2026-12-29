@@ -775,9 +775,10 @@ Inside, the input talks to the objective and to nothing else:
   spike stays listed as running until the next spike or an archive records it as abandoned. An
   objective whose session had to be killed can be opened, and its build started, again after
   about 15 seconds. A tool that does not let go of its turn cannot hold Pi: it exits by itself
-  two and a half seconds after the key. Only a process whose parent had already ended before the
-  quit, a server that a command put in the background and left, is out of reach and may go on,
-  and so is what a command of Pi's own shell tool or `!` started in a process group of its own.
+  two and a half seconds after the key. What an agent's command put in the background
+  ends with that agent, and so with the quit, a server included. Only what a check, the setup or a
+  command in your own chat left in the background is out of reach once its parent has ended, and
+  may go on, and so is what moved itself out of the process group it was started in.
   A `!` command itself ends with the quit. A git command that is cut off is told to end before
   it is killed, so that it leaves no `index.lock` behind.
   A git command of Orca's own that was moving a phase's files is not waited for either: it
@@ -1450,7 +1451,7 @@ verifier inspects the result against the objective, its design points and decisi
   a product that does not start there, fails nothing by itself. Where a record is missing, it
   makes that one look itself, and a look that nobody could make fails no entry by itself.
 - It is told to change nothing in the repository or in a tracker, and to leave nothing running.
-  Orca cannot hold it to that, and ends no process it left: it compares the worktree afterwards.
+  Orca ends what its commands left in the background, and compares the worktree afterwards.
   When the verifier changed it, Orca puts the checked version back and inspects once more: what
   a verifier said of a worktree it had changed is never taken, and the assessment that counts
   is then `final-inspection-again.json` (`final-inspection-rest-again.json` for the entries that

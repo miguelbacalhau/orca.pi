@@ -5,11 +5,17 @@
  * registers cancellation and drain with the owning execution scope, journals
  * the spawn and returns the handle; only then does the adapter launch, on a
  * `ProcessHost` bound to the target worktree. It settles exactly once, after
- * the adapter returned and every process the host started is gone.
+ * the adapter returned and every process the host started is gone, and what
+ * the child's shells left running.
  */
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
-import { currentExecutionScope, quitting } from "../execution/api.ts";
+import {
+  agentShells,
+  currentExecutionScope,
+  quitting,
+  type Shells,
+} from "../execution/api.ts";
 import type { HarnessEvent, SessionInput, TokenUsage } from "./events.ts";
 import { isPersisted, tokensOf } from "./events.ts";
 import {
@@ -423,6 +429,7 @@ function createLaunch(
       : { provider: opts.provider }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(opts.exact === true ? { exact: true } : {}),
+    ...(opts.shells === undefined ? {} : { shells: opts.shells }),
     ...(tools === undefined ? {} : { tools }),
     ...(opts.web === true ? { web: true } : {}),
     isolated: opts.noExtensions || definition.noExtensions === true,
@@ -435,6 +442,27 @@ function createLaunch(
   function assertStartable(): void {
     if (killRequested) throw new LaunchCancelled();
     if (prepareFailure !== undefined) throw prepareFailure.error;
+  }
+
+  /** What its shells start, where nobody else is to end that. */
+  let shells: Shells | undefined;
+  /** What the harness is handed as it starts; throws what keeps it from that. */
+  function starts(): HarnessLaunch {
+    assertStartable();
+    if (opts.shells === undefined && (!tools || tools.includes("bash")))
+      shells = agentShells();
+    return shells ? { ...request, shells: shells.file } : request;
+  }
+  /**
+   * Waits for every process of the launch to be gone, and ends what its shells
+   * left in groups of their own: nothing of a child outlives it.
+   */
+  async function drain(): Promise<void> {
+    try {
+      await host.drain();
+    } finally {
+      await shells?.end();
+    }
   }
 
   function kill(): void {
@@ -501,7 +529,8 @@ function createLaunch(
     id,
     sessionFile,
     adapter,
-    request,
+    starts,
+    drain,
     host,
     signal: abort.signal,
     ended,
@@ -512,7 +541,6 @@ function createLaunch(
     judge,
     kill,
     register,
-    assertStartable,
     /** What the replies reported so far. */
     get reported(): TokenUsage {
       return live.transcript.usage;
@@ -575,9 +603,8 @@ export function runSubagent(
     let outcome: HarnessOutcome | undefined;
     let thrown: unknown;
     try {
-      launch.assertStartable();
       outcome = await launch.adapter.run(
-        { ...launch.request, prompt },
+        { ...launch.starts(), prompt },
         { host, signal: launch.signal, emit: launch.emit },
       );
     } catch (error) {
@@ -586,7 +613,7 @@ export function runSubagent(
     host.stop();
     let stopFailure: unknown;
     try {
-      await host.drain();
+      await launch.drain();
     } catch (error) {
       stopFailure = error;
     }
@@ -698,7 +725,7 @@ export function openSubagentSession<T extends TSchema>(
       host.stop();
       let stopFailure: unknown;
       try {
-        await host.drain();
+        await launch.drain();
       } catch (error) {
         stopFailure = error;
       }
@@ -929,8 +956,7 @@ export function openSubagentSession<T extends TSchema>(
   // the session, so a kill() made right away still comes before any process.
   launched = Promise.resolve().then(async () => {
     try {
-      launch.assertStartable();
-      const session = await startSession(launch.request, {
+      const session = await startSession(launch.starts(), {
         host,
         signal: launch.signal,
         emit: launch.emit,

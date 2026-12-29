@@ -78,6 +78,35 @@ export function family(
   };
 }
 
+/** A shell that began at `at` with the pid `pid`, and led a group of its own. */
+export interface Started {
+  pid: number;
+  at: number;
+}
+
+/** How much later than it did a process may be said to have begun. */
+const BORN_SLACK_MS = 3000;
+
+/**
+ * Those of `listed` in a group that one of `shells` led: never the group of
+ * this process, and none whose leader began later than that shell, since the
+ * id of a group that ended may be another's.
+ */
+export function startedBy(
+  listed: readonly Listed[],
+  shells: readonly Started[],
+): Listed[] {
+  const leaders = new Map(listed.map((process) => [process.pid, process]));
+  const own = leaders.get(process.pid)?.group;
+  const began = new Map(shells.map(({ pid, at }) => [pid, at]));
+  return listed.filter(({ group }) => {
+    const at = began.get(group);
+    if (at === undefined || group === own) return false;
+    const leader = leaders.get(group);
+    return !leader || Date.parse(leader.born) <= at + BORN_SLACK_MS;
+  });
+}
+
 /**
  * The process groups that descendants of `pid` are in now, for whoever kills
  * it: a command that got a group of its own, as Pi's shell tool gives each, is

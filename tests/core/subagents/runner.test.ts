@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,6 +19,7 @@ import {
 import type {
   HarnessAdapter,
   HarnessContext,
+  HarnessLaunch,
   HarnessRequest,
 } from "../../../src/core/subagents/harness/types.ts";
 import { liveAgent } from "../../../src/core/subagents/live.ts";
@@ -43,6 +44,7 @@ import type {
   SpawnOptions,
 } from "../../../src/core/subagents/types.ts";
 import { addUsage } from "../../../src/core/subagents/usage.ts";
+import { alive, leftBehind } from "../execution/left-behind.ts";
 import {
   piCompaction,
   piReply,
@@ -1144,6 +1146,8 @@ describe("runSubagent structured output", () => {
       "--append-system-prompt",
       String(promptFile),
       "--no-extensions",
+      "-e",
+      expect.stringMatching(/\/pi-shells\.ts$/),
     ]);
 
     const withPrompt = await runStructured(schema);
@@ -1211,6 +1215,8 @@ process.stdin.on("end", () => say(JSON.stringify({
       "--append-system-prompt",
       expect.any(String),
       "--no-extensions",
+      "-e",
+      expect.stringMatching(/\/pi-shells\.ts$/),
     ]);
     expect(fs.existsSync(path.dirname(args[5]))).toBe(false);
   });
@@ -1400,16 +1406,6 @@ describe("gated children", () => {
   });
 });
 
-/** Whether process `pid` still exists. */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** Whether group `pid` still exists; a group of zombies (EPERM) counts as gone. */
 function groupAlive(pid: number): boolean {
   try {
@@ -1570,6 +1566,80 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
       readRecords(handle).find((record) => record.type === "session.input"),
     ).toMatchObject({ instructionFiles: [path.join(parentCwd, "AGENTS.md")] });
   });
+
+  it.each(["a run", "a session", "a run that is stopped"])(
+    "ends what the shells of %s left running before it settles, unless its spawner sees to that",
+    async (what) => {
+      const requests: HarnessLaunch[] = [];
+      const left: number[] = [];
+      /** An agent with a shell that leaves a command in the background. */
+      const works = async (request: HarnessLaunch) => {
+        requests.push(request);
+        if (request.shells) left.push(await leftBehind(request.shells));
+      };
+      const answer = { ok: true, output: '{"a":1}', exitCode: 0 };
+      const structured = { structured: { value: { a: 1 } } };
+      const stuck = new Promise<never>(() => {});
+      const adapter: HarnessAdapter = {
+        available: async () => ({ ok: true }),
+        thinking: [],
+        async run(request, { signal }) {
+          await works(request);
+          if (what === "a run that is stopped")
+            await Promise.race([stuck, once(signal, "abort")]);
+          return answer;
+        },
+        async launch(request) {
+          return {
+            send: async () => {
+              await works(request);
+              return { ...answer, ...structured };
+            },
+            close: async () => {},
+            exited: stuck,
+          };
+        },
+      };
+      const config = (tools: string[], shells?: string) => ({
+        definition: definition({ tools }),
+        opts: { prompt: "go", ...(shells ? { shells } : {}) },
+        parentCwd: makeTempDir(),
+        logRoot: makeTempDir(),
+      });
+      const goes = async (tools: string[], shells?: string) => {
+        const given = config(tools, shells);
+        if (what === "a session") {
+          const session = openSubagentSession(
+            { ...given, outputSchema: Type.Object({ a: Type.Number() }) },
+            { adapter },
+          );
+          await session.send("go");
+          // Its next turn may still want it.
+          for (const pid of left) expect(alive(pid)).toBe(true);
+          await session.close();
+          return;
+        }
+        const handle = runSubagent(given, { adapter });
+        if (what === "a run that is stopped") {
+          await vi.waitFor(() => expect(left).toHaveLength(1));
+          handle.kill();
+        }
+        await handle.wait();
+      };
+      await goes(["read", "bash"]);
+      expect(left).toHaveLength(1);
+      expect(alive(Number(left[0]))).toBe(false);
+      expect(fs.existsSync(String(requests[0]?.shells))).toBe(false);
+      if (what === "a run that is stopped") return;
+      left.length = 0;
+      await goes(["read"]);
+      expect(requests[1]).not.toHaveProperty("shells");
+      const own = path.join(makeTempDir(), "started");
+      await goes(["bash"], own);
+      expect(requests[2]?.shells).toBe(own);
+      expect(alive(Number(left[0]))).toBe(true);
+    },
+  );
 
   it("fails the launch, as a result, when the project instructions cannot be read", async () => {
     let ran = false;

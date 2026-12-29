@@ -535,6 +535,24 @@ describe("the pi adapter", () => {
     });
   });
 
+  it("has a run and a session write down where they are told what they start", async () => {
+    const shells = "/tmp/started";
+    const { spawns, pending } = await runPi(
+      `${reply("x")}\n`,
+      { code: 0 },
+      { shells },
+    );
+    await pending;
+    const session = await launchPi({ shells });
+    for (const [spawned] of [spawns, session.spawns]) {
+      expect(spawned?.env).toEqual({
+        ...process.env,
+        ORCA_AGENT_SHELLS: shells,
+      });
+      expect(spawned?.args.join(" ")).toMatch(/ -e \S+\/pi-shells\.ts/);
+    }
+  });
+
   it("parses a schema answer as strict JSON", async () => {
     const schema = { type: "object" } as never;
     const good = await runPi(`${reply('{"a":1}')}\n`, { code: 0 }, { schema });

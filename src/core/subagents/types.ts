@@ -60,6 +60,12 @@ export interface SpawnOptions {
    */
   exact?: boolean;
   /**
+   * Where every shell the child starts writes its pid (`agentShells`), for a
+   * spawner that decides itself what becomes of what they leave running.
+   * Without it, that ends with the child.
+   */
+  shells?: string;
+  /**
    * The spawner tells the user itself when the child fails, so a session's
    * failure watch leaves this one to it.
    */
