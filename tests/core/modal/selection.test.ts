@@ -7,6 +7,8 @@ import type {
 import {
   type Component,
   Container,
+  Editor,
+  type EditorComponent,
   type EditorTheme,
   type Terminal,
   Text,
@@ -15,10 +17,12 @@ import {
   TuiAltScreen,
   KeybindingsManager as TuiKeybindingsManager,
   TuiMainScreen,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatViewport } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/chat-viewport.js";
 import { createInteractiveTuiReference } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/tui-renderer.js";
+import { createCmdMode } from "../../../src/core/modal/cmdline.ts";
 import {
   createInsertMode,
   type EditorFactory,
@@ -35,6 +39,8 @@ import {
   type Confined,
   confine,
   confined,
+  drawnOf,
+  typedIn,
 } from "../../../src/core/modal/selection.ts";
 import {
   type Presents,
@@ -167,6 +173,7 @@ const NAMES = [
   "getSelectionPoint",
   "getSelectionColumns",
   "getSelectionBounds",
+  "getActiveSelectionText",
 ] as const;
 type Methods = Record<(typeof NAMES)[number], unknown>;
 const methods = (of: object): Methods =>
@@ -344,12 +351,15 @@ describe("a selection on a screen of fixed rows", () => {
   });
 
   it("leaves what is selected when the right button is pressed", () => {
-    const { drag, mouse, screen, lit } = fixed();
+    const { drag, mouse, screen } = fixed();
     drag([1, 0], [10, 1]);
     mouse(2, 40, 2);
     mouse(2, 40, 2, true);
-    expect(screen.hasActiveSelection()).toBe(true);
-    expect(lit()).toBe("chat one\n chat two");
+    expect(
+      (
+        screen as unknown as { getActiveSelectionText(): string | undefined }
+      ).getActiveSelectionText(),
+    ).toBe("chat one\n chat two");
   });
 
   it("drops a selection whose area is not where it was, and paints none", () => {
@@ -1185,5 +1195,393 @@ describe("a selection around the modal editor", () => {
       expect(left(one)).toEqual([]);
     third.drag(at, [159, at[1] + 1]);
     expect(third.copied[1]).toMatch(/│$/);
+  });
+});
+
+describe("what is copied from a draft", () => {
+  let h: ReturnType<typeof pi>;
+  beforeEach(() => {
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+    registerMode(createInsertMode());
+    registerMode(createCmdMode());
+    // The draft's text is 30 columns wide.
+    h = pi(45, 30);
+  });
+  afterEach(() => {
+    leaveRoom();
+    h.dispose();
+  });
+  const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
+  const LONG = "one two three four five six seven eight nine ten eleven twelve";
+  /** The rows of the draft on screen, without what is around them. */
+  const drawn = () =>
+    h
+      .rows()
+      .filter((row) => row[11] === "│" && row.endsWith("│"))
+      .map((row) => row.slice(13, -1).trimEnd());
+
+  it("has no break where a long line only wraps on screen", () => {
+    h.type("i", ...LONG);
+    expect(drawn()).toEqual([
+      "one two three four five six",
+      "seven eight nine ten eleven",
+      "twelve",
+    ]);
+    const [x, y] = h.find("one two");
+    h.drag([x, y], [44, y + 2]);
+    expect(h.copied).toEqual([LONG]);
+    // What is highlighted is those rows, each to its end.
+    expect(h.lit()).toBe(
+      "one two three four five six\nseven eight nine ten eleven\ntwelve",
+    );
+    // In normal mode too, where a cell of the draft is drawn as the cursor.
+    h.type("\x1b", "0");
+    h.drag([x, y], [44, y + 2]);
+    expect(h.copied).toEqual([LONG, LONG]);
+  });
+
+  it("is the characters between the two ends, with the breaks that were typed", () => {
+    h.type("i", ...LONG, NEWLINE, NEWLINE, ..."the end");
+    const [x, y] = h.find("one two");
+    h.drag([x + 4, y], [x + 2, y + 4]);
+    expect(h.copied).toEqual([`${LONG.slice(4)}\n\nthe`]);
+    expect(h.lit()).toBe(
+      "two three four five six\nseven eight nine ten eleven\ntwelve\n\nthe",
+    );
+    // Upwards, and within one row.
+    h.drag([x + 10, y + 1], [x + 8, y]);
+    expect(h.copied.at(-1)).toBe("three four five six seven eight");
+    h.drag([x + 4, y], [x + 6, y]);
+    expect(h.copied.at(-1)).toBe("two");
+  });
+
+  it("takes a word on a double click and a row of the draft on a triple one", () => {
+    h.type("i", ...LONG);
+    const [x, y] = h.find("seven");
+    h.click(x + 8, y, 2);
+    expect(h.copied).toEqual(["eight"]);
+    h.click(x + 8, y, 1);
+    // The space the line wraps at was typed.
+    expect(h.copied.at(-1)).toBe("seven eight nine ten eleven ");
+    expect(h.lit()).toBe("seven eight nine ten eleven");
+  });
+
+  it("takes a word on a double click on its first letter", () => {
+    h.type("i", ..."one two three");
+    const [x, y] = h.find("one two");
+    h.click(x, y, 2);
+    expect(h.copied).toEqual(["one"]);
+    expect(h.lit()).toBe("one");
+    h.click(x + 4, y, 2);
+    expect(h.copied).toEqual(["one", "two"]);
+    // One click selects nothing, there neither.
+    h.click(x + 8, y);
+    expect(h.copied).toHaveLength(2);
+    expect(h.screen.hasActiveSelection()).toBe(false);
+  });
+
+  it("counts a wide character as the cells it takes, and never cuts one", () => {
+    const wide = "日本語のテキスト 👩‍👩‍👧 and more words to wrap the line with";
+    h.type("i", paste(wide));
+    const [x, y] = h.find("日本語");
+    expect(drawn()[0]).toBe("日本語のテキスト 👩‍👩‍👧 and more");
+    // From the second cell of 本 to the first of the family.
+    h.drag([x + 3, y], [x + 17, y]);
+    expect(h.copied).toEqual(["本語のテキスト 👩‍👩‍👧"]);
+    h.drag([x + 20, y], [x + 3, y + 1]);
+    expect(h.copied.at(-1)).toBe("and more word");
+  });
+
+  it("knows a row that Pi draws with other characters than were typed", () => {
+    // The Thai and the Lao AM vowel, each written as its two parts on screen.
+    const typed = `น้ำ ນ້ຳ ${LONG}`;
+    h.type("i", paste(typed));
+    expect(drawn()).toHaveLength(3);
+    expect(drawn()[0]).not.toContain("ำ");
+    const [, y] = h.find("one two");
+    h.drag([13, y], [44, y + 2]);
+    expect(h.copied).toEqual([typed]);
+    // From the second cell of the first word, which the screen lights whole.
+    const all = h.rows()[y] as string;
+    const cells = visibleWidth(all.slice(0, all.indexOf("one")));
+    h.drag([14, y], [cells + 2, y]);
+    expect(h.copied.at(-1)).toBe("น้ำ ນ້ຳ one");
+  });
+
+  it("copies a paste that is drawn as a marker as that marker", () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
+    h.type("i", ..."see ", paste(lines), ..." here");
+    const [x, y] = h.find("see [paste");
+    h.drag([x, y], [44, y]);
+    expect(h.copied).toEqual(["see [paste #1 +20 lines] here"]);
+  });
+
+  it("goes by the rows that a long draft is scrolled to", () => {
+    const typed = Array.from({ length: 14 }, (_, i) => `row ${i} ${LONG}`);
+    h.type("i", paste(typed.slice(0, 9).join("\n")));
+    for (const line of typed.slice(9)) h.type(NEWLINE, ...line);
+    const rows = drawn();
+    expect(rows.length).toBeLessThan(14 * 3);
+    expect(rows.at(-1)).toBe("eleven twelve");
+    expect(h.rows().join("\n")).toMatch(/↑ \d+ more/);
+    const [x, y] = h.find("row 12");
+    h.drag([x, y], [44, y + 5]);
+    expect(h.copied).toEqual([`${typed[12]}\n${typed[13]}`]);
+  });
+
+  it("is the draft of a room in a room, and of an editor of Pi's that this one wraps", () => {
+    enterRoom(roomOf(false));
+    h.type("i", ...LONG);
+    const [x, y] = h.find("one two");
+    h.drag([x, y], [44, y + 2]);
+    expect(h.copied).toEqual([LONG]);
+    leaveRoom();
+    h.frame();
+    expect(h.rows().join("\n")).not.toContain("one two");
+    const wrapping = pi(45, 30, (tui, theme) => new Editor(tui, theme));
+    wrapping.type("i", ...LONG);
+    const at = wrapping.find("one two");
+    wrapping.drag(at, [44, at[1] + 2]);
+    expect(wrapping.copied).toEqual([LONG]);
+    wrapping.dispose();
+  });
+
+  it("is the rows on screen for an editor it does not know", () => {
+    // Another extension's: it draws as Pi's editor does, and shows nothing of how.
+    const other = pi(45, 30, (tui, theme) => {
+      const inner = new Editor(tui, theme, { paddingX: 1 });
+      return {
+        render: (width) => inner.render(width),
+        handleInput: (data) => inner.handleInput(data),
+        getText: () => inner.getText(),
+        setText: (text) => inner.setText(text),
+        invalidate: () => inner.invalidate(),
+      } satisfies EditorComponent;
+    });
+    other.type("i", ...LONG);
+    const at = other.find("one two");
+    other.drag(at, [44, at[1] + 2]);
+    // All between the borders is its text, for all that is known.
+    expect(other.copied).toEqual([
+      "one two three four five six\n seven eight nine ten eleven\n twelve",
+    ]);
+    expect(other.lit()).toBe(other.copied[0]);
+    other.dispose();
+  });
+
+  it("is the rows on screen for a mode's own line", () => {
+    h.type("/", ..."obj start now");
+    const [x, y] = h.find("obj start now");
+    h.drag([x, y], [44, y]);
+    expect(h.copied).toEqual(["obj start now"]);
+    h.click(x + 5, y, 3);
+    expect(h.copied.at(-1)).toBe("obj start now");
+  });
+
+  it("is the rows on screen where they are not the draft's", () => {
+    h.type("i", ...LONG);
+    const [x, y] = h.find("one two");
+    // Something lies over a word of the second row.
+    h.screen.showOverlay(
+      { render: () => ["OVER"], invalidate() {} },
+      { row: y + 1, col: x + 6, width: 4, nonCapturing: true },
+    );
+    h.frame();
+    h.drag([x, y], [44, y + 2]);
+    expect(h.copied).toEqual([
+      "one two three four five six\nseven OVERt nine ten eleven\ntwelve",
+    ]);
+    expect(h.lit()).toBe(h.copied[0]);
+    // And after an edit that no frame drew: the cells still show the old text.
+    const edited = pi(45, 30);
+    edited.type("i", ...LONG);
+    const at = edited.find("one two");
+    edited.press(...at);
+    edited.mouse(32, 44, at[1] + 2);
+    edited.editor.handleInput("\x7f");
+    edited.release(44, at[1] + 2);
+    expect(edited.copied).toEqual([
+      "one two three four five six\nseven eight nine ten eleven\ntwelve",
+    ]);
+    edited.dispose();
+  });
+
+  it("keeps a break that an edit no frame drew has taken out of the draft", () => {
+    // A row filled to its last column, so the same letters wrap where the line ended.
+    const full = "a".repeat(30);
+    h.type("i", ...full, NEWLINE, ..."bbb");
+    expect(drawn()).toEqual([full, "bbb"]);
+    const [x, y] = h.find(full);
+    h.press(x, y);
+    h.mouse(32, 44, y + 1);
+    h.editor.handleInput("\x01");
+    h.editor.handleInput("\x7f");
+    expect(h.editor.getText()).toBe(`${full}bbb`);
+    h.release(44, y + 1);
+    expect(h.copied).toEqual([`${full}\nbbb`]);
+  });
+
+  it.each(["buildVisualLineMap", "getVisualLayout"] as const)(
+    "reads how a draft wraps from an editor that says it by %s",
+    (way) => {
+      type Row = { logicalLine: number; startCol: number; length: number };
+      // Pi's editor has one of the two, by its version: this one has the one asked for.
+      const shaped = pi(45, 30, (tui, theme) => {
+        const inner = new Editor(tui, theme) as unknown as EditorComponent & {
+          state: unknown;
+          scrollOffset: number;
+          lastWidth: number;
+          getPaddingX(): number;
+          buildVisualLineMap?(width: number): Row[];
+          getVisualLayout?(width: number): { rows: Row[] };
+        };
+        const rows = (width: number) =>
+          inner.buildVisualLineMap?.(width) ??
+          inner.getVisualLayout?.(width).rows ??
+          [];
+        return {
+          render: (width: number) => inner.render(width),
+          handleInput: (data: string) => inner.handleInput(data),
+          getText: () => inner.getText(),
+          setText: (text: string) => inner.setText(text),
+          invalidate: () => inner.invalidate(),
+          getPaddingX: () => inner.getPaddingX(),
+          get state() {
+            return inner.state;
+          },
+          get scrollOffset() {
+            return inner.scrollOffset;
+          },
+          get lastWidth() {
+            return inner.lastWidth;
+          },
+          ...(way === "buildVisualLineMap"
+            ? { buildVisualLineMap: rows }
+            : { getVisualLayout: (width: number) => ({ rows: rows(width) }) }),
+        } as unknown as EditorComponent;
+      });
+      shaped.type("i", ...LONG, NEWLINE, ..."the end");
+      const at = shaped.find("one two");
+      shaped.drag(at, [44, at[1] + 3]);
+      expect(shaped.copied).toEqual([`${LONG}\nthe end`]);
+      shaped.dispose();
+    },
+  );
+
+  it("draws and selects around an editor whose padding cannot be asked", () => {
+    const odd = pi(45, 30, (tui, theme) => {
+      const inner = new Editor(tui, theme);
+      return {
+        render: (width: number) => inner.render(width),
+        handleInput: (data: string) => inner.handleInput(data),
+        getText: () => inner.getText(),
+        setText: (text: string) => inner.setText(text),
+        invalidate: () => inner.invalidate(),
+        getPaddingX: 3,
+      } as unknown as EditorComponent;
+    });
+    expect(() => odd.type("i", ..."one two")).not.toThrow();
+    const at = odd.find("one two");
+    odd.drag(at, [44, at[1]]);
+    expect(odd.copied).toEqual(["one two"]);
+    odd.dispose();
+  });
+});
+
+describe("the characters of a draft's rows", () => {
+  type Row = { logicalLine: number; startCol: number; length: number };
+  const AREA = { x: 2, y: 1, width: 10 };
+  /** An editor that says `rows` are how `lines` wrap, drawn from the second row of a screen on. */
+  function draft(lines: string[], rows: Row[], way = "getVisualLayout") {
+    const editor = {
+      state: { lines },
+      scrollOffset: 0,
+      lastWidth: 10,
+      ...(way === "getVisualLayout"
+        ? { getVisualLayout: () => ({ rows, firstRows: [] }) }
+        : { buildVisualLineMap: () => rows }),
+    };
+    const screen = [
+      "╭──────────╮",
+      ...rows.map(
+        (row) =>
+          `│ ${(lines[row.logicalLine] ?? "").slice(row.startCol, row.startCol + row.length)}`,
+      ),
+    ];
+    const spans = rows.map((row, at) => ({
+      row: at + 1,
+      start: 2,
+      end: 2 + row.length,
+    }));
+    return { editor, screen, spans };
+  }
+  const row = (logicalLine: number, startCol: number, length: number) => ({
+    logicalLine,
+    startCol,
+    length,
+  });
+
+  it.each(["getVisualLayout", "buildVisualLineMap"])(
+    "are read through %s, without a break at a wrap",
+    (way) => {
+      const { editor, screen, spans } = draft(
+        ["one two three", "", "end"],
+        [row(0, 0, 8), row(0, 8, 5), row(1, 0, 0), row(2, 0, 3)],
+        way,
+      );
+      expect(typedIn(drawnOf(editor), AREA, spans, screen)).toBe(
+        "one two three\n\nend",
+      );
+      expect(typedIn(drawnOf(editor), AREA, spans.slice(1, 2), screen)).toBe(
+        "three",
+      );
+    },
+  );
+
+  it("are not known for rows that leave some of the draft out", () => {
+    // Both rows are on screen as the draft has them, and a line between them is not.
+    const hidden = draft(
+      ["first", "HIDDEN", "last"],
+      [row(0, 0, 5), row(2, 0, 4)],
+    );
+    expect(
+      typedIn(drawnOf(hidden.editor), AREA, hidden.spans, hidden.screen),
+    ).toBeUndefined();
+    // A row that does not go on where the one before ended, or ends before its line does.
+    for (const rows of [
+      [row(0, 0, 4), row(0, 6, 4)],
+      [row(0, 0, 4), row(1, 0, 3)],
+      [row(0, 0, 10), row(1, 1, 2)],
+    ]) {
+      const gap = draft(["0123456789", "end"], rows);
+      expect(
+        typedIn(drawnOf(gap.editor), AREA, gap.spans, gap.screen),
+      ).toBeUndefined();
+    }
+  });
+
+  it("are not known for a draft that is not the one that was drawn, or of no known shape", () => {
+    const { editor, screen, spans } = draft(
+      ["one", "two"],
+      [row(0, 0, 3), row(1, 0, 3)],
+    );
+    const was = drawnOf(editor);
+    expect(typedIn(was, AREA, spans, screen)).toBe("one\ntwo");
+    editor.state.lines[1] = "twos";
+    expect(typedIn(was, AREA, spans, screen)).toBeUndefined();
+    editor.state.lines[1] = "two";
+    editor.scrollOffset = 1;
+    expect(typedIn(was, AREA, spans, screen)).toBeUndefined();
+    expect(drawnOf({ state: { lines: ["one"] } })).toBeUndefined();
+    expect(drawnOf(undefined)).toBeUndefined();
+    const none = { state: { lines: ["one"] }, scrollOffset: 0, lastWidth: 10 };
+    expect(typedIn(drawnOf(none), AREA, [spans[0]], screen)).toBeUndefined();
+    const odd = {
+      ...none,
+      getVisualLayout: () => ({ rows: [{ text: "one" }] }),
+    };
+    expect(typedIn(drawnOf(odd), AREA, [spans[0]], screen)).toBeUndefined();
   });
 });

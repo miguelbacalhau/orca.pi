@@ -55,7 +55,14 @@ import {
 } from "./room.ts";
 import { pastedCommand, pasteOf, routeNormal } from "./router.ts";
 import { SCROLL_KEYS, type Scroll, scrollRows } from "./scroll.ts";
-import { type Area, type Confined, confine } from "./selection.ts";
+import {
+  type Area,
+  type Confined,
+  confine,
+  type Drawn,
+  drawnOf,
+  typedIn,
+} from "./selection.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
 import {
   beside,
@@ -542,10 +549,11 @@ class ModalEditor extends CustomEditor {
     | undefined;
   /**
    * The text in the input's box as last drawn: its rows, the columns left
-   * free on each side, and whose conversation it is typed to.
+   * free on each side, whose conversation it is typed to, and the draft as
+   * it was drawn, none for a mode's own line.
    */
   private inputText:
-    | { rows: number; padding: number; place: string }
+    | { rows: number; padding: number; place: string; draft?: Drawn }
     | undefined;
   /** Keeps a selection with the mouse to its area (`selection.ts`). */
   private readonly confined: Confined;
@@ -2012,15 +2020,20 @@ class ModalEditor extends CustomEditor {
           padding,
         )
       : this.boxAround(this.draft.render(innerWidth), floatsPopup(def));
-    this.inputText =
-      text === undefined
-        ? undefined
-        : {
-            rows: text,
-            padding:
-              surface !== undefined ? padding : this.draftPadding(innerWidth),
-            place: this.place,
-          };
+    if (text === undefined) this.inputText = undefined;
+    else if (surface !== undefined)
+      this.inputText = { rows: text, padding, place: this.place };
+    else {
+      // What draws the draft: without a base the hub's is this editor itself.
+      const room = currentRoom();
+      const draft = drawnOf(room ? this.draftOf(room) : (this.base ?? this));
+      this.inputText = {
+        rows: text,
+        padding: this.draftPadding(innerWidth),
+        place: this.place,
+        ...(draft ? { draft } : {}),
+      };
+    }
 
     if (boxWidth === 0) {
       // Never hand back `input` itself: a wrapped editor may hand back an
@@ -2222,12 +2235,21 @@ class ModalEditor extends CustomEditor {
         "│";
       const x = inputLeft + 1 + text.padding;
       const width = inputWidth - 2 - text.padding * 2;
+      const { draft } = text;
       found.push({
         id: `input ${place}`,
         x,
         y: top,
         width,
         height: text.rows,
+        // A draft wraps, and is copied as it was typed. A mode's own line
+        // is copied as its rows: how it lays them out is not known here.
+        ...(draft
+          ? {
+              typed: (spans, screen) =>
+                typedIn(draft, { x, y: top, width }, spans, screen),
+            }
+          : {}),
         // Where this editor stands on screen is worked out from what is
         // around it, and something may lie over it: a selection is kept to
         // the box only where the screen has its borders.

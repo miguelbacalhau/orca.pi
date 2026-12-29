@@ -109,8 +109,9 @@ the command line with that line; nothing is sent or run before enter.
 
 In Pi's fullscreen mode, a selection with the mouse that begins in the text of the input stays in
 it, also when the pointer leaves the box: it takes neither the mode's box nor the input's borders.
-A double click takes a word and a triple click a row of the text. A long line that wraps on
-screen is copied with a line break at each wrap, as Pi copies rows.
+A double click takes a word and a triple click a row of the text. What is copied from a draft is
+the text as you typed it: a long line that only wraps on screen is copied as one line, and the
+line breaks you typed stay. A paste that the draft shows as a marker is copied as that marker.
 One that begins on the box or a border takes whole rows of the screen, as Pi selects them, and
 one ends when the input is another conversation's or its box changes its size.
 

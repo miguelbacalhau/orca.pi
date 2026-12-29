@@ -272,7 +272,18 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   Pi's own back it would be whole rows. An area is chosen only where the overlay under the
   pointer is its own (`over`) and, for the input, where the screen has its borders (`holds`),
   since where the editor stands is worked out from what is around it. A new part of the screen
-  that should keep a selection is added to `areas`, never as a wrapper of its own. On a Pi upgrade,
+  that should keep a selection is added to `areas`, never as a wrapper of its own. What is
+  copied from the input's area while it shows the draft is the draft's own characters between
+  the two ends, without a break where a line only wraps (`Area.typed`, `typedIn`, through a
+  fifth wrapper, `getActiveSelectionText`). That reads Pi's `Editor` as its own `handleMouse`
+  does (`state.lines`, `lastWidth`, `scrollOffset`, and its wrapped rows by whichever it has:
+  `buildVisualLineMap` up to Pi 1.10, `getVisualLayout` since), and only for the draft as the
+  last frame drew it (`drawnOf`, taken right after its `render`), for rows of the screen that
+  have the very text the draft has there (as Pi writes it: `asDrawn`), each going on where the
+  one before ended: an editor
+  of another shape, a mode's own line, something drawn over the draft and an edit that no
+  frame drew yet are copied as their rows, Pi's way. Keep those comparisons: they are what
+  makes the copy never more than what is highlighted. On a Pi upgrade,
   `tests/core/modal/selection.test.ts` says whether the hook still holds: it hands the editor
   Pi's own reference, sends the installed Pi's screen the mouse as a terminal does and reads
   what it copies and paints.

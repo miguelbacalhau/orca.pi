@@ -1,4 +1,10 @@
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  sliceByColumn,
+  stripTerminalSequences,
+  type TUI,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 
 /**
  * A selection with the mouse stays in the part of the screen it began in.
@@ -15,6 +21,9 @@ import type { Component, TUI } from "@earendil-works/pi-tui";
  * a row, which Pi asks for both to paint and to copy, are cut to it. So what
  * is highlighted is what is copied. A selection in a scroll view of Pi's is
  * left to Pi.
+ *
+ * An area may also say what its selected cells are as text (`typed`): a draft
+ * wraps on screen, and Pi copies rows, with a line break at each wrap.
  */
 
 /** A part of the screen, in its cells. */
@@ -29,6 +38,19 @@ export interface Area {
   over?: Component;
   /** Whether the screen has it where this says, asked as a selection begins. */
   holds?(screen: readonly string[]): boolean;
+  /**
+   * What the selected cells are as text, where that is not their rows one
+   * under the other. `spans` are the rows of the selection in order, each
+   * with the columns Pi paints. Undefined: the rows, as Pi copies them.
+   */
+  typed?(spans: readonly Span[], screen: readonly string[]): string | undefined;
+}
+
+/** The selected cells of one row of the screen: from `start` up to `end`. */
+export interface Span {
+  row: number;
+  start: number;
+  end: number;
 }
 
 /** What Pi hands its selection, as far as this reads it. */
@@ -60,6 +82,7 @@ interface Pis {
     max?: number,
   ): { start: number; end: number };
   getSelectionBounds(): Bounds | undefined;
+  getActiveSelectionText(): string | undefined;
 }
 /** How many arguments each takes before its first default, as the installed Pi has them. */
 const TAKES: Record<keyof Pis, number> = {
@@ -67,6 +90,7 @@ const TAKES: Record<keyof Pis, number> = {
   getSelectionPoint: 2,
   getSelectionColumns: 3,
   getSelectionBounds: 0,
+  getActiveSelectionText: 0,
 };
 const NAMES = Object.keys(TAKES) as (keyof Pis)[];
 
@@ -256,6 +280,28 @@ function wrappers(pis: Pis): Pis & ThisType<Screen> {
       held.began = undefined;
       this.resetTextSelection();
       return undefined;
+    },
+    getActiveSelectionText() {
+      const held = heldBy(this);
+      const text =
+        held &&
+        tried(() => {
+          // Through the wrappers, as Pi asks: what it would paint.
+          const bounds = this.getSelectionBounds();
+          if (!bounds || bounds.start?.scrollView) return undefined;
+          const area = still(this, held);
+          if (!area?.typed) return undefined;
+          const lines = this.previousScreen;
+          const spans: Span[] = [];
+          for (let row = bounds.start.row; row <= bounds.end.row; row++)
+            spans.push({
+              row,
+              ...this.getSelectionColumns(lines[row] ?? "", row, bounds),
+            });
+          return area.typed(spans, lines);
+        });
+      if (text === undefined) return pis.getActiveSelectionText.call(this);
+      return text === "" ? undefined : text;
     },
   };
 }
@@ -471,4 +517,178 @@ export function confine(tui: TUI, areas: () => readonly Area[]): Confined {
       leave();
     },
   };
+}
+
+/** Pi's `Editor` as far as its own click handler reads it (`handleMouse` in `components/editor.js`). */
+interface Drafted {
+  state: { lines: string[] };
+  /** The first of its wrapped rows that it draws. */
+  scrollOffset: number;
+  /** The width it last wrapped to. */
+  lastWidth: number;
+  /** Its wrapped rows, up to Pi 1.10. */
+  buildVisualLineMap?(width: number): Wrapped[];
+  /** The same since Pi 1.11, among more. */
+  getVisualLayout?(width: number): { rows?: Wrapped[] };
+}
+/** One row of a wrapped draft: `length` characters of a line, from `startCol`. */
+interface Wrapped {
+  logicalLine: number;
+  startCol: number;
+  length: number;
+}
+
+/** A draft as a frame drew it. */
+export interface Drawn {
+  editor: unknown;
+  lines: readonly string[];
+  offset: number;
+  width: number;
+}
+
+/**
+ * What `editor` has just drawn, to be asked right after its `render`;
+ * undefined for one that is not Pi's as this knows it.
+ */
+export function drawnOf(editor: unknown): Drawn | undefined {
+  return tried(() => {
+    const draft = editor as Partial<Drafted> | undefined;
+    const lines = draft?.state?.lines;
+    const offset = draft?.scrollOffset;
+    const width = draft?.lastWidth;
+    return Array.isArray(lines) &&
+      lines.every((line) => typeof line === "string") &&
+      Number.isInteger(offset) &&
+      Number.isInteger(width)
+      ? {
+          editor,
+          lines: [...lines],
+          offset: offset as number,
+          width: width as number,
+        }
+      : undefined;
+  });
+}
+
+/** The rows `draft` wraps to, by whichever of the two ways it has. */
+function wrappedRows(draft: Drafted, width: number): Wrapped[] | undefined {
+  const rows =
+    typeof draft.buildVisualLineMap === "function"
+      ? draft.buildVisualLineMap(width)
+      : typeof draft.getVisualLayout === "function"
+        ? draft.getVisualLayout(width)?.rows
+        : undefined;
+  return Array.isArray(rows) &&
+    rows.every(
+      (row) =>
+        Number.isInteger(row?.logicalLine) &&
+        Number.isInteger(row.startCol) &&
+        Number.isInteger(row.length),
+    )
+    ? rows
+    : undefined;
+}
+
+/**
+ * `text` as Pi's screen has it: Pi writes the Thai and the Lao AM vowel as
+ * the two characters it is made of, which take the same cells
+ * (`normalizeTerminalOutput`, which it does not export). For the comparison
+ * alone: what is copied is the draft's own characters.
+ */
+const asDrawn = (text: string) =>
+  text.replace(/[\u0e33\u0eb3]/g, (vowel) =>
+    vowel === "\u0e33" ? "\u0e4d\u0e32" : "\u0ecd\u0eb2",
+  );
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/**
+ * Where in `text` the character begins that the cell `column` is of
+ * (`within`), or the first one that begins at or after that cell; its end
+ * for a column past it. A character may take more than a cell, and what Pi
+ * writes as two characters the screen selects one by one.
+ */
+function indexAt(text: string, column: number, within = false): number {
+  let at = 0;
+  for (const { segment, index } of graphemes.segment(text)) {
+    const width = visibleWidth(segment);
+    if (within ? at + width > column : at >= column) return index;
+    at += width;
+  }
+  return text.length;
+}
+
+/**
+ * The characters of the draft that `drawn` is of between the first and the
+ * last selected cell, as they were typed: a line that wraps on screen has no
+ * break there, and a real one stays. `area` is where the draft's rows are
+ * drawn, the first of them on its first row.
+ *
+ * Undefined wherever that is not surely what the cells show: an editor that
+ * is not Pi's as this knows it, a draft that is not the one the frame drew
+ * (the same letters may wrap where a line ended before), a row of the screen
+ * that has not the text the draft has there, as under something drawn over
+ * it, and rows that are not one piece of the draft, each going on where the
+ * one before ended. So nothing is copied that is not highlighted.
+ */
+export function typedIn(
+  drawn: Drawn | undefined,
+  area: Pick<Area, "x" | "y" | "width">,
+  spans: readonly Span[],
+  screen: readonly string[],
+): string | undefined {
+  if (!drawn) return undefined;
+  const draft = drawn.editor as Drafted;
+  const { lines } = drawn;
+  const now = draft.state?.lines;
+  if (
+    !Array.isArray(now) ||
+    now.length !== lines.length ||
+    now.some((line, at) => line !== lines[at]) ||
+    draft.scrollOffset !== drawn.offset ||
+    draft.lastWidth !== drawn.width
+  )
+    return undefined;
+  const wrapped = wrappedRows(draft, drawn.width);
+  if (!wrapped) return undefined;
+  let from: { line: number; col: number } | undefined;
+  let to: { line: number; col: number } | undefined;
+  let last: Wrapped | undefined;
+  for (const span of spans) {
+    const part = wrapped[drawn.offset + span.row - area.y];
+    const line = part && lines[part.logicalLine];
+    if (!part || line === undefined) return undefined;
+    if (last) {
+      const ended = last.startCol + last.length;
+      const goesOn =
+        part.logicalLine === last.logicalLine
+          ? part.startCol === ended
+          : part.logicalLine === last.logicalLine + 1 &&
+            part.startCol === 0 &&
+            ended === lines[last.logicalLine]?.length;
+      if (!goesOn) return undefined;
+    }
+    last = part;
+    const text = line.slice(part.startCol, part.startCol + part.length);
+    const shown = stripTerminalSequences(
+      sliceByColumn(screen[span.row] ?? "", area.x, area.width, true),
+    );
+    // The end of a row is padding on screen, and a cursor after the text.
+    if (shown.trimEnd() !== asDrawn(text).trimEnd()) return undefined;
+    const at = (column: number, within: boolean) => ({
+      line: part.logicalLine,
+      col: part.startCol + indexAt(text, column - area.x, within),
+    });
+    // A selection begins with the character its first cell is of.
+    from ??= at(span.start, true);
+    to = at(span.end, false);
+  }
+  if (!from || !to) return undefined;
+  const first = lines[from.line] as string;
+  if (from.line === to.line)
+    return first.slice(from.col, Math.max(from.col, to.col));
+  return [
+    first.slice(from.col),
+    ...lines.slice(from.line + 1, to.line),
+    (lines[to.line] as string).slice(0, to.col),
+  ].join("\n");
 }
