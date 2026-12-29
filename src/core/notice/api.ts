@@ -20,6 +20,7 @@ export {
   type RowContent,
   type RowFit,
   type RowMark,
+  type RowSign,
   type RowSource,
   type RowText,
   rowFit,

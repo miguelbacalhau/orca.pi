@@ -1181,7 +1181,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   keys, in a row or in a pane with room for more than its borders (`subject`). A pane draws its
   own box (`box` in `panel.ts`), since a transcript draws itself and its title gives up whole
   parts: everything else is `core/layout`'s.
-- A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
+- A mode's `note` (`modes/discuss`) goes under what is sent from it, and the chat shows a `~` in the
+  cell of the mark instead (`sentFrom`). The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
 - Nothing of ours takes the input to ask (Words on screen, rule 7). `pick`, `confirm` and `input`
   of `core/modal` are for the relay alone: a hub that shows what a hosted session's Pi asks

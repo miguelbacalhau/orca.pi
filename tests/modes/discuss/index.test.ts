@@ -120,15 +120,12 @@ it("shows each message without its note, and by the note where it was sent from,
       new UserMessageComponent(text, undefined, 1, transformers)
         .render(40)
         .map((row) => stripTerminalSequences(row).trimEnd());
-    expect(rows(`Why?\n\n${NOTE}`)).toEqual([" User     discuss · Why?"]);
-    expect(rows(`- a\n\n${NOTE}`)).toEqual([
-      " User     discuss ·",
-      "          - a",
-    ]);
+    expect(rows(`Why?\n\n${NOTE}`)).toEqual([" User   ~ Why?"]);
+    expect(rows(`- a\n\n${NOTE}`)).toEqual([" User   ~ - a"]);
     expect(rows("Why?\nAnd how?")).toEqual([
       " User     Why?",
       "          And how?",
     ]);
-    expect(rows(`\n\n${NOTE}`)).toEqual([" User     discuss"]);
+    expect(rows(`\n\n${NOTE}`)).toEqual([" User   ~"]);
   }
 });

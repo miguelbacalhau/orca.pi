@@ -13,6 +13,7 @@ import {
   isImage,
   Lines,
   openedRow,
+  type RowSign,
   type RowSource,
   type RowText,
   rowFit,
@@ -31,10 +32,6 @@ const banded = (theme: Theme, rows: readonly string[], width: number) =>
     ),
   );
 
-/** Markdown whose first row is no text a word can be put before: a heading, a list, code, a table. */
-const BLOCK =
-  /^(?: {0,3}(?:#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|```|~~~|\||\$\$|\\\[|<|(?:[-*_][ \t]*){3,}(?:\n|$))| {4}|\t|[^\n]+\n {0,3}(?:=+|[ \t:|-]*-[ \t:|-]*)(?:\n|$))/;
-
 export interface MessageLook {
   source: RowSource;
   text: string;
@@ -42,8 +39,8 @@ export interface MessageLook {
   pad: number;
   /** What becomes of the text before it is laid out, at the columns it gets. */
   transform?(text: string, columns: number): string;
-  /** A word before the text, muted: how it was sent. */
-  aside?: string | undefined;
+  /** How it was sent, in the cell of the mark. */
+  mark?: RowSign | undefined;
 }
 
 /**
@@ -53,8 +50,6 @@ export interface MessageLook {
 export class Message implements Component {
   private readonly body: Markdown;
   private kept: { width: number; lines: string[] } | undefined;
-  /** Whether the aside is a line of its own, by the text as it was last laid out. */
-  private alone = false;
 
   constructor(
     private readonly theme: Theme,
@@ -69,20 +64,9 @@ export class Message implements Component {
       {
         preserveOrderedListMarkers: true,
         preserveBackslashEscapes: true,
-        transform: (text, columns) => this.laid(text, columns),
+        transform: (text, columns) => look.transform?.(text, columns) ?? text,
       },
     );
-  }
-
-  private laid(given: string, columns: number): string {
-    const { transform, aside } = this.look;
-    const text = (transform?.(given, columns) ?? given).replace(
-      /^(?:[ \t]*\n)+/,
-      "",
-    );
-    this.alone =
-      aside !== undefined && (text.trim() === "" || BLOCK.test(text));
-    return aside === undefined || this.alone ? text : `${aside} · ${text}`;
   }
 
   invalidate(): void {
@@ -97,7 +81,7 @@ export class Message implements Component {
     const { margin, lead, hang, room } = rowFit(
       theme,
       look.source,
-      undefined,
+      look.mark,
       look.pad,
       width,
     );
@@ -107,20 +91,8 @@ export class Message implements Component {
     const said = (row: string) => image || plainText(row).trim() !== "";
     while (rows.length && !said(rows[0] ?? "")) rows.shift();
     while (rows.length && !said(rows.at(-1) ?? "")) rows.pop();
-    if (look.aside !== undefined) {
-      if (this.alone)
-        rows.unshift(
-          theme.fg("muted", rows.length ? `${look.aside} ·` : look.aside),
-        );
-      else if (rows[0] !== undefined) {
-        // Colored once it is laid out: Markdown would read the color as text.
-        const [ink = ""] = theme.fg("userMessageText", "\0").split("\0");
-        rows[0] = rows[0].replace(
-          `${look.aside} · `,
-          (words) => theme.fg("muted", words) + ink,
-        );
-      }
-    }
+    // One without text still says how it was sent.
+    if (look.mark && !rows.length) rows.push("");
     // An image has a place of its own on the screen: nothing goes beside it.
     const lines = image
       ? [...banded(theme, [margin + lead], width), ...rows]

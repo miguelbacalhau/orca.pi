@@ -31,10 +31,12 @@ const click = {
   ...{ width: 60, height: 9 },
 } as never;
 
+const SIGN = { glyph: "~", color: "accent" } as const;
+
 let theme: Theme;
 beforeEach(() => {
   theme = realTheme("dark");
-  dressPi(theme, (text) => (text.includes("[note]") ? "discuss" : undefined));
+  dressPi(theme, (text) => (text.includes("[note]") ? SIGN : undefined));
 });
 
 /** Whether every row of `lines` lies whole on the band of the user's messages. */
@@ -103,17 +105,12 @@ describe("a message of the user's in Pi's chat", () => {
     expect(seen).toEqual(["user", 29]);
   });
 
-  it("says before the text how it was sent, and on a line of its own before what is no paragraph", () => {
+  it("says how it was sent in the cell of the mark, whatever it begins with", () => {
     const hide: MarkdownTransformer[] = [(text) => text.replace("[note]", "")];
-    const sent = (text: string, width = 40) =>
-      rows(message(`${text}[note]`, hide).render(width));
-    expect(sent("Good. What do others do about it?\n\nAnd you?")).toEqual([
-      " User     discuss · Good. What do",
-      "          others do about it?",
-      "",
-      "          And you?",
-    ]);
+    const drawn = (text: string, width: number) =>
+      message(text, hide).render(width);
     for (const text of [
+      "Good. What do others do about it?\n\nAnd you?",
       "- a",
       "2. b",
       "# T",
@@ -121,14 +118,21 @@ describe("a message of the user's in Pi's chat", () => {
       "```\nx\n```",
       "a\n---\nb",
       "| a |\n|---|\n| b |",
-    ])
-      expect(sent(text)[0]).toBe(" User     discuss ·");
-    expect(sent("- a")).toEqual([" User     discuss ·", "          - a"]);
-    expect(sent("3 of them")).toEqual([" User     discuss · 3 of them"]);
-    expect(sent("")).toEqual([" User     discuss"]);
-    // The word is muted, and the text after it as it always is.
-    const [line = ""] = message("Good[note]", hide).render(40);
-    expect(line).toContain(theme.fg("muted", "discuss · "));
+    ]) {
+      // The same rows as without it, but for the one cell.
+      const plain = rows(drawn(text, 40));
+      expect(plain[0]?.startsWith(" User     ")).toBe(true);
+      expect(rows(drawn(`${text}[note]`, 40))).toEqual([
+        plain[0]?.replace(" User     ", " User   ~ "),
+        ...plain.slice(1),
+      ]);
+    }
+    expect(rows(drawn("[note]", 40))).toEqual([" User   ~"]);
+    expect(drawn("Good[note]", 40)[0]).toContain(theme.fg("accent", "~"));
+    // It outlasts the label.
+    expect(rows(drawn("Good[note]", 12))).toEqual([" ~ Good"]);
+    for (let width = 1; width <= 60; width++)
+      onBand(drawn("A message with averyveryverylongword[note]", width), width);
   });
 
   it("keeps an image, which has a row to itself", () => {

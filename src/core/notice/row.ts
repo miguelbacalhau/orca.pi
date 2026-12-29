@@ -27,6 +27,12 @@ export interface RowSource {
 /** The state a row's one cell shows; a plain success has none. */
 export type RowMark = "runs" | "done" | "look" | "failed";
 
+/** A mark that is no state: a sign of one column, in a color of its own. */
+export interface RowSign {
+  glyph: string;
+  color: ModeColor;
+}
+
 /** What a row says, in plain text. */
 export interface RowText {
   text: string;
@@ -41,7 +47,7 @@ export interface RowText {
   quiet?: boolean;
 }
 
-const MARKS: Record<RowMark, { glyph: string; color: ThemeColor }> = {
+const MARKS: Record<RowMark, RowSign & { color: ThemeColor }> = {
   runs: { glyph: "…", color: "accent" },
   done: { glyph: "✓", color: "success" },
   look: { glyph: "!", color: "warning" },
@@ -133,15 +139,17 @@ export interface RowFit {
 export function rowFit(
   theme: Theme,
   source: RowSource,
-  mark: RowMark | undefined,
+  mark: RowMark | RowSign | undefined,
   pad: number,
   width: number,
 ): RowFit {
   const padding = width - 2 * pad >= MARKED ? pad : 0;
   const inner = Math.max(1, width - 2 * padding);
   const margin = " ".repeat(padding);
-  const cell =
-    mark === undefined ? " " : theme.fg(MARKS[mark].color, MARKS[mark].glyph);
+  const sign = typeof mark === "string" ? MARKS[mark] : mark;
+  const cell = sign
+    ? paint(theme, themeColor(theme, sign.color), sign.glyph)
+    : " ";
   const name = visibleWidth(source.name);
   const indent = LEAD + Math.max(0, name - LABEL);
   if (inner - indent >= indent) {

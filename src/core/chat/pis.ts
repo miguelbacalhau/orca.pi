@@ -22,6 +22,7 @@ import {
   ChatRow,
   drew,
   drewOf,
+  type RowSign,
   type RowSource,
   type RowText,
 } from "../notice/api.ts";
@@ -95,8 +96,8 @@ const transformed =
     return out;
   };
 
-/** What a message of the user's says of how it was sent, before its text. */
-type Aside = (text: string) => string | undefined;
+/** The sign of how a message of the user's was sent, by its text. */
+type Sent = (text: string) => RowSign | undefined;
 
 /** A row that a text of Pi's hangs under once it is opened. */
 const folded = (
@@ -144,7 +145,7 @@ const folded = (
 
 const PI: RowSource = { name: "Pi", color: "muted" };
 
-const user = (aside: Aside): Look => ({
+const user = (sent: Sent): Look => ({
   key: ({ text, outputPad, markdownTheme, markdownTransformers }) =>
     shaped(
       [text, "string"],
@@ -159,7 +160,7 @@ const user = (aside: Aside): Look => ({
       markdown: fields.markdownTheme as MarkdownTheme,
       pad: fields.outputPad as number,
       transform: transformed(fields, "user"),
-      aside: aside(fields.text as string),
+      mark: sent(fields.text as string),
     }),
   marked: true,
 });
@@ -218,8 +219,8 @@ const command: Look = {
   apart: true,
 };
 
-const looks = (aside: Aside): readonly [{ prototype: object }, Look][] => [
-  [UserMessageComponent, user(aside)],
+const looks = (sent: Sent): readonly [{ prototype: object }, Look][] => [
+  [UserMessageComponent, user(sent)],
   [BashExecutionComponent, command],
   [
     SkillInvocationMessageComponent,
@@ -337,11 +338,11 @@ function dress(proto: Pis, look: Look, theme: Theme): void {
  * offers no renderer for them, so the drawing of their prototypes is
  * replaced: once per process, each load of the extension putting its own in
  * the place of the one before. A component that is not of the shape known
- * here, or that this cannot draw, is drawn by Pi. `aside` says what is put
- * before a message of the user's, by its text.
+ * here, or that this cannot draw, is drawn by Pi. `sent` gives the
+ * mark of a message of the user's, by its text.
  */
-export function dressPi(theme: Theme, aside: Aside = () => undefined): void {
-  for (const [{ prototype }, look] of looks(aside)) {
+export function dressPi(theme: Theme, sent: Sent = () => undefined): void {
+  for (const [{ prototype }, look] of looks(sent)) {
     const proto = prototype as Pis;
     if (typeof proto?.render === "function") dress(proto, look, theme);
   }

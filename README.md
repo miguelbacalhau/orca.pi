@@ -245,7 +245,7 @@ works: "Discuss only: talk this through and make no code changes."
 - The mode you press `enter` in decides, not the one you typed in. As from insert, sending goes back
   to normal mode: `d` again for the next one, or `i` for a plain one. Nothing stays on.
 - It works on the conversation you are in, the hub's or an objective's.
-- The chat shows `discuss ·` before the message instead of the sentence. A message you get back,
+- The chat shows a `~` before the message instead of the sentence. A message you get back,
   as with `alt+up` and `/fork`, is what you typed.
 
 ### A git view on `g`
@@ -600,12 +600,13 @@ A closed row is one line. On a narrow terminal its last details go first, then t
 after a whole word; a very narrow one loses the labels. A row that needs you (`!`) or that failed
 (`✕`) wraps instead, so that it always says what to do. Rows that follow one another touch, and an
 empty line parts them from everything else. The other marks are `…` for what runs and `✓` for what
-an objective, git or health brought about; a tool that simply worked has none.
+an objective, git or health brought about; a tool that simply worked has none. A `~` is on a
+message of yours that asked to only discuss.
 
 Click a row to open it, or press `ctrl+o` for all of them: the same line, with the rest under it.
 
 - `User` is you: your messages, the commands you run with `!`, with the end of what they printed,
-  and `discuss ·` before a message sent from there.
+  and a `~` as the mark of a message sent from [Discuss](#only-discussing).
 - `Read`, `Write` and `Shell` are the files the model reads, those it changes and the commands it
   runs: one row for all of a reply, from your message to the end of the model's work. While it
   works the row counts them and names the last, `Shell  … 3 commands so far · git branch -a`, and

@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { RowSign } from "../notice/api.ts";
 import { modalRegistry } from "./registry.ts";
 
 /**
@@ -23,11 +24,13 @@ export function withoutNotes(text: string): string {
   return out;
 }
 
-/** The name of the mode that `text` was sent from, where its note says so. */
-export const sentFrom = (text: string): string | undefined =>
-  [...modalRegistry().modes.values()].find(
+/** The mark of a message that was sent from a mode with a note, in that mode's color. */
+export function sentFrom(text: string): RowSign | undefined {
+  const mode = [...modalRegistry().modes.values()].find(
     ({ note }) => note && text.includes(under(note)),
-  )?.name;
+  );
+  return mode && { glyph: "~", color: mode.color ?? "dim" };
+}
 
 /** Has a chat show what the user typed, without the note a mode put under it. */
 export function hideNotes(
