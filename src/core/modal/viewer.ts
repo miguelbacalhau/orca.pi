@@ -253,6 +253,43 @@ export class Viewer {
     return this.laidOut;
   }
 
+  /**
+   * Where Pi's layout last drew its column in `tui`, in cells; undefined
+   * where it drew none. Read from the boxes of Pi's last frame
+   * (`currentLayout`), which Pi promises nobody: only where they are a tree
+   * of components with their places.
+   */
+  box(
+    tui: TUI,
+  ): { x: number; y: number; width: number; height: number } | undefined {
+    type Box = {
+      component?: unknown;
+      rect?: Record<"x" | "y" | "width" | "height", unknown>;
+      children?: unknown;
+    };
+    const find = (box: Box | undefined, depth: number): Box | undefined => {
+      if (box == null || typeof box !== "object" || depth > 8) return undefined;
+      if (box.component === this.laidOut) return box;
+      if (!Array.isArray(box.children)) return undefined;
+      for (const child of box.children) {
+        const found = find(child as Box, depth + 1);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    try {
+      const frame = (tui as { currentLayout?: { root?: Box } }).currentLayout;
+      const rect = find(frame?.root, 0)?.rect;
+      if (!rect) return undefined;
+      const { x, y, width, height } = rect;
+      return [x, y, width, height].every(Number.isInteger)
+        ? (rect as { x: number; y: number; width: number; height: number })
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** What it shows; undefined when nothing. */
   get presentation(): Presentation | undefined {
     return this.shown;

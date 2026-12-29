@@ -242,6 +242,40 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   asked by each frame, acted on after it). In a room it is drawn inside the room's screen, which
   stays as wide as the terminal. On a Pi upgrade, `tests/core/modal/viewer.test.ts` says whether
   the layout is still the one it knows.
+- A selection with the mouse is Pi's, in its fullscreen mode alone, and Pi keeps it to a column
+  only in a scroll view of its own layout with no overlay shown: a room's screen is an overlay,
+  and the input and the head of the document's column are no scroll view, so there it takes
+  whole rows. `core/modal/selection.ts` (`confine`) keeps one to the area it began in, which the
+  editor says anew whenever it is asked (`areas`: the text in the input's box, a room's chat and
+  the document beside it, and the two columns of Pi's own chat with a document, found in
+  `Viewer.box` from Pi's `currentLayout`, and not while a mode's screen covers them). An area's `id` names whose conversation and which
+  document it shows, so a selection ends when that is another, as when the area moves. One of
+  Pi's own in a scroll view no area ends: the editor resets it as the user goes into a room or
+  out, as a mode's screen comes over Pi's chat and as the document on screen becomes another
+  one (`endSelection`), and never otherwise. Pi hands
+  an editor no renderer but a reference (`createInteractiveTuiReference`): a proxy on which
+  nothing can be defined, and behind which Pi replaces the renderer as the user changes the TUI
+  mode. So the wrappers are on the class of Pi's screen, as `core/chat` has its own: Pi's own
+  is kept there under a `Symbol.for` key and put back first by whoever wraps next, a load after
+  `/reload` included, so they never stack, and when the last renderer is let go of (`free`, at
+  `retire`). On a renderer itself is only who says its areas (`HELD`), set on the real one
+  (`behind`): a renderer without it is Pi's as it was. Every frame asks `follow`, which moves
+  that to the renderer of the moment and takes it off the one that went. The wrappers:
+  `handleSelectionMouseEvent` picks the area at the press, `getSelectionPoint` keeps every
+  point in it, `getSelectionColumns`, which Pi asks to paint and to copy alike, cuts a row to
+  it, and `getSelectionBounds` drops a selection whose area is not on screen as it was. They
+  read `previousScreen` and `renderedOverlayLayouts` too, and for a double click
+  `selectionDragged` and `selectionInitialRange`: Pi takes a release where the word begins for
+  a click, and a word begins at its first letter. Only where all the methods are as it knows
+  them (`wrap`, by their arguments as well, and all or none), and never over a selection in a
+  scroll view of Pi's. Whoever lets go ends a selection that was kept to an area, since with
+  Pi's own back it would be whole rows. An area is chosen only where the overlay under the
+  pointer is its own (`over`) and, for the input, where the screen has its borders (`holds`),
+  since where the editor stands is worked out from what is around it. A new part of the screen
+  that should keep a selection is added to `areas`, never as a wrapper of its own. On a Pi upgrade,
+  `tests/core/modal/selection.test.ts` says whether the hook still holds: it hands the editor
+  Pi's own reference, sends the installed Pi's screen the mouse as a terminal does and reads
+  what it copies and paints.
 - `objective-visits.ts` is the policy of an objective's room: where each kind of input goes, its
   questions, and what the screen says. The host keeps only what a reload must bring back: the
   drafts, the histories, where the user is and what the sessions' extensions say in the footer.
@@ -1166,7 +1200,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   objective sessions with the drafts typed to them. None of them is the only home of a fact: each
   holds running children or handles whose record is on disk, questions that a session declines as it
   ends, or the current instance's `pi`, which each `session_start` replaces. Beside these,
-  `core/chat` keeps Pi's own drawing on the prototypes it dresses, under such a key.
+  `core/chat` keeps Pi's own drawing on the prototypes it dresses, under such a key, and
+  `core/modal/selection.ts` what Pi's screen selects with on its class.
 - Quitting closes Pi at once and asks nothing (`core/execution/quit.ts`). Every way to quit from
   the input goes through the editor's `quit`, which is Pi's own exit: `ctx.shutdown()` waits for
   the turn. `beginQuit` is called there, with the turn's abort, which comes before any stop, and

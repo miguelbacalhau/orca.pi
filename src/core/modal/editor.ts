@@ -14,6 +14,7 @@ import {
   type EditorTheme,
   type OverlayHandle,
   type OverlayOptions,
+  sliceByColumn,
   stripTerminalSequences,
   type TUI,
   type TuiMouseEvent,
@@ -54,6 +55,7 @@ import {
 } from "./room.ts";
 import { pastedCommand, pasteOf, routeNormal } from "./router.ts";
 import { SCROLL_KEYS, type Scroll, scrollRows } from "./scroll.ts";
+import { type Area, type Confined, confine } from "./selection.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
 import {
   beside,
@@ -163,6 +165,8 @@ const CURSOR_CELL =
 interface InputRegion {
   rows: string[];
   anchor: number;
+  /** How many rows of text it has, from its second row on; none: it is no box of ours. */
+  text?: number;
 }
 
 /**
@@ -529,6 +533,22 @@ class ModalEditor extends CustomEditor {
   } = { panel: undefined, stands: false };
   /** Where a room's rows end and the document's begin, in the frame last drawn. */
   private joined: number | undefined;
+  /**
+   * The rows of a room that the screen last drew, how wide its chat, and
+   * whose they are: the room, and the document beside its chat.
+   */
+  private roomDrawn:
+    | { room: string; chat: number; height: number; document?: string }
+    | undefined;
+  /**
+   * The text in the input's box as last drawn: its rows, the columns left
+   * free on each side, and whose conversation it is typed to.
+   */
+  private inputText:
+    | { rows: number; padding: number; place: string }
+    | undefined;
+  /** Keeps a selection with the mouse to its area (`selection.ts`). */
+  private readonly confined: Confined;
   private readonly unpresent: () => void;
   /** Bumped by every `render()`; the placement memo is keyed on it. */
   private frame = 0;
@@ -819,6 +839,7 @@ class ModalEditor extends CustomEditor {
       return undefined;
     });
     guardAtStart(tui.terminal);
+    this.confined = confine(tui, () => this.areas());
     attachRoomHost(this.roomHost);
     this.syncScreen();
     this.syncViewer();
@@ -945,6 +966,8 @@ class ModalEditor extends CustomEditor {
   /** The user went into a room, or out: nothing half typed goes along. */
   private moved(): void {
     this.pickReturn = undefined;
+    // What is selected is of the conversation that was on screen.
+    this.endSelection();
     if (this.modeName !== NORMAL) this.switchTo(NORMAL);
     this.syncScreen();
     this.syncViewer();
@@ -1024,8 +1047,13 @@ class ModalEditor extends CustomEditor {
       next = offered;
     } else if (next === undefined) this.viewing.delete(place);
     const before = this.viewer.presentation;
+    const drawn = this.viewerUp() ? before?.id : undefined;
     this.viewer.show(next);
     const placed = this.placeColumn();
+    // What is selected beside or in a document that goes is not of the one
+    // that comes. The same one, drawn again, keeps it, and so does a change
+    // of what no screen shows, as on a terminal too narrow for the document.
+    if (drawn !== (this.viewerUp() ? next?.id : undefined)) this.endSelection();
     if (
       placed ||
       before?.id !== next?.id ||
@@ -1071,6 +1099,20 @@ class ModalEditor extends CustomEditor {
       ? !standsBeside(this.tui)
       : this.layoutRoot !== this.column.refused;
   }
+  /**
+   * Ends what is selected with the mouse, Pi's own in a scroll view too:
+   * that one no area of ours ends (`selection.ts`).
+   */
+  private endSelection(): void {
+    const tui = this.tui as { resetTextSelection?: unknown };
+    try {
+      if (typeof tui.resetTextSelection === "function")
+        tui.resetTextSelection();
+    } catch {
+      // It is Pi's to keep then.
+    }
+  }
+
   /** The root of Pi's fullscreen layout, which Pi promises nobody. */
   private get layoutRoot(): unknown {
     return (this.tui as { layoutRoot?: unknown }).layoutRoot;
@@ -1378,6 +1420,8 @@ class ModalEditor extends CustomEditor {
       this.screenOverlay = undefined;
       return;
     }
+    // What is selected in Pi's own chat or beside it is under the screen now.
+    this.endSelection();
     this.screenOverlay = this.tui.showOverlay(
       this.screenComponent,
       this.screenOptions,
@@ -1399,6 +1443,7 @@ class ModalEditor extends CustomEditor {
     // Only a column of ours is in the way of the editor that comes.
     if (standsBeside(this.tui)) beside(this.tui, undefined);
     this.unhear?.();
+    this.confined.free();
     detachRoomHost(this.roomHost);
     this.screenOverlay?.hide();
     this.screenOverlay = undefined;
@@ -1788,6 +1833,8 @@ class ModalEditor extends CustomEditor {
     this.frame++;
     this.see();
     if (this.columnStale()) queueMicrotask(() => this.syncViewer());
+    // Pi may have replaced its renderer since the last frame.
+    this.confined.follow();
     const frame = this.renderFrame(width);
     // Pi draws a cursor cell after its hardware cursor marker — an inverse
     // cell before pi 1.10, a fake-cursor span since — and cmd mode an inverse
@@ -1898,6 +1945,7 @@ class ModalEditor extends CustomEditor {
     const height = this.screenHeight();
     const { theme } = this.ctx.ui;
     this.joined = undefined;
+    this.roomDrawn = undefined;
     if (height <= 0) {
       // A screen with no row left draws nothing, and has to know it: a key
       // acts only on what its last frame showed.
@@ -1916,6 +1964,13 @@ class ModalEditor extends CustomEditor {
       : room.render(width, height, theme);
     // What it asks is on screen as of these rows, whichever frame came first.
     this.see();
+    const shown = sizes ? this.viewer.presentation?.id : undefined;
+    this.roomDrawn = {
+      room: room.id,
+      chat: sizes?.chat ?? width,
+      height,
+      ...(shown === undefined ? {} : { document: shown }),
+    };
     if (!sizes) return fitScreen(rows, width, height);
     this.joined = sizes.chat;
     return this.viewer.join(
@@ -1946,14 +2001,26 @@ class ModalEditor extends CustomEditor {
 
     this.popupRows = [];
     const surface = def?.render;
-    const { rows: input, anchor } =
-      surface !== undefined
-        ? this.chromeAround(
-            surface(innerWidth - padding * 2, this.ctx.ui.theme),
-            innerWidth,
-            padding,
-          )
-        : this.boxAround(this.draft.render(innerWidth), floatsPopup(def));
+    const {
+      rows: input,
+      anchor,
+      text,
+    } = surface !== undefined
+      ? this.chromeAround(
+          surface(innerWidth - padding * 2, this.ctx.ui.theme),
+          innerWidth,
+          padding,
+        )
+      : this.boxAround(this.draft.render(innerWidth), floatsPopup(def));
+    this.inputText =
+      text === undefined
+        ? undefined
+        : {
+            rows: text,
+            padding:
+              surface !== undefined ? padding : this.draftPadding(innerWidth),
+            place: this.place,
+          };
 
     if (boxWidth === 0) {
       // Never hand back `input` itself: a wrapped editor may hand back an
@@ -2051,12 +2118,12 @@ class ModalEditor extends CustomEditor {
     );
     if (liftPopup) {
       this.popupRows = rows.slice(bottom + 1);
-      return { rows: out, anchor: bottom };
+      return { rows: out, anchor: bottom, text: bottom - 1 };
     }
     for (let i = bottom + 1; i < rows.length; i++) {
       out.push(` ${rows[i]}`);
     }
-    return { rows: out, anchor: bottom };
+    return { rows: out, anchor: bottom, text: bottom - 1 };
   }
 
   private get modeColor(): Ink | undefined {
@@ -2100,7 +2167,121 @@ class ModalEditor extends CustomEditor {
       ...body,
       this.inputBorder(`╰${rule}╯`),
     ];
-    return { rows, anchor: rows.length - 1 };
+    return { rows, anchor: rows.length - 1, text: body.length };
+  }
+
+  /**
+   * The columns the draft leaves free on each side of its text, `width` wide
+   * with them: Pi's editor says its own, and of another nothing is known, so
+   * all between the borders counts as its text.
+   */
+  private draftPadding(width: number): number {
+    const room = currentRoom();
+    let padding: unknown;
+    try {
+      if (!room && !this.base) padding = super.getPaddingX();
+      else {
+        const drafted = (room ? this.draftOf(room) : this.base) as {
+          getPaddingX?: unknown;
+        };
+        if (typeof drafted.getPaddingX === "function")
+          padding = drafted.getPaddingX();
+      }
+    } catch {
+      // Nothing is known of it then.
+    }
+    return typeof padding === "number" && Number.isFinite(padding)
+      ? Math.max(0, Math.min(Math.floor(padding), Math.floor((width - 1) / 2)))
+      : 0;
+  }
+
+  /**
+   * The parts of the last frame that a selection with the mouse stays in
+   * (`selection.ts`): the text in the input's box, without its borders and
+   * the mode's box beside it, in a room the chat and the document, and beside
+   * Pi's own chat the two columns, for where Pi keeps a selection to none: on
+   * the document's two head rows, and anywhere while an overlay is up. Only
+   * what that frame drew, and only where Pi selects at all: under a mode's
+   * screen there is no chat, and behind a dialog of Pi's no input.
+   *
+   * Each is named by whose conversation and which document it shows, so a
+   * selection ends when that becomes another, at whatever place and size.
+   */
+  private areas(): Area[] {
+    if (this.retired || this.suspended || this.tui.mode !== "fullscreen")
+      return [];
+    const found: Area[] = [];
+    const text = this.inputText;
+    const place = this.place;
+    if (text && text.place === place && this.mounted()) {
+      const { inputLeft, inputWidth } = this.layout;
+      const top = this.placeMenu().editorTop + 1;
+      const right = inputLeft + inputWidth - 1;
+      const border = (line: string | undefined, column: number) =>
+        stripTerminalSequences(sliceByColumn(line ?? "", column, 1, true)) ===
+        "│";
+      const x = inputLeft + 1 + text.padding;
+      const width = inputWidth - 2 - text.padding * 2;
+      found.push({
+        id: `input ${place}`,
+        x,
+        y: top,
+        width,
+        height: text.rows,
+        // Where this editor stands on screen is worked out from what is
+        // around it, and something may lie over it: a selection is kept to
+        // the box only where the screen has its borders.
+        holds: (screen) =>
+          Array.from(
+            { length: text.rows },
+            (_, row) => screen[top + row],
+          ).every((line) => border(line, inputLeft) && border(line, right)),
+      });
+    }
+    const room = this.roomDrawn;
+    const shown = this.viewer.presentation?.id;
+    if (room && this.screenOverlay !== undefined && room.room === place) {
+      const over = this.screenComponent;
+      found.push({
+        id: `chat ${place}`,
+        x: 0,
+        y: 0,
+        width: room.chat,
+        height: room.height,
+        over,
+      });
+      const panel = this.tui.terminal.columns - room.chat - 1;
+      if (room.document !== undefined && room.document === shown && panel > 0)
+        found.push({
+          id: `document ${place} ${shown}`,
+          x: room.chat + 1,
+          y: 0,
+          width: panel,
+          height: room.height,
+          over,
+        });
+    }
+    // Pi's own chat with the column beside it. Pi keeps a selection to a
+    // scroll view of these by itself, and such a one is left to it.
+    const column =
+      place === "" &&
+      this.column.stands &&
+      shown !== undefined &&
+      this.screenOverlay === undefined &&
+      !this.covering()
+        ? this.viewer.box(this.tui)
+        : undefined;
+    if (column) {
+      found.push({
+        id: "chat",
+        x: 0,
+        y: column.y,
+        width: column.x - 1,
+        height: column.height,
+      });
+      found.push({ id: `document ${shown}`, ...column });
+    }
+    return found.filter((area) => area.width > 0 && area.height > 0);
   }
 
   /**

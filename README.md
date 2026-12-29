@@ -107,6 +107,13 @@ line a paste is typed text at the cursor, on one line: its line breaks become sp
 mode it opens insert with the text in the draft, or, when it is one line that begins with `/`,
 the command line with that line; nothing is sent or run before enter.
 
+In Pi's fullscreen mode, a selection with the mouse that begins in the text of the input stays in
+it, also when the pointer leaves the box: it takes neither the mode's box nor the input's borders.
+A double click takes a word and a triple click a row of the text. A long line that wraps on
+screen is copied with a line break at each wrap, as Pi copies rows.
+One that begins on the box or a border takes whole rows of the screen, as Pi selects them, and
+one ends when the input is another conversation's or its box changes its size.
+
 From normal mode, `g` opens the git view, `a` the live agents, `o` the objectives (the
 obj mode), `h` [what is wrong](#health), and `n` [what waits for you](#notifications-on-n). `d` is insert for
 [only discussing](#only-discussing).
@@ -795,9 +802,13 @@ replies go on as without it.
 The panel takes two fifths of the width, at most 100 columns, and leaves the chat at least 80: it
 needs a terminal of 125 columns and Pi's fullscreen mode (`/settings`, TUI mode). Elsewhere `p`
 and `s` say that there is no room, and the plan is in the chat as before. Pi's own search stays
-with the chat, and so does a selection with the mouse beside Pi's own chat. In an objective's room
-a selection over several rows takes the panel's rows along, as Pi selects whole rows there: close
-the panel first. A row of the chat that holds an inline image has no panel beside it.
+with the chat. A selection with the mouse stays in what it began in, the chat or the panel, in an
+objective's room too: it takes no row of the other one and not the rule between them, also when
+the pointer leaves it or it begins on the panel's title. In a room, on the panel's title and
+while something lies over the screen it takes what is on screen: it does not scroll the chat and
+does not follow the rows once they scroll. It ends when what it began in shows something else:
+the chat of another objective, another document, or the panel opens or closes. A row of the chat
+that holds an inline image has no panel beside it.
 
 ### Managing objectives by chatting in the hub
 
