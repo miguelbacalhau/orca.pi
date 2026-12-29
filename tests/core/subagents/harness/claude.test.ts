@@ -783,7 +783,7 @@ describe("the claude adapter's launch options", () => {
     await session?.close();
   });
 
-  it("answers what Claude Code asks for a stage that edits, and leaves every other stage to dontAsk", async () => {
+  it("answers what Claude Code asks for a stage that edits or has a shell, and leaves one that reads to dontAsk", async () => {
     const cwd = worktree({ ".claude/skills/release/SKILL.md": "x" });
     const optionsOf = async (overrides: Partial<HarnessLaunch>) => {
       const { adapter, seen } = harness();
@@ -818,11 +818,15 @@ describe("the claude adapter's launch options", () => {
         })
       ).permissionMode,
     ).toBe("default");
-    for (const overrides of [{ tools: READ }, { tools: [...READ, "bash"] }]) {
-      const options = await optionsOf(overrides);
-      expect(options.permissionMode).toBe("dontAsk");
-      expect(options).not.toHaveProperty("canUseTool");
-    }
+    const shell = await optionsOf({ tools: [...READ, "bash"] });
+    expect(shell.permissionMode).toBe("default");
+    const ask = shell.canUseTool as ReturnType<typeof answerPermission>;
+    expect(
+      await ask("Bash", { command: "ls" }, { decisionReasonType: "other" }),
+    ).toMatchObject({ behavior: "allow" });
+    const reads = await optionsOf({ tools: READ });
+    expect(reads.permissionMode).toBe("dontAsk");
+    expect(reads).not.toHaveProperty("canUseTool");
   });
 
   it("goes by the worktree that the system reaches, through a link whose target has a `..`", async () => {
@@ -892,6 +896,86 @@ describe("the claude adapter's launch options", () => {
       expect(await behavior(tool, { file_path: file, command: "ls" })).toBe(
         "deny",
       );
+  });
+
+  it.each([
+    [{ decisionReasonType: "mode" }],
+    [{ decisionReasonType: "workingDir", decisionReason: "outside" }],
+    [{ decisionReasonType: "other", decisionReason: "cannot be read" }],
+    [{ decisionReasonType: "subcommandResults" }],
+  ])(
+    "runs a shell command that only Claude Code's mode asks about: %j",
+    async (ask) => {
+      const answer = answerPermission(worktree());
+      expect(await answer("Bash", { command: "x" }, ask)).toEqual({
+        behavior: "allow",
+        decisionClassification: "config",
+      });
+      // The shell alone was granted: nothing else is let through by that.
+      for (const tool of ["Read", "NotebookEdit", "mcp__db__write"])
+        expect((await answer(tool, {}, ask)).behavior).toBe("deny");
+    },
+  );
+
+  it.each([
+    [
+      { decisionReasonType: "rule" },
+      "A rule of the settings asks for it. Where the reason",
+    ],
+    // As Claude Code 2.1.358 reports a nested command that a rule is about.
+    [
+      {
+        decisionReasonType: "other",
+        decisionReason: "A nested command in this command can't be checked",
+        matchedAskRule: { source: "projectSettings", toolName: "Bash" },
+      },
+      "A rule of the settings asks for it. Claude Code's reason: A nested",
+    ],
+    [
+      { decisionReasonType: "hook", decisionReason: "not on\nFridays" },
+      "A hook of the settings asks for it. Claude Code's reason: not on Fridays",
+    ],
+    [
+      {
+        decisionReasonType: "safetyCheck",
+        decisionReason: "\u001b[31mDangerous rm (use a literal path)",
+      },
+      "Claude Code's reason: Dangerous rm (use a literal path). Where the reason says how to write the command so that it passes, write it so.",
+    ],
+    // The words are those of a safety check of one part of the command.
+    [
+      {
+        decisionReasonType: "subcommandResults",
+        decisionReason: "which is a sensitive file",
+      },
+      "which is a sensitive file",
+    ],
+    [
+      { decisionReasonType: "other", requiresUserInteraction: true },
+      "needs an approval",
+    ],
+    [{ decisionReasonType: "classifier" }, "needs an approval"],
+    [{ decisionReasonType: "a later one" }, "needs an approval"],
+    [{}, "This Bash call needs an approval, and nobody is here to give one. "],
+  ])(
+    "runs no shell command that a rule, a hook or a check asks about, and says why: %j",
+    async (ask, words) => {
+      const answer = answerPermission(worktree());
+      expect(await answer("Bash", { command: "x" }, ask)).toEqual({
+        behavior: "deny",
+        decisionClassification: "config",
+        message: expect.stringContaining(words),
+      });
+    },
+  );
+
+  it("repeats no more of a reason than tells it", async () => {
+    const { message } = await answerPermission(worktree())(
+      "Bash",
+      {},
+      { decisionReasonType: "hook", decisionReason: "x".repeat(5000) },
+    );
+    expect(String(message).length).toBeLessThan(1000);
   });
 
   it("keeps the SDK's warning about pre-approved tools off the screen, and no other", async () => {

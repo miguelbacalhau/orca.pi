@@ -21,7 +21,9 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { ownChild, shellWord } from "../../execution/api.ts";
+import { plainText } from "../../layout/api.ts";
 import type { TokenUsage } from "../events.ts";
+import { capText } from "../transcript.ts";
 import type { ThinkingLevel } from "../types.ts";
 import { createClaudeNormalizer, totalTokens } from "./claude-events.ts";
 import {
@@ -706,18 +708,75 @@ interface PermissionAsk {
   matchedAskRule?: unknown;
   /** Why it asks, as the SDK passes it on beside its declared fields. */
   decisionReasonType?: unknown;
+  /** The same in words, which may hold anything a command or a hook says. */
+  decisionReason?: unknown;
+  /** No answer but a person's own will do. */
+  requiresUserInteraction?: unknown;
+}
+
+/**
+ * The kinds of reason (`decision_reason_type` in the SDK's types) for which a
+ * shell command is asked about by nothing but Claude Code's own mode: the
+ * stage was given the shell, so it runs. Not among them: a rule or a hook of
+ * the project's (`rule`, `hook`), Claude Code's check of what a command may
+ * destroy or change of its own files (`safetyCheck`), one that wants out of a
+ * sandbox (`sandboxOverride`), and whatever else a classifier or another host
+ * has decided. Whatever a later version adds is no yes either.
+ */
+const UNASKED = new Set<unknown>([
+  "mode",
+  "workingDir",
+  "other",
+  "subcommandResults",
+]);
+
+/** Whether nothing of the project's, and no check, is what asks about a shell command. */
+const unasked = (ask: PermissionAsk): boolean =>
+  ask.matchedAskRule === undefined &&
+  ask.requiresUserInteraction !== true &&
+  UNASKED.has(ask.decisionReasonType) &&
+  // Of a command in parts the words are those of a check of one part.
+  (ask.decisionReasonType !== "subcommandResults" || !ask.decisionReason);
+
+/** The most of Claude Code's reason that a denial repeats. */
+const REASON_LIMIT = 600;
+
+/** Why Claude Code asks, as a sentence of a denial; nothing when it does not say. */
+function reasonOf({ decisionReason, ...ask }: PermissionAsk): string {
+  const said =
+    typeof decisionReason === "string"
+      ? plainText(decisionReason).replace(/\s+/g, " ").trim()
+      : "";
+  const by =
+    ask.matchedAskRule !== undefined || ask.decisionReasonType === "rule"
+      ? " A rule of the settings asks for it."
+      : ask.decisionReasonType === "hook"
+        ? " A hook of the settings asks for it."
+        : "";
+  if (!said) return by;
+  const reason = capText(said, REASON_LIMIT, "head");
+  return `${by} Claude Code's reason: ${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
 }
 
 /**
  * The answer to a call that Claude Code would ask a person about, as a
- * `canUseTool` for the worktree `top`. Claude Code asks before any change
- * under `.claude`, whatever is pre-approved and whatever a hook says, and a
- * project's skills are files of the project like any other: an edit of one
- * that Claude Code itself is what asks about gets a yes. All else gets a no
- * at once, as `dontAsk` gives it: there is nobody to ask. So does an edit
- * that a rule or a hook of the project's wants a person to see, as far as
- * Claude Code says so: of a hook that asks about a skill it does not (seen
- * on 2.1.358), while one that denies, as a deny rule, is never asked about.
+ * `canUseTool` for the worktree `top`, of a launch that may change something.
+ * Nobody is there, so it is given at once, with Claude Code's reason, which
+ * the agent and so the recording have: some of them say how to write the
+ * command so that it passes.
+ *
+ * A shell command gets a yes when only Claude Code's own mode is what asks
+ * (`unasked`): a stage that was given a shell was given it for its task.
+ *
+ * Claude Code asks before any change under `.claude`, whatever is
+ * pre-approved and whatever a hook says, and a project's skills are files of
+ * the project like any other: an edit of one that Claude Code itself is what
+ * asks about gets a yes too. All else gets a no, as `dontAsk` gives it, and so
+ * does an edit that a rule or a hook of the project's wants a person to see,
+ * as far as Claude Code says so: of a hook that asks about a skill it does not
+ * (seen on 2.1.358), while one that denies, as a deny rule, is never asked
+ * about.
+ *
  * Each answer says that it is the host's own (`config`): without that a yes
  * reads as a sign that a person is there.
  */
@@ -729,22 +788,27 @@ export function answerPermission(top: string) {
   ): Promise<Record<string, unknown>> => {
     const edits = EDITING.has(tool);
     if (
-      edits &&
-      typeof input.file_path === "string" &&
-      ask.matchedAskRule === undefined &&
-      ask.decisionReasonType !== "rule" &&
-      ask.decisionReasonType !== "hook" &&
-      isSkillFile(input.file_path, top)
+      (tool === "Bash" && unasked(ask)) ||
+      (edits &&
+        typeof input.file_path === "string" &&
+        ask.matchedAskRule === undefined &&
+        ask.decisionReasonType !== "rule" &&
+        ask.decisionReasonType !== "hook" &&
+        isSkillFile(input.file_path, top))
     )
       return { behavior: "allow", decisionClassification: "config" };
     return {
       behavior: "deny",
       decisionClassification: "config",
-      message: `This ${tool} call needs an approval, and nobody is here to give one.${
+      message: `This ${tool} call needs an approval, and nobody is here to give one.${reasonOf(ask)}${
         edits
           ? " Of the files under .claude, only those in the worktree's own .claude/skills can be changed, each named by its absolute path."
           : ""
-      } Do not work around it: if the task needs it, say so in your answer.`,
+      } ${
+        tool === "Bash"
+          ? "Where the reason says how to write the command so that it passes, write it so. Else do"
+          : "Do"
+      } not work around it: if the task needs it, say so in your answer.`,
     };
   };
 }
@@ -861,9 +925,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       pathToClaudeCodeExecutable: executable,
       persistSession: false,
       abortController: controller,
-      // Denies every call nothing pre-approved: there is nobody to ask. A
-      // stage that edits has the same said by the adapter, but for a skill.
-      ...(granted.some((tool) => EDITING.has(tool))
+      // Denies every call nothing pre-approved: there is nobody to ask. For a
+      // stage that edits or has a shell the adapter answers.
+      ...(writes
         ? { permissionMode: "default", canUseTool: answerPermission(root) }
         : { permissionMode: "dontAsk" }),
       // Explicit: unset beside a custom spawn, the settings go on argv.

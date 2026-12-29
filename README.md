@@ -1166,6 +1166,12 @@ What a Claude Code stage sees:
   from the environment. Research and the final inspection are among them, for their shell: a
   tracker may be such a server, and their instructions let them only read there. A stage with the reading tools alone gets none,
   whatever the project's settings allow.
+- **Commands that Claude Code would ask about.** Nobody is there to answer. A command runs when
+  only Claude Code's own mode is what asks. It does not when a rule (`ask`, `deny`) or a hook of
+  your project's asks, nor when Claude Code's own safety check does: a removal it finds dangerous or
+  cannot check, as `rm -rf $D/x` or a `sh -c` script with an `rm` and functions, or a change of
+  files it guards, as those under `.claude`. The agent is told Claude Code's reason, which often
+  says how to write the command so that it passes, and the recording has it.
 
 Thinking `off` disables thinking, `minimal` and `low` run at low effort, and the other levels
 map by name. `off` was run once against each offered model (Opus 5.5, Sonnet 5.5, Haiku 5.5

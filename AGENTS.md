@@ -1363,8 +1363,14 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   grants are. Claude Code asks before any change under `.claude`, which no allow rule and no hook
   answers, so a launch with Edit or Write runs in the `default` mode with
   `answerPermission` as its `canUseTool`: yes to an edit of a file that `isSkillFile` finds in the
-  worktree's `.claude/skills`, no at once to all else, as `dontAsk`, the mode of every other
-  launch, says it. Widen neither. The SDK's warning about that callback is held back for the one
+  worktree's `.claude/skills`, no at once to all else. A launch with Bash runs so too: a command that
+  Claude Code asks about gets a yes only when nothing but its own mode is what asks (`unasked`), since a
+  stage has its shell for its task. A rule or a hook of the project's, a reason that Claude Code
+  does not name, and its own safety check of what a command removes or of the files it guards all
+  stay a no, with Claude Code's reason in it, for the agent and the recording. On 2.1.358 that check is
+  nearly all it asks about once Bash is pre-approved, so what decides is `decisionReasonType` as the
+  SDK's types explain it, never the words of the reason. A launch that only reads stays in
+  `dontAsk`. The SDK's warning about that callback is held back for the one
   call of `query` that gives it (`withoutShadowWarning`): patch no global for longer. Claude Code's
   own `attribution` is off, since a commit's trailers are the repository's to say. Never write or
   read workspace trust in `~/.claude.json`.
