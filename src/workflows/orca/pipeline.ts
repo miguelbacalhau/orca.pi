@@ -39,7 +39,12 @@ import {
   type SpikeFakes,
   type StageAnswer,
 } from "./prompts.ts";
-import type { PhaseSession, Runtime } from "./runtime.ts";
+import {
+  type Candidate,
+  InspectorChanged,
+  type PhaseSession,
+  type Runtime,
+} from "./runtime.ts";
 import { event, events } from "./store.ts";
 
 /**
@@ -369,6 +374,13 @@ export interface ReviewPolicy {
   /** The commit `proven` compares a red check with, where there is one. */
   base?: string;
   proven(command: Command, result: CheckResult): Promise<boolean>;
+  /**
+   * Puts the checked files back after the reviewer of `step` changed some, what
+   * it left kept in git, once in an attempt; false where it did not.
+   */
+  restore(step: string, candidate: Candidate | undefined): Promise<boolean>;
+  /** Whether that was done for `step`: its review is asked again, as another step. */
+  restored(step: string): boolean;
   /** Hears that the commit of round `site` was refused (replays included). */
   refused?(site: string): void;
   /** Sees each fix turn's output once it is journaled (replays included). */
@@ -1109,6 +1121,38 @@ export async function reviewAndCommit<T extends TSchema>(
         what: `Round ${round} of ${key} asks for a review of the tree the round before reviewed (${snapshot.tree.slice(0, 12)}): what was done in between changed nothing`,
         where: `attempt ${runtime.manifest.id}, ${key}/review/round-${round}`,
       });
+    const reviewStep = `${key}/review/round-${round}`;
+    const ask = () =>
+      runtime.stage(
+        "code-review",
+        policy.restored(reviewStep) ? `${reviewStep}/again` : reviewStep,
+        cwd,
+        {
+          spec,
+          item,
+          plan,
+          previous,
+          declines,
+          parent,
+          tree: snapshot.tree,
+          bytes: snapshot.bytes,
+          commands: commands.map(agentCheck),
+          checks,
+          diff,
+          ...(faked.length ? { faked: [...faked] } : {}),
+        } satisfies ReviewContext,
+        reviewSchema,
+        {
+          compose: (context) =>
+            phaseReviewPrompt(
+              context,
+              settled,
+              [...waived.values()],
+              answersNow(),
+              [...raised.keys()],
+            ),
+        },
+      );
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = empty
@@ -1120,36 +1164,14 @@ export async function reviewAndCommit<T extends TSchema>(
           : reused
             ? { findings: prior.findings }
             : await runtime.withoutSecrets(cwd, () =>
-                runtime.stage(
-                  "code-review",
-                  `${key}/review/round-${round}`,
-                  cwd,
-                  {
-                    spec,
-                    item,
-                    plan,
-                    previous,
-                    declines,
-                    parent,
-                    tree: snapshot.tree,
-                    bytes: snapshot.bytes,
-                    commands: commands.map(agentCheck),
-                    checks,
-                    diff,
-                    ...(faked.length ? { faked: [...faked] } : {}),
-                  } satisfies ReviewContext,
-                  reviewSchema,
-                  {
-                    compose: (context) =>
-                      phaseReviewPrompt(
-                        context,
-                        settled,
-                        [...waived.values()],
-                        answersNow(),
-                        [...raised.keys()],
-                      ),
-                  },
-                ),
+                ask().catch(async (error) => {
+                  if (
+                    !(error instanceof InspectorChanged) ||
+                    !(await policy.restore(reviewStep, candidate))
+                  )
+                    throw error;
+                  return ask();
+                }),
               );
     if (candidate) await runtime.assertCandidate(cwd, candidate, "Review");
     if (!recorded) {

@@ -2752,9 +2752,10 @@ describe("LoopExecutor", () => {
       "bash",
     ]);
     expect(verify.options.web).toBeUndefined();
-    // The reviewer shares the verifier's kind of stage, and keeps its tools.
-    for (const review of calls("code-review"))
-      expect(review.options.tools).toEqual(["read", "grep", "find", "ls"]);
+    for (const review of calls("code-review")) {
+      expect(review.options.tools).toEqual(verify.options.tools);
+      expect(review.options.web).toBeUndefined();
+    }
     const { reports, base, commit, ran } = JSON.parse(verify.prompt).context;
     // What ran is named by its line, the repository's own checks too.
     expect(ran).toContainEqual({ id: "e2e", line: "bash -c true" });
@@ -2884,6 +2885,160 @@ describe("LoopExecutor", () => {
     expect(contextOf(calls("verify")[1]).reports).toHaveLength(2);
   });
 
+  describe("a reviewer that tried something in the worktree", () => {
+    const git = async (s: Setup, ...args: string[]) =>
+      (await s.pi.exec("git", args, { cwd: s.worktree })).stdout.trim();
+    const allPassed = "Every phase is done and final acceptance passed";
+    /** Reviewers of which the first `times` do `what` in the checkout. */
+    const trying = (
+      times: number,
+      what: (cwd: string) => void,
+      script: Script = {},
+    ) => {
+      let run = 0;
+      return scripted({
+        ...script,
+        hook(request) {
+          if (request.stage === "code-review" && run++ < times)
+            what(String(request.options.cwd));
+        },
+      });
+    };
+
+    it("counts all the same when only files that git ignores came of it", async () => {
+      const { agent, calls } = trying(9, (cwd) => {
+        fs.mkdirSync(path.join(cwd, "out"), { recursive: true });
+        fs.writeFileSync(path.join(cwd, "out", "report.log"), "ran\n");
+      });
+      const s = await setup(agent);
+      fs.mkdirSync(path.join(s.repo.commonDir, "info"), { recursive: true });
+      fs.appendFileSync(
+        path.join(s.repo.commonDir, "info", "exclude"),
+        "out/\n",
+      );
+      expect((await run(s)).outcome.reason).toBe(allPassed);
+      // One review a phase, and what it left stays.
+      expect(calls("code-review")).toHaveLength(2);
+      expect(fs.existsSync(path.join(s.worktree, "out", "report.log"))).toBe(
+        true,
+      );
+      expect(s.notices().join("\n")).not.toContain("changed during");
+    });
+
+    it("has the phase put back as it was checked, with what it left kept in git, and is asked again", async () => {
+      const { agent, calls } = trying(1, (cwd) => {
+        // A file of the phase's staged change, and one of its own.
+        fs.writeFileSync(path.join(cwd, "a.txt"), "tried\n");
+        fs.writeFileSync(path.join(cwd, "probe.test"), "probe\n");
+      });
+      const s = await setup(agent);
+      const base = await git(s, "rev-parse", "HEAD");
+      expect((await run(s)).outcome.reason).toBe(allPassed);
+      const [first, again] = calls("code-review");
+      expect(calls("code-review")).toHaveLength(3);
+      expect(again.prompt).toBe(first.prompt);
+      const ref = `refs/orca/${s.key}/inspection-${base.slice(0, 12)}`;
+      expect(await git(s, "show", `${ref}:probe.test`)).toBe("probe");
+      expect(await git(s, "show", `${ref}:a.txt`)).toBe("tried");
+      // What was committed is what the implementer made.
+      const phase = await git(s, "rev-list", "--reverse", `${base}..HEAD`);
+      const [commit] = phase.split("\n");
+      expect(await git(s, "show", `${commit}:a.txt`)).not.toBe("tried");
+      expect(await git(s, "show", "--name-only", "--format=", commit)).toBe(
+        "a.txt",
+      );
+      expect(
+        s.notices().filter((text) => text.includes("changed during")),
+      ).toEqual([
+        `Files in the worktree changed during the review of P1: a.txt, probe.test. The checked version is back there, and it is looked at once more.\nThe agent may have changed them, or you: nothing is lost. See the changes with git show ${ref} (what was only staged: git show ${ref}-staged), and once the build has ended bring a file back with git restore --source=${ref} -- <file>`,
+      ]);
+      // The report has it too, once, and what it says to do does it.
+      const report = fs.readFileSync(
+        path.join(objectiveDir(s.repo, s.key), "report.md"),
+        "utf8",
+      );
+      expect(report.split("Files in the worktree changed during")).toHaveLength(
+        2,
+      );
+      expect(report).toContain(
+        `P1: a.txt, probe.test. They were taken out of it. The agent may have changed them, or you: nothing is lost. See the changes with git show ${ref}`,
+      );
+      await git(s, "restore", `--source=${ref}`, "--", "probe.test");
+      expect(fs.readFileSync(path.join(s.worktree, "probe.test"), "utf8")).toBe(
+        "probe\n",
+      );
+    });
+
+    it("gives the worktree its secrets back after a review, and moves a file that was made in the place of one aside", async () => {
+      const seen: string[] = [];
+      const { agent } = scripted({
+        hook(request) {
+          const env = path.join(String(request.options.cwd), ".env");
+          const has = fs.existsSync(env)
+            ? fs.readFileSync(env, "utf8").trim()
+            : "none";
+          seen.push(`${request.stage} ${has}`);
+          if (request.stage === "code-review") fs.writeFileSync(env, "A=0\n");
+        },
+      });
+      const s = await setup(agent);
+      const exclude = path.join(s.repo.commonDir, "info", "exclude");
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      fs.appendFileSync(exclude, ".env\n");
+      const secrets = path.join(s.repo.root, ".orca", "secrets");
+      fs.mkdirSync(secrets, { recursive: true });
+      fs.writeFileSync(path.join(secrets, ".env"), "A=1\n");
+      expect((await run(s)).outcome.reason).toBe(allPassed);
+      expect(seen.filter((line) => line.startsWith("code-review"))).toEqual([
+        "code-review none",
+        "code-review none",
+      ]);
+      expect(seen.filter((line) => !line.startsWith("code-review"))).toEqual(
+        seen
+          .filter((line) => !line.startsWith("code-review"))
+          .map((line) => `${line.split(" ")[0]} A=1`),
+      );
+      const said = s.notices().filter((text) => text.includes(".env"));
+      expect(said).toHaveLength(2);
+      expect(said[0]).toMatch(
+        /^A file was made at \.env during a review, where the worktree has the link to your secrets file\. The link is back, and the file is now \//,
+      );
+      const aside = said[0].split("the file is now ")[1];
+      expect(fs.readFileSync(aside, "utf8")).toBe("A=0\n");
+      expect(fs.readFileSync(path.join(secrets, ".env"), "utf8")).toBe("A=1\n");
+    });
+
+    it("stops the build the second time, with the files where they are", async () => {
+      const { agent, calls } = trying(2, (cwd) =>
+        fs.writeFileSync(path.join(cwd, "probe.test"), "probe\n"),
+      );
+      const s = await setup(agent);
+      expect((await run(s)).outcome.reason).toMatch(
+        /candidate changed \(probe\.test\)/,
+      );
+      expect(calls("code-review")).toHaveLength(2);
+      expect(fs.existsSync(path.join(s.worktree, "probe.test"))).toBe(true);
+    });
+
+    it("puts it back once in an attempt, not once in each round", async () => {
+      let asked = 0;
+      const { agent, calls } = trying(
+        9,
+        (cwd) => {
+          // Not the one that is asked again: its finding makes a second round.
+          if (++asked !== 2)
+            fs.writeFileSync(path.join(cwd, "probe.test"), "probe\n");
+        },
+        { review: (_id, asked) => (asked < 2 ? [high()] : []) },
+      );
+      const s = await setup(agent);
+      expect((await run(s)).outcome.reason).toMatch(
+        /candidate changed \(probe\.test\)/,
+      );
+      expect(calls("code-review")).toHaveLength(3);
+    });
+  });
+
   describe("an inspector that changed the worktree", () => {
     const git = async (s: Setup, ...args: string[]) =>
       (await s.pi.exec("git", args, { cwd: s.worktree })).stdout.trim();
@@ -2922,7 +3077,7 @@ describe("LoopExecutor", () => {
       expect(await git(s, "show", `${ref}:left.txt`)).toBe("left 1");
       const said = s.notices().filter((text) => text.includes("inspection"));
       expect(said).toEqual([
-        `The final inspection changed files in the worktree. The checked version is back there, and it is inspected once more.\nWhat was taken out is kept in git: git show ${ref}`,
+        `Files in the worktree changed during the final inspection: a.txt, left.txt. The checked version is back there, and it is looked at once more.\nThe agent may have changed them, or you: nothing is lost. See the changes with git show ${ref}, and once the build has ended bring a file back with git restore --source=${ref} -- <file>`,
       ]);
       // The verdict that counts is the second inspector's.
       expect(
@@ -3382,7 +3537,7 @@ describe("LoopExecutor", () => {
           ?.data,
       ).toMatchObject({ step: "final/inspection/rest" });
       expect(
-        s.notices().filter((text) => text.includes("The final inspection")),
+        s.notices().filter((text) => text.includes("the final inspection")),
       ).toHaveLength(1);
     });
 

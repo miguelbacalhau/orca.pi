@@ -52,10 +52,12 @@ export {
 } from "./init.ts";
 export { integrationGit } from "./integration-git.ts";
 export {
+  checkoutState,
   moveWork,
   type SavedWork,
   saveWork,
   stagedRef,
+  stateChanged,
   workOnto,
 } from "./saved-work.ts";
 export { isScratchName, scratchName } from "./scratch.ts";

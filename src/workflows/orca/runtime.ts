@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -46,6 +47,7 @@ import {
 import { takeHealthNotes, withHealthNotes } from "./health-notes.ts";
 import { noteSetupFailure } from "./health-provision.ts";
 import { healthDir, type Noticed, noteHealth } from "./health-store.ts";
+import { objNotice } from "./notice.ts";
 import { withSnapshot } from "./objective-research.ts";
 import {
   DOUBTFUL_WAITS,
@@ -64,7 +66,6 @@ import {
 } from "./prompts.ts";
 import {
   AgentOutage,
-  readTools,
   type StageRunner,
   type StageSession,
   type TurnKind,
@@ -149,9 +150,9 @@ export type StagePrompt<C> =
   | { brief: boolean; mutating?: boolean }
   | { compose: (context: C) => string; mutating?: boolean };
 /**
- * The worktree was as it was checked when the final inspector got it, and is
- * not now that it is gone: the one `ManualRecovery` that a final acceptance
- * may answer by putting the checked version back.
+ * The worktree was as it was checked when a reviewer or the final inspector
+ * got it, and is not now that it is gone: the one `ManualRecovery` that a
+ * build may answer by putting the checked version back.
  */
 export class InspectorChanged extends ManualRecovery {}
 export interface Candidate {
@@ -622,8 +623,6 @@ export class Runtime {
     cwd: string,
     phase: string,
     mutating: boolean,
-    /** The final inspection: a shell to try the delivery, and no tool that edits. */
-    inspecting = false,
   ): Omit<SpawnOptions, "prompt"> {
     return {
       cwd,
@@ -634,11 +633,8 @@ export class Runtime {
       },
       // The whole frozen choice: harness, model and thinking level.
       ...row,
-      tools: mutating
-        ? writeTools
-        : inspecting
-          ? [...inspectionTools]
-          : readTools,
+      // Whoever judges has a shell to try what is there, and no tool that edits.
+      tools: mutating ? writeTools : [...inspectionTools],
       // A review or an inspection judges what is in front of it, offline.
       ...(mutating ? { web: true } : {}),
       noExtensions: true,
@@ -694,13 +690,7 @@ export class Runtime {
           context,
           options: {
             prompt: "",
-            ...this.spawnOptions(
-              row,
-              cwd,
-              key.split("/")[0] ?? key,
-              mutating,
-              stage === "verify",
-            ),
+            ...this.spawnOptions(row, cwd, key.split("/")[0] ?? key, mutating),
           },
         }),
     );
@@ -831,11 +821,11 @@ export class Runtime {
                   ?.data as Candidate | undefined)
               : undefined;
           if (checked) await this.assertCandidate(cwd, checked, label);
-          // The inspector has a shell. Its answer counts, and its step
+          // Whoever judges has a shell. Its answer counts, and its step
           // completes, only when it left the worktree as it found it: on the
           // branch, and as it was checked.
           const untouched = async () => {
-            if (label !== "verify" || !checked) return;
+            if (!checked) return;
             await this.assertBranch(cwd);
             await this.assertCandidate(cwd, checked, label, InspectorChanged);
           };
@@ -966,20 +956,39 @@ export class Runtime {
   /**
    * Runs `body` with this run's secret links stripped from `cwd`, and places
    * them again afterwards: for a stage that reads adversarial content and
-   * needs no credentials.
+   * needs no credentials. A file that sits in the place of one by then, as a
+   * tool makes a default `.env`, is moved into the attempt's directory, and
+   * the chat says so: whatever runs next needs the project's own.
    */
   async withoutSecrets<T>(cwd: string, body: () => Promise<T>): Promise<T> {
-    removeSecrets(this.manifest.root, cwd);
+    const { root, directory } = this.manifest;
+    const { exec, host } = this.wf;
+    const removed = removeSecrets(root, cwd);
     try {
       return await body();
     } finally {
-      await placeSecrets(this.wf.exec, this.manifest.root, cwd).catch(
-        (error: unknown) =>
-          event(this.manifest.directory, "cleanup-error", {
-            cwd,
-            error: `secrets placement failed: ${String(error)}`,
-          }),
-      );
+      try {
+        const taken = (await placeSecrets(exec, root, cwd)).filter(
+          ({ path: rel, outcome }) =>
+            outcome === "skipped-exists" && removed.includes(rel),
+        );
+        for (const { path: rel } of taken) {
+          const aside = path.join(directory, "moved-aside", randomUUID(), rel);
+          fs.mkdirSync(path.dirname(aside), { recursive: true });
+          fs.renameSync(path.join(cwd, rel), aside);
+          objNotice(
+            host.pi,
+            `A file was made at ${rel} during a review, where the worktree has the link to your secrets file. The link is back, and the file is now ${aside}`,
+            "warning",
+          );
+        }
+        if (taken.length) await placeSecrets(exec, root, cwd);
+      } catch (error) {
+        event(directory, "cleanup-error", {
+          cwd,
+          error: `secrets placement failed: ${String(error)}`,
+        });
+      }
     }
   }
   /**

@@ -495,6 +495,9 @@ export function renderReport(
           ),
         ]
       : []),
+    ...(report.takenOut?.length
+      ? [section("Taken out of the worktree", list(report.takenOut))]
+      : []),
     section("Phases", phases.length ? phases.join("\n\n") : "None built yet."),
     section("Blocked", list(blocked)),
     ...(baseline.length

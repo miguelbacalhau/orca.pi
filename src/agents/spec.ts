@@ -1,6 +1,8 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import {
   autonomousInstructions,
+  foregroundInstructions,
+  lookingInstructions,
   phaseGate,
   smallerScope,
   specAlone,
@@ -124,6 +126,10 @@ Feedback in the request (validation refusals, review findings) is about your
 previous plan: fix every refusal; address or rebut each review finding, a
 rebuttal being a risks entry that names the finding and why it stands.
 Do not modify files and do not run the plan's commands.
+
+${lookingInstructions}
+
+${foregroundInstructions}
 
 ${autonomousInstructions}
 `.trim(),

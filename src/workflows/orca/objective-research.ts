@@ -18,6 +18,7 @@ import {
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
 import {
+  checkoutState,
   endScratchProcesses,
   integrationGit,
   isScratchName,
@@ -25,6 +26,7 @@ import {
   scratchIdentity,
   scratchName,
   scratchProcesses,
+  stateChanged,
 } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import type { Asked } from "../../session/spawn/api.ts";
@@ -57,7 +59,7 @@ import {
   saveResearch,
 } from "./objective-store.ts";
 import { objectiveSpawns } from "./sessions.ts";
-import { type AgentKind, readTools, type StageRunner } from "./stage-runner.ts";
+import type { AgentKind, StageRunner } from "./stage-runner.ts";
 import {
   id,
   lockPresent,
@@ -71,10 +73,10 @@ import {
  * `/obj new`, and investigations on demand, each with the stage's model from
  * `/orca config`, recording what it found under the objective. Research runs
  * in an isolated detached snapshot of one commit, provisioned without secrets
- * (least privilege): it has a shell to look things up with, and is held to
- * reading by its prompt alone (`agents/research.ts`). An audit has the read
- * tools and no shell, and so reads in the objective's own worktree while that
- * is the commit in question (`withCheckout`), and in a snapshot otherwise.
+ * (least privilege). An audit reads in the objective's own worktree while that
+ * is the commit in question (`withCheckout`), and in a snapshot otherwise. Both
+ * have a shell to look things up with, and are held to changing nothing by
+ * their prompts alone (`agents/research.ts`, `lookingInstructions`).
  */
 
 export const researchOutputSchema = Type.Object({
@@ -122,7 +124,7 @@ export interface Snapshot {
   provisioning: string | undefined;
   /**
    * Runs `kind`'s agent here, on `row`'s harness, model and thinking level,
-   * with the read tools: research alone has a shell as well.
+   * with a shell beside the read tools, and nothing that edits.
    */
   ask<T extends TSchema>(
     kind: AgentKind,
@@ -235,11 +237,10 @@ function asker(
               : { attempt: run.attempt.id, phase: run.attempt.phase }),
           },
           ...spawnChoice(choice),
-          // Research looks things up, in the shell and on the web. Never an
-          // audit, a plan or a review: those judge what is here.
-          ...(kind === "research"
-            ? { tools: inspectionTools, web: true }
-            : { tools: readTools }),
+          tools: [...inspectionTools],
+          // Research looks things up on the web too. Never an audit, a plan
+          // or a review: those judge what is here.
+          ...(kind === "research" ? { web: true } : {}),
           noExtensions: true,
           approve: true,
         },
@@ -254,6 +255,32 @@ function asker(
   };
 }
 
+/** An agent changed the snapshot that it was to read: `what` differs there. */
+class SnapshotChanged extends Error {
+  constructor(kind: AgentKind, what: string) {
+    super(
+      `The ${kind} agent changed the checkout it was to read only, so its answer is about no commit (${what})`,
+    );
+  }
+}
+
+/**
+ * Runs `body` in a snapshot of `commit` (`inFreshSnapshot`), and once more in
+ * another when an agent changed the first: no answer of such an agent is
+ * taken, and no other agent reads what it left. The second time that ends it.
+ * So whatever `body` records has to stand being recorded again.
+ */
+export async function withSnapshot<R>(
+  ...args: Parameters<typeof inFreshSnapshot<R>>
+): Promise<R> {
+  try {
+    return await inFreshSnapshot(...args);
+  } catch (error) {
+    if (!(error instanceof SnapshotChanged)) throw error;
+    return inFreshSnapshot(...args);
+  }
+}
+
 /**
  * Runs `body` against a fresh detached worktree at `commit`, provisioned
  * without secrets, and removes the worktree however `body` ends: its agents
@@ -261,7 +288,7 @@ function asker(
  * there is worth keeping. It stays only while something works in it or it
  * cannot be removed, on record for the sweep before each later snapshot.
  */
-export async function withSnapshot<R>(
+async function inFreshSnapshot<R>(
   run: SnapshotAgent,
   key: string,
   commit: string,
@@ -319,10 +346,21 @@ export async function withSnapshot<R>(
         { cwd },
       ),
     );
+    const ask = asker(run, key, rows, scope, cwd);
+    const exec = { exec: scopedExec(scope) };
     const output = await body({
       cwd,
       provisioning,
-      ask: asker(run, key, rows, scope, cwd),
+      // From what the setup, or a check that `body` ran, left there: that is
+      // no agent's. What git ignores is nobody's to answer for.
+      ask: async (kind, ...request) => {
+        const was = await checkoutState(exec, cwd);
+        const answer = await ask(kind, ...request);
+        const is = await checkoutState(exec, cwd);
+        const what = await stateChanged(exec, cwd, was, is);
+        if (what !== undefined) throw new SnapshotChanged(kind, what);
+        return answer;
+      },
     });
     scope.signal.throwIfAborted();
     return output;
@@ -439,9 +477,10 @@ async function ownAt(
 /**
  * Runs `body` where `commit` of objective `key` can be read: in the
  * objective's own worktree while that is exactly `commit` (`ownAt`), and in a
- * snapshot named `name` otherwise. Only for agents with the read tools, a
- * plan's and an audit's: the worktree has the provisioned secrets, and a
- * snapshot has none.
+ * snapshot named `name` otherwise. Only for agents that are told to change
+ * nothing there and to send nothing anywhere, a plan's and an audit's: the
+ * worktree has the provisioned secrets, and a snapshot has none. What their
+ * commands leave in files that git ignores changes nothing of `commit`.
  *
  * Nothing of the worktree is provisioned, locked, removed, swept or
  * signalled, and whoever works there is refused nothing. So it may change

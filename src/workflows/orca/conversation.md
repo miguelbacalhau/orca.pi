@@ -46,7 +46,7 @@ session has ended, the next change made here takes it over: read the records aga
   objective branch's tip: what is not committed is no part of it. `research` answers a codebase
   question in an isolated snapshot, and can run commands to look things up: git history, the
   issue tracker, the repository's skills; `audit` checks a plan against the objective and its
-  decisions, and only reads: in the objective's worktree where that is the tip with nothing
+  decisions, and can run commands too: in the objective's worktree where that is the tip with nothing
   uncommitted, so the files git ignores there can be seen, and in a snapshot otherwise. It returns at launch; a
   message brings the findings when it ends, and they are saved with the objective. Say
   in a line what is looked into, and go on with what does not rest on it, or end your

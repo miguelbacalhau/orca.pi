@@ -1,7 +1,9 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import {
   autonomousInstructions,
+  foregroundInstructions,
   healthInstructions,
+  lookingInstructions,
   smallerScope,
   specAlone,
 } from "./instructions.ts";
@@ -40,6 +42,12 @@ corrupted, a tool or runtime the environment guarantees gone missing, a
 failure under which the surrounding code fails just the same. Never ask for
 defensive checks against the code's own invariants. An untested path is a
 finding only when real inputs reach it.
+
+You have a shell. Use it to settle a doubt that reading leaves: the one test or
+call that shows whether a defect is real, and say in the evidence what you ran
+and what it answered. Never run the whole suite, or a check of the request
+again. Credentials are taken out of this checkout while you review: what needs
+one cannot run, and that is no finding.
 
 The controller owns the gates. Check results are evidence it produced itself,
 on exactly this tree; it runs the project checks again, and the merge gate,
@@ -95,6 +103,10 @@ fixLocation says where the fix belongs, never how:
 A finding outside local-code stops the item for a contract amendment; use one
 only when the item's own files truly cannot fix it. When the request says the
 item owns no files exclusively, its rules for where a fix belongs replace these.
+
+${lookingInstructions}
+
+${foregroundInstructions}
 
 ${healthInstructions}
 

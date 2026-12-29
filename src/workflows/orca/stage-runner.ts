@@ -4,6 +4,7 @@ import { codeReviewAgent } from "../../agents/code-review.ts";
 import { doctorAgent } from "../../agents/doctor.ts";
 import { healthAgent } from "../../agents/health.ts";
 import { implementAgent } from "../../agents/implement.ts";
+import { inspectionTools } from "../../agents/instructions.ts";
 import { planReviewAgent } from "../../agents/plan-review.ts";
 import { researchAgent } from "../../agents/research.ts";
 import { plannerAgent } from "../../agents/spec.ts";
@@ -183,5 +184,4 @@ export function stageRunner(ctx: ExtensionContext): StageRunner {
   return run;
 }
 
-export const readTools = ["read", "grep", "find", "ls"];
-export const writeTools = [...readTools, "bash", "edit", "write"];
+export const writeTools = [...inspectionTools, "edit", "write"];

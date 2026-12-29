@@ -261,7 +261,10 @@ describe("health in a session", () => {
     const [request] = f.requests;
     expect(request).toMatchObject({
       stage: "health",
-      options: { tools: ["read", "grep", "find", "ls"], noExtensions: true },
+      options: {
+        tools: ["read", "grep", "find", "ls", "bash"],
+        noExtensions: true,
+      },
     });
     const task = JSON.parse(request.prompt);
     expect(task.signal.saw).toBe("the build stopped overnight");

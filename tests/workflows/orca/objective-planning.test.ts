@@ -701,7 +701,7 @@ describe("planObjective", () => {
     const [planner] = calls("planner");
     expect(planner.options).toMatchObject({
       model: "fake/other",
-      tools: ["read", "grep", "find", "ls"],
+      tools: ["read", "grep", "find", "ls", "bash"],
       noExtensions: true,
     });
     expect(planner.options.cwd).toBe(s.objective.worktree);
@@ -720,6 +720,32 @@ describe("planObjective", () => {
       instructions: expect.stringMatching(/^Plan review:/),
       proposal: { number: 1, plan: { phases: [{ id: "P1" }, { id: "P2" }] } },
     });
+  });
+  it("plans once though its agents' commands left files that git ignores in the worktree", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    const exclude = path.join(s.repo.commonDir, "info", "exclude");
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    fs.appendFileSync(exclude, "out/\n");
+    const out = path.join(s.objective.worktree, "out");
+    const tries = ((request) => {
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, `${request.stage}.log`), "ran\n");
+      return agent(request);
+    }) as StageRunner;
+    expect(await planObjective({ ...s.gate, agent: tries }, s.key)).toEqual({
+      status: "presented",
+      proposal: 1,
+    });
+    for (const stage of ["planner", "plan-review"])
+      expect(calls(stage).map(({ options }) => options.cwd)).toEqual([
+        s.objective.worktree,
+      ]);
+    expect(fs.readdirSync(out).sort()).toEqual([
+      "plan-review.log",
+      "planner.log",
+    ]);
+    expect(fs.existsSync(path.join(s.repo.storage, "snapshots"))).toBe(false);
   });
   it("plans over in a snapshot when the worktree changed under its agents", async () => {
     const { agent, calls } = scripted({ plans: [draft()] });

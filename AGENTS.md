@@ -583,11 +583,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `index.ts` registers. `objective-interview.ts` and `interview.md` are the spec interview
   (`obj_interview`, a tool only), refused while a phase is active or a loop runs. Both ask in
   prose, which ends the turn: the user's next message is the answer, and no tool asks for them.
-  The research agent alone of those that `ask` runs has a shell beside the read tools
-  (`inspectionTools`), to look things up, and so an MCP server's tools on the `claude` harness:
-  that it changes nothing, in the repository or in a tracker, is its prompt's rule
-  (`agents/research.ts`), not the tool list's. Give it no `edit` or `write`, and no other kind a
-  shell.
+  Every agent that reads, looks or judges has a shell beside the read tools (`inspectionTools`), and
+  so an MCP server's tools on the `claude` harness: those that `ask` runs, the reviewers and the final
+  inspection, health's validator and the setup agent. That it changes nothing, in the repository
+  or in a tracker, is its prompt's rule (`lookingInstructions` in `agents/instructions.ts`, and what
+  research, the inspection and the validator say of their own place), not the tool list's. Give none of
+  them `edit` or `write`.
 - Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `setup`
   that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own lock taken under the
   records lock. Its scratch worktree is created exclusively under a random name with its identity
@@ -638,11 +639,13 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   works there. That is said of Orca and the agents' tools, not of the project's own hooks on the
   `claude` harness, which run there as for an implementer: what they leave uncommitted means a
   snapshot. So it is looked at again once the agents are gone, and a pass whose tree moved
-  runs over in a snapshot (`moved` says what needs none): a body may run twice. Its agents have
-  `readTools` and nothing else, since the worktree has the secrets: research, with its shell and
-  the web, and a baseline comparison stay in a snapshot. Add a condition to `ownAt`, never
-  beside a caller.
-- `withSnapshot` removes its worktree however its body ends, so leave no evidence only there. Its record
+  runs over in a snapshot (`moved` says what needs none): a body may run twice. What git ignores
+  is no part of that, since a test that an agent runs writes such files. The worktree has the
+  secrets, so its agents have no web: research, which has it, and a baseline comparison stay in a
+  snapshot. Add a condition to `ownAt`, never beside a caller.
+- `withSnapshot` compares the checkout before and after each of its agents (`checkoutState`), and
+  runs its body over in a new one, once, when an agent changed it.
+  It removes its worktree however its body ends, so leave no evidence only there. Its record
   (`.orca/pi/snapshots/<name>.json`, beside its lock) stays until it is verified gone, and
   `sweepSnapshots` tries again before each new one. Spikes, snapshots
   and spawned agents end in `scratch-checkout.ts` (`core/worktree`): only the
@@ -824,13 +827,15 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   the file that has its first run. It is in no `final-green`, which goes by the first run: the
   same inputs gave both, so they do not decide it. Nor is any other check with the line of one
   that was red there, whatever it read, since `unchangedChecks` goes by the line and not by the id.
-- The verifier of a final acceptance inspects: alone of a build's one-shot stages it has a shell
-  beside the read tools (`inspectionTools`, chosen in `Runtime.spawnOptions`), to try the
+- The code reviewer has a shell to settle a doubt, never to run the suite again, and judges the
+  tree it was given: its step completes only when that is as it was checked (`untouched`). What
+  it left otherwise is taken out as after an inspection (below), by `ReviewPolicy.restore`, once
+  per attempt, and the round is asked again as `<phase>/review/round-<n>/again`.
+- The verifier of a final acceptance inspects: it has a shell to try the
   delivery, and no `edit` or `write`. That it changes nothing, in the repository or in a
   tracker, and leaves nothing running is its prompt's rule (`agents/verify.ts`). Orca ends what
   its shells left running, as every agent's, and nothing else that runs there: the worktree is
-  the objective's, where the session's own Pi and the user work. The code reviewer keeps
-  `readTools`. It is handed what the implementer of each done
+  the objective's, where the session's own Pi and the user work. It is handed what the implementer of each done
   phase said (`builderReports`: the `summary` of every turn completed under `plans/` of the
   last of the phase's attempts that has any, the phases by when their last turn ended, bounded, and never cut without `cut` naming the
   file that has all of it), read once per attempt and journaled (`final-reports`), so a resume
@@ -842,8 +847,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `Runtime.agentStep`), so no answer of one that changed it is ever replayed. A worktree it
   left otherwise (`InspectorChanged`) is put back once per attempt (`restoreChecked`): all of
   it goes to a ref first (`saveWork`), `inspection-restored` says so, and only then are files
-  moved (`moveWork`) and the chat told (`tellRestored`, again as an attempt goes on that was
-  cut off before). The inspection after it is a step of its own, `final/inspection/again`, with
+  moved (`moveWork`) and the chat and the report told (`tellRestored`, again as an attempt goes on
+  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/inspection/again`, with
   its own attempts. `step` in that event says whose inspector it was, so a resume replays the
   other step under the name it had. Never when the branch or its tip moved, or what is there is more than plain
   work in files since the inspection began (`plainWork` before anything is saved, `keptWhole`
@@ -899,8 +904,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   anything reads it: no step's identity and no record holds it, so it needs no generation.
   The validator holds `health/validator` for as long as its session lives, never in a hosted
   session or outside a terminal, is no part of `beside`, and keeps nothing in memory that is
-  not on disk: stopped anywhere, its signal waits for the next holder. It has the read tools
-  and no shell; what it would ask the machine, Orca copies into the evidence. It tells nobody
+  not on disk: stopped anywhere, its signal waits for the next holder. Its shell is for searching
+  the copies; what it would ask of the originals, Orca copies into the evidence. It tells nobody
   what it does: no chat gets a line of a signal, and what it confirmed is an open entry, which
   the list shows. The one `HEALTH_NOTICE` about a signal is `lostPill`, for a `health_signal` that could not be
   saved, in the chat whose model called it: nothing of it is on disk to list. `told` in a signal or a mark is what an Orca that posted such lines wrote:

@@ -6,6 +6,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { inspectionTools } from "../../agents/instructions.ts";
 import {
   ExecutionScope,
   onQuit,
@@ -68,7 +69,7 @@ import { objectiveDir } from "./objective-store.ts";
 import { healthPresentation } from "./renderers.ts";
 import { loadedObjective } from "./selection.ts";
 import { objectiveSessions } from "./sessions.ts";
-import { readTools, type StageRunner, stageRunner } from "./stage-runner.ts";
+import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -444,7 +445,7 @@ export function registerHealth(
               prompt,
               cwd: evidence.folder,
               ...spawnChoice(row),
-              tools: readTools,
+              tools: [...inspectionTools],
               noExtensions: true,
               approve: true,
             },

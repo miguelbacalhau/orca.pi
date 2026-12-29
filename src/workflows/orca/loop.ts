@@ -2118,6 +2118,23 @@ function phaseWorkflow(run: PhaseRun) {
         proven,
         ...("commit" in base ? { base: base.commit } : {}),
         rule,
+        restored: (step) => {
+          if (restoredOf(manifest.directory)?.step !== step) return false;
+          // Here, so that an attempt cut off before it was said says it.
+          tellRestored(
+            wf,
+            repo,
+            key,
+            manifest.directory,
+            `the review of ${id}`,
+          );
+          return true;
+        },
+        restore: async (step, candidate) =>
+          candidate !== undefined &&
+          !wf.signal.aborted &&
+          !restoredOf(manifest.directory) &&
+          (await restoreChecked(wf, key, manifest, cwd, candidate, step)),
         // Without what this attempt's own rulings accept: that counts from the
         // ruling on, as the journal says, and one may have been cut off.
         accepted: () => {
@@ -3226,25 +3243,46 @@ const restoredOf = (directory: string): RestoredWork | undefined =>
   events(directory).find((e) => e.type === "inspection-restored")?.data as
     | RestoredWork
     | undefined;
-/** What was taken out, and the step whose inspector left it there. */
-type RestoredWork = SavedWork & { step: string };
+/** What was taken out, and the step whose reviewer or inspector left it there. */
+type RestoredWork = SavedWork & {
+  step: string;
+  /** The files it changes; an Orca before this one did not say them. */
+  files?: string[];
+};
 /**
- * Says in the chat, once, that the worktree was put back after the inspector
- * of the attempt at `directory`, and where what was taken out is. Only once
- * the worktree is the checked one: also as an attempt goes on that was cut
- * off before this was said.
+ * Says in the chat, once, and in the objective's report, that the worktree was
+ * put back after `during`, the review or the inspection of the attempt at
+ * `directory`, and how to get back what was taken out: it may be the user's,
+ * who works there too. Only once the worktree is the checked one: also as an
+ * attempt goes on that was cut off before this was said.
  */
 function tellRestored(
   { host: { pi, ctx } }: WorkflowContext<OrcaHost>,
+  repo: Repository,
+  key: string,
   directory: string,
+  during = "the final inspection",
 ): void {
   const saved = restoredOf(directory);
   if (!saved) return;
+  const { files = [] } = saved;
+  const changed = files.length
+    ? `: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`
+    : "";
+  const what = `Files in the worktree changed during ${during}${changed}.`;
+  const back = `The agent may have changed them, or you: nothing is lost. See the changes with git show ${saved.ref}${saved.staged ? ` (what was only staged: git show ${stagedRef(saved.ref)})` : ""}, and once the build has ended bring a file back with git restore --source=${saved.ref} -- <file>`;
+  const report = loadReport(repo, key);
+  const line = `${what} They were taken out of it. ${back}`;
+  if (!report.takenOut?.includes(line))
+    saveReport(repo, key, {
+      ...report,
+      takenOut: [...(report.takenOut ?? []), line],
+    });
   const id = `inspection-restored:${path.basename(directory)}:${saved.commit}`;
   if (!objNoticed(ctx, id))
     objNotice(
       pi,
-      `The final inspection changed files in the worktree. The checked version is back there, and it is inspected once more.\nWhat was taken out is kept in git: git show ${saved.ref}${saved.staged ? ` (what was only staged: git show ${stagedRef(saved.ref)})` : ""}`,
+      `${what} The checked version is back there, and it is looked at once more.\n${back}`,
       "warning",
       id,
     );
@@ -3269,17 +3307,23 @@ async function shownWork(
     .filter(Boolean)
     .map((entry) => [entry.slice(3), entry.slice(0, 2)]);
 }
+/** Whether the index at `cwd` is exactly `tree`; one with conflicts is none. */
+async function indexIs(exec: Exec, cwd: string, tree: string) {
+  const written = await exec.exec("git", ["write-tree"], { cwd });
+  return written.code === 0 && written.stdout.trim() === tree;
+}
 /**
- * Whether what differs in the worktree at `cwd` is plain work in files, made
- * since the inspection began at `since`: only that is taken out. In every
- * doubt it is not, nothing is saved or moved, and the build stops as it did
- * before:
+ * Whether what differs in the worktree at `cwd` from the checked `tree` is
+ * plain work in files, made since the reviewer or inspector began at `since`:
+ * only that is taken out. In every doubt it is not, nothing is saved or
+ * moved, and the build stops as it did before:
  * - Nothing of git's own may be under way there (a merge, a rebase): its
  *   state is not in the files, and would be left behind without them.
  * - No file of the index may carry a flag (assumed unchanged, skipped): the
  *   candidate was checked with it, and the index is replaced whole.
- * - Nothing may be staged: the index is replaced whole, and which changes
- *   the user chose for a commit is in no file.
+ * - The index must be the checked tree, as a phase under review has it
+ *   staged: it is replaced whole, and which changes the user chose for a
+ *   commit is in no file.
  * - No `.gitignore` may have changed, and no file that differs may be older
  *   than the inspection: such a one was there when the candidate was
  *   checked, ignored by a rule or hidden by a flag that is gone now, and is
@@ -3288,9 +3332,11 @@ async function shownWork(
 async function plainWork(
   exec: Exec,
   cwd: string,
+  tree: string,
   since: number,
 ): Promise<boolean> {
   const git = integrationGit(exec, cwd);
+  if (!(await indexIs(exec, cwd, tree))) return false;
   for (const marker of [
     ...["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"],
     ...["rebase-merge", "rebase-apply", "sequencer"],
@@ -3314,8 +3360,9 @@ async function plainWork(
     time < (time % 1000 ? from : Math.floor(from / 1000) * 1000);
   for (const [file, letters] of shown) {
     const fresh = letters === "??";
-    if ((!fresh && letters[0] !== " ") || path.basename(file) === ".gitignore")
-      return false;
+    // Staged alone: it is as it was checked.
+    if (letters[1] === " ") continue;
+    if (path.basename(file) === ".gitignore") return false;
     const stat = fs.lstatSync(path.join(cwd, file), { throwIfNoEntry: false });
     // What is gone has no time, and nothing to keep.
     if (!stat && !fresh) continue;
@@ -3329,8 +3376,8 @@ async function plainWork(
   return true;
 }
 /**
- * Whether commit `kept`, the work of the worktree at `cwd` on `base`, has all
- * that is taken out with it, and nothing else:
+ * Whether commit `kept`, the work of the worktree at `cwd` on the checked
+ * tree `base`, has all that is taken out with it, and nothing else:
  * - A file must be kept byte for byte. A clean filter of the repository, or
  *   a conversion of line ends, keeps another content than the file has. A
  *   link is kept as it is, and what is gone has nothing to keep.
@@ -3348,8 +3395,7 @@ async function keptWhole(
   const lines = await shownWork(exec, cwd);
   if (!lines) return false;
   // Staged while it was saved: which changes were chosen is on no ref.
-  if (lines.some(([, letters]) => letters !== "??" && letters[0] !== " "))
-    return false;
+  if (!(await indexIs(exec, cwd, base))) return false;
   const shown = new Set(lines.map(([file]) => file));
   const raw = await git.run([
     ...["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev"],
@@ -3380,9 +3426,10 @@ async function keptWhole(
   return true;
 }
 /**
- * Puts the worktree at `cwd` back to the commit that was checked, after the
- * inspector of `step` left it otherwise. Whatever was there is kept first, on a ref of
- * its own (`saveWork`): the user may have edited at the same moment, and what
+ * Puts the worktree at `cwd` back to what was checked, a phase's staged change
+ * or the finished commit, after the reviewer or inspector of `step` left it
+ * otherwise. Whatever was there is kept first, on a ref of its own
+ * (`saveWork`): the user may have edited at the same moment, and what
  * is theirs cannot be told from the inspector's. False, with nothing changed,
  * where it cannot be done so that nothing is lost: the branch or its tip
  * moved, which nothing here resets, what is there is not plain work in files
@@ -3408,7 +3455,7 @@ async function restoreChecked(
   if (
     !began ||
     (await moved()) ||
-    !(await plainWork(wf.exec, cwd, Date.parse(began)))
+    !(await plainWork(wf.exec, cwd, candidate.tree, Date.parse(began)))
   )
     return false;
   let saved: SavedWork | undefined;
@@ -3416,23 +3463,28 @@ async function restoreChecked(
     saved = await saveWork(wf.exec, cwd, {
       base: candidate.head,
       ref: `refs/orca/${key}/inspection-${candidate.head.slice(0, 12)}`,
-      message: `Taken out of the worktree after the final inspection\n\nThe inspection of ${candidate.head} of objective ${key} left these changes there.`,
+      message: `Taken out of the worktree after it was judged\n\n${step} of objective ${key}, at ${candidate.head}, left these changes there.`,
     });
     if (!saved) return false;
     // Looked at right before anything is moved: what the ref has is all that
     // is taken out, and a commit made meanwhile is not to be undone in the
     // files. The ref stays where either is not so: nothing removes one.
     if (
-      !(await keptWhole(wf.exec, cwd, candidate.head, saved.commit)) ||
+      !(await keptWhole(wf.exec, cwd, candidate.tree, saved.commit)) ||
       (await moved())
     )
       return false;
-    event(directory, "inspection-restored", { ...saved, step });
-    await moveWork(wf.exec, cwd, saved.commit, candidate.head, saved.staged);
+    const taken = await git.run([
+      ...["diff", "--name-only", "-z", "--no-renames"],
+      ...[candidate.tree, saved.commit],
+    ]);
+    const files = taken.split("\0").filter(Boolean);
+    event(directory, "inspection-restored", { ...saved, step, files });
+    await moveWork(wf.exec, cwd, saved.commit, candidate.tree, saved.staged);
   } catch (error) {
     wf.signal.throwIfAborted();
     throw new ManualRecovery(
-      `The final inspection changed files in the worktree, and ${saved ? `they could not be put back (what was there is on ${saved.ref})` : "what is there could not be kept"}: ${errorMessage(error)}. Inspect and restore the checked state, then /obj start.`,
+      `Whoever judged the work (${step}) changed files in the worktree, and ${saved ? `they could not be put back (what was there is on ${saved.ref})` : "what is there could not be kept"}: ${errorMessage(error)}. Inspect and restore the checked state, then /obj start.`,
     );
   }
   return true;
@@ -3683,7 +3735,7 @@ function finalWorkflow(run: FinalRun) {
       };
       // An attempt that was cut off after the worktree was put back, and
       // before that was said: it is the checked one here, by `candidate`.
-      tellRestored(wf, directory);
+      tellRestored(wf, repo, key, directory);
       // Not `final/assessment`, the step of an Orca whose verifier only
       // read: this one's input is another. The inspection after the
       // worktree was put back is a step of its own, with its own attempts:
@@ -3713,7 +3765,7 @@ function finalWorkflow(run: FinalRun) {
             !(await restoreChecked(wf, key, manifest, cwd, candidate, step))
           )
             throw error;
-          tellRestored(wf, directory);
+          tellRestored(wf, repo, key, directory);
           return await inspect(step, context);
         }
       };

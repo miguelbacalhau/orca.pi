@@ -1163,9 +1163,9 @@ What a Claude Code stage sees:
   [web research](#web-research).
 - **MCP servers only with a shell or a tool that edits.** A stage that is granted Bash, Edit
   or Write gets the servers of the worktree's `.mcp.json`, with `${VAR}` references expanded
-  from the environment. Research and the final inspection are among them, for their shell: a
-  tracker may be such a server, and their instructions let them only read there. A stage with the reading tools alone gets none,
-  whatever the project's settings allow.
+  from the environment. Every stage of Orca's has a shell, also those that only read, look or judge: a
+  tracker may be such a server, and their instructions let them only read there. An agent with the
+  reading tools alone, as `spawn_agent` can start one, gets none, whatever the project's settings allow.
 - **Commands that Claude Code would ask about.** Nobody is there to answer. A command runs when
   only Claude Code's own mode is what asks. It does not when a rule (`ask`, `deny`) or a hook of
   your project's asks, nor when Claude Code's own safety check does: a removal it finds dangerous or
@@ -1239,7 +1239,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_research` | the one research pass |
 | `obj_update` | reads the digest or a section; writes the outcome, requirements, non-goals, constraints and design |
 | `obj_decide` | adds or updates a decision |
-| `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, research can run commands to look things up, in a snapshot, and an audit only reads, in the objective's worktree where that is the tip |
+| `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, and both can run commands to look things up: research in a snapshot, an audit in the objective's worktree where that is the tip |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, ends it with your judgement, and stops one when you say so |
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base; or says where another objective stands |
@@ -1482,8 +1482,9 @@ verifier inspects the result against the objective, its design points and decisi
   a verifier said of a worktree it had changed is never taken, and the assessment that counts
   is then `final-inspection-again.json` (`final-inspection-rest-again.json` for the entries that
   were asked for once more). What is taken out, your own
-  edits of that moment included, is kept on a ref under `refs/orca/<key>/` that a line in the
-  chat names, with the `git show` that reads it. Files that git ignores are not seen and
+  edits of that moment included, is kept on a ref under `refs/orca/<key>/`. A line in the chat and
+  the objective's report name the files and say that they may be yours, how to see them and how to
+  bring one back. Files that git ignores are not seen and
   stay. The build stops instead, as for any other changed candidate, the second time, when the
   branch moved or was left, and whenever what is there is more than plain changes to files
   made since the inspection began: git would not keep a file byte for byte (a clean filter,
@@ -1703,8 +1704,8 @@ first.
 
 Checks receive a separate `ORCA_OUTPUT_DIR` under the attempt's evidence directory. Keep
 reports there or use ignored caches. A changed HEAD, index, tracked file or visible untracked
-file invalidates the candidate (after the final inspection, Orca first puts the checked version
-back once, see above). Inspect the named paths and preserve any work elsewhere,
+file invalidates the candidate (after a phase's review or the final inspection, Orca first puts
+the checked version back once, and keeps what it takes out on a ref the chat names). Inspect the named paths and preserve any work elsewhere,
 restore the checked state, then run `/obj start`. Final acceptance also requires a clean tree:
 with every phase done, `/obj start` is refused while there are uncommitted changes.
 
@@ -1736,7 +1737,7 @@ Nothing here asks you anything, takes the input, or changes a build that runs.
   tree the last one read, and when a setup script that looks current fails in a new worktree. A repeat of one of Orca's own only raises its count.
 - **Who validates.** One Pi per repository: the hub, or whichever Pi you sit at when there is
   none. An objective's own session never does. The validator is a read-only agent on the
-  `health` row, without a shell, with five minutes. It works in a throwaway folder of copies:
+  `health` row, with a shell for its searches and five minutes. It works in a throwaway folder of copies:
   the objective's records, its chat and its agents' recordings, the chat of the session that
   signalled, `.orca/setup` and `.orca/checks.json`, the source of the Orca that runs, and on a Mac when the
   machine slept and woke, from 24 hours before the signal. Large files are copied as their head and
@@ -1877,17 +1878,22 @@ approved script and one secrets tree serve both tools:
   - It must be idempotent and cheap when warm, and safe with several copies running at once.
   - It must be free of servers, watchers, fixed ports, shared-database migrations, and prompts.
 
-After worktree creation, provisioning places secrets and runs the script. Snapshots, used for
+After worktree creation, provisioning places secrets and runs the script. A code review works
+without the secrets. Their links are put back when it ends: a file that something made in the
+place of one is moved into the build's directory, and the chat says where. Snapshots, used for
 research and for a comparison with the base, and a spike's scratch worktree get setup without
 secrets. Planning and audits read in the objective's own worktree, secrets included, whenever
-that is exactly the commit they are about: their agents have tools that read files and nothing
-else, no shell and no web, and are told to put no credential in what they answer. Only where
+that is exactly the commit they are about: their agents can read files and run commands there,
+have no web tools, and are told to change nothing, to send nothing anywhere and to put no
+credential in what they answer. What a test they run leaves in files git ignores stays, and changes
+nothing of the plan; a change of any other file means that they begin again, in a snapshot. Only where
 it is not (uncommitted work, another branch or commit, no worktree, or for an audit a build at
 work: planning is refused beside one) do they get a snapshot too. Provisioning warnings appear
 in the next agent's prompt.
 
 A snapshot, for research, a comparison with the base, or a plan or an audit that could not read
-in the objective's worktree, is removed however its work ends.
+in the objective's worktree, is removed however its work ends. An agent that changed the files there
+is not believed: its work begins again in a new snapshot, once, and fails the second time.
 One that could not be removed, or whose session died, is tried again before each later snapshot. It
 stays while something works in it, a shell of yours too.
 
@@ -1908,7 +1914,7 @@ failed: then you are asked, and told which was left out.
 If the script fails, or nothing can tell whether it works, and whenever it is up to date or you said
 what to change, the setup agent works out both, in a deep pass:
 
-1. A read-only agent reads the repository's own evidence: an existing setup script, the
+1. An agent that changes nothing reads the repository's own evidence: an existing setup script, the
    devcontainer, CI, lockfiles, package scripts, the README.
 2. The extension proves each candidate in a throwaway worktree at the trunk tip: install, the
    repository's build or typecheck, and a clean-tree check, with at most two repair rounds.

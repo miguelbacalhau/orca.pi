@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { codeReviewAgent } from "../../src/agents/code-review.ts";
+import { doctorAgent } from "../../src/agents/doctor.ts";
+import { healthAgent } from "../../src/agents/health.ts";
 import { implementAgent } from "../../src/agents/implement.ts";
-import { specAlone } from "../../src/agents/instructions.ts";
+import {
+  foregroundInstructions,
+  lookingInstructions,
+  specAlone,
+} from "../../src/agents/instructions.ts";
 import { planReviewAgent } from "../../src/agents/plan-review.ts";
 import { plannerAgent } from "../../src/agents/spec.ts";
 import { verifyAgent } from "../../src/agents/verify.ts";
@@ -36,6 +42,43 @@ describe("the spec stands alone", () => {
     expect(prompt).toContain("A pointer in place of content");
     expect(prompt).toContain(
       "an entry of the spec that only points outside it for its content",
+    );
+  });
+});
+
+describe("a shell for those who read and judge", () => {
+  it("comes with the rule that they change nothing there", () => {
+    for (const { name, systemPrompt } of [
+      plannerAgent,
+      planReviewAgent,
+      codeReviewAgent,
+      doctorAgent,
+    ]) {
+      expect(systemPrompt, name).toContain(lookingInstructions);
+      expect(systemPrompt, name).toContain(foregroundInstructions);
+    }
+    const rule = flat(lookingInstructions);
+    expect(rule).toContain("Never edit, create or delete a file");
+    expect(rule).toContain("goes into a copy outside the checkout");
+    expect(rule).toContain("files that git ignores may stay");
+    expect(rule).toContain("Leave nothing running");
+  });
+
+  it("has a reviewer settle a doubt with it, never run the suite again", () => {
+    const prompt = flat(codeReviewAgent.systemPrompt);
+    expect(prompt).toContain("Use it to settle a doubt that reading leaves");
+    expect(prompt).toContain("Never run the whole suite");
+    expect(flat(planReviewAgent.systemPrompt)).toContain(
+      "Never run a plan's commands to test it",
+    );
+  });
+
+  it("keeps the validator in its copies, and the setup agent from proving anything itself", () => {
+    const prompt = flat(healthAgent.systemPrompt);
+    expect(prompt).toContain("Never run Orca, the project, or a command");
+    expect(prompt).toContain("originals, which you never open");
+    expect(flat(doctorAgent.systemPrompt)).toContain(
+      "run neither a candidate, nor a setup, nor a check",
     );
   });
 });

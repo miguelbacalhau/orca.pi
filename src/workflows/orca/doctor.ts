@@ -6,6 +6,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
+import { inspectionTools } from "../../agents/instructions.ts";
 import { ask, askedNow, withdraw } from "../../core/answers/api.ts";
 import {
   acquireOwnership,
@@ -129,7 +130,7 @@ import {
 import type { Objective } from "./objective.ts";
 import { asQuestion } from "./objective-questions.ts";
 import { refusal, refusals } from "./refusals.ts";
-import { readTools, type StageRunner } from "./stage-runner.ts";
+import type { StageRunner } from "./stage-runner.ts";
 import { atomicText, type Repository, repository } from "./store.ts";
 
 /** The doctor agent's structured answer. */
@@ -679,7 +680,7 @@ export async function deriveSetup(
                 prompt,
                 cwd,
                 ...row,
-                tools: readTools,
+                tools: [...inspectionTools],
                 noExtensions: true,
                 approve: true,
               },

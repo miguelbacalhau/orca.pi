@@ -1,6 +1,8 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import {
   autonomousInstructions,
+  foregroundInstructions,
+  lookingInstructions,
   phaseGate,
   smallerScope,
 } from "./instructions.ts";
@@ -10,8 +12,9 @@ export const planReviewAgent: AgentDefinition = {
   description: "Orca plan review",
   systemPrompt: `
 Independently audit an Orca contract. The request's instructions name the audit.
-Read; never run a plan's commands to test it. Do not change scope, dependencies or
-files.
+Never run a plan's commands to test it: what they prove is not built yet. Do not
+change scope, dependencies or files. A command may settle whether something the
+plan relies on is there and does what it says.
 
 Plan review: an objective's proposed plan against the objective (outcome,
 requirements R*, non-goals, constraints C*, design G*), its decided decisions
@@ -104,6 +107,10 @@ phase that cannot pass its gate, or a plan that otherwise cannot be built as
 written;
 medium or low for the rest worth knowing.
 The narrower reading is not a defect: ${smallerScope} Leave wording, test naming and style out.
+
+${lookingInstructions}
+
+${foregroundInstructions}
 
 ${autonomousInstructions}
 `.trim(),

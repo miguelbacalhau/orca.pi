@@ -62,6 +62,36 @@ const treeOf = (exec: Exec, cwd: string, seed: string): Promise<string> =>
     return git("write-tree");
   });
 
+/** What a checkout is: the commit it is on, its index, and all it holds (`treeOf`). */
+export interface CheckoutState {
+  head: string;
+  index: string;
+  tree: string;
+}
+export async function checkoutState(
+  exec: Exec,
+  cwd: string,
+): Promise<CheckoutState> {
+  const head = await durableGit(exec, cwd, ["rev-parse", "HEAD"]);
+  const index = await durableGit(exec, cwd, ["write-tree"]);
+  return { head, index, tree: await treeOf(exec, cwd, head) };
+}
+/** What differs between two states of the checkout at `cwd`, in words; undefined when nothing does. */
+export async function stateChanged(
+  exec: Exec,
+  cwd: string,
+  was: CheckoutState,
+  is: CheckoutState,
+): Promise<string | undefined> {
+  if (was.head !== is.head) return `the commit it is on, now ${is.head}`;
+  for (const part of ["tree", "index"] as const) {
+    if (was[part] === is[part]) continue;
+    const git: Git = (...args) => durableGit(exec, cwd, args);
+    return some([...(await changed(git, was[part], is[part])).keys()]);
+  }
+  return undefined;
+}
+
 const some = (paths: readonly string[]): string =>
   `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
 

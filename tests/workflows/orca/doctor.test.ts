@@ -355,7 +355,7 @@ describe("/health status", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0].options).toMatchObject({
       cwd: f.bare.main,
-      tools: ["read", "grep", "find", "ls"],
+      tools: ["read", "grep", "find", "ls", "bash"],
       noExtensions: true,
       model: "fake/model",
     });

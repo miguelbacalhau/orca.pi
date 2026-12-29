@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -354,6 +355,66 @@ describe("withSnapshot", () => {
     expect(fs.existsSync(path.join(other, "ready"))).toBe(true);
   });
 
+  it("takes no answer of an agent that changed it, lets no other read there, and makes one other", async () => {
+    let tries = 0;
+    const seen: string[] = [];
+    let changes = (cwd: string) => {
+      fs.writeFileSync(path.join(cwd, "tried.txt"), "tried\n");
+    };
+    let times = 1;
+    const s = await setup(async ({ stage, options }) => {
+      const cwd = String(options.cwd);
+      seen.push(`${stage} ${fs.existsSync(path.join(cwd, "tried.txt"))}`);
+      if (stage === "planner" && tries++ < times) changes(cwd);
+      return { tries } as never;
+    });
+    const planned = () => {
+      tries = 0;
+      seen.length = 0;
+      return withSnapshot(
+        s.run,
+        s.objective.key,
+        "main",
+        "plan",
+        async ({ cwd, ask }) => {
+          // What is there before an agent begins is none of its doing.
+          fs.writeFileSync(path.join(cwd, "made.txt"), "by the setup\n");
+          await ask("planner", "spec", "Plan", Type.Any());
+          return ask("plan-review", "plan-review", "Review", Type.Any());
+        },
+      );
+    };
+    const run = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd });
+    for (const change of [
+      changes,
+      // One that no status shows, and one that only the index has.
+      (cwd: string) => {
+        run(cwd, "update-index", "--assume-unchanged", "README.md");
+        fs.writeFileSync(path.join(cwd, "README.md"), "changed\n");
+      },
+      (cwd: string) => run(cwd, "rm", "--cached", "-q", "README.md"),
+      (cwd: string) =>
+        run(cwd, "commit", "-q", "--allow-empty", "-m", "chore: x"),
+    ]) {
+      changes = change;
+      expect(await planned()).toEqual({ tries: 2 });
+      expect(seen).toEqual([
+        "planner false",
+        "planner false",
+        "plan-review false",
+      ]);
+    }
+    [changes] = [
+      (cwd: string) => fs.writeFileSync(path.join(cwd, "tried.txt"), "x"),
+    ];
+    times = 2;
+    await expect(planned()).rejects.toThrow(
+      "The planner agent changed the checkout it was to read only, so its answer is about no commit (tried.txt)",
+    );
+    expect(seen).toEqual(["planner false", "planner false"]);
+    expect(s.snapshots()).toEqual([]);
+  });
   it("sweeps no worktree by a record that is not named as a snapshot", async () => {
     const s = await ready();
     const other = path.join(s.repo.root, "elsewhere");
@@ -797,7 +858,7 @@ describe("investigateObjective", () => {
       "ls",
       "bash",
     ]);
-    // It has a shell and the web: never in the worktree, which has the secrets.
+    // It has the web: never in the worktree, which has the secrets.
     const cwd = request.options.cwd as string;
     expect(path.basename(cwd)).toMatch(/^orca\.\.research-snapshot-/);
     expect(JSON.parse(request.prompt)).toMatchObject({
@@ -811,13 +872,9 @@ describe("investigateObjective", () => {
       question: "Does the plan cover R1?",
     });
     expect(agent.mock.calls[1][0].stage).toBe("plan-review");
-    // Only research looks things up in a shell: an audit reads.
-    expect(agent.mock.calls[1][0].options.tools).toEqual([
-      "read",
-      "grep",
-      "find",
-      "ls",
-    ]);
+    // An audit has the shell too, and no web.
+    expect(agent.mock.calls[1][0].options.tools).toEqual(request.options.tools);
+    expect(agent.mock.calls[1][0].options.web).toBeUndefined();
     expect(audit.number).toBe(2);
     expect(
       loadInvestigations(s.repo, s.objective.key).map((i) => i.number),
@@ -843,7 +900,7 @@ describe("investigateObjective", () => {
     const [[request]] = agent.mock.calls;
     expect(request.options).toMatchObject({
       cwd: worktree,
-      tools: ["read", "grep", "find", "ls"],
+      tools: ["read", "grep", "find", "ls", "bash"],
     });
     // Its setup never said how it ended, which the agent is told.
     expect(JSON.parse(request.prompt).provisioning).toMatch(

@@ -19,6 +19,29 @@ enough for it. Ending your turn is your answer: nobody waits for what still
 runs in the background, and no later turn brings you its result.
 `.trim();
 
+/**
+ * For an agent with a shell that judges or plans what is in a checkout that
+ * others work in: what it may do there. That it changes nothing is this rule
+ * and no tool's.
+ */
+export const lookingInstructions = `
+The shell is for looking and trying: git history, the version of a tool, one
+test, a command you run to see what it says. You change nothing with it:
+- Never edit, create or delete a file of this checkout, and never stage,
+  commit, push, stash, switch or create a branch, or alter a ref: it is in
+  use, and what you answer holds only for the files as you found them.
+- What a trial needs written or changed goes into a copy outside the checkout,
+  in a directory of your own under the system's temporary one, which you
+  remove. That holds for a test you write to settle a doubt too.
+- Only what a test or a build writes by itself into files that git ignores may
+  stay. Run nothing here that rewrites a file git has, as a formatter, an
+  update of a lockfile or of snapshots does, and no setup.
+- Never create, comment on or change anything in an issue tracker or any other
+  service, and send nothing of this machine anywhere.
+- Leave nothing running: end every process you started before you answer.
+All of this holds for every tool you have, an MCP server's as for the shell.
+`.trim();
+
 /** For an agent that may search the web, on a harness that can. */
 export const webInstructions = `
 Where you have web tools, use them for what the repository cannot tell you: a

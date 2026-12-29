@@ -1037,6 +1037,11 @@ export const objectiveReportSchema = Type.Object(
     deliverable: deliverableSchema,
     phases: Type.Array(reportPhaseSchema),
     final: Type.Optional(finalFindingsSchema),
+    /**
+     * What was taken out of the worktree beside an agent that was to change
+     * nothing there, a line each that says how to get it back.
+     */
+    takenOut: Type.Optional(Type.Array(text)),
     followUps: Type.Array(followUpSchema),
     /**
      * The highest follow-up number ever given, so a follow-up that went
