@@ -322,6 +322,37 @@ export function nextPhase(
         p.state === "pending" && p.dependencies.every((id) => done.has(id)),
     );
 }
+/** The phases of `plan` as a build comes to them: the one in progress first, whatever is before it. */
+const inOrder = ({ phases }: Pick<InstalledPlan, "phases">): Phase[] => [
+  ...phases.filter((p) => p.state === "active"),
+  ...phases.filter((p) => p.state !== "active"),
+];
+/**
+ * Which of `limits` a build of `plan` comes to first, after which it stops: one
+ * that is no phase of it, and is refused, only where they name no other.
+ */
+export function firstLimit(
+  plan: Pick<InstalledPlan, "phases"> | undefined,
+  limits: readonly string[],
+): string | undefined {
+  const first = plan && inOrder(plan).find((p) => limits.includes(p.id));
+  return first?.id ?? limits[0];
+}
+/** The phases a build of `plan` is to run, in order, up to `until`: none that waits for a blocked one. */
+function covered(plan: InstalledPlan, until: string | undefined): string[] {
+  const order = inOrder(plan).filter(
+    (p) => p.state === "active" || p.state === "pending",
+  );
+  const cut = until ? order.findIndex((p) => p.id === until) : -1;
+  const waiting = new Set(
+    plan.phases.flatMap((p) =>
+      p.state === "blocked" ? waitingFor(plan, p.id) : [],
+    ),
+  );
+  return (cut < 0 ? order : order.slice(0, cut + 1))
+    .map((p) => p.id)
+    .filter((id) => !waiting.has(id));
+}
 /** The pending phases that wait for phase `id`, directly or through others. */
 export function waitingFor(
   plan: Pick<InstalledPlan, "phases">,
@@ -396,6 +427,9 @@ const RETRY_CHANGED =
   "The blocked phase's contract changed or cannot be proven";
 export const NO_PLAN =
   "No plan is installed: /obj start alone plans the objective first";
+/** Why a build goes no further than the phase in progress, or is not begun. */
+export const WANTED =
+  "The change that was wanted in the plan is not planned yet";
 const NO_OUTCOME =
   "The objective has no outcome: write it in the discussion before building";
 /**
@@ -4014,6 +4048,14 @@ export interface ActiveLoop {
   stopping(): StopMode | undefined;
   /** Now: stop at the next checkpoint. After: let the current phase commit. */
   stop(mode: StopMode, until?: string): void;
+  /** The phase it stops after, if there is one. */
+  until(): string | undefined;
+  /**
+   * Has it stop after phase `until` instead, nearer or further, or go on to
+   * the end: only the user's to say. It lifts a stop that has not come to
+   * pass. Throws why it cannot, with nothing changed.
+   */
+  limit(until: string | undefined): void;
   done: Promise<LoopOutcome>;
 }
 export interface LoopDeps {
@@ -4537,23 +4579,10 @@ export class LoopExecutor {
       throw error;
     }
     const plan = records.plan as InstalledPlan;
-    // As they will run: the one in progress first.
-    const order = [
-      ...plan.phases.filter((p) => p.state === "active"),
-      ...plan.phases.filter((p) => p.state === "pending"),
-    ];
     // The ad-hoc phase's id as it was given: another writer may have taken
     // the one foreseen.
     const boundary = adHocOnly ? adHoc?.id : options.until;
-    const cut = boundary ? order.findIndex((p) => p.id === boundary) : -1;
-    const waiting = new Set(
-      plan.phases.flatMap((p) =>
-        p.state === "blocked" ? waitingFor(plan, p.id) : [],
-      ),
-    );
-    const phases = (cut < 0 ? order : order.slice(0, cut + 1))
-      .map((p) => p.id)
-      .filter((id) => !waiting.has(id));
+    const phases = covered(plan, boundary);
     try {
       journal(repo, key, "executor-started", {
         executor: LOOP,
@@ -4573,6 +4602,8 @@ export class LoopExecutor {
     const rest = this.deps.awake.hold();
 
     let until = boundary;
+    /** Whether it ends whatever is said now: nothing moves its limit any more. */
+    let closing = false;
     let stopping: StopMode | undefined;
     let current: string | undefined;
     /** The phase it is at, until that ended: a stop after a phase waits for it. */
@@ -5303,6 +5334,7 @@ export class LoopExecutor {
             "success",
           );
           if (until === phase.id || stopping === "after") {
+            closing = true;
             const stopped = `Stopped after ${phase.id}${until === phase.id ? " (--until)" : ""}`;
             if (loadRecords(repo, key).verification.pending) {
               const final = await accepted();
@@ -5319,6 +5351,7 @@ export class LoopExecutor {
         reason = errorMessage(error);
         level = "error";
       } finally {
+        closing = true;
         clearInterval(indicator);
         try {
           const tip = await pi
@@ -5340,6 +5373,8 @@ export class LoopExecutor {
               reason = [reason, ...unproven, aside].join(". ");
               if (level === "info") level = "warning";
             }
+            if (read?.wanted)
+              reason = `${reason}. ${WANTED}: /obj start does that`;
             const end: BuildEnd = {
               cause:
                 stopping === "now"
@@ -5447,7 +5482,7 @@ export class LoopExecutor {
           const limit = bound < 0 ? phases.length - 1 : bound;
           if (at < 0 || at > limit)
             throw new Error(
-              `${phase} is not a phase this build covers: it stops after ${phases[limit] ?? "the current phase"} at the latest`,
+              `${phase} is not a phase this build covers: it stops after ${phases[limit] ?? "the current phase"} at the latest, unless the user has it go further by a start up to ${phase}`,
             );
           // One this loop is past never completes again: a boundary there
           // would be no boundary at all.
@@ -5459,6 +5494,21 @@ export class LoopExecutor {
         stopping = mode === "now" ? "now" : (stopping ?? "after");
         if (stops()) between.abort();
         if (mode === "now") handle?.kill();
+      },
+      until: () => until,
+      limit: (phase) => {
+        if (closing || stops())
+          throw new Error(
+            "This build is just ending: start it again once it is over",
+          );
+        const now = loadPlan(repo, key) ?? plan;
+        const refusal = targetRefusal(now.phases, phase);
+        if (refusal) throw refusal;
+        until = phase;
+        stopping = undefined;
+        const past = phases.filter((id) => id === current || done.includes(id));
+        const next = covered(now, until).filter((id) => !past.includes(id));
+        phases.splice(0, phases.length, ...past, ...next);
       },
       done: Promise.resolve().then(body),
     };

@@ -473,6 +473,16 @@ export const spikeWaits = (spike: Pick<Spike, "state">): boolean =>
 export const spikeOwed = (spike: Pick<Spike, "state" | "judge">): boolean =>
   spike.state === "waiting" ||
   (spike.state === "running" && spike.judge === true);
+/**
+ * Whether a spike that was ended for a plan has not left what it wrote yet:
+ * processes of it still ran, and may write on.
+ */
+export const spikeUnsettled = (
+  spike: Pick<Spike, "forPlan" | "undrained" | "unsaved">,
+): boolean =>
+  spike.forPlan === true &&
+  spike.undrained !== undefined &&
+  saveFailure(spike) !== undefined;
 /** `yes: <answer>`, `abandoned: <why>`, `waits for your judgement (yes: <answer>)`. */
 export function spikeLine(spike: Spike): string {
   const found = `${spike.verdict ?? spike.state}${spike.answer ? `: ${spike.answer}` : ""}`;
@@ -1290,7 +1300,17 @@ export const journalPayloads = {
    * the plan built, 2 only installed. Nothing reads it, and none is written.
    */
   "plan-answered": Type.Object(
-    { question: text, option: Type.Optional(count), words: text },
+    {
+      question: text,
+      option: Type.Optional(count),
+      words: text,
+      /** Which message of theirs it is from. */
+      message: Type.Optional(text),
+      /** How far this journal had come as they sent it (`Order`). */
+      at: Type.Optional(count),
+      /** The phase its build stops after, if they named one. */
+      until: Type.Optional(phaseId),
+    },
     { additionalProperties: false },
   ),
   /** What `question` was asked about had changed when it was approved. */
@@ -1299,21 +1319,36 @@ export const journalPayloads = {
     { additionalProperties: false },
   ),
   /**
-   * The user approved the plan that is still to come, in the words of the
-   * message it is from, which they sent when it was `asked`: it stands for the
-   * next one that is put before them, until that is installed or they take it
-   * back.
+   * The user approved the plan that is still to come, in the words of
+   * `message`: it stands for the next one that is put before them, until that
+   * is installed or they take it back.
    */
   "approved-ahead": Type.Object(
-    { words: text, asked: count, until: Type.Optional(phaseId) },
+    {
+      words: text,
+      message: text,
+      at: Type.Optional(count),
+      until: Type.Optional(phaseId),
+    },
     { additionalProperties: false },
   ),
   /**
-   * They took back what they had approved until they `asked` for this, or
-   * stopped the planning it was for: also where nothing was recorded yet.
+   * The phase after which `message` had a build stop, one that is about to
+   * start or that runs: whatever comes of that, no build by it goes further.
+   */
+  "build-limit": Type.Object(
+    { message: text, at: count, until: phaseId },
+    { additionalProperties: false },
+  ),
+  /**
+   * They took back what they had ordered so far, or stopped the planning or
+   * the build it was for: also where nothing of it was recorded yet.
    */
   "ahead-withdrawn": Type.Object(
-    { asked: count },
+    {
+      /** The message that did, where it was one the model acted on. */ message:
+        Type.Optional(text),
+    },
     { additionalProperties: false },
   ),
   "build-approved": Type.Object({ proposal: count, identity: text, tip: sha }),
@@ -1570,6 +1605,16 @@ export type AdHocPhase = Pick<
   "title" | "goal" | "acceptance" | "design"
 > &
   Partial<Pick<Phase, "files" | "requirements" | "decisions">>;
+/** The same, as a tool takes it. */
+export const adHocSchema = Type.Object(
+  {
+    title: Type.String({ minLength: 1 }),
+    goal: Type.String({ minLength: 1 }),
+    acceptance: Type.Array(commandSchema, { minItems: 1, maxItems: 3 }),
+    design: Type.Array(designId),
+  },
+  { additionalProperties: false },
+);
 /**
  * `plan` with an ad-hoc phase under the next id, placed before the first
  * pending phase so the loop runs it first. It depends on nothing, so the

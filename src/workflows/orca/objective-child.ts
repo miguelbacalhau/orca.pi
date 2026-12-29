@@ -3,6 +3,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "../../core/notice/api.ts";
+import type { AdHocPhase } from "./objective.ts";
 import type { ChatQuestion } from "./objective-questions.ts";
 
 /**
@@ -180,8 +181,9 @@ export const isHubPrompt = (text: string): boolean =>
  */
 export type HubRequest =
   /**
-   * Go on with the objective as `/obj start` does, unless the user answered a
-   * plan of it since they `asked` the hub. Their `words` approve the plan that
+   * Go on with the objective as `/obj start` does, by the `message` of the
+   * user's and `at` the place its journal had come to as they sent that
+   * (`Order`): nothing is done where it holds no more. Their `words` approve the plan that
    * waits, or else the next one: without any, none is built that they did not
    * approve in its chat. `endSpikes` ends first what they still had to judge.
    * With `plan` a new plan is what they want, also over an installed one, and
@@ -191,11 +193,14 @@ export type HubRequest =
    */
   | {
       start: {
-        asked: number;
+        message: string;
+        at: number;
         until?: string;
         words?: string;
         endSpikes?: true;
         plan?: { feedback?: string };
+        /** Only this one phase, of its own. */
+        phase?: AdHocPhase;
       };
     }
   /**
@@ -204,8 +209,12 @@ export type HubRequest =
    * for nothing else. It approves nothing by itself.
    */
   | { sent: { question?: string; words: string } }
-  /** Stop the build whose lock has this token: after its current phase or the one named, or `now`. */
-  | { stop: string; after?: string; now?: true }
+  /**
+   * Stop the build whose lock has this token: after its current phase or the
+   * one named, or `now`. With `message` the user said so in it, which takes
+   * back what they had ordered until then.
+   */
+  | { stop: string; after?: string; now?: true; message?: string }
   /**
    * Stop at once, for the user, what they named where no build runs: the
    * approval they gave in advance, the spike with this id, or else what
@@ -213,9 +222,9 @@ export type HubRequest =
    */
   | { halt: Halt };
 
-/** What the user has stopped that is no running build, and when they asked for it. */
+/** What the user has stopped that is no running build, and the message they said it in. */
 export interface Halt {
-  asked: number;
+  message?: string;
   approval?: true;
   spike?: string;
 }

@@ -10,6 +10,7 @@ import type {
 import { type TSchema, Type } from "typebox";
 import {
   handOn,
+  type Mark,
   posted,
   showQuestion,
   withdraw,
@@ -47,8 +48,11 @@ import {
 } from "../../session/github/api.ts";
 import {
   fromUser,
+  type Ran,
   userAsked,
   userBehind,
+  userMark,
+  userMessage,
   userOrder,
   userSaw,
 } from "../../session/origin/api.ts";
@@ -70,7 +74,7 @@ import {
 } from "./commands.ts";
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { configTool } from "./config-tool.ts";
-import { canonicalModel, commandSchema } from "./contracts.ts";
+import { canonicalModel } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
 import {
   answerDoctor,
@@ -83,32 +87,37 @@ import {
 } from "./doctor.ts";
 import { DOCTOR_MARKS, isDoctorMark } from "./doctor-fix.ts";
 import { readDoctorQuestion } from "./doctor-question.ts";
-import { quotedWords } from "./documents.ts";
+import { limitSays, movedSays, quotedWords, upTo } from "./documents.ts";
 import { refreshHealth, registerHealth } from "./health.ts";
 import { registerHub, tellStaleHost } from "./hub.ts";
 import {
   type ActiveLoop,
+  ALREADY_RUNNING,
   type BuildRequest,
+  firstLimit,
   LoopExecutor,
+  type LoopStartOptions,
   NeedsPlan,
   notRunning,
-  PLAN_CHANGED,
   untilRefusal,
+  WANTED,
 } from "./loop.ts";
 import { namedChoice, namedParameters, names } from "./named-choice.ts";
 import { type ContextDetails, objectiveLines, objNotice } from "./notice.ts";
-import type { Objective, Spike } from "./objective.ts";
 import {
-  designId,
+  adHocSchema,
   keptPhases,
+  type Objective,
   objectiveKeySchema,
   phaseId,
+  type Spike,
   saveFailure,
   spikeId,
   spikeLine,
   spikeMark,
   spikeOwed,
   spikeSummary,
+  spikeUnsettled,
   spikeWaits,
 } from "./objective.ts";
 import {
@@ -153,6 +162,7 @@ import {
   presentedPlan,
   StillWaits,
   waitingPlan,
+  wantChanged,
 } from "./objective-planning.ts";
 import {
   asQuestion,
@@ -183,18 +193,23 @@ import {
 import {
   approveAhead,
   approvedAhead,
+  assertHolds,
+  type BuildOrder,
   journal,
+  journalPosition,
   keepForPlan,
+  limitBuild,
+  limitsOf,
   loadInvestigations,
   loadObjective,
   loadPlan,
   loadRecords,
   loadResearch,
   loadSpikes,
-  type Order,
+  objectiveKeys,
+  orderVoided,
   provisioningOutcome,
-  spent,
-  withdrawAhead,
+  tookBack,
   withRecords,
 } from "./objective-store.ts";
 import {
@@ -266,6 +281,11 @@ const PLAN_ASKS = "Build it, or tell me what to change.";
 /** What the model is told of an approval in advance that nothing used up. */
 const STANDS =
   "the user's approval in advance still stands, and builds the next plan as soon as it is ready";
+const TAKEN_BACK: Halted = {
+  stopped: true,
+  what: "the approval in advance, which is taken back: the next plan waits in the chat for their approval",
+  row: "Approval in advance taken back · the plan will wait for you",
+};
 /** A plan that was posted and is not built, although the user approved it in advance. */
 class NotBuilt extends Error {
   constructor(proposal: number, words: string, why: string) {
@@ -791,7 +811,7 @@ export default function orcaExtension(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    triggerTurn: boolean | { asked: number; words: string },
+    triggerTurn: boolean | Ran,
     said?: string | ContextDetails,
     deliverAs: "followUp" | "nextTurn" = "followUp",
     display = true,
@@ -801,7 +821,7 @@ export default function orcaExtension(
     if (!ended && key === loadedObjective(repo)) {
       pi.sendMessage(
         typeof triggerTurn === "object"
-          ? fromUser(message, triggerTurn.words, triggerTurn.asked)
+          ? fromUser(message, triggerTurn)
           : message,
         { triggerTurn: triggerTurn !== false, deliverAs },
       );
@@ -1065,6 +1085,79 @@ export default function orcaExtension(
     questions.ask(key, asks);
   };
   /**
+   * The phase that a build of `key` stops after, by the `limits` of who orders
+   * it. One the user wants changed first builds no more than the phase in
+   * progress, and is not begun without one: then only the new plan goes on.
+   */
+  const lastPhase = (
+    repo: Repository,
+    key: string,
+    limits: readonly string[],
+  ): string | undefined => {
+    const { plan, wanted } = loadRecords(repo, key);
+    const active = plan?.phases.find((p) => p.state === "active");
+    if (plan && wanted && !active) throw new NeedsPlan(WANTED);
+    return firstLimit(plan, [
+      ...limits,
+      ...(wanted && active ? [active.id] : []),
+    ]);
+  };
+  /**
+   * Starts a build of `key` by the user's `order`, as every way that starts one
+   * for them ends. How far it may go is written down first: whatever keeps this
+   * build from starting, no other try by that message goes further.
+   */
+  const startBuild = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    order: Omit<BuildOrder, "words">,
+    options: Omit<LoopStartOptions, "until"> = {},
+  ): Promise<ActiveLoop> => {
+    const limits = limitBuild(repo, key, order);
+    const { plan } = loadRecords(repo, key);
+    // An ad-hoc phase alone passes no other, and `until` may name its id to come.
+    const own =
+      options.adHoc && !plan?.phases.some(({ id }) => id === order.until);
+    const until = own ? order.until : lastPhase(repo, key, limits);
+    const loop = await loops.start(ctx, repo, key, {
+      ...options,
+      ...(until === undefined ? {} : { until }),
+    });
+    if (own && loop.adHoc)
+      limitBuild(repo, key, { ...order, until: loop.adHoc.id });
+    return loop;
+  };
+  /**
+   * Has the build of `key` that runs stop where the user's `order` says now:
+   * after the phase it names, or at the end of the plan. One from before that
+   * build, or before another approval, only has it stop sooner. Returns the
+   * phase it stops after; throws why it stays as it is.
+   */
+  const moveLimit = (
+    repo: Repository,
+    key: string,
+    loop: ActiveLoop,
+    { message, at, until }: Omit<BuildOrder, "words">,
+  ): string | undefined => {
+    const order = { message, at, until };
+    // What they say to build is then the plan that waits, or this one.
+    if (waitingPlan(repo, key)) throw new Error(ALREADY_RUNNING);
+    const how = orderVoided(repo, key, order, true);
+    if (how === "taken back" || until === undefined)
+      assertHolds(repo, key, order, true);
+    const was = loop.until();
+    const limits = limitBuild(repo, key, order);
+    const now = lastPhase(repo, key, [
+      ...limits,
+      ...(how && was !== undefined ? [was] : []),
+    ]);
+    if (until === undefined && now === was && !loop.stopping())
+      throw new Error(ALREADY_RUNNING);
+    loop.limit(now);
+    return now;
+  };
+  /**
    * Approves the plan of `key` that waits as `question`, by the user's own
    * `words`, and starts its one build, which it resolves with. Only for an
    * order of theirs, or the approval they gave in advance (`ahead`), which the
@@ -1077,16 +1170,13 @@ export default function orcaExtension(
     key: string,
     {
       question,
-      words,
-      asked,
-      until,
       build,
       ahead,
-    }: Order & {
+      ...given
+    }: BuildOrder & {
       question: string;
-      until?: string;
       /** Given before there was a plan: what the review still holds against it is said. */
-      ahead?: { serious: string[] };
+      ahead?: { serious: string[]; revised: boolean };
       /** What a stop holds for already, by whoever forgets it. */
       build?: BuildRequest;
     },
@@ -1094,6 +1184,8 @@ export default function orcaExtension(
     const waits = waitingPlan(repo, key);
     if (waits?.question !== question)
       throw new Error("That plan does not wait for an approval any more");
+    assertHolds(repo, key, given);
+    const { words } = given;
     const settled = Promise.withResolvers<void>();
     answering.set(key, { key, done: settled.promise });
     sayBeside(ctx);
@@ -1111,9 +1203,14 @@ export default function orcaExtension(
           repo,
           key,
           question,
-          { words, asked, ahead: ahead !== undefined },
+          given,
           // What no build of it could begin, or stop after, is not installed.
-          ({ plan }, decisions) => untilRefusal(plan, decisions, until),
+          ({ plan }, decisions) =>
+            untilRefusal(
+              plan,
+              decisions,
+              firstLimit(plan, limitsOf(repo, key, given)),
+            ),
         ).catch((error) => {
           if (error instanceof StillWaits) throw error;
           throw new Error(`The plan was not installed: ${errorMessage(error)}`);
@@ -1132,10 +1229,9 @@ export default function orcaExtension(
           throw unbuilt(`Orca failed right after installing it (${problem})`);
         try {
           assertLive();
-          return await loops.start(ctx, repo, key, {
+          return await startBuild(ctx, repo, key, given, {
             approval,
             asked: build ?? own,
-            ...(until === undefined ? {} : { until }),
             // "Building" is said once the build has started, and not before.
             begun: () => {
               objNotice(
@@ -1179,7 +1275,7 @@ export default function orcaExtension(
     if (!word || !waits || !plan) return undefined;
     const { proposal, question } = waits;
     onWord.add(question);
-    const { name, summary, details, serious } = plan;
+    const { name, summary, details, serious, revised } = plan;
     const posted: DocumentData = { title: name, summary, details };
     if (shownAt(ctx, posted) === undefined) postDocument(pi, posted);
     let loop: ActiveLoop;
@@ -1187,14 +1283,14 @@ export default function orcaExtension(
       loop = await approve(ctx, repo, key, {
         question,
         ...word,
-        ahead: { serious },
+        ahead: { serious, revised },
       });
     } catch (error) {
       throw new NotBuilt(proposal, word.words, errorMessage(error));
     }
     if (ended) return { proposal, loop };
     note(
-      `Plan ${proposal} is installed and its build runs, on the approval the user gave in advance: ${JSON.stringify(word.words)}. The chat shows them the plan and says so.${serious.length ? ` The review's serious findings that stand did not hold it, and are told there: ${JSON.stringify(serious)}` : ""}`,
+      `Plan ${proposal} is installed and its build runs, on the approval the user gave in advance: ${JSON.stringify(word.words)}. The chat shows them the plan and says so.${serious.length ? ` The review's serious findings did not hold it, and are told there${revised ? "; the plan was revised after them, and not checked again" : ""}: ${JSON.stringify(serious)}` : ""}`,
     );
     return { proposal, loop };
   };
@@ -1210,8 +1306,6 @@ export default function orcaExtension(
     );
   /** How a planning pass is made. */
   interface PassOptions {
-    /** What the user wants changed. */
-    feedback?: string;
     /** Hears that nothing refused it. */
     begun?: () => void;
     /**
@@ -1264,13 +1358,12 @@ export default function orcaExtension(
     repo: Repository,
     key: string,
     signal: AbortSignal,
-    { feedback, begun }: { feedback?: string; begun?: () => void },
+    { begun }: { begun?: () => void },
   ): Promise<PlanningOutcome> => {
     let planned = false;
     return planObjective(
       {
         ...snapshotAgent(ctx, repo, signal),
-        feedback,
         begun: () => {
           planned = true;
           // Another takes the place of one that waits.
@@ -1500,6 +1593,56 @@ export default function orcaExtension(
    * in between.
    */
   const sayBesideSoon = (ctx: ExtensionContext) => setImmediate(sayBeside, ctx);
+  /** How far the journal of each objective here has come, for what the user sends now; undefined while no repository is known. */
+  const position = (): Mark | undefined => {
+    const repo = currentRepo;
+    if (!repo) return undefined;
+    const hosted = hostedObjective(pi);
+    const at = new Map<string, number>();
+    for (const key of hosted ? [hosted] : objectiveKeys(repo))
+      try {
+        at.set(key, journalPosition(repo, key));
+      } catch {
+        // Whoever acts on that objective hears why it cannot be read.
+      }
+    return at;
+  };
+  /** The same as the model got the message it acts on, where nobody saw that one arrive: a template made another text of it. */
+  let taken: { message?: string; mark: Mark | undefined } | undefined;
+  /** What the user's message that the model acts on orders objective `key` by (`Order`). */
+  const theirs = (repo: Repository, key: string) => {
+    const mark = userMark() ?? taken?.mark;
+    return {
+      message: userMessage() ?? "",
+      // One that is not in the mark was made since: all of its journal is.
+      at: mark ? (mark.get(key) ?? 0) : journalPosition(repo, key),
+    };
+  };
+  /**
+   * `tookBack`, where this session owns the objective or can. Another's is
+   * not written to: what runs here was stopped, and `failed` says the rest.
+   */
+  const takeBack = (
+    repo: Repository,
+    key: string,
+    message?: string,
+    /** The phase they had a build stop after with it: it starts none that goes further. */
+    until?: string,
+  ) => {
+    try {
+      owner.claim(repo, key);
+    } catch (error) {
+      return { stood: false, failed: errorMessage(error) };
+    }
+    const back = tookBack(repo, key, message);
+    if (message !== undefined && until !== undefined && !back.failed)
+      limitBuild(repo, key, {
+        message,
+        at: journalPosition(repo, key),
+        until,
+      });
+    return back;
+  };
   /**
    * The objective that is archived once the model is done, as the user `asked`
    * it to: that ends the session, or waits for its turn. Whatever they send or
@@ -1509,6 +1652,8 @@ export default function orcaExtension(
   let toArchive: { key: string; asked: number; sent?: true } | undefined;
   // `session/origin` has read the message already: what counts as theirs is its.
   pi.on("message_start", (_event, ctx) => {
+    const message = userMessage();
+    if (message !== taken?.message) taken = { message, mark: position() };
     if (!toArchive || !userBehind() || userAsked() === toArchive.asked) return;
     if (toArchive.sent) askArchive(ctx, false);
     toArchive = undefined;
@@ -1528,6 +1673,11 @@ export default function orcaExtension(
       void run(obj, `archive ${key}`);
     }
   });
+  /** The spikes that keep a plan of `key` from being made: theirs to judge, or ended for it and not saved yet. */
+  const unjudged = (repo: Repository, key: string) =>
+    loadSpikes(repo, key).filter(
+      (one) => spikeOwed(one) || spikeUnsettled(one),
+    );
   /**
    * Ends, for the user, every spike of `key` that is theirs to judge and so
    * keeps a plan from being made, by the code of `/obj spike stop`. The planner
@@ -1543,15 +1693,10 @@ export default function orcaExtension(
   ): Promise<void> => {
     const spike = (id: string) =>
       loadSpikes(repo, key).find((one) => one.id === id);
-    const unsettled = (one: Spike) =>
-      one.undrained !== undefined && saveFailure(one) !== undefined;
     try {
-      const owed = loadSpikes(repo, key).filter(
-        (one) => spikeOwed(one) || (one.forPlan && unsettled(one)),
-      );
+      const owed = unjudged(repo, key);
       // One that was ended for a plan before, while its processes went on.
-      if (owed.some((one) => one.forPlan && unsettled(one)))
-        await sweepSpikes(ownedExec, repo, key);
+      if (owed.some(spikeUnsettled)) await sweepSpikes(ownedExec, repo, key);
       for (const { id } of owed) {
         signal.throwIfAborted();
         const heard: string[] = [];
@@ -1568,7 +1713,7 @@ export default function orcaExtension(
           );
         // Also one that was over by then, or whose session had died.
         keepForPlan(repo, key, id);
-        if (unsettled(left))
+        if (spikeUnsettled({ ...left, forPlan: true }))
           throw new Error(
             `Spike ${id} is stopped, but some of its processes still run (${left.undrained}), so what it wrote is not saved yet. End them and ask again: its worktree is ${left.worktree}`,
           );
@@ -1587,9 +1732,9 @@ export default function orcaExtension(
    * installed and built: the plan that waits, unless it only came after the
    * command, or the one that is made now, by their approval in advance. With
    * `until`, which is about a plan there is, it plans on that approval alone.
-   * Nothing is done once the user approved a plan since they `asked`, which is
-   * their last word; what they took back meanwhile approves nothing, and only
-   * plans. `planning` hears that it plans. Resolves with the build,
+   * Nothing is done for an order that holds no more (`assertHolds`); one that is
+   * taken back while this waits for its turn only plans. `planning` hears that
+   * it plans, once what they approved of that plan is recorded. Resolves with the build,
    * or with nothing once a plan waits for the user; what it throws says how far
    * it came.
    */
@@ -1598,40 +1743,51 @@ export default function orcaExtension(
     repo: Repository,
     key: string,
     {
-      asked,
       until,
       why,
-      order,
+      order: { words, approves, ...theirs },
       endSpikes = false,
       plan: only,
+      phase,
       build = loops.ask(key),
     }: GoOnRequest,
     planning: (because?: string) => void,
   ): Promise<{ loop: ActiveLoop; approved?: number } | undefined> => {
-    const ahead = order?.approves === "ahead";
+    const ahead = words !== undefined && approves === "ahead";
+    const order = { ...theirs, ...(until === undefined ? {} : { until }) };
     /** The plan their word approved in vain, which uses that word up no more than one that waits. */
-    let outdated: string | undefined;
-    const used = () =>
-      spent(repo, key, asked, outdated ?? waitingPlan(repo, key)?.question);
+    let outdated = false;
     const same = () => {
-      if (used() === "answered") throw new Error(PLAN_CHANGED);
       if (build.signal.aborted)
         throw new Error("Stopped before anything was started");
+      const how = orderVoided(repo, key, order, true);
+      if (how === "answered") throw refusal(refusals.wordUsed);
+      return how === undefined;
     };
-    const approval = order && {
-      words: order.words,
-      asked,
-      ...(until === undefined ? {} : { until }),
-    };
+    const approval = words === undefined ? undefined : { words, ...order };
     const feedback = only?.feedback;
+    /** Whether the spikes they want ended first are not over yet. */
+    const ends = endSpikes && unjudged(repo, key).length > 0;
     /** Whether what they want is another plan than the one that is made now. */
-    const replaces =
-      passes.active.has(key) &&
-      (feedback !== undefined ||
-        (endSpikes && loadSpikes(repo, key).some(spikeOwed)));
+    const replaces = passes.active.has(key) && (feedback !== undefined || ends);
     try {
       requireUI(ctx);
-      same();
+      if (!same()) throw refusal(refusals.wordTakenBack);
+      if (phase) {
+        if (passes.active.has(key)) throw refusal(refusals.planning);
+        // With `until` it goes on into the installed plan.
+        if (until !== undefined && planWaits(repo, key))
+          throw refusal(refusals.planWaits);
+        return {
+          loop: await startBuild(ctx, repo, key, order, {
+            adHoc: phase,
+            asked: build,
+          }),
+        };
+      }
+      // Before anything that may fail: the plan it is about is built no more.
+      if (feedback !== undefined && !loops.active.has(key))
+        wantChanged(repo, key, feedback);
       let because: string | undefined;
       if (passes.active.has(key) && !replaces) {
         if (!ahead || !approval) throw refusal(refusals.planning);
@@ -1640,8 +1796,8 @@ export default function orcaExtension(
         planning();
         return undefined;
       }
-      const waits = only || replaces ? undefined : planWaits(repo, key);
-      if (waits !== undefined && approval && (ahead || waits.since <= asked))
+      const waits = only || replaces || ends ? undefined : planWaits(repo, key);
+      if (waits !== undefined && approval && (ahead || waits.at < approval.at))
         try {
           const loop = await approve(ctx, repo, key, {
             question: waits.question,
@@ -1655,7 +1811,7 @@ export default function orcaExtension(
         } catch (error) {
           if (!(error instanceof Outdated) || (until !== undefined && !ahead))
             throw error;
-          outdated = waits.question;
+          outdated = true;
           because = "what the plan was made for changed since";
         }
       else if (until !== undefined && waits !== undefined)
@@ -1665,15 +1821,15 @@ export default function orcaExtension(
       const plans =
         only !== undefined ||
         replaces ||
-        outdated !== undefined ||
+        outdated ||
         planFirst(loadRecords(repo, key));
       if (!plans || (until !== undefined && !ahead))
         try {
+          if (ends) await endOwedSpikes(ctx, repo, key, build.signal, note);
           return {
-            loop: await loops.start(ctx, repo, key, {
+            loop: await startBuild(ctx, repo, key, order, {
               resume: true,
               asked: build,
-              ...(until === undefined ? {} : { until }),
             }),
           };
         } catch (error) {
@@ -1685,15 +1841,15 @@ export default function orcaExtension(
           // `start` forgot it, and what follows can be stopped too.
           loops.expect(key, build);
         }
+      // Whatever comes of this pass, or of this session before it, it stands
+      // for the plan they asked for.
+      if (same() && ahead && approval) approveAhead(repo, key, approval);
       planning(because);
       // What is planned is what a turn in progress leaves; a pass that is to
       // go would come to its plan meanwhile.
       if (!replaces) await asObjContext(ctx).waitForIdle();
       assertLive();
       same();
-      // Whatever comes of this pass, it stands for the plan they asked for.
-      if (ahead && approval && used() === undefined)
-        approveAhead(repo, key, approval, outdated);
     } finally {
       // It builds, came to nothing, or it is the planning that a stop ends.
       loops.forget(key, build);
@@ -1701,7 +1857,6 @@ export default function orcaExtension(
     let outcome: Awaited<ReturnType<typeof planAndTell>>;
     try {
       outcome = await planAndTell(ctx, repo, key, why, {
-        feedback,
         replaces,
         ...(endSpikes ? { endSpikes: note } : {}),
       });
@@ -1754,9 +1909,8 @@ export default function orcaExtension(
     const repo = await getRepo(ctx);
     const key = requireObjective(repo, hostedObjective(pi) ?? "");
     if ("halt" in asked)
-      return owner.during(repo, key, "a stop", () =>
-        halt(ctx, repo, key, asked.halt),
-      );
+      // Always taken: beside their approval of a plan too, which nothing else is.
+      return halt(ctx, repo, key, asked.halt);
     if ("stop" in asked) {
       const loop = loops.active.get(key);
       if (!loop || runningBuild(repo, key) !== asked.stop)
@@ -1764,9 +1918,28 @@ export default function orcaExtension(
       const { now = false, after = now ? undefined : loop.current() } = asked;
       // Without a named phase it is the one of now, wherever that is.
       loop.stop(now ? "now" : "after", asked.after);
-      return after === undefined ? {} : { after };
+      const { failed } = asked.message
+        ? takeBack(repo, key, asked.message, after)
+        : {};
+      return {
+        ...(after === undefined ? {} : { after }),
+        ...(failed ? { failed } : {}),
+      };
     }
-    const { words, ...start } = asked.start;
+    const { words, message, at, ...start } = asked.start;
+    const runs = loops.active.get(key);
+    if (runs && !start.phase && !start.plan) {
+      const until = moveLimit(repo, key, runs, {
+        message,
+        at,
+        until: start.until,
+      });
+      return {
+        phases: runs.phases,
+        build: runningBuild(repo, key) ?? "",
+        moved: until === undefined ? {} : { until },
+      };
+    }
     const built = await owner.during(repo, key, "a start", () =>
       goOn(
         ctx,
@@ -1774,9 +1947,7 @@ export default function orcaExtension(
         key,
         {
           ...start,
-          ...(words === undefined
-            ? {}
-            : { order: { words, approves: "ahead" as const } }),
+          order: { message, at, words, approves: "ahead" },
           why: "The user asked the hub to start this objective.",
         },
         planning,
@@ -1790,63 +1961,75 @@ export default function orcaExtension(
       }
     );
   });
-  /** Stops what of objective `key` runs while no build does, or starts one: of what is `known`, if that is said. */
+  /**
+   * Stops for the user what of objective `key` runs while no build does, or
+   * starts one: of what is `known`, if that is said. It takes back what they
+   * ordered until now, in `message` or before it, also where nothing runs yet.
+   */
   const stopBeside = (
     repo: Repository,
     key: string,
-    /** When the user did: what they had approved by then builds nothing any more. */
-    asked: number,
+    message: string | undefined,
     known: (one: unknown) => boolean = () => true,
   ): Halted => {
     const pass = passes.active.get(key);
     const starting = loops.cancel(key);
-    if (starting || pass) withdrawAhead(repo, key, asked);
-    if (starting) {
-      // It may wait for its turn while the objective is still planned.
-      if (known(pass)) pass?.stop();
-      return {
-        stopped: true,
-        what: "the build, before it began; an installed plan stays",
-        row: "Build stopped before it began",
-      };
-    }
-    if (pass) {
-      pass.stop();
-      return {
-        stopped: true,
-        what: "the planning; nothing was installed, and no approval in advance stands",
-        row: "Planning stopped",
-      };
-    }
-    const count = investigations.stop(key);
+    // It may wait for its turn while the objective is still planned.
+    if (pass && (!starting || known(pass))) pass.stop();
+    const count = starting || pass ? 0 : investigations.stop(key);
+    const { stood, failed } = takeBack(repo, key, message);
+    const also = failed
+      ? `. ${failed}`
+      : stood
+        ? ". Their approval in advance is taken back with it"
+        : "";
+    const said = (what: string, row: string, stopped = true): Halted => ({
+      stopped,
+      what: `${what}${also}`,
+      row: failed ? `${row}\n! ${failed}` : row,
+    });
+    if (starting)
+      return said(
+        "the build, before it began; an installed plan stays",
+        "Build stopped before it began",
+      );
+    if (pass)
+      return said("the planning; nothing was installed", "Planning stopped");
     const what = `${count} investigation${count === 1 ? "" : "s"}`;
-    return count
-      ? { stopped: true, what, row: `Stopped ${what}` }
-      : {
-          stopped: false,
-          what: "nothing: no build, no planning and no investigation runs",
-          row: "Nothing runs that could be stopped",
-        };
+    if (count) return said(what, `Stopped ${what}`);
+    return stood
+      ? TAKEN_BACK
+      : said(
+          "nothing: no build, no planning and no investigation runs",
+          "Nothing runs that could be stopped",
+          false,
+        );
   };
   /** Stops for the user what of objective `key` is no running build (`Halt`). */
   const halt = async (
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
-    { approval, spike, asked }: Halt,
+    { approval, spike, message }: Halt,
   ): Promise<Halted> => {
-    if (approval)
-      return withdrawAhead(repo, key, asked)
-        ? {
-            stopped: true,
-            what: "the approval in advance, which is taken back: the next plan waits in the chat for their approval",
-            row: "Approval in advance taken back · the plan will wait for you",
-          }
+    if (approval) {
+      // What is built on it right now has not begun yet.
+      const starting = answering.has(key) && loops.cancel(key);
+      const { stood, failed } = takeBack(repo, key, message);
+      if (failed)
+        return {
+          stopped: starting,
+          what: `${starting ? "the build, before it began. " : "nothing. "}${failed}`,
+          row: failed,
+        };
+      return stood || starting
+        ? TAKEN_BACK
         : {
             stopped: false,
             what: "nothing: no plan was approved in advance. A plan waits for their approval, and a build that runs is stopped by name",
             row: "Nothing was approved in advance",
           };
+    }
     if (spike !== undefined) {
       const said: string[] = [];
       const ended = await obj.endSpike(repo, key, spike, (text) =>
@@ -1860,7 +2043,7 @@ export default function orcaExtension(
     }
     if (loops.active.has(key))
       throw new Error("Not stopped: its build began meanwhile");
-    return stopBeside(repo, key, asked);
+    return stopBeside(repo, key, message);
   };
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
@@ -2086,6 +2269,8 @@ export default function orcaExtension(
     loadContext,
     provision,
     goOn,
+    moveLimit,
+    position,
     over: () => ended,
     planning: (key) => passes.active.get(key),
     investigations,
@@ -2404,15 +2589,22 @@ export default function orcaExtension(
       name: "obj_context",
       free: () => true,
       description:
-        "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution. `other`, the slug or key of another objective, reads where that one stands instead (`/obj status <slug>`); it changes nothing here.",
+        "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution. `objective`, the slug or key of another one, reads where that one stands instead (`/obj status <slug>`); it changes nothing here.",
       parameters: Type.Object(
-        { other: Type.Optional(Type.String({ minLength: 1 })) },
+        { objective: Type.Optional(Type.String({ minLength: 1 })) },
         { additionalProperties: false },
       ),
-      execute: async (_id, { other }, _signal, _update, ctx, repo) => {
-        if (other !== undefined) {
-          const found = findObjective(repo, other);
-          if (!found) throw new Error(`No objective is called "${other}"`);
+      execute: async (
+        _id,
+        { objective: named },
+        _signal,
+        _update,
+        ctx,
+        repo,
+      ) => {
+        if (named !== undefined && named !== loadedObjective(repo)) {
+          const found = findObjective(repo, named);
+          if (!found) throw new Error(`No objective is called "${named}"`);
           const { key, title } = found;
           return toolResult(
             { objective: key, status: await obj.standing(repo, key) },
@@ -2542,16 +2734,19 @@ export default function orcaExtension(
     }),
   );
   /** What a tool answers with that recorded the user's approval in advance while it plans. */
-  const aheadResult = (key: string, until: string | undefined) =>
-    toolResult(
+  const aheadResult = (repo: Repository, key: string) => {
+    // What stands, which another call of the same message changed nothing of.
+    const limits = approvedAhead(repo, key)?.limits ?? [];
+    return toolResult(
       {
         objective: key,
         status: "approved in advance",
-        ...(until === undefined ? {} : { until }),
+        ...(limits.length ? { until: limitSays(limits) } : {}),
         next: "Nothing is built yet: the plan is posted when it is ready, and installed and built at once, without another word of theirs. Say that in a line, and wait. obj_stop with `approval` takes it back, when they say so",
       },
-      `Approved in advance · the plan is built as soon as it is ready${until === undefined ? "" : `, up to ${until}`}`,
+      `Approved in advance · the plan is built as soon as it is ready${upTo(limits)}`,
     );
+  };
   pi.registerTool(
     objTool({
       name: "obj_plan",
@@ -2578,39 +2773,35 @@ export default function orcaExtension(
           );
         if (endSpikes && !userBehind())
           throw refusal(refusals.spikeStopNotAsked);
+        if (feedback !== undefined && !userBehind())
+          throw refusal(refusals.feedbackNotAsked);
         // One that is made now is not the plan they want then.
         const replaces =
           passes.active.has(key) &&
           (feedback !== undefined ||
-            (endSpikes === true && loadSpikes(repo, key).some(spikeOwed)));
+            (endSpikes === true && unjudged(repo, key).length > 0));
+        // Before anything that may fail: the plan it is about is built no more.
+        if (feedback !== undefined && !loops.active.has(key))
+          wantChanged(repo, key, feedback);
         // A build that runs is not what they approve, and nothing is planned beside it.
         if (build && !loops.active.has(key) && !loops.starting.has(key)) {
           if (!userBehind()) throw refusal(refusals.aheadNotAsked);
           const words = userOrder();
           if (words === undefined) throw refusal(refusals.discussed);
-          approveAhead(
-            repo,
-            key,
-            {
-              words,
-              asked: userAsked(),
-              ...(until === undefined ? {} : { until }),
-            },
-            // The very plan they had approved, of which nothing came.
-            feedback === undefined
-              ? waitingPlan(repo, key)?.question
-              : undefined,
-          );
+          approveAhead(repo, key, {
+            words,
+            ...theirs(repo, key),
+            ...(until === undefined ? {} : { until }),
+          });
           // Planned already: that plan is the one they mean.
           if (passes.active.has(key) && !replaces)
-            return aheadResult(key, until);
+            return aheadResult(repo, key);
         }
         // The row names the planner's model, not the session's.
         const model =
           resolveModels(ctx, repo).models.spec.model ?? sessionModel(ctx);
         const ended: string[] = [];
         const outcome = await planBeside(ctx, repo, key, {
-          feedback,
           replaces,
           ...(endSpikes ? { endSpikes: (told) => ended.push(told) } : {}),
         }).catch((error) => {
@@ -2673,25 +2864,12 @@ export default function orcaExtension(
       name: "obj_start",
       executionMode: "sequential",
       description:
-        'Start or resume the build of the loaded objective, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. While a plan waits in the chat for the user, this is their approval of it: call it when their message clearly says to build that plan, and it installs the plan and builds it. You judge their words: "build it", "go ahead with the plan" order it; a yes to something else, a question about the plan or a yes with a condition does not. The answer says when they may not have had the plan on their screen: say then which plan is built. While the objective is planned, it is their approval in advance: call it when they say that the plan is to be built once it is ready, and it is, without another word of theirs. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the build then ends with that phase, unless until names a later phase to go on to; refused while a phase is active. An ad hoc phase without until builds alone and approves nothing. It plans nothing: without a plan, installed or waiting, it is refused, and obj_plan comes first. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged, and phases that do not depend on it are built meanwhile.',
+        'Start or resume the build of the loaded objective, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. While a plan waits in the chat for the user, this is their approval of it: call it when their message clearly says to build that plan, and it installs the plan and builds it. You judge their words: "build it", "go ahead with the plan" order it; a yes to something else, a question about the plan or a yes with a condition does not. The answer says when they may not have had the plan on their screen: say then which plan is built. While the objective is planned, it is their approval in advance: call it when they say that the plan is to be built once it is ready, and it is, without another word of theirs. Optional until stops after a named phase. While a build runs, this moves where it stops, as the user says it now: to the phase in until, nearer or further, or without one to the end of the plan. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the build then ends with that phase, unless until names a later phase to go on to; refused while a phase is active. An ad hoc phase without until builds alone and approves nothing. It plans nothing: without a plan, installed or waiting, it is refused, and obj_plan comes first. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged, and phases that do not depend on it are built meanwhile.',
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
           until: Type.Optional(phaseId),
-          phase: Type.Optional(
-            Type.Object(
-              {
-                title: Type.String({ minLength: 1 }),
-                goal: Type.String({ minLength: 1 }),
-                acceptance: Type.Array(commandSchema, {
-                  minItems: 1,
-                  maxItems: 3,
-                }),
-                design: Type.Array(designId),
-              },
-              { additionalProperties: false },
-            ),
-          ),
+          phase: Type.Optional(adHocSchema),
         },
         { additionalProperties: false },
       ),
@@ -2701,12 +2879,28 @@ export default function orcaExtension(
         const key = requireObjective(repo, params.objective);
         const words = userOrder();
         const { until, phase } = params;
-        const upTo = until === undefined ? {} : { until };
+        const order = {
+          ...theirs(repo, key),
+          ...(until === undefined ? {} : { until }),
+        };
         if (passes.active.has(key)) {
           if (phase) throw refusal(refusals.planning);
           if (words === undefined) throw refusal(refusals.discussed);
-          approveAhead(repo, key, { words, asked: userAsked(), ...upTo });
-          return aheadResult(key, until);
+          approveAhead(repo, key, { words, ...order });
+          return aheadResult(repo, key);
+        }
+        const running = phase ? undefined : loops.active.get(key);
+        if (running) {
+          const ends = moveLimit(repo, key, running, order);
+          return toolResult(
+            {
+              objective: key,
+              status: "runs already, and goes on up to there now",
+              until: ends ?? "the end of the plan",
+              phases: running.phases,
+            },
+            movedSays(ends),
+          );
         }
         // An ad-hoc phase alone builds itself, whatever plan waits.
         const waits = !phase || until ? planWaits(repo, key) : undefined;
@@ -2714,9 +2908,8 @@ export default function orcaExtension(
         if (waits !== undefined && phase) throw refusal(refusals.planWaits);
         if (waits !== undefined && words === undefined)
           throw refusal(refusals.discussed);
-        // What they approved since is their last word, not what they asked before.
-        if (spent(repo, key, userAsked(), waits?.question) === "answered")
-          throw new Error(PLAN_CHANGED);
+        // What they said or stopped since is their last word, not what they asked before.
+        assertHolds(repo, key, order, true);
         const unseen =
           waits !== undefined && userSaw()?.question !== waits.question;
         const loop =
@@ -2724,17 +2917,22 @@ export default function orcaExtension(
             ? await approve(ctx, repo, key, {
                 question: waits.question,
                 words,
-                asked: userAsked(),
-                ...upTo,
+                ...order,
               }).catch((error) => {
                 throw error instanceof Outdated
                   ? new Error(`${error.message}${advice.planAgain}`)
                   : error;
               })
-            : await loops.start(ctx, repo, key, {
-                resume: !phase,
-                ...upTo,
-                ...(phase ? { adHoc: phase } : {}),
+            : await startBuild(
+                ctx,
+                repo,
+                key,
+                order,
+                phase ? { adHoc: phase } : { resume: true },
+              ).catch((error) => {
+                throw error instanceof NeedsPlan
+                  ? new Error(`${error.why}${advice.planAgain}`)
+                  : error;
               });
         const built = `Build started · ${loop.phases.join(", ") || "final acceptance"}`;
         const result = toolResult(
@@ -2826,7 +3024,7 @@ export default function orcaExtension(
     objTool({
       name: "obj_stop",
       executionMode: "sequential",
-      free: ({ approval }) => approval === undefined,
+      free: () => true,
       description:
         "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. While a build runs it takes one of these: when the user did not say which, ask them in the chat first. Without a build it stops the planning or, without one, the investigations that run: at once, and only when the user asks for it. Stopping the planning also takes back an approval they gave in advance. `approval: true` takes that back alone and stops nothing: call it when the user says that they want to see the plan first after all.",
       parameters: Type.Object(
@@ -2848,9 +3046,11 @@ export default function orcaExtension(
               "`approval` stops nothing: pass it without `mode` and `after`",
             );
           if (!userBehind()) throw refusal(refusals.aheadNotWithdrawn);
+          // Another session's is its own to take back.
+          if (!answering.has(key)) owner.claim(repo, key);
           const { stopped, what, row } = await halt(ctx, repo, key, {
             approval: true,
-            asked: userAsked(),
+            message: userMessage(),
           });
           return toolResult(
             {
@@ -2893,7 +3093,7 @@ export default function orcaExtension(
           const { what, row } = stopBeside(
             repo,
             key,
-            userAsked(),
+            userMessage(),
             (one) => !known || known.has(one),
           );
           return toolResult({ objective: key, status: "stopped", what }, row);
@@ -2902,6 +3102,15 @@ export default function orcaExtension(
           // Another session's is its own to stop.
           const elsewhere = ownedElsewhere(repo, key);
           if (elsewhere) throw new Error(elsewhere);
+          // What they ordered may still be on its way here.
+          if (userBehind()) {
+            const { what, row, stopped } = stopBeside(repo, key, userMessage());
+            if (stopped)
+              return toolResult(
+                { objective: key, status: "stopped", what },
+                row,
+              );
+          }
           const plan = loadPlan(repo, key);
           const message = notRunning(plan);
           return toolResult(
@@ -2925,13 +3134,24 @@ export default function orcaExtension(
         }
         // Read before the stop, which may end it.
         const accepting = loop.accepting();
+        const at = loop.current();
         loop.stop(mode, after);
+        // Of the model's own accord it takes back nothing of theirs.
+        const { failed } = userBehind()
+          ? takeBack(
+              repo,
+              key,
+              userMessage(),
+              mode === "after" ? (after ?? at) : undefined,
+            )
+          : {};
         return toolResult(
           {
             objective: key,
             status: "stopping",
             mode,
             ...(after ? { after } : {}),
+            ...(failed ? { failed } : {}),
           },
           mode === "now"
             ? "Build stopping at its next checkpoint"
@@ -3048,6 +3268,7 @@ export default function orcaExtension(
       () => (hosted === undefined ? askedHere()?.id : undefined),
       // What the repository asks is asked in the user's own chat alone.
       hosted === undefined,
+      position,
     );
     // The draft of a pull request that this chat still shows waits again.
     restoreDraft(pi, ctx);
@@ -3228,6 +3449,7 @@ export default function orcaExtension(
         return visits.run(repo, key);
       },
       actions: obj,
+      theirs,
       halt: (repo, key, what) => halt(ctx, repo, key, what),
     });
   };

@@ -396,13 +396,18 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   far the objective's journal went as that was sent (`position`, kept with the message as its
   `mark`): never a time, since times tie and clocks move. It is void once they took back or stopped
   something after that, and once another message, or this one, had a plan approved. What the same
-  message asks for again changes nothing but an `until` that comes sooner. An approval's `until` is
-  recorded with it on both routes and holds for every retry and resume by that message (`limitOf`);
-  where two messages meet, the sooner one holds until a later message lifts it. A withdrawal and a stop are
+  message asks for again changes nothing but one more `until`. Every phase a message named is recorded, with
+  its approval or as `build-limit`, before anything that may fail, and holds for whatever that message
+  starts (`limitsOf`); where two messages meet, each sent before the other was recorded, those of both
+  do, until a later message lifts them. No phase number is compared: `firstLimit` takes the one that the
+  plan comes to first, once there is one. Every start by an order goes through `startBuild`, and the
+  user moves the limit of a build that runs by one too (`moveLimit`); the model alone never does. A
+  change they want in the plan is made before anything more of the old one is built (`wanted` in the
+  records, `planFirst`, `lastPhase`): only the phase in progress goes on. A withdrawal and a stop are
   always taken, the hub's too and while an approval is carried out (`free`, `takeBack`), but that a
   session writes nothing of an objective another one owns: what runs is
   cancelled first and the journal written after, which the approval reads right before it records the
-  answer (`orderNow`).
+  answer (`assertHolds`).
 - Two things of a hosted session need the user (`needsOf`): what it asked and waits with, whatever
   runs meanwhile (`asked` in `objective-view.ts`, the one place for a new kind of such a question),
   and a finished reply they have not read, once nothing else of the objective runs. The host hears a

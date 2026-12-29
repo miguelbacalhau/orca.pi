@@ -529,18 +529,27 @@ export interface DigestSources {
   verification?: Verification;
   spikes?: readonly Spike[];
   lastBuild?: LastBuild;
-  ahead?: { words: string; until?: string };
+  ahead?: { words: string; limits: readonly string[] };
 }
 /** The user's own words as a line quotes them back: short, and on that line. */
 export const quotedWords = (words: string): string =>
   `“${wordsCapped(plainText(words).replace(/\s+/g, " ").trim(), QUOTED)}”`;
 const QUOTED = 120;
+/** The phase a build is to stop after, where these are what it may not go past. */
+export const limitSays = (limits: readonly string[]): string =>
+  `${limits.join(" or ")}${limits.length > 1 ? ", whichever comes first in the plan" : ""}`;
+/** The same as the end of a sentence; nothing without one. */
+export const upTo = (limits: readonly string[]): string =>
+  limits.length ? `, up to ${limitSays(limits)}` : "";
+/** Where a build that runs stops now that the user said so: at the end of the plan without a phase. */
+export const movedSays = (until: string | undefined): string =>
+  `The build goes on · ${until === undefined ? "to the end of the plan" : `it stops after ${until}`}`;
 /** That an approval in advance stands, on which of the user's words, and what comes of it. */
 export const aheadSays = (
-  { words, until }: { words: string; until?: string },
+  { words, limits }: { words: string; limits: readonly string[] },
   whose: "your" | "their" = "your",
 ): string =>
-  `Approved in advance, on ${whose} word ${quotedWords(words)}: the next plan is built as soon as it is ready${until === undefined ? "" : `, up to ${until}`}`;
+  `Approved in advance, on ${whose} word ${quotedWords(words)}: the next plan is built as soon as it is ready${upTo(limits)}`;
 /** The most decisions of Orca's own that a digest lists, and the longest part of one. */
 const DECIDED = 5;
 const PART = 100;

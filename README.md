@@ -910,7 +910,9 @@ answers with what stands in the way.
   - Nothing is built from a plan you did not approve. When the plan changes while `/obj start` waits
     for the objective to finish a turn, it does nothing and says so: run it again. To change a plan that is fine, tell the
     objective what should change.
-  - `--until P<n>` stops after that phase. `/obj start <instructions>` adds one small phase of its
+  - `--until P<n>` stops after that phase. While a build runs, it moves where that one stops, nearer
+    or further, and `/obj start` alone has it go on to the end of the plan; saying so in the chat or
+    to the hub does the same. `/obj start <instructions>` adds one small phase of its
     own to the plan, ahead of the pending ones, builds that one and stops, unless `--until` names a
     later phase. It is refused while a phase is active. `--until` approves a plan that waits
     like `/obj start` alone, and builds it up to that phase. `/obj start <instructions>`
@@ -931,7 +933,8 @@ answers with what stands in the way.
     there while the input stays yours, also over a restart, for as long as you take. You answer it
     with an ordinary message:
     - "go", "looks good, build it": the plan is installed and one build of exactly what you
-      reviewed starts. "build up to P2" stops after that phase. `/obj start`, with or without
+      reviewed starts. "build up to P2" stops after that phase, also when that message's build has
+      to be tried again; your next word can lift it. `/obj start`, with or without
       `--until`, does the same. The chat says so in one row, `Building plan 2 · 4 phases ·
       <title>`, which has the phases once it is opened.
     - "split P3 in two": it is planned again with that.

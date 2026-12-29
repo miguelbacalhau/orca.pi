@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  arrival,
   arrive,
   ask,
   askedNow,
   handOn,
   posted,
-  questionBefore,
   rewriting,
   sentWith,
   showQuestion,
@@ -29,6 +29,11 @@ const arrives = (text: string, source = "interactive") => {
   vi.advanceTimersByTime(10);
   arrive(text, source);
   return Date.now();
+};
+/** The question `text` was sent with, and the user's words, when it had one. */
+const questionBefore = (text: string, time: number) => {
+  const { question, words } = arrival(text, time) ?? {};
+  return question === undefined ? undefined : { question, words };
 };
 const q1 = (words: string) => ({ question: "q1", words });
 

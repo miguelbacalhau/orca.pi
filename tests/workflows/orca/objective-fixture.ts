@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../../../src/core/execution/api.ts";
@@ -20,6 +21,7 @@ import {
 import {
   createObjective,
   installPlan,
+  journalPosition,
   saveDecision,
   saveProposal,
   updateObjective,
@@ -133,6 +135,12 @@ export async function planApproved(
     ...(await approvePlan(gate, key, words)),
   };
 }
+/** What the user orders now, in a message of its own. */
+export const ordering = (
+  repo: PlanningGate["repo"],
+  key: string,
+  words = "go",
+) => ({ words, message: randomUUID(), at: journalPosition(repo, key) });
 /** Approves the plan that waits, as the user does with `words`. */
 export function approvePlan(
   { exec, repo }: Pick<PlanningGate, "exec" | "repo">,
@@ -141,9 +149,13 @@ export function approvePlan(
 ) {
   const waits = waitingPlan(repo, key);
   if (!waits) throw new Error("No plan waits");
-  // After whatever was answered in this very millisecond.
-  const asked = Date.now() + 1;
-  return installApproved(exec, repo, key, waits.question, { words, asked });
+  return installApproved(
+    exec,
+    repo,
+    key,
+    waits.question,
+    ordering(repo, key, words),
+  );
 }
 export function installed(
   phases: Phase[] = [phase(1), phase(2)],

@@ -27,6 +27,7 @@ import {
   type SpikeReference,
   settlesNothing,
   spikeOwed,
+  spikeUnsettled,
   spikeWaits,
   staleDesign,
   staleDesignLine,
@@ -40,7 +41,8 @@ import {
 } from "./objective-research.ts";
 import {
   aheadOf,
-  approvedAhead,
+  assertHolds,
+  type BuildOrder,
   executorLock,
   installPlan,
   journal,
@@ -51,15 +53,13 @@ import {
   loadProposal,
   loadRecords,
   type ObjectiveRecords,
-  type Order,
   PlanRefused,
   pendingProposal,
   planningLock,
   readableRecords,
   saveProposal,
   saveReview,
-  spent,
-  spentRefusal,
+  wantedBy,
   withRecords,
 } from "./objective-store.ts";
 import {
@@ -71,7 +71,7 @@ import {
   uncitedDesign,
   validatePlan,
 } from "./plan-validation.ts";
-import { advice, refusals } from "./refusals.ts";
+import { advice } from "./refusals.ts";
 import { digest, lockPresent, type Repository } from "./store.ts";
 
 /**
@@ -142,6 +142,9 @@ export function planningRefusal(
       ? `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for the user's judgement, which the plan is to be made with: plan once they have said what they make of ${one ? "it" : "each"}${advice.endSpikes}`
       : `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "is" : "are"} the user's to judge, and ${one ? "its" : "a"} turn still runs: plan once they have seen what it builds and said what they make of it${advice.endSpikes}`;
   }
+  const unsettled = spikes.find(spikeUnsettled);
+  if (unsettled)
+    return `Spike ${unsettled.id} was ended for the plan, but some of its processes still run (${unsettled.undrained}), so what it wrote is not saved yet. They have to be ended first; its worktree is ${unsettled.worktree}${advice.savesSpike}`;
   const held = new Set(
     (plan?.phases ?? []).flatMap((p) =>
       p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
@@ -158,15 +161,18 @@ export function planningRefusal(
 }
 
 /**
- * Whether a plan comes before any build: there is none, or a proposal waits
- * for the user, which a phase in progress goes before.
+ * Whether a plan comes before any build: there is none, a proposal waits for
+ * the user, or they want the installed one changed (`wanted`). A phase in
+ * progress goes before the last two.
  */
 export const planFirst = ({
   plan,
   proposal,
-}: Pick<ObjectiveRecords, "plan" | "proposal">): boolean =>
+  wanted,
+}: Pick<ObjectiveRecords, "plan" | "proposal" | "wanted">): boolean =>
   !plan ||
-  (proposal !== undefined && !plan.phases.some((p) => p.state === "active"));
+  ((proposal !== undefined || wanted !== undefined) &&
+    !plan.phases.some((p) => p.state === "active"));
 
 /**
  * The attempted, unfinished phases whose work may remain in a worktree,
@@ -203,8 +209,6 @@ async function worktreeDirty(exec: Exec, worktree: string): Promise<boolean> {
 export interface PlanningGate extends SnapshotAgent {
   /** Hears that nothing refuses the pass: from here on it plans. */
   begun?(): void;
-  /** What the user wants changed of the plan there is: another one is made. */
-  feedback?: string;
 }
 type Findings = Static<typeof planFindingsSchema>["findings"];
 /** How the review's critical/high findings were answered. */
@@ -327,8 +331,8 @@ export function waitingPlan(
 ):
   | (JournalPayload<"plan-presented"> & {
       asks: ChatQuestion;
-      /** When it was put before them. */
-      since: number;
+      /** Where in the journal it was put before them. */
+      at: number;
       /** Whether an approval of it was recorded, of which nothing came. */
       interrupted: boolean;
     })
@@ -347,7 +351,7 @@ export function waitingPlan(
       id: presented.question,
       title: `Build plan ${presented.proposal}?`,
     },
-    since: Date.parse(last.at),
+    at,
     interrupted: events.slice(at).some(({ type }) => type === "plan-answered"),
   };
 }
@@ -414,8 +418,10 @@ export function presentedPlan(
       name: string;
       summary: string;
       details: string;
-      /** The serious findings of its review that stand, a line each. */
+      /** The serious findings of its review, a line each: none of them is known to be answered. */
       serious: string[];
+      /** Whether the plan was revised after them, which no review has seen. */
+      revised: boolean;
     }
   | undefined {
   const objective = loadObjective(repo, key);
@@ -433,14 +439,15 @@ export function presentedPlan(
     loadDecisions(repo, key),
     loadPlan(repo, key),
   );
-  // A revision that was refused, or changed nothing, leaves what the review
-  // found as it was: the title says so and the closed row what it is, since the
-  // phases alone look ready to build.
-  const serious = ["refused", "unchanged"].includes(revision.status)
-    ? findings.filter(blocking)
-    : [];
+  // Nothing here can tell whether a revision answered what the review found, and
+  // nobody checked it again: the title says so and the closed row what it was,
+  // since the phases alone look ready to build. One that was refused, or changed
+  // nothing, answers none of it.
+  const serious = revision.status === "none" ? [] : findings.filter(blocking);
+  const revised = revision.status === "revised";
+  const many = `${serious.length} ${revised ? "" : "unresolved "}serious finding${serious.length === 1 ? "" : "s"}`;
   const found = serious.length
-    ? ` · ! ${serious.length} unresolved serious finding${serious.length === 1 ? "" : "s"}`
+    ? ` · ! ${many}${revised ? ", revised but not checked again" : ""}`
     : "";
   const { total, dropped } = phaseCounts(proposal.plan.phases);
   const name = `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${found}`;
@@ -456,9 +463,30 @@ export function presentedPlan(
     ].join("\n"),
     details,
     serious: serious.map((f) => findingLine(f).slice("- ".length)),
+    revised,
   };
 }
 
+/**
+ * Records what the user wants changed in the plan there is, which retires the
+ * one that waits: before anything else that is done about it, which may fail.
+ * The next plan is made with all that was wanted since the last one.
+ */
+export function wantChanged(
+  repo: Repository,
+  key: string,
+  feedback: string,
+): void {
+  withRecords(repo, key, () => {
+    // Asked for again, as after a refusal, it is wanted once.
+    if (!wantedBy(journalEvents(repo, key)).includes(feedback))
+      journal(repo, key, "proposal-feedback", {
+        number:
+          pendingProposal(repo, key) ?? loadPlan(repo, key)?.proposal ?? 0,
+        feedback,
+      });
+  });
+}
 /** Plans, validates, reviews, revises once, and leaves the result to the user. */
 export async function planObjective(
   gate: PlanningGate,
@@ -485,7 +513,7 @@ export async function planObjective(
   const { objective: asked } = ready();
   // One that waits and still holds is only shown again: that takes no pass, and
   // the user may answer it all the while.
-  const waits = gate.feedback ? undefined : waitingPlan(repo, key);
+  const waits = waitingPlan(repo, key);
   if (waits) {
     const tip = await integrationGit(exec, repo.commonDir)
       .resolve(`refs/heads/${asked.branch}`)
@@ -538,7 +566,7 @@ export async function planObjective(
         current.proposal !== number ||
         // A spike the user has yet to judge began meanwhile: what they
         // make of it belongs in the plan.
-        current.spikes.some(spikeOwed)
+        current.spikes.some((one) => spikeOwed(one) || spikeUnsettled(one))
       );
     };
     const tipNow = () =>
@@ -546,24 +574,11 @@ export async function planObjective(
         `refs/heads/${objective.branch}`,
       );
     gate.begun?.();
-    if (gate.feedback)
-      journal(repo, key, "proposal-feedback", {
-        number: declined?.number ?? previous?.proposal ?? 0,
-        feedback: gate.feedback,
-      });
-    const said = journalEvents(repo, key).filter(
-      (e) => e.type === "proposal-reviewed" || e.type === "proposal-feedback",
-    );
-    const last = said.at(-1);
-    // All of it since the last plan that was made: a pass that another took
-    // the place of answered none.
-    const wanted = said
-      .slice(said.findLastIndex((e) => e.type === "proposal-reviewed") + 1)
-      .map(({ data }) => (data as { feedback: string }).feedback);
+    const wanted = wantedBy(journalEvents(repo, key));
     const feedback = wanted.length ? wanted.join("\n\n") : undefined;
     // After feedback the same plan is no answer, however good its review was.
     const prior =
-      declined && last?.type === "proposal-reviewed"
+      declined && feedback === undefined
         ? reviewed(repo, key, declined.number)
         : undefined;
     const reuse =
@@ -689,11 +704,10 @@ export class StillWaits extends Error {}
 
 /**
  * Installs the plan that waits as `question` and approves one build of it, by
- * the user's `words`, which are recorded as the approval before anything
- * comes of it. Those they sent for this very plan approve it unless they are
- * `spent` by now, those they gave `ahead` while they stand. Throws while a
- * build or a planning pass runs, or when another plan waits by now, and then
- * nothing is recorded and the plan still waits.
+ * the user's `order`, which is recorded as the approval before anything comes
+ * of it, if it holds right then (`assertHolds`). Throws while a build or a
+ * planning pass runs, or when another plan waits by now, and then nothing is
+ * recorded and the plan still waits.
  * Only by an order of the user's (`userOrder`), or the approval they gave in
  * advance, which the caller has seen to.
  */
@@ -702,7 +716,7 @@ export async function installApproved(
   repo: Repository,
   key: string,
   question: string,
-  { words, asked, ahead }: Order & { ahead?: boolean },
+  order: BuildOrder,
   /** Why no build of the plan could begin, asked of the one that still holds. */
   refusal: (
     proposal: Proposal,
@@ -741,10 +755,6 @@ export async function installApproved(
           "The objective is being planned. Approve the plan that waits then.",
         ),
       );
-    if (ahead && approvedAhead(repo, key)?.asked !== asked)
-      throw new StillWaits(refusals.wordTakenBack.model);
-    const how = ahead ? undefined : spent(repo, key, asked, question);
-    if (how) throw new StillWaits(spentRefusal(how).model);
     const { proposal: number } = waits;
     // Read once: a build is approved with the checks the plan was held to.
     const checks = readChecks(repo.root);
@@ -758,7 +768,20 @@ export async function installApproved(
       throw new StillWaits(
         `Nothing was approved, plan ${number} still waits: ${refused.message}`,
       );
-    journal(repo, key, "plan-answered", { question, words });
+    // Last of all: whatever they took back until now installs nothing.
+    try {
+      assertHolds(repo, key, order);
+    } catch (error) {
+      throw new StillWaits(errorMessage(error));
+    }
+    const { words, message, at, until } = order;
+    journal(repo, key, "plan-answered", {
+      question,
+      words,
+      message,
+      at,
+      ...(until === undefined ? {} : { until }),
+    });
     if (!proposal) {
       journal(repo, key, "plan-outdated", { question });
       return { status: "outdated" };
@@ -944,7 +967,7 @@ export function approvalDocument(
   const lines = findings.map(findingLine).join("\n");
   const review =
     revision.status === "revised"
-      ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision, which answers them (a rebuttal is a risk entry) and is final: it was not reviewed again. The findings on proposal ${revision.from}:\n\n${lines}`
+      ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision, which was to answer them (a rebuttal is a risk entry) and is final: it was not reviewed again, so whether it does is not known. The findings on proposal ${revision.from}:\n\n${lines}`
       : revision.status === "refused"
         ? `The review found serious problems (critical or high), and the planner's revision broke the rules of a plan twice, so it was thrown away. This is the plan as it was reviewed, with those problems unresolved:\n\n${lines}\n\nWhy the revision was refused:\n\n${sayRefusals(revision.refusals)}`
         : revision.status === "unchanged"

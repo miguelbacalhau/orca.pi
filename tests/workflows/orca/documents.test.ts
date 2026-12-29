@@ -546,12 +546,12 @@ describe("objective documents", () => {
     );
   });
   it("shows the approval in advance in the user's own words, short and on one line", () => {
-    const shown = (words: string, until?: string) =>
+    const shown = (words: string, ...limits: string[]) =>
       renderDigest(
         {
           objective: objective(),
           decisions: [],
-          ahead: { words, ...(until ? { until } : {}) },
+          ahead: { words, limits },
         },
         "discussing",
       )

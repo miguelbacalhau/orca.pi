@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import type {
@@ -5,6 +6,7 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import type { Mark } from "../../core/answers/api.ts";
 import {
   type DefinedCommand,
   defineCommand,
@@ -34,7 +36,7 @@ import {
   type RowKeys,
   thinkingChoices,
 } from "../../session/agents/api.ts";
-import { fromUser } from "../../session/origin/api.ts";
+import { fromUser, type Ran } from "../../session/origin/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
@@ -53,9 +55,9 @@ import {
 import { canonicalModel, stages } from "./contracts.ts";
 import type { DoctorRequest } from "./doctor.ts";
 import type { DOCTOR_MARKS } from "./doctor-fix.ts";
+import { movedSays } from "./documents.ts";
 import {
   type ActiveLoop,
-  ALREADY_RUNNING,
   type BuildRequest,
   type LoopExecutor,
   NO_PLAN,
@@ -63,7 +65,12 @@ import {
   parseLoop,
 } from "./loop.ts";
 import { type ContextDetails, objectiveLines, objNotice } from "./notice.ts";
-import { type Objective, saveFailure, spikeLine } from "./objective.ts";
+import {
+  type AdHocPhase,
+  type Objective,
+  saveFailure,
+  spikeLine,
+} from "./objective.ts";
 import {
   type Archived,
   type ArchiveInspection,
@@ -93,10 +100,13 @@ import {
 } from "./objective-session.ts";
 import { type SpikeRunner, sweepSpikes } from "./objective-spike.ts";
 import {
+  type BuildOrder,
+  journalPosition,
   loadObjective,
   loadPlan,
   loadSpikes,
-  withdrawAhead,
+  type Order,
+  tookBack,
 } from "./objective-store.ts";
 import { endsWith, liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
@@ -105,18 +115,19 @@ import { loadedObjective } from "./selection.ts";
 import { standingText } from "./status.ts";
 import type { Repository } from "./store.ts";
 
-/** What the verbs need from the wiring function's locals. */
 /** A start the user ordered, by `/obj start` or through the hub. */
 export interface GoOnRequest {
-  /** When they did. */
-  asked: number;
   until?: string;
   why: string;
   /**
-   * Their words. They approve the plan that waits: `now` one that waited as
-   * they gave them, `ahead` whichever waits, and the next one while none does.
+   * What they ordered. The words, if any, approve the plan that waits: `now`
+   * one that waited as they gave them, `ahead` whichever waits, and the next
+   * one while none does.
    */
-  order?: { words: string; approves: "now" | "ahead" };
+  order: Pick<Order, "message" | "at"> & {
+    words?: string;
+    approves: "now" | "ahead";
+  };
   /** Whether what is theirs to judge is ended first, where it keeps the plan. */
   endSpikes?: boolean;
   /**
@@ -124,10 +135,13 @@ export interface GoOnRequest {
    * new one, that is made with what they want changed, and waits for them.
    */
   plan?: { feedback?: string };
+  /** Only this one phase of its own, which approves no plan. */
+  phase?: AdHocPhase;
   /** What a stop holds for already, by whoever forgets it. */
   build?: BuildRequest;
 }
 
+/** What the verbs need from the wiring function's locals. */
 export interface OrcaCommandDeps {
   pi: ExtensionAPI;
   getRepo(ctx: ExtensionContext): Promise<Repository>;
@@ -148,7 +162,7 @@ export interface OrcaCommandDeps {
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    triggerTurn: boolean | { asked: number; words: string },
+    triggerTurn: boolean | Ran,
     said?: string | ContextDetails,
   ): void | Promise<void>;
   /**
@@ -169,6 +183,18 @@ export interface OrcaCommandDeps {
     asked: GoOnRequest,
     planning: (because?: string) => void,
   ): Promise<{ loop: ActiveLoop; approved?: number } | undefined>;
+  /**
+   * Has the build `loop` of `key` that runs stop where the user's `order` says
+   * now, which it returns; without a phase it goes on to the end of the plan.
+   */
+  moveLimit(
+    repo: Repository,
+    key: string,
+    loop: ActiveLoop,
+    order: Omit<BuildOrder, "words">,
+  ): string | undefined;
+  /** How far the journal of each objective here has come now. */
+  position(): Mark | undefined;
   /** Whether this session instance has ended: what it cut short is no news. */
   over(): boolean;
   /** The planning pass this session runs for objective `key`. */
@@ -417,6 +443,8 @@ export function createObjCommand(
     loadContext,
     provision,
     goOn,
+    moveLimit,
+    position,
     over,
     planning,
     investigations,
@@ -751,7 +779,7 @@ export function createObjCommand(
             summary: "New objective · from this conversation",
           } satisfies ContextDetails,
         },
-        "/obj new",
+        { asked: Date.now(), words: "/obj new" },
       ),
       { triggerTurn: true, deliverAs: "followUp" },
     );
@@ -927,7 +955,16 @@ export function createObjCommand(
     deps.retire(repo, key);
     await running.stop();
     const raised = deps.retire(repo, key);
-    const says = `Closed the session of ${title}${runs ? `, which stopped ${runs}` : ""}`;
+    // As `/obj stop` does: what they had ordered begins nothing any more.
+    const { stood, failed } = stop
+      ? await deps.owner
+          .during(repo, key, "/obj close", async () => tookBack(repo, key))
+          .catch((error) => ({ stood: false, failed: errorMessage(error) }))
+      : {};
+    const says = [
+      `Closed the session of ${title}${runs ? `, which stopped ${runs}` : ""}${stood ? ". Your approval in advance is taken back" : ""}`,
+      ...(failed ? [failed] : []),
+    ].join("\n");
     // Inside it, the conversation says that it ended.
     if (visits()?.current !== key) ctx.ui.notify(says, "info");
     // What the stop itself ran into is no news that a close settles.
@@ -1043,8 +1080,10 @@ export function createObjCommand(
     return {
       told: `${
         recorded && recorded.state !== "abandoned"
-          ? // A later turn: what the turns before found is still its answer.
-            `The user stopped spike ${id} in a later turn, and ended it without judging it: what it had found before stands (${spikeLine(recorded)}), and says nothing of what they make of it.`
+          ? running.spike.turns
+            ? // A later turn: what the turns before found is still its answer.
+              `The user stopped spike ${id} in a later turn, and ended it without judging it: what it had found before stands (${spikeLine(recorded)}), and says nothing of what they make of it.`
+            : `The user stopped spike ${id} in its first turn, without judging it: what it had noted by then is kept (${spikeLine(recorded)}), and may be unfinished.`
           : `The user stopped spike ${id} before it had an answer: its question is still open.`
       }${code}${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
       row: `${id} stopped`,
@@ -1152,8 +1191,23 @@ export function createObjCommand(
           const { until, instructions } = parsed;
           const line = ["/obj start", ...rest].join(" ");
           // Looked at before any wait, in which that build may end or be stopped.
-          if (!instructions && loops.active.has(loadedKey() ?? "")) {
-            ctx.ui.notify(ALREADY_RUNNING, "error");
+          const mark = position();
+          const running = instructions
+            ? undefined
+            : loops.active.get(loadedKey() ?? "");
+          if (running) {
+            try {
+              const { key } = running;
+              const repo = await getRepo(ctx);
+              const until = moveLimit(repo, key, running, {
+                message: randomUUID(),
+                at: mark?.get(key) ?? journalPosition(repo, key),
+                until: parsed.until,
+              });
+              ctx.ui.notify(movedSays(until), "info");
+            } catch (error) {
+              ctx.ui.notify(errorMessage(error), "error");
+            }
             return;
           }
           const asked = loadedObjective(await getRepo(ctx));
@@ -1180,7 +1234,7 @@ export function createObjCommand(
                   ctx,
                   repo,
                   `The user ran /obj start${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_start with it${until ? ` and until ${until}` : ""}.`,
-                  { asked: given, words: line },
+                  { asked: given, words: line, mark },
                   "Build · writing the ad-hoc phase",
                 );
                 return;
@@ -1191,10 +1245,14 @@ export function createObjCommand(
                   repo,
                   key,
                   {
-                    asked: given,
                     until,
                     why: "The user ran /obj start.",
-                    order: { words: line, approves: "now" },
+                    order: {
+                      message: randomUUID(),
+                      at: mark?.get(key) ?? journalPosition(repo, key),
+                      words: line,
+                      approves: "now",
+                    },
                     build: key === asked ? build : undefined,
                   },
                   (because) => {
@@ -1228,7 +1286,6 @@ export function createObjCommand(
         run: async (rest, ctx) => {
           if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== "now"))
             throw new UsageError("takes at most now");
-          const given = Date.now();
           const now = rest[0] === "now";
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -1240,9 +1297,13 @@ export function createObjCommand(
           const starting = !loop && loops.cancel(key);
           // Such a start may wait for its turn while the objective is planned.
           const pass = loop ? undefined : planning(key);
+          /** What they had ordered by now builds nothing any more: said last, once it is stopped. */
+          const withdraw = () => {
+            const { stood, failed } = tookBack(repo, key);
+            if (failed) ctx.ui.notify(failed, "error");
+            return stood;
+          };
           if (starting || pass) {
-            // What they had approved by now builds nothing any more.
-            withdrawAhead(repo, key, given);
             pass?.stop();
             ctx.ui.notify(
               starting
@@ -1250,17 +1311,23 @@ export function createObjCommand(
                 : "Stopping the planning…",
               "info",
             );
+            withdraw();
             return;
           }
           if (!loop && investigations.stop(key)) {
             ctx.ui.notify("Stopping what is investigated…", "info");
+            withdraw();
             return;
           }
           if (!loop) {
-            const plan = loadPlan(repo, key);
             // A loop belongs to its owner, who alone can stop it.
+            const elsewhere = ownedElsewhere(repo, key);
+            const back = !elsewhere && withdraw();
             ctx.ui.notify(
-              ownedElsewhere(repo, key) ?? notRunning(plan),
+              elsewhere ??
+                (back
+                  ? "Your approval in advance is taken back: the next plan waits for you."
+                  : notRunning(loadPlan(repo, key))),
               "info",
             );
             return;
@@ -1282,6 +1349,7 @@ export function createObjCommand(
                   : "The build stops now, between two phases. /obj start goes on with the next one.",
               "info",
             );
+            withdraw();
             return;
           }
           try {
@@ -1290,6 +1358,7 @@ export function createObjCommand(
             ctx.ui.notify(errorMessage(error), "warning");
             return;
           }
+          withdraw();
           ctx.ui.notify(
             phase
               ? [

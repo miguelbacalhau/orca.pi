@@ -33,6 +33,7 @@ import {
   failureLine,
   finalChoice,
   finalCommands,
+  firstLimit,
   fixesSoFar,
   fixPhase,
   LoopExecutor,
@@ -1332,6 +1333,21 @@ describe("what a final acceptance found", () => {
   });
 });
 
+describe("firstLimit", () => {
+  it("takes the phase that a build comes to first, whatever its number", () => {
+    const plan = { phases: [phase(1), phase(3), phase(2)] };
+    expect(firstLimit(plan, ["P2", "P3"])).toBe("P3");
+    expect(firstLimit(plan, [])).toBeUndefined();
+    // The one in progress goes before what the plan has first.
+    plan.phases[2] = phase(2, { state: "active" });
+    expect(firstLimit(plan, ["P3", "P2"])).toBe("P2");
+    // One of another plan bounds nothing here, and alone it is refused.
+    expect(firstLimit(plan, ["P9", "P3"])).toBe("P3");
+    expect(firstLimit(plan, ["P9"])).toBe("P9");
+    expect(firstLimit(undefined, ["P2", "P1"])).toBe("P2");
+  });
+});
+
 describe("parseLoop", () => {
   it("takes --until and leaves the rest as instructions", () => {
     expect(parseLoop([])).toEqual({ instructions: "" });
@@ -2591,6 +2607,63 @@ describe("LoopExecutor", () => {
     expect(outcome).toMatchObject({ done: ["P1"], reason: "Stopped after P1" });
     expect(s.state("P1")?.state).toBe("done");
     expect(s.state("P2")?.state).toBe("pending");
+  });
+
+  it.each([
+    ["further", { until: "P1" }, ["P2"], ["P1", "P2"]],
+    ["to the end", { until: "P1" }, [undefined], ["P1", "P2"]],
+    ["nearer", {}, ["P1"], ["P1"]],
+    ["back again", { until: "P1" }, [undefined, "P1"], ["P1"]],
+  ])(
+    "goes on %s once the user moves where it stops while it runs",
+    async (_how, options, moves, done) => {
+      let loop: ActiveLoop | undefined;
+      const phases: string[][] = [];
+      const { agent, calls } = scripted({
+        hook: (request, context) => {
+          const item = context.item as { id: string } | undefined;
+          if (request.stage === "implement" && item?.id === "P1")
+            for (const until of moves) {
+              loop?.limit(until);
+              phases.push([...(loop?.phases ?? [])]);
+            }
+          return undefined;
+        },
+      });
+      const s = await setup(agent);
+      loop = await s.executor.start(s.ctx, s.repo, s.key, options);
+      const outcome = await loop.done;
+      expect(outcome.done).toEqual(done);
+      expect(phases.at(-1)).toEqual(done);
+      expect(calls("verify")).toHaveLength(done.length > 1 ? 1 : 0);
+      expect(loop.until()).toBe(moves.at(-1));
+      expect(() => loop?.limit("P2")).toThrow("start it again once it is over");
+    },
+  );
+
+  it("lifts a stop that has not come to pass, and moves to no phase that is done", async () => {
+    let loop: ActiveLoop | undefined;
+    let refused: unknown;
+    const { agent } = scripted({
+      hook: (request, context) => {
+        const item = context.item as { id: string } | undefined;
+        if (request.stage !== "implement") return undefined;
+        if (item?.id === "P1") {
+          loop?.stop("after");
+          loop?.limit(undefined);
+        } else
+          try {
+            loop?.limit("P1");
+          } catch (error) {
+            refused = error;
+          }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    expect((await loop.done).done).toEqual(["P1", "P2"]);
+    expect(String(refused)).toContain("P1 is already done");
   });
 
   it("refuses a stop after a phase already done, and keeps the boundary it had", async () => {

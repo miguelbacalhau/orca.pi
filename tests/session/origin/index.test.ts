@@ -16,6 +16,8 @@ import {
   fromUser,
   userAsked,
   userBehind,
+  userMark,
+  userMessage,
   userOrder,
   userSaw,
 } from "../../../src/session/origin/api.ts";
@@ -91,6 +93,8 @@ const theirs = (text = "a report") => ({
   display: false,
   details: { text },
 });
+/** A command of theirs, run now. */
+const ran = (words: string) => ({ asked: Date.now(), words });
 const settled = () => pi.session.waitForIdle();
 /** An extension's report, queued to follow the work in progress. */
 const report = () =>
@@ -210,7 +214,7 @@ describe("whether the user is behind the run", () => {
     pi.script(probe(), done(), probe(), done());
     pi.api.sendMessage(theirs(), { triggerTurn: true });
     await settled();
-    pi.api.sendMessage(fromUser(theirs(), "/obj start a flag"), {
+    pi.api.sendMessage(fromUser(theirs(), ran("/obj start a flag")), {
       triggerTurn: true,
     });
     await settled();
@@ -226,7 +230,7 @@ describe("whether the user is behind the run", () => {
   it("counts a message a command sends for the user, at once or queued", async () => {
     await start();
     const send = () =>
-      pi.api.sendMessage(fromUser(theirs(), "/do it"), {
+      pi.api.sendMessage(fromUser(theirs(), ran("/do it")), {
         triggerTurn: true,
         deliverAs: "followUp",
       });
@@ -278,10 +282,13 @@ describe("whether the user is behind the run", () => {
     during = async () => {
       asked.push(userAsked());
       if (asked.length > 1) return;
-      pi.api.sendMessage(fromUser(theirs(), "/do it", 1000), {
-        triggerTurn: true,
-        deliverAs: "followUp",
-      });
+      pi.api.sendMessage(
+        fromUser(theirs(), { ...ran("/do it"), asked: 1000 }),
+        {
+          triggerTurn: true,
+          deliverAs: "followUp",
+        },
+      );
       await pi.session.followUp("and again");
       queued = Date.now();
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -293,6 +300,39 @@ describe("whether the user is behind the run", () => {
     expect(asked[1]).toBe(1000);
     expect(asked[2]).toBeLessThanOrEqual(queued);
     expect(userAsked()).toBe(0);
+  });
+
+  it("tells their messages apart, and what each was marked with as it reached Pi", async () => {
+    await start();
+    let mark = 7;
+    const at = (n: number) => new Map([["key", n]]);
+    showQuestion(undefined, true, () => at(mark));
+    const read: [string | undefined, number | undefined][] = [];
+    during = async () => {
+      read.push([userMessage(), userMark()?.get("key")]);
+      if (read.length !== 1) return;
+      await pi.session.prompt("go", {
+        source: "interactive",
+        streamingBehavior: "followUp",
+      });
+      // What comes to pass before the model gets it is after it was sent.
+      mark = 9;
+      pi.api.sendMessage(
+        fromUser(theirs(), { ...ran("/do it"), mark: at(8) }),
+        {
+          triggerTurn: true,
+          deliverAs: "followUp",
+        },
+      );
+    };
+    pi.script(probe(), probe(), done(), probe(), done(), probe(), done());
+    await pi.say("go");
+    await settled();
+    expect(read.map(([, at]) => at)).toEqual([7, 7, 7, 8]);
+    const [first, again, second, command] = read.map(([id]) => id);
+    expect(again).toBe(first);
+    expect(new Set([first, second, command]).size).toBe(3);
+    expect(userMessage()).toBeUndefined();
   });
 
   it("judges the run after an abort by what starts it", async () => {
@@ -435,7 +475,9 @@ describe("whether the user is behind the run", () => {
     // A result that comes by itself, after what they sent with it before them.
     pi.api.sendMessage(theirs(), { triggerTurn: true });
     await settled();
-    pi.api.sendMessage(fromUser(theirs(), "/do it"), { triggerTurn: true });
+    pi.api.sendMessage(fromUser(theirs(), ran("/do it")), {
+      triggerTurn: true,
+    });
     await settled();
     expect(seen).toEqual([true, false, true]);
     expect(saw).toEqual(["q1", undefined, undefined]);

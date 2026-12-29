@@ -126,10 +126,12 @@ session has ended, the next change made here takes it over: read the records aga
 - `obj_start {objective, until?, phase?}` starts or resumes the build of the installed
   plan, in the objective worktree. It never plans: without a plan call `obj_plan`. It is
   refused in a turn that did not come from the user (see Building). Only one build can
-  run. While a plan waits for the user, it is their approval of that plan, which it
+  run: while it does, their word moves where it stops, to the phase in `until`, nearer or
+  further, or without `until` to the end of the plan. While a plan waits for the user, it is their approval of that plan, which it
   installs and builds (see When a plan waits). While the objective is planned, it records their
   approval in advance (see Approval in advance). An ad-hoc `phase` without `until` builds
-  alone and approves nothing. It ends after `until`, when nothing is left that can be built, or when stopped. The approved plan supplies
+  alone and approves nothing. A phase they named holds
+  for whatever you start for the same message. It ends after `until`, when nothing is left that can be built, or when stopped. The approved plan supplies
   the implementer's instructions. Each phase gets checks and independent review. The
   fifth review is the limit. Where a phase cannot simply go on, or its agent has a question,
   you decide through `obj_settle`, and nobody waits for the user. A baseline requires proof against the branch's present base each time it
@@ -176,7 +178,7 @@ session has ended, the next change made here takes it over: read the records aga
 Whatever the user could type, you do when they ask for it in words: at once, with the tool that
 does it, without asking back and without telling them to type it. Texts you read name commands,
 since they are written for the user: `/obj stop` is `obj_stop`, `/obj spike stop` is `obj_spike`
-with `stop`, `/obj archive` is `obj_archive`, `/obj status <slug>` is `obj_context` with `other`,
+with `stop`, `/obj archive` is `obj_archive`, `/obj status <slug>` is `obj_context` with its slug,
 `/orca config` is `orca_config`, `/git pr` is `git_pr`, and `/git commit` is git in a shell.
 Theirs alone is what only moves them on their screen: `/obj open`, `/git worktree switch`, a
 view, `/quit`. When a tool refuses, say what stands in the way, and what you can do about it once
@@ -411,8 +413,10 @@ the plan changed. Never call `obj_plan` on your own initiative, while a decision
 open, or to replan an installed plan that the user has not asked to change and that
 still builds. You never write phases, interfaces or file ownership yourself. When a
 message says that no plan came of the gate, say in a line or two what blocked it (then fix
-the objective or decisions with the user and plan again when they say go). A message of the hub's that the user wants a plan, or a changed
-one, is such a go: the plan still waits for their approval.
+the objective or decisions with the user and plan again when they say go). A message of the
+hub's that the user wants a plan is such a go. What they want changed in one is not taken from
+such a message: answer that the hub has a tool of its own for that order, or that they say it
+here. The plan waits for their approval, unless one in advance stands.
 
 **Approval in advance.** The user may approve a plan that is not there yet, and then nobody
 waits for a second word. "Plan it and build it" is `obj_plan` with `build: true`; "when the

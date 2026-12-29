@@ -12,8 +12,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  arrival,
   arrive,
-  questionBefore,
   sentWith,
   showQuestion,
 } from "../../../src/core/answers/api.ts";
@@ -121,7 +121,7 @@ describe("mentions wiring", () => {
       });
       const made = (result as { text: string }).text;
       expect(made).toContain("alpha");
-      expect(questionBefore(made, Date.now())).toEqual({
+      expect(arrival(made, Date.now())).toEqual({
         question: "q1",
         words: "go, see @a.ts",
       });

@@ -1,4 +1,5 @@
-import { questionBefore } from "../../core/answers/api.ts";
+import { randomUUID } from "node:crypto";
+import { arrival, type Mark } from "../../core/answers/api.ts";
 import { onlyDiscusses } from "../../core/modal/api.ts";
 
 /** A question in the chat, and the message the user sent with it before them. */
@@ -16,10 +17,14 @@ export interface Seen {
  */
 export const origin: {
   asked: number | undefined;
+  message: string | undefined;
+  mark: Mark | undefined;
   saw: Seen | undefined;
   said: string | undefined;
 } = {
   asked: undefined,
+  message: undefined,
+  mark: undefined,
   saw: undefined,
   said: undefined,
 };
@@ -39,6 +44,16 @@ export function userBehind(): boolean {
  */
 export function userAsked(): number {
   return origin.asked ?? 0;
+}
+
+/** Which message of theirs that is, by an id no other one has; undefined when they are not behind it. */
+export function userMessage(): string | undefined {
+  return origin.message;
+}
+
+/** What it was marked with as they sent it (`showQuestion` of `core/answers`), where that is known. */
+export function userMark(): Mark | undefined {
+  return origin.mark;
 }
 
 /**
@@ -67,16 +82,22 @@ export function begin(message: Parameters<typeof askedAt>[0]): void {
   const asked = askedAt(message);
   if (asked === undefined) return;
   const typed = message.role === "user";
+  const command = typed ? undefined : sentAs(message.details);
+  const said = typed ? wordsOf(message.content) : command?.words;
+  const came = typed ? arrival(said ?? "", message.timestamp) : undefined;
+  const { question, words = "" } = came ?? {};
   origin.asked = asked;
-  origin.said = typed ? wordsOf(message.content) : sentAs(message.details);
-  origin.saw = typed
-    ? questionBefore(origin.said ?? "", message.timestamp)
-    : undefined;
+  origin.message = randomUUID();
+  origin.said = said;
+  origin.mark = typed ? came?.mark : command?.mark;
+  origin.saw = question === undefined ? undefined : { question, words };
 }
 
 /** Nobody is behind what comes next. */
 export function nobody(): void {
   origin.asked = undefined;
+  origin.message = undefined;
+  origin.mark = undefined;
   origin.saw = undefined;
   origin.said = undefined;
 }
@@ -93,24 +114,29 @@ const wordsOf = (content: unknown): string =>
           .join("\n")
       : "";
 
-/** When each message sent for the user was asked for, and by which words, by its `details`: pi passes them on as they are. */
-const sent = new WeakMap<object, { asked: number; words: string }>();
-const sentAs = (details: unknown): string | undefined =>
+/** A command that sends a message for the user: when they ran it, and what it is marked with, if anything (`userMark`). */
+export interface Ran {
+  asked: number;
+  words: string;
+  mark?: Mark;
+}
+/** The command behind each message sent for the user, by its `details`: pi passes them on as they are. */
+const sent = new WeakMap<object, Ran>();
+const sentAs = (details: unknown): Ran | undefined =>
   typeof details === "object" && details !== null
-    ? sent.get(details)?.words
+    ? sent.get(details)
     : undefined;
 
 /**
  * Marks `message`, for `pi.sendMessage`, as sent for the user: by a command
- * they ran, at `asked`, to have the model do exactly what it says. `words` is
- * the command as they gave it.
+ * they ran, as `ran` says, to have the model do exactly what it says. `words`
+ * is the command as they gave it.
  */
 export function fromUser<T extends { details: object }>(
   message: T,
-  words: string,
-  asked = Date.now(),
+  ran: Ran,
 ): T {
-  sent.set(message.details, { asked, words });
+  sent.set(message.details, ran);
   return message;
 }
 
@@ -122,9 +148,5 @@ export function askedAt(message: {
   details?: unknown;
 }): number | undefined {
   if (message.role === "user") return message.timestamp;
-  return message.role === "custom" &&
-    typeof message.details === "object" &&
-    message.details !== null
-    ? sent.get(message.details)?.asked
-    : undefined;
+  return message.role === "custom" ? sentAs(message.details)?.asked : undefined;
 }

@@ -2746,7 +2746,11 @@ describe("/obj in a hub", () => {
       expect(pi.said().at(-1)).toMatch(
         /^Closed the session of Build two files, which stopped its build \(P1 of 2.*\)$/,
       );
-      expect(f.journal(key).at(-1)).toBe("executor-stopped");
+      // As with /obj stop, what they had ordered begins nothing any more.
+      expect(f.journal(key).slice(-2)).toEqual([
+        "executor-stopped",
+        "ahead-withdrawn",
+      ]);
       await pi.say(`/obj close ${key}`);
       expect(pi.said().at(-1)).toBe("No session of Build two files runs");
       // The verbs that need an objective say where they work; status names one.

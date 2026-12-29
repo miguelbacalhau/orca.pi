@@ -48,6 +48,7 @@ import {
 } from "../../../src/workflows/orca/objective-host.ts";
 import { runningBuild } from "../../../src/workflows/orca/objective-owner.ts";
 import {
+  approveAhead,
   archiveObjective,
   endSpike,
   executorLock,
@@ -56,6 +57,7 @@ import {
   loadDecisions,
   loadObjective,
   loadPlan,
+  loadRecords,
   loadSpikes,
   objectiveDir,
   objectiveKeys,
@@ -495,12 +497,12 @@ describe("the hub's tools", () => {
     await session(planned).stop();
   });
 
-  it("build nothing once the user answered a plan while the model thought about their start", async () => {
+  it("build nothing once the user had a plan installed while the model thought about their start", async () => {
     pi.script(() => {
-      journal(f.repo, planned, "plan-answered", {
-        question: "q",
-        option: 2,
-        words: "2",
+      journal(f.repo, planned, "plan-installed", {
+        proposal: 1,
+        phases: ["P1"],
+        sequence: 1,
       });
       return fauxAssistantMessage([
         fauxToolCall("hub_start", { objective: planned }),
@@ -508,7 +510,7 @@ describe("the hub's tools", () => {
     }, fauxAssistantMessage("ok"));
     await pi.say("start it");
     expect(pi.results().at(-1)).toContain(
-      "The plan changed meanwhile, so nothing was started",
+      "Nothing approved and nothing started: the message this goes by approved a plan already",
     );
     expect(runningBuild(f.repo, planned)).toBeUndefined();
     await session(planned).stop();
@@ -539,7 +541,7 @@ describe("the hub's tools", () => {
       status: "not closed",
       reason: expect.stringContaining("No session of"),
     });
-    await data("hub_start", { objective: key });
+    await data("hub_start", { objective: key, build: true });
     await plansForGood(session(key));
     const close: Call = ["hub_close", { objective: key }];
     expect(
@@ -555,6 +557,9 @@ describe("the hub's tools", () => {
       await data("hub_close", { objective: key, stop: true }),
     ).toMatchObject({ status: "closed" });
     expect(session(key).over).toBe(true);
+    // As with a stop, no later plan is built on what they had ordered.
+    expect(loadRecords(f.repo, key).ahead).toBeUndefined();
+    expect(f.journal(key)).toContain("approved-ahead");
     expect(loadObjective(f.repo, key).archive).toBeUndefined();
   });
 
@@ -575,6 +580,21 @@ describe("the hub's tools", () => {
         refusals.hubNotAsked.model,
       );
     expect(await digest()).toContain("Approved in advance");
+    // Beside the digest too, which a long objective cuts off before that.
+    updateObjective(f.repo, key, { outcome: "All of it. ".repeat(900) });
+    const long = await data("hub_look", { objective: key });
+    expect(long.digest).not.toContain("Approved in advance");
+    expect(long.approvedAhead).toMatchObject({ words: "please" });
+    // One that is planned again on their word is still built on the first one.
+    expect(
+      await data("hub_start", { objective: key, feedback: "Plan for good" }),
+    ).toMatchObject({
+      status: "planning, nothing is built yet",
+      next: expect.stringContaining(
+        "installed and built at once, on the approval they gave in advance",
+      ),
+    });
+    await plansForGood(session(key), 2);
     expect(
       await data("hub_stop", { objective: key, approval: true }),
     ).toMatchObject({ status: "stopped" });
@@ -993,6 +1013,29 @@ describe("the hub's tools", () => {
     await session(key).stop();
   });
 
+  it("build one phase of its own from what the user asks for, beside the plan and without approving any", async () => {
+    const key = await f.objective("One more thing", true);
+    const phase = {
+      title: "Add c",
+      goal: "c.txt exists",
+      acceptance: [
+        { id: "ad-hoc", command: "test", args: ["-d", "."], timeout: 1000 },
+      ],
+      design: [],
+    };
+    expect(await unasked("hub_start", { objective: key, phase })).toContain(
+      "Not done",
+    );
+    expect(
+      await refused("hub_start", { objective: key, phase, build: true }),
+    ).toContain("approves no plan");
+    expect(await data("hub_start", { objective: key, phase })).toMatchObject({
+      status: "started",
+      phases: ["P3"],
+    });
+    await session(key).stop();
+  });
+
   it("are there as soon as the checkout the session is in is converted", async () => {
     const plain = createConventionalRepo();
     const own = await start({ cwd: plain.root });
@@ -1042,12 +1085,23 @@ describe("the hub's tools", () => {
     expect(
       await unasked("hub_start", { objective: key, build: true }),
     ).toContain("Not done");
-    expect(
-      await data("hub_start", { objective: key, build: true, until: "P2" }),
-    ).toMatchObject({
-      status: "planning, nothing is built yet",
-      next: expect.stringContaining("the approval they gave in advance"),
+    const said = await data("hub_start", {
+      objective: key,
+      build: true,
+      until: "P2",
     });
+    // By then its plan may be approved already, or built, and then it says that.
+    const says: Record<string, object> = {
+      started: { approved: "plan 2" },
+      "planning, nothing is built yet": {
+        next: expect.stringContaining("the approval they gave in advance"),
+      },
+      "approved, the build is about to start": {
+        next: expect.stringContaining("was used just now"),
+      },
+    };
+    expect(Object.keys(says)).toContain(said.status);
+    expect(said).toMatchObject(says[said.status]);
     await vi.waitFor(
       () => expect(f.journal(key)).toContain("executor-started"),
       wait,
@@ -1072,6 +1126,18 @@ describe("the hub's tools", () => {
     expect(await refused("hub_stop", { ...stop, after: "P3" })).toContain(
       "P3 is not a phase this build covers: it stops after P2 at the latest",
     );
+    // Their next word moves that, and one to stop there moves it back.
+    expect(
+      await unasked("hub_start", { objective: key, until: "P3" }),
+    ).toContain("Not done");
+    expect(
+      await data("hub_start", { objective: key, until: "P3" }),
+    ).toMatchObject({
+      status: "runs already, and goes on up to there now",
+      until: "P3",
+      phases: ["P1", "P2", "P3"],
+      build,
+    });
     expect(await data("hub_stop", { ...stop, after: "P2" })).toMatchObject({
       status: "stopping",
       after: "P2",
@@ -1136,6 +1202,74 @@ describe("the hub's tools", () => {
       state: "done",
       forPlan: true,
     });
+    // Nor is the plan that waits built without what such a spike left, also
+    // when they order it built.
+    startSpike(f.repo, key, {
+      question: "Fast?",
+      minutes: 5,
+      commit: git(f.bare.main, "rev-parse", "HEAD"),
+      judge: true,
+    });
+    endSpike(f.repo, key, "S2", {
+      state: "waiting",
+      verdict: "yes",
+      answer: "It is",
+      tried: [],
+      learned: [],
+      limits: [],
+      faked: [],
+    });
+    await data("hub_start", { objective: key, build: true, endSpikes: true });
+    await vi.waitFor(
+      () => expect(f.journal(key)).toContain("executor-started"),
+      wait,
+    );
+    expect(loadSpikes(f.repo, key)[1]).toMatchObject({
+      state: "done",
+      forPlan: true,
+    });
+    expect(loadPlan(f.repo, key)?.proposal).toBe(5);
+    await session(key).stop();
+  });
+
+  it("promise no second approval while the session has not said yet what comes of an order to build", async () => {
+    const key = await f.objective("Asked at a bad time", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    await data("hub_send", { objective: key, message: "Hello" });
+    const at = journalEvents(f.repo, key).length;
+    approveAhead(f.repo, key, { words: "all", message: "m1", at });
+    // As one that waits for its turn there: what it approved is on record.
+    let used = false;
+    const asks = vi
+      .spyOn(session(key), "start")
+      .mockImplementation(({ words, ...order }, planning) => {
+        if (words) approveAhead(f.repo, key, { ...order, words });
+        if (used)
+          journal(f.repo, key, "plan-installed", {
+            proposal: 2,
+            phases: ["P1"],
+            sequence: 1,
+          });
+        planning();
+        return new Promise(() => {});
+      });
+    const { delivery } = patience;
+    patience.delivery = 50;
+    try {
+      const start = { objective: key, build: true };
+      const taken = await data("hub_start", { ...start, until: "P1" });
+      expect(taken.next).toContain("built at once, up to P1, on the approval");
+      // Its plan was approved by it meanwhile, and the build is on its way.
+      used = true;
+      const begins = await data("hub_start", start);
+      expect(begins.status).toBe("approved, the build is about to start");
+      // Without their order to build, the plan does wait.
+      const only = await data("hub_start", { objective: key, plan: true });
+      expect(only.next).toContain("waits there for the user's approval");
+    } finally {
+      patience.delivery = delivery;
+      asks.mockRestore();
+    }
     await session(key).stop();
   });
 
@@ -1143,23 +1277,17 @@ describe("the hub's tools", () => {
     const key = await f.objective("Too late", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     await data("hub_send", { objective: key, message: "Hello" });
-    const asked = Date.now();
-    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(asked));
+    const order = { message: "m1", at: journalEvents(f.repo, key).length };
     // Nothing stood yet that could be taken back.
     expect(
       await data("hub_stop", { objective: key, approval: true }),
     ).toMatchObject({ status: "nothing stopped" });
     const planning = vi.fn();
-    expect(
-      await session(key).start({ asked, words: "build it" }, planning),
-    ).toBeUndefined();
-    expect(planning).toHaveBeenCalled();
-    expect(session(key).asked.map((q) => q.title)).toEqual(["Build plan 2?"]);
-    expect(f.journal(key)).not.toContain("approved-ahead");
-    // Nor does it approve the plan that waits by now.
     await expect(
-      session(key).start({ asked, words: "build it" }, planning),
+      session(key).start({ ...order, words: "build it" }, planning),
     ).rejects.toThrow("took their approval back");
+    expect(planning).not.toHaveBeenCalled();
+    expect(f.journal(key)).not.toContain("approved-ahead");
     expect(loadPlan(f.repo, key)).toBeUndefined();
     await session(key).stop();
   });

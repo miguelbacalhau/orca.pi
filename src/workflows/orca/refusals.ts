@@ -57,14 +57,14 @@ export const refusals = {
   /** An approval by words that approved a plan already, or are older than the last approval. */
   wordUsed: {
     model:
-      "Nothing approved: the message this goes by approved a plan already, or the user approved one after it. One message approves one plan. Do not try again in this turn: a plan that is made now waits in the chat for them, so say that in a line.",
-    user: "Nothing was approved: your message had approved a plan already, or you approved one after it. The next plan waits for you in the chat.",
+      "Nothing approved and nothing started: the message this goes by approved a plan already, or the user approved one after it. One message approves one plan. Do not try again in this turn: a plan that waits, or is made now, waits in the chat for them, so say that in a line.",
+    user: "Nothing was started: you had approved a plan with that already, or after it. Say it again to go ahead with what there is now.",
   },
   /** An approval by words from before the user took their approval back. */
   wordTakenBack: {
     model:
-      "Nothing approved: the user took their approval back, or stopped the planning, after they said this. Do not try again: the plan waits in the chat for them, or is made once they ask for it.",
-    user: "Nothing was approved: you took your approval back, or stopped the planning, after that. The plan waits for you in the chat.",
+      "Nothing approved and nothing started: after they said this, the user took their approval back, or stopped what it was for. Do not try again: a plan waits in the chat for them, and is built once they say so again.",
+    user: "Nothing was started: you took your approval back, or stopped what it was for, after that. Say it again to go ahead.",
   },
   /** An order for a session that is followed by the code of an Orca from before an update. */
   olderHost: {
@@ -77,6 +77,12 @@ export const refusals = {
     model:
       "Nothing done: only the user approves a plan before there is one, and this turn did not come from them. Plan without `build`: the plan is posted in the chat, and waits for them.",
     user: "Nothing was planned: a plan is built without your look at it only when you say so, and this did not come from a message of yours.",
+  },
+  /** Changes to a plan that nobody asked for. */
+  feedbackNotAsked: {
+    model:
+      "Nothing planned: what a plan is to change is the user's to say, and this turn did not come from them. Do not try again now: say in a line what you would change, and wait.",
+    user: "The plan stays as it is: it is changed only when you ask for it, and this did not come from a message of yours.",
   },
   /** An approval in advance taken back for nobody. */
   aheadNotWithdrawn: {
@@ -215,6 +221,8 @@ export const advice = {
     ". Call obj_plan now, without `build`: the new plan waits in the chat for them",
   endSpikes:
     ". If they say to go ahead without that, call this again with `endSpikes`: it ends what is theirs to judge first, and keeps its code and findings for the planner",
+  savesSpike:
+    ". Then call this again with `endSpikes`, which saves it before the plan is made",
 } as const;
 
 /** What the user reads in the place of such an advice, where they can do something. */
@@ -226,6 +234,8 @@ const forUser: Partial<Record<keyof typeof advice, string>> = {
   planAgain: ". /obj start makes one.",
   endSpikes:
     ". To go ahead without, say so in the objective's chat, or end each with /obj spike stop.",
+  savesSpike:
+    ". Then ask for the plan in the objective's chat: it is saved first.",
 };
 
 /** The error a tool throws to refuse with `one`. */

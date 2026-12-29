@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it } from "vitest";
 import {
+  arrival,
   ask,
-  questionBefore,
   showQuestion,
   withdraw,
 } from "../../../src/core/answers/api.ts";
@@ -53,12 +53,12 @@ it("notes every input as it reaches Pi, and takes none from it", () => {
   showQuestion(() => "q1");
   const input = handlers.input;
   expect(input({ type: "input", source: "rpc", text: "go" })).toBeUndefined();
-  expect(questionBefore("go", Date.now())).toEqual({
+  expect(arrival("go", Date.now())).toEqual({
     question: "q1",
     words: "go",
   });
   expect(
     input({ type: "input", source: "extension", text: "go" }),
   ).toBeUndefined();
-  expect(questionBefore("go", Date.now())).toBeUndefined();
+  expect(arrival("go", Date.now())?.question).toBeUndefined();
 });

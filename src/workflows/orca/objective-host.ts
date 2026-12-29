@@ -836,9 +836,12 @@ export class ObjectiveSession {
    */
   async stopBuild(
     token: string,
-    how: { after?: string; now?: true } = {},
-  ): Promise<{ after?: string }> {
-    return (await this.ask({ stop: token, ...how })) as { after?: string };
+    how: { after?: string; now?: true; message?: string } = {},
+  ): Promise<{ after?: string; failed?: string }> {
+    return (await this.ask({ stop: token, ...how })) as {
+      after?: string;
+      failed?: string;
+    };
   }
 
   /** Stops, for the user, what they named that is no running build. */
@@ -897,6 +900,8 @@ export interface StartedBuild {
   phases: string[];
   build: string;
   approved?: number;
+  /** It ran already, and stops after this phase now, or at the end of the plan. */
+  moved?: { until?: string };
 }
 
 /** Every objective session of this process. */

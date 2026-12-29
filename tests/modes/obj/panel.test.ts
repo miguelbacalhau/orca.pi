@@ -233,7 +233,9 @@ describe("objective screens", () => {
     expect(short).toMatch(/│ … \d+ more +│\n└/);
   });
   it("says that the next plan is approved already, and on which words", () => {
-    const over = { ahead: { words: "go on up to P2", asked: 1, until: "P2" } };
+    const over = {
+      ahead: { words: "go on up to P2", message: "m1", at: 1, limits: ["P2"] },
+    };
     // Its box is beside the phases or under them: read by what is in it.
     for (const width of [100, 160]) {
       const box = draw({}, objectivePanel(over), width, 40)
@@ -971,7 +973,12 @@ describe("the status of the selected objective", () => {
       ],
     );
     // What the user approved before it is there: nothing else asks about it.
-    const ahead = { words: "go on up to P2", asked: 1, until: "P2" };
+    const ahead = {
+      words: "go on up to P2",
+      message: "m1",
+      at: 1,
+      limits: ["P2"],
+    };
     expect(
       drawn({ read: objectiveStatus({ ahead }) }).text.replace(/[│\s]+/g, " "),
     ).toContain(

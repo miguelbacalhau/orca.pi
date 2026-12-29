@@ -9,7 +9,7 @@
  * arrives over RPC. `sentWith` notes it there, with what they sent. Pi takes
  * its time to hand a message on, and tells nobody which one it then is, so it
  * is found again by its text: as it reaches Pi (`arrive`), and as the model
- * gets it (`questionBefore`). A message is what was sent only when its text is
+ * gets it (`arrival`). A message is what was sent only when its text is
  * those very words, or what `core/mentions` made of them (`rewriting`): never
  * when they are merely in it. Where the same words wait more than once and not
  * with the same question, none of them had one, and all of them are used up:
@@ -17,6 +17,10 @@
  */
 
 let showing: (() => string | undefined) | undefined;
+/** How far each thing that a message may order had come as it was sent, by a name that whoever acts on it knows. */
+export type Mark = ReadonlyMap<string, number>;
+/** What each message is marked with as it reaches Pi, if this session marks any. */
+let marking: (() => Mark | undefined) | undefined;
 /** Whether this session's chat shows what else is asked (`ask`). */
 let others = false;
 /** What else waits in the chat: a repository's questions, by id. */
@@ -30,13 +34,16 @@ const untold = new Map<string, string>();
  * Has `asking` say which question the chat shows now, and forgets all that was
  * sent and whatever else waited (`ask`): a session begins. Undefined: none
  * does. Without `more` the chat shows only what `asking` says, as that of a
- * session a hub hosts, whose user reads another screen.
+ * session a hub hosts, whose user reads another screen. What `marks` says as a
+ * message reaches Pi goes with that message (`arrival`).
  */
 export function showQuestion(
   asking: (() => string | undefined) | undefined,
   more = true,
+  marks?: () => Mark | undefined,
 ): void {
   showing = asking;
+  marking = marks;
   others = asking !== undefined && more;
   asked.clear();
   put.clear();
@@ -174,6 +181,7 @@ export function takeSent(
 /** What reached Pi as a message, oldest first. */
 const arrived: (Sent & {
   at: number;
+  mark: Mark | undefined;
   /** What `core/mentions` made of it, which Pi hands on in its place. */
   as?: string;
 })[] = [];
@@ -190,7 +198,12 @@ export function arrive(text: string, source: string): void {
     source === "extension"
       ? undefined
       : takeSent(text, source === "rpc" ? askedNow : undefined);
-  keep(arrived, { text: text.trim(), question, at: Date.now() });
+  keep(arrived, {
+    text: text.trim(),
+    question,
+    at: Date.now(),
+    mark: marking?.(),
+  });
 }
 
 /** The arrivals whose rewriting is under way or done. */
@@ -215,24 +228,26 @@ export function rewriting(text: string): (to: string) => void {
 }
 
 /**
- * The question that was before the user as they sent the message of `text`
- * that Pi made at `time`, and their own words: an arrival by then whose words
- * it is, as they are or as `core/mentions` left them, which is no other
- * message's from then on. Undefined when it had no question, when nothing
+ * How the message of `text` that Pi made at `time` arrived: with which
+ * question before the user, their own words, and its mark (`showQuestion`). It
+ * is an arrival by then whose words it is, as they are or as `core/mentions`
+ * left them, which is no other message's from then on. Undefined when nothing
  * that arrived is this text, as after a template or another extension made
- * another of it, and when what arrived as this text, rewritten or not, does
- * not all have the same question.
+ * another of it. It has no question when it was sent with none, and when what
+ * arrived as this text, rewritten or not, does not all have the same.
  */
-export function questionBefore(
+export function arrival(
   text: string,
   time: number,
-): { question: string; words: string } | undefined {
+):
+  | { question: string | undefined; words: string; mark: Mark | undefined }
+  | undefined {
   const made = text.trim();
   const is = (one: (typeof arrived)[number]) => (one.as ?? one.text) === made;
   const it = arrived.find((one) => one.at <= time && is(one));
   if (!it) return undefined;
-  const words = it.text;
+  const { text: words, mark } = it;
   // Whichever of those it is: Pi hands them on in an order of its own.
   const { question } = take(arrived, is);
-  return question === undefined ? undefined : { question, words };
+  return { question, words, mark };
 }

@@ -216,7 +216,15 @@ describe("a question over RPC", () => {
       .map((line) => JSON.parse(line) as { type: string; data: object });
     expect(
       journal.filter(({ type }) => type === "plan-answered").map((e) => e.data),
-    ).toEqual([{ question: first.question, words: go }]);
+    ).toEqual([
+      // By which a repeat of the message grants nothing anew.
+      {
+        question: first.question,
+        words: go,
+        message: expect.any(String),
+        at: expect.any(Number),
+      },
+    ]);
     expect(journal.map(({ type }) => type)).toContain("build-approved");
     // The model got the file with them.
     const got = (await pi.entries()).flatMap((entry) => {

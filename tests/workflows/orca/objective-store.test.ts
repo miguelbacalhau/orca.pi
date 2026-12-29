@@ -17,10 +17,14 @@ import {
   approveAhead,
   approvedAhead,
   archiveObjective,
+  assertHolds,
   createObjective,
   installPlan,
   journal,
   journalEvents,
+  journalPosition,
+  limitBuild,
+  limitsOf,
   loadBaseline,
   loadDecisions,
   loadInvestigations,
@@ -34,6 +38,7 @@ import {
   loadSpikes,
   objectiveDir,
   objectiveKeys,
+  orderVoided,
   pendingProposal,
   provisioningOutcome,
   readableRecords,
@@ -44,7 +49,6 @@ import {
   saveReport,
   saveResearch,
   saveReview,
-  spent,
   stateOf,
   updateObjective,
   updatePhase,
@@ -1086,67 +1090,200 @@ describe("research, investigations and provisioning", () => {
       data: { number: 2, kind: "audit", status: "completed" },
     });
   });
+  /** What the user orders now, in `message`. */
+  const says = (r: Repository, message: string, words = message) => ({
+    words,
+    message,
+    at: journalPosition(r, KEY),
+  });
+  /** Installs a plan on the approval of `message`, as `installApproved` does. */
+  const takes = (r: Repository, message: string) => {
+    const { number } = saveProposal(r, KEY, draft());
+    const question = `q${number}`;
+    journal(r, KEY, "plan-presented", {
+      question,
+      proposal: number,
+      digest: "d",
+      identity: "i",
+    });
+    journal(r, KEY, "plan-answered", { question, words: "go", message });
+    installPlan(r, KEY, number);
+  };
   it("keeps an approval in advance until a plan is installed or it is taken back, the last one alone", () => {
     const r = discussed();
-    const now = Date.now() + 1000;
     expect(approvedAhead(r, KEY)).toBeUndefined();
-    expect(withdrawAhead(r, KEY, now)).toBe(false);
-    approveAhead(r, KEY, { words: "plan and build", asked: now + 1 });
-    const upTo = { words: "up to P1", asked: now + 2, until: "P1" };
-    approveAhead(r, KEY, upTo);
+    expect(withdrawAhead(r, KEY)).toBe(false);
+    approveAhead(r, KEY, says(r, "m1", "plan and build"));
+    const upTo = { ...says(r, "m2", "up to P1"), until: "P1" };
+    expect(approveAhead(r, KEY, upTo)).toMatchObject({ limits: ["P1"] });
     // Neither a plan, nor feedback on it, nor one that went out of date uses it up.
     saveProposal(r, KEY, draft());
     journal(r, KEY, "proposal-feedback", { number: 1, feedback: "Bluer" });
     journal(r, KEY, "planning-ended", { status: "outdated" });
-    expect(approvedAhead(r, KEY)).toEqual(upTo);
+    expect(approvedAhead(r, KEY)).toMatchObject({
+      words: "up to P1",
+      message: "m2",
+      limits: ["P1"],
+    });
     expect(loadRecords(r, KEY).ahead).toEqual(approvedAhead(r, KEY));
     installPlan(r, KEY, 1);
     expect(approvedAhead(r, KEY)).toBeUndefined();
-    approveAhead(r, KEY, { words: "the next one too", asked: now + 3 });
-    expect(withdrawAhead(r, KEY, now + 4)).toBe(true);
+    approveAhead(r, KEY, says(r, "m3", "the next one too"));
+    expect(withdrawAhead(r, KEY)).toBe(true);
     expect(approvedAhead(r, KEY)).toBeUndefined();
     expect(loadRecords(r, KEY)).not.toHaveProperty("ahead");
   });
-  it("takes back what was approved before, also where that is recorded only later", () => {
-    const r = discussed();
-    // Nothing stood yet: an order was still on its way.
-    expect(withdrawAhead(r, KEY, 200)).toBe(false);
-    expect(() =>
-      approveAhead(r, KEY, { words: "build it", asked: 100 }),
-    ).toThrow("took their approval back");
-    expect(approvedAhead(r, KEY)).toBeUndefined();
-    // One message may stop what runs and approve what comes, in that order.
-    approveAhead(r, KEY, { words: "no, build this", asked: 200 });
-    expect(approvedAhead(r, KEY)).toMatchObject({ asked: 200 });
-    expect(withdrawAhead(r, KEY, 200)).toBe(true);
-    expect(approvedAhead(r, KEY)).toBeUndefined();
+  it("takes back all that was ordered before, whatever a clock says and also where it is recorded only later", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    try {
+      const r = discussed();
+      const early = says(r, "m1");
+      // Nothing stood yet: an order was still on its way.
+      expect(withdrawAhead(r, KEY)).toBe(false);
+      expect(() => approveAhead(r, KEY, early)).toThrow(
+        "took their approval back",
+      );
+      expect(orderVoided(r, KEY, early, true)).toBe("taken back");
+      // In the same millisecond, and with the clock set back after it.
+      const late = says(r, "m2");
+      expect(orderVoided(r, KEY, late, true)).toBeUndefined();
+      approveAhead(r, KEY, late);
+      vi.setSystemTime(970_000);
+      expect(withdrawAhead(r, KEY)).toBe(true);
+      expect(approvedAhead(r, KEY)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
-  it("lets an older word replace no later one, and a later withdrawal alone take that back", () => {
+  it("lets one message stop what runs and approve what comes, in that order alone", () => {
     const r = discussed();
-    approveAhead(r, KEY, { words: "later", asked: 300 });
-    approveAhead(r, KEY, { words: "earlier", asked: 100 });
-    expect(approvedAhead(r, KEY)).toMatchObject({ words: "later" });
-    expect(withdrawAhead(r, KEY, 200)).toBe(false);
-    expect(approvedAhead(r, KEY)).toMatchObject({ words: "later" });
-    // The same word may still say where to stop.
-    approveAhead(r, KEY, { words: "later", asked: 300, until: "P1" });
-    expect(approvedAhead(r, KEY)).toMatchObject({ until: "P1" });
+    const order = says(r, "m1", "stop that, and build this");
+    withdrawAhead(r, KEY, "m1");
+    approveAhead(r, KEY, order);
+    expect(approvedAhead(r, KEY)).toMatchObject({ message: "m1" });
+    withdrawAhead(r, KEY, "m1");
+    expect(approvedAhead(r, KEY)).toBeUndefined();
+    expect(() => approveAhead(r, KEY, says(r, "m1"))).toThrow(
+      "took their approval back",
+    );
   });
-  it("approves in advance with no message that approved a plan already", () => {
+  it("grants once by one message: said again it changes nothing, and lifts no phase to stop after", () => {
     const r = discussed();
-    const order = { words: "build plan one", asked: Date.now() - 1000 };
-    journal(r, KEY, "plan-answered", { question: "q1", words: order.words });
-    expect(() => approveAhead(r, KEY, order)).toThrow(
+    const order = says(r, "m1");
+    approveAhead(r, KEY, { ...order, until: "P1" });
+    expect(approveAhead(r, KEY, order)).toMatchObject({ limits: ["P1"] });
+    expect(limitsOf(r, KEY, says(r, "m1"))).toEqual(["P1"]);
+    // Which of two comes first is the plan's to say, once there is one.
+    const further = { ...says(r, "m1"), until: "P2" };
+    expect(limitsOf(r, KEY, further)).toEqual(["P1", "P2"]);
+    expect(approveAhead(r, KEY, further)).toMatchObject({
+      limits: ["P1", "P2"],
+    });
+    takes(r, "m1");
+    // The plan it had installed may still be built, once, and no other one.
+    const late = says(r, "m1");
+    expect(orderVoided(r, KEY, late, true)).toBeUndefined();
+    expect(orderVoided(r, KEY, late)).toBe("answered");
+    expect(() => approveAhead(r, KEY, late)).toThrow("approved a plan already");
+    journal(r, KEY, "executor-started", {
+      executor: { kind: "loop" },
+      phases: [],
+    });
+    expect(orderVoided(r, KEY, late, true)).toBe("answered");
+  });
+  it("keeps the phases of both where two orders meet, until a later message lifts them", () => {
+    const r = discussed();
+    const upTo = (message: string, until: string) => ({
+      ...says(r, message),
+      until,
+    });
+    // Sent before the other one was recorded: which was last nobody knows.
+    const narrow = upTo("m1", "P2");
+    const wide = says(r, "m2");
+    approveAhead(r, KEY, wide);
+    expect(approveAhead(r, KEY, narrow)).toMatchObject({ limits: ["P2"] });
+    expect(() => approveAhead(r, KEY, wide)).toThrow("approved a plan already");
+    expect(approvedAhead(r, KEY)).toMatchObject({ message: "m1" });
+    // A number says nothing of the order that the next plan has them in.
+    expect(approveAhead(r, KEY, { ...wide, until: "P10" })).toMatchObject({
+      message: "m2",
+      limits: ["P2", "P10"],
+    });
+    // Sent after both: it lifts the phases, and the older ones are over.
+    approveAhead(r, KEY, says(r, "m3"));
+    expect(approvedAhead(r, KEY)).toMatchObject({ message: "m3", limits: [] });
+    for (const again of [narrow, { ...wide, until: "P1" }])
+      expect(() => approveAhead(r, KEY, again)).toThrow(
+        "approved a plan already",
+      );
+    // What is installed may still be built up to a phase, until a build began.
+    const late = upTo("m4", "P1");
+    takes(r, "m3");
+    expect(() => assertHolds(r, KEY, late, true)).not.toThrow();
+    expect(orderVoided(r, KEY, { ...late, until: undefined }, true)).toBe(
+      "answered",
+    );
+    expect(orderVoided(r, KEY, late)).toBe("answered");
+    journal(r, KEY, "executor-started", {
+      executor: { kind: "loop" },
+      phases: [],
+    });
+    expect(orderVoided(r, KEY, late, true)).toBe("answered");
+  });
+  it("keeps the phase a build was to stop after for whatever that message starts again", () => {
+    const r = discussed();
+    const order = says(r, "m1");
+    expect(limitBuild(r, KEY, order)).toEqual([]);
+    const before = journalPosition(r, KEY);
+    expect(limitBuild(r, KEY, { ...order, until: "P2" })).toEqual(["P2"]);
+    expect(limitBuild(r, KEY, { ...order, until: "P2" })).toEqual(["P2"]);
+    // Written once, and it approves nothing.
+    expect(journalPosition(r, KEY)).toBe(before + 1);
+    expect(approvedAhead(r, KEY)).toBeUndefined();
+    expect(orderVoided(r, KEY, order)).toBeUndefined();
+    expect(limitBuild(r, KEY, says(r, "m1"))).toEqual(["P2"]);
+    // One that was on its way meanwhile is held by it, a later one is not.
+    expect(limitsOf(r, KEY, { message: "m2", at: before })).toEqual(["P2"]);
+    expect(limitsOf(r, KEY, says(r, "m3"))).toEqual([]);
+  });
+  it("takes a phase to stop after from a message that approved without one", () => {
+    const r = discussed();
+    const order = says(r, "m1");
+    approveAhead(r, KEY, order);
+    expect(approveAhead(r, KEY, { ...order, until: "P2" })).toMatchObject({
+      limits: ["P2"],
+    });
+    expect(approveAhead(r, KEY, order)).toMatchObject({ limits: ["P2"] });
+  });
+  it("lets an older word replace no later one, nor start what that one built", () => {
+    const r = discussed();
+    const older = says(r, "m1");
+    approveAhead(r, KEY, { ...says(r, "m2", "later"), until: "P1" });
+    expect(() => approveAhead(r, KEY, older)).toThrow(
       "approved a plan already",
     );
-    expect(approvedAhead(r, KEY)).toBeUndefined();
-    // Nothing came of that approval: it is the same one.
-    approveAhead(r, KEY, order, "q1");
-    expect(approvedAhead(r, KEY)).toEqual(order);
+    expect(approvedAhead(r, KEY)).toMatchObject({ words: "later" });
+    expect(orderVoided(r, KEY, older, true)).toBe("answered");
+    takes(r, "m2");
+    expect(orderVoided(r, KEY, older, true)).toBe("answered");
+    // What they say now is of the plan as it is.
+    expect(orderVoided(r, KEY, says(r, "m3"), true)).toBeUndefined();
+  });
+  it("uses no order up for an approval of which nothing came", () => {
+    const r = discussed();
+    const order = says(r, "m1", "build plan one");
+    journal(r, KEY, "plan-answered", {
+      question: "q1",
+      words: order.words,
+      message: "m1",
+    });
+    journal(r, KEY, "plan-outdated", { question: "q1" });
+    approveAhead(r, KEY, order);
+    expect(approvedAhead(r, KEY)).toMatchObject({ message: "m1" });
   });
   it("counts an approval as used by the installed plan, also when the journal was cut off before it said so", () => {
     const r = discussed();
-    approveAhead(r, KEY, { words: "go when ready", asked: 100 });
+    approveAhead(r, KEY, says(r, "m1", "go when ready"));
     saveProposal(r, KEY, draft());
     journal(r, KEY, "plan-presented", {
       question: "q1",
@@ -1157,6 +1294,7 @@ describe("research, investigations and provisioning", () => {
     journal(r, KEY, "plan-answered", {
       question: "q1",
       words: "go when ready",
+      message: "m1",
     });
     // Refused for something that passes: it stands.
     expect(approvedAhead(r, KEY)).toBeDefined();
@@ -1169,17 +1307,6 @@ describe("research, investigations and provisioning", () => {
     fs.writeFileSync(file, kept.join("\n"));
     expect(approvedAhead(r, KEY)).toBeUndefined();
     expect(loadRecords(r, KEY)).not.toHaveProperty("ahead");
-  });
-  it("takes an approval of the plan that still waits for no last word", () => {
-    const r = discussed();
-    const asked = Date.now() - 1000;
-    journal(r, KEY, "plan-answered", { question: "q1", words: "go" });
-    expect(spent(r, KEY, asked)).toBe("answered");
-    expect(spent(r, KEY, asked, "q2")).toBe("answered");
-    expect(spent(r, KEY, asked, "q1")).toBeUndefined();
-    expect(spent(r, KEY, Date.now() + 1000)).toBeUndefined();
-    withdrawAhead(r, KEY, asked + 1);
-    expect(spent(r, KEY, asked, "q1")).toBe("taken back");
   });
   it("reads provisioning's last outcome from the journal", () => {
     const r = discussed();

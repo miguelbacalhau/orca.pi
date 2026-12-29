@@ -146,7 +146,7 @@ export const objectiveLines = {
     proposal: number,
     phases: readonly { id: string; title: string }[],
     /** The approval they gave before there was a plan, and what its review holds against it. */
-    ahead?: { words: string; serious: readonly string[] },
+    ahead?: { words: string; serious: readonly string[]; revised?: boolean },
   ) =>
     [
       `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"}${
@@ -156,7 +156,7 @@ export const objectiveLines = {
       }`,
       ...(ahead?.serious.length
         ? [
-            `! ${ahead.serious.length} serious finding${ahead.serious.length === 1 ? "" : "s"} of its review ${ahead.serious.length === 1 ? "is" : "are"} not resolved. /obj stop now ends the build.`,
+            `! ${ahead.serious.length} serious finding${ahead.serious.length === 1 ? "" : "s"} of its review ${ahead.serious.length === 1 ? "is" : "are"} not ${ahead.revised ? "checked again after the revision" : "resolved"}. /obj stop now ends the build.`,
             ...ahead.serious.map((one) => `- ${one}`),
           ]
         : []),

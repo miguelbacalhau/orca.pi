@@ -336,139 +336,275 @@ export function planSeen(repo: Repository, key: string): string {
   ]);
 }
 
-/** What the user approved a plan with: their words, and when they sent them. */
+/**
+ * What the user ordered: their words, which message of theirs that is, and
+ * how far the objective's journal had come as they gave it
+ * (`journalPosition`). That order of things is the journal's own: times tie,
+ * and clocks move.
+ */
 export interface Order {
   words: string;
-  asked: number;
+  message: string;
+  at: number;
 }
-/** Their approval of a plan that is still to come. */
-export type AheadApproval = JournalPayload<"approved-ahead">;
+/** The same with the phase that a build by it is to stop after, if they named one. */
+export type BuildOrder = Order & { until?: string };
+/** An order as it holds, with every phase that no build by it goes past (`limitsOf`). */
+export type StandingOrder = BuildOrder & { limits: string[] };
 
 /**
- * Why what the user asked for at `asked` approves nothing any more: they
- * answered a plan since, by which that word, or a later one, was used up, or
- * they took back what they had said by then. An approval of the plan in
- * `but`, of which nothing came, uses nothing up. This is the one rule of
- * every approval: a message approves once, and none from before the user
- * changed their mind.
+ * How far the journal of objective `key` has come: what happens next is at this
+ * place of `journalEvents`. Counted and not read: every message of the user's
+ * asks it of every objective.
  */
-export function spentBy(
-  history: readonly JournalEvent[],
-  asked: number,
-  but?: string,
-): "answered" | "taken back" | undefined {
-  if (withdrawnAfter(history, asked)) return "taken back";
-  return history.some(
-    ({ type, at, data }) =>
-      type === "plan-answered" &&
-      Date.parse(at) >= asked &&
-      (data as JournalPayload<"plan-answered">).question !== but,
-  )
-    ? "answered"
-    : undefined;
+export function journalPosition(repo: Repository, key: string): number {
+  const journalFile = file(repo, key, "journal.jsonl");
+  if (!fs.existsSync(journalFile)) return 0;
+  return fs.readFileSync(journalFile, "utf8").split("\n").length - 1;
 }
-/** Whether they took back what they had said at `asked`. One message may do both: "stop that, and build this". */
-const withdrawnAfter = (history: readonly JournalEvent[], asked: number) =>
-  history.some(
-    ({ type, data }) =>
-      type === "ahead-withdrawn" &&
-      (data as JournalPayload<"ahead-withdrawn">).asked > asked,
+
+const of = <T extends JournalType>(event: JournalEvent | undefined, type: T) =>
+  event?.type === type ? (event.data as JournalPayload<T>) : undefined;
+/** The user's approval of a plan that `event` records, of one that waits or in advance. */
+const approvalOf = (event: JournalEvent | undefined) =>
+  of(event, "approved-ahead") ?? of(event, "plan-answered");
+/**
+ * Why an order of the user's holds no more, by the journal `history`: this is
+ * the one rule of every way that installs a plan or starts a build. Since they
+ * gave it, they took back what they had ordered or stopped what it was for; or
+ * another message approved a plan, which is their later word, whatever came of
+ * it; or this one did, and is used, since that plan was installed.
+ *
+ * A message orders once: what it approved counts from there, however late it
+ * comes again. What it stops before that, it does not take back itself ("stop
+ * that, and build this"). Where it meets another's approval, each sent before
+ * the other was recorded, which of the two they said last is not known: one
+ * that names a phase to stop after holds beside the other, within the limits of
+ * both (`limitsOf`), and is not used up before a build has begun.
+ * `installed` is the proposal the installed plan is:
+ * where the journal was cut off before it said so, the approval recorded of it
+ * does. For what only `builds`, the plan this very message had installed is
+ * still the same order, until a build of it began.
+ */
+export function voidedBy(
+  history: readonly JournalEvent[],
+  { message, at, until }: Omit<BuildOrder, "words">,
+  installed?: number,
+  builds = false,
+): "answered" | "taken back" | undefined {
+  const first = history.findIndex(
+    (event) => approvalOf(event)?.message === message,
   );
-/** The same of objective `key` as its journal is now. */
-export const spent = (
+  const approved = first < 0 ? history.length : first;
+  const shown = history
+    .map((event) => of(event, "plan-presented"))
+    .findLast((one) => one?.proposal === installed);
+  /** Whether it is this message that approved the plan whose installation comes next. */
+  let mine = false;
+  for (let i = Math.min(at, approved); i < history.length; i++) {
+    const event = history[i];
+    const withdrawn = of(event, "ahead-withdrawn");
+    if (withdrawn && (withdrawn.message !== message || i > approved))
+      return "taken back";
+    const given = approvalOf(event);
+    if (
+      given &&
+      given.message !== message &&
+      (until === undefined || (given.at ?? i) > approved)
+    )
+      return "answered";
+    const answer = of(event, "plan-answered");
+    if (answer) mine = answer.message === message;
+    if (
+      event?.type !== "plan-installed" &&
+      (!answer || answer.question !== shown?.question)
+    )
+      continue;
+    const begun = history.slice(i).some((e) => e.type === "executor-started");
+    if (!builds || begun || (!mine && until === undefined)) return "answered";
+  }
+  return undefined;
+}
+/** The same of `order` as objective `key` stands now. */
+export const orderVoided = (
   repo: Repository,
   key: string,
-  asked: number,
-  but?: string,
-) => spentBy(journalEvents(repo, key), asked, but);
-/** What an approval that is `spent` is refused with. */
-export const spentRefusal = (how: "answered" | "taken back") =>
-  how === "answered" ? refusals.wordUsed : refusals.wordTakenBack;
+  order: Omit<BuildOrder, "words">,
+  builds = false,
+) =>
+  voidedBy(
+    journalEvents(repo, key),
+    order,
+    loadPlan(repo, key)?.proposal,
+    builds,
+  );
+/**
+ * Every phase that no build by this order goes past, by the journal `history`:
+ * the one it names, all that its message named before, whatever it approved or
+ * started and whatever came of that, and those of the messages it met
+ * (`voidedBy`). Which one comes first is the plan's to say (`firstLimit`): it
+ * may put its phases in any order, and need not be there yet. Only a later
+ * message of the user's lifts them.
+ */
+const limitsIn = (
+  history: readonly JournalEvent[],
+  { message, at, until }: Omit<BuildOrder, "words">,
+): string[] => {
+  const named = history.flatMap((event, i) => {
+    const given = approvalOf(event) ?? of(event, "build-limit");
+    return given?.until && (i >= at || given.message === message)
+      ? [given.until]
+      : [];
+  });
+  return [...new Set([...named, ...(until === undefined ? [] : [until])])];
+};
+export const limitsOf = (
+  repo: Repository,
+  key: string,
+  order: Omit<BuildOrder, "words">,
+): string[] => limitsIn(journalEvents(repo, key), order);
+/**
+ * Writes down the phase after which `order` has a build stop, if it names one,
+ * and returns its `limitsOf`: before anything that may fail, so that no other
+ * try by the same message goes further.
+ */
+export const limitBuild = (
+  repo: Repository,
+  key: string,
+  { message, at, until }: Omit<BuildOrder, "words">,
+): string[] =>
+  withRecords(repo, key, () => {
+    if (
+      until !== undefined &&
+      !limitsOf(repo, key, { message, at }).includes(until)
+    )
+      journal(repo, key, "build-limit", { message, at, until });
+    return limitsOf(repo, key, { message, at });
+  });
+/** Refuses an `order` of the user's of objective `key` that holds no more (`voidedBy`). */
+export function assertHolds(
+  repo: Repository,
+  key: string,
+  order: Omit<BuildOrder, "words">,
+  builds = false,
+): void {
+  const how = orderVoided(repo, key, order, builds);
+  if (how)
+    throw refusal(
+      how === "answered" ? refusals.wordUsed : refusals.wordTakenBack,
+    );
+}
 
 /**
  * The approval in advance that stands by the journal `history`: the last one,
- * unless they took it back or a plan was installed on it, which is what it was
- * for. A plan that failed, went out of date or was refused leaves it.
- * `installed` is the proposal the installed plan is: where the journal was cut
- * off before it said so, the approval that was recorded of it does.
+ * unless it is `voidedBy` what came after it. A plan that failed, went out of
+ * date or was refused leaves it.
  */
 export function aheadOf(
   history: readonly JournalEvent[],
   installed: number | undefined,
-): AheadApproval | undefined {
-  const at = history.findLastIndex(({ type }) => type === "approved-ahead");
-  if (at < 0) return undefined;
-  const word = history[at]?.data as AheadApproval;
-  if (
-    withdrawnAfter(history, word.asked) ||
-    // By the same message, once it was recorded.
-    withdrawnAfter(history.slice(at), word.asked - 1)
-  )
-    return undefined;
-  const question = history.findLast(
-    ({ type, data }) =>
-      type === "plan-presented" &&
-      (data as JournalPayload<"plan-presented">).proposal === installed,
-  )?.data as JournalPayload<"plan-presented"> | undefined;
-  return history
-    .slice(at)
-    .some(
-      ({ type, data }) =>
-        type === "plan-installed" ||
-        (type === "plan-answered" &&
-          (data as JournalPayload<"plan-answered">).question ===
-            question?.question),
-    )
+): StandingOrder | undefined {
+  const last = history.findLastIndex(({ type }) => type === "approved-ahead");
+  const given = of(history[last], "approved-ahead");
+  if (!given) return undefined;
+  const order = { ...given, at: given.at ?? last + 1 };
+  return voidedBy(history, order, installed)
     ? undefined
-    : word;
+    : { ...order, limits: limitsIn(history, order) };
 }
 export const approvedAhead = (
   repo: Repository,
   key: string,
-): AheadApproval | undefined =>
+): StandingOrder | undefined =>
   aheadOf(journalEvents(repo, key), loadPlan(repo, key)?.proposal);
 /**
  * Records that the user approved the next plan of objective `key`, in place
- * of what they said of it before. Only for words of theirs, which the caller
- * has seen to (`userOrder`). Throws when those are `spentBy` now; `but` is the
- * plan whose approval by them came to nothing. What they said later stands.
+ * of what they said of it before, and returns what stands: of the same message
+ * again, what it recorded, with one more phase to stop after if it names one.
+ * Only for words of theirs, which the caller has seen to (`userOrder`). Throws
+ * when the order holds no more.
  */
 export function approveAhead(
   repo: Repository,
   key: string,
-  { words, asked, until }: AheadApproval,
-  but?: string,
-): void {
-  withRecords(repo, key, () => {
+  order: BuildOrder,
+): StandingOrder {
+  return withRecords(repo, key, () => {
     if (loadObjective(repo, key).archive)
       throw new Error(`Objective ${key} is archived`);
-    const stands = approvedAhead(repo, key);
-    if (stands && stands.asked > asked) return;
-    // The same word again is no second approval.
-    const how =
-      stands?.asked === asked ? undefined : spent(repo, key, asked, but);
-    if (how) throw refusal(spentRefusal(how));
-    journal(repo, key, "approved-ahead", {
+    assertHolds(repo, key, order);
+    const { words, message, at, until } = order;
+    const given = {
       words,
-      asked,
+      message,
+      at,
       ...(until === undefined ? {} : { until }),
-    });
+    };
+    const stands = approvedAhead(repo, key);
+    if (
+      stands?.message !== message ||
+      (until !== undefined && !stands.limits.includes(until))
+    )
+      journal(repo, key, "approved-ahead", given);
+    return (
+      approvedAhead(repo, key) ?? {
+        ...given,
+        limits: limitsOf(repo, key, given),
+      }
+    );
   });
 }
 /**
- * Takes back what the user had approved until they `asked` for that, what is
- * still on its way here included; false when none of it stood.
+ * Takes back what the user has ordered until now, what is still on its way
+ * here included; whether an approval in advance stood. By `message`, when it
+ * is a tool that does so for them.
  */
 export const withdrawAhead = (
   repo: Repository,
   key: string,
-  asked: number,
+  message?: string,
 ): boolean =>
   withRecords(repo, key, () => {
-    const stood = approvedAhead(repo, key);
-    journal(repo, key, "ahead-withdrawn", { asked });
-    return stood !== undefined && stood.asked <= asked;
+    const stood = approvedAhead(repo, key) !== undefined;
+    journal(
+      repo,
+      key,
+      "ahead-withdrawn",
+      message === undefined ? {} : { message },
+    );
+    return stood;
   });
+/**
+ * The same as a part of a stop, once whatever runs was stopped in memory: a
+ * write that fails keeps nothing running, and is told as `failed`.
+ */
+export function tookBack(
+  repo: Repository,
+  key: string,
+  message?: string,
+): { stood: boolean; failed?: string } {
+  try {
+    return { stood: withdrawAhead(repo, key, message) };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return {
+      stood: false,
+      failed: `An approval in advance may still stand: that it is taken back could not be recorded (${why}). Ask again to take it back`,
+    };
+  }
+}
+
+/**
+ * What the user wants changed in the plan there is, by the journal `history`:
+ * all since the last plan that was made. A pass that another took the place
+ * of, or that came to nothing, answered none of it.
+ */
+export function wantedBy(history: readonly JournalEvent[]): string[] {
+  const made = history.findLastIndex((e) => e.type === "proposal-reviewed");
+  return history
+    .slice(made + 1)
+    .flatMap((event) => of(event, "proposal-feedback")?.feedback ?? []);
+}
 
 /** Everything the objective's state, digest and documents read. */
 export interface ObjectiveRecords {
@@ -487,7 +623,9 @@ export interface ObjectiveRecords {
   /** How the last build ended, and what was decided before it. */
   lastBuild: LastBuild;
   /** The user's approval of the next plan, while it stands. */
-  ahead?: AheadApproval;
+  ahead?: StandingOrder;
+  /** What they want changed in the plan there is, and none that was made since has answered. */
+  wanted?: string[];
 }
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
@@ -496,6 +634,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const decisions = loadDecisions(repo, key);
   const history = journalEvents(repo, key);
   const ahead = aheadOf(history, plan?.proposal);
+  const wanted = wantedBy(history);
   return {
     objective,
     decisions,
@@ -511,6 +650,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     spikes: loadSpikes(repo, key),
     lastBuild: lastBuildOf(history),
     ...(ahead ? { ahead } : {}),
+    ...(wanted.length ? { wanted } : {}),
   };
 }
 /** What the locks of an objective say runs on it, which its state reads beside the records. */
