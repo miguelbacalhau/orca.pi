@@ -40,6 +40,7 @@ import {
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
 import { followCalls, followEntries } from "../../core/shell/api.ts";
+import { HeldResults, type Result } from "../../session/agents/api.ts";
 import {
   draftAsked,
   onDraft,
@@ -56,7 +57,7 @@ import {
   userOrder,
   userSaw,
 } from "../../session/origin/api.ts";
-import { runsOn } from "../../session/spawn/api.ts";
+import { runsOn, spawnedWork } from "../../session/spawn/api.ts";
 import {
   registerRemovalClaim,
   worktrees,
@@ -174,7 +175,6 @@ import {
   researchObjective,
   type SnapshotAgent,
 } from "./objective-research.ts";
-import { HeldResults } from "./objective-results.ts";
 import {
   findObjective,
   holdCheckout,
@@ -310,6 +310,13 @@ const sessionModel = (ctx: ExtensionContext) =>
 
 /** The message that has the conversation decide for a build. */
 const DECISION = "orca:decision";
+
+/** What came of something of an objective's that ran beside the conversation. */
+interface OrcaResult extends Result {
+  key: string;
+  /** It is a question of a build that runs, and no result of anything. */
+  asks?: true;
+}
 
 /**
  * Registers the `/orca` and `/obj` commands and the conversation tools; execution stays
@@ -831,7 +838,7 @@ export default function orcaExtension(
    * `loadContext` for what came of something that ran beside the conversation:
    * in a turn of its own, once the session is idle.
    */
-  const results = new HeldResults((message) =>
+  const results = new HeldResults<OrcaResult>((message) =>
     pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" }),
   );
   const tellResult = (
@@ -1572,7 +1579,16 @@ export default function orcaExtension(
   /** Has the hub know what it would stop with this session, when that changed. */
   const sayBeside = (ctx: ExtensionContext) => {
     if (ended || hostedObjective(pi) === undefined) return;
-    const work = beside().map(({ one, what, starts, kind }) => {
+    const work = [
+      ...beside(),
+      // The session's own, which end with it as the others do.
+      ...spawnedWork().map((one) => ({
+        one,
+        what: `the agent on ${one.title}`,
+        starts: undefined,
+        kind: undefined,
+      })),
+    ].map(({ one, what, starts, kind }) => {
       const id = besideIds.get(one) ?? randomUUID();
       besideIds.set(one, id);
       return {

@@ -644,7 +644,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   beside a caller.
 - `withSnapshot` removes its worktree however its body ends, so leave no evidence only there. Its record
   (`.orca/pi/snapshots/<name>.json`, beside its lock) stays until it is verified gone, and
-  `sweepSnapshots` tries again before each new one. Spikes and snapshots end in `scratch.ts`: only the
+  `sweepSnapshots` tries again before each new one. Spikes, snapshots
+  and spawned agents end in `scratch-checkout.ts` (`core/worktree`): only the
   directory of the recorded identity and its registration are removed, never a prune, nothing that has
   a terminal is signalled, and what works there, or a system that does not say, puts the removal off.
 - Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
@@ -1360,7 +1361,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   `projectFile`: a regular file that resolves inside the worktree. A launch without Read takes
   its prompts verbatim (`verbatimPrompts`), since an `@path` in one attaches that file whatever the
   grants are. Claude Code asks before any change under `.claude`, which no allow rule and no hook
-  answers, so a launch with Edit or Write that is not `exact` runs in the `default` mode with
+  answers, so a launch with Edit or Write runs in the `default` mode with
   `answerPermission` as its `canUseTool`: yes to an edit of a file that `isSkillFile` finds in the
   worktree's `.claude/skills`, no at once to all else, as `dontAsk`, the mode of every other
   launch, says it. Widen neither. The SDK's warning about that callback is held back for the one
@@ -1391,12 +1392,40 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   login least of all: the failure is the harness's, with what Claude Code needs. The agent is the
   session's (`unowned`), whatever scope its turn began in, and in no objective's journal, so a
   room's agents do not list it; its rows draw there (`objectiveRenderers()`).
-- `session/spawn` gives the session's model one agent on a model the user names, in every
-  session that loads the extension: `spawn_agent` runs `agents/spawned.ts` in the session's own
-  directory. The definition's tools, those that read, are the whole grant, and a call only
-  narrows it (`granted`): give it no shell, no tool that edits, no `web`, and never `approve`,
-  since trust is the user's stored decision and no tool call's. It spawns `exact`
-  (`SpawnOptions`), which no other spawn does, and `harness/exact.ts` has its one rule: an
+- `session/spawn` gives the session's model agents for any task, on a model the user can name,
+  in every session that loads the extension: `spawn_agent` runs `agents/spawned.ts` with every
+  tool there is, the web too, and a call only narrows that (`granted`). What the agent may do is
+  its prompt's to say (its task and nothing beside it, nobody's uncommitted work, no commit or
+  push unless told); never pass `approve`, since trust is the user's stored decision and no tool
+  call's. On pi, which has no web tool, it loads `spawn/child.ts` (`SpawnOptions.extension`), the
+  one extension that gives a subagent anything of Orca's: `web_research`, granted only where `claude` is
+  signed in, and the skills of a trusted project. Nothing else of Orca's goes in there,
+  `spawn_agent` least of all.
+  The call returns once the agent is on its way, unless `wait` holds the turn, and what came of
+  it is a message that begins a turn (`Background`), through `HeldResults` (`session/agents`), as
+  what an objective ran beside the conversation is. An answer is owed until its message is in the
+  conversation (`message_start`): one sent that the user took back with their queue is sent
+  again, and what the session's end leaves is an entry of the session's file, which the next
+  start tells. Nothing is ever cut without a file that has all of it (`bounded`), and what an
+  agent had said before it failed or was stopped is told too. The session's end stops them all;
+  `/new`, `/resume` and a fork are refused while `spawnedWork` has any.
+  Nothing begins a turn between the user's enter and their run, in which Pi calls itself idle:
+  `onItsWay` (`core/answers`) says so, and whatever sends a message that begins a turn by itself
+  asks it, as `HeldResults` does. It says so for a minute at most, since nobody tells when a
+  message was taken without a run: one that Pi still prepares by then can be refused.
+  `worktree: true` makes a scratch checkout (`spawn/worktree.ts`) that is removed only when every
+  file in it is as the setup left it, whatever git says of it (`filesOf`): a commit, any other
+  file, a process, or a doubt keeps it, and so does what is in one that was not made whole
+  (`HalfMade`). The agent works in the session's own directory otherwise, and
+  no snapshot is made of what is uncommitted there.
+  What an agent starts is the session's to end: every shell of one writes its pid down
+  (`agentShells` in `core/execution`; on pi through the extension `harness/pi-shells.ts`, on
+  Claude Code through `CLAUDE_ENV_FILE`), and each leads a group, by which what it left is found
+  once it is gone. The runner does that for every launch with a shell, a stage's as any other, and
+  ends it all with the launch. Only `spawn_agent` hands in a list of its own
+  (`SpawnOptions.shells`), since what an agent that answered left running may go on until the quit.
+  Never look for it by the directory it runs in, which is the user's.
+  It spawns `exact` (`SpawnOptions`), which no other spawn does, and `harness/exact.ts` has its one rule: an
   exact launch runs the model it was asked for or fails. So an adapter starts none that it
   cannot pin (no model; on pi, no `provider`, with which pi looks the whole name up there
   alone) and holds every reply of the main conversation to the model (`sameModel`), stopping
@@ -1405,10 +1434,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   the name. The rule reaches as far as the harness reports who answered: pi does not for every
   provider client (the OpenAI Responses ones), which the README says and nothing works around.
   On `claude` an answer also needs a reply of its turn that the model was seen to write. An
-  exact pi launch starts `--offline`, so that pi installs no package the project names. The
-  `claude` adapter offers an exact launch its grants and nothing beside them, no `Skill` and
-  no `Yield`, and runs none of the project's hooks (`disableAllHooks`), while the project's
-  settings still load for their deny rules. What a call names is judged by what
+  exact launch without a shell and without a tool that edits (`bare`) changes nothing, so nothing
+  of the project's runs for it: on pi it starts `--offline --no-skills`, so that pi installs no package the
+  project names, and on `claude` it has its grants and nothing beside them, no `Skill` and no
+  `Yield`, and none of the project's hooks (`disableAllHooks`), while the project's settings still
+  load for their deny rules. One that writes has what any stage that writes has. What a call names is judged by what
   `session/agents` offers, and the rest is the default row's (`chosen` in `choice.ts`, the one
   place for it, for every tool that takes a model): what is not offered is refused with some that are, a model nobody named
   included, which is taken as the whole name it is and never looked up by its id, and none is
@@ -1424,11 +1454,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   arguments. Of a call that gave no answer it is `asked`, the model asked for, since nothing
   says that it ran, and the opened row adds `more`, what the harness said, never the text
   for the model. On a rejected reply pi's normalized message names the model that answered.
-- A tool that runs one agent and holds its turn for the answer, as `web_research` and
-  `spawn_agent` do, takes its call from `agentCalls` (`call.ts` of `session/agents`) before it
+- A tool that runs an agent for the session's model, as `web_research` and `spawn_agent` do, takes its call from `agentCalls` (`call.ts` of `session/agents`) before it
   awaits anything, runs its setup through `during` and its agent through `run`, and wires
   `endCallsWithSession`: so the call's signal, its time limit, the session's end and a quit
-  each end it wherever it is, and no agent is launched after. An agent that failed as it was
+  each end it wherever it is, and no agent is launched after. One whose turn goes on without it
+  is `detach`ed from the turn's signal. An agent that failed as it was
   stopped is the runner's word that it may still run: `run` returns that, never the
   cancellation. It is `unowned`, in no journal,
   and its row (`agentRow`) draws in a room (`objectiveRenderers()`). The row is titled by the

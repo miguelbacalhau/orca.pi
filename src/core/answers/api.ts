@@ -51,6 +51,7 @@ export function showQuestion(
   sent.length = 0;
   handed = undefined;
   arrived.length = 0;
+  entered = 0;
 }
 
 /**
@@ -136,6 +137,29 @@ function take<T extends Sent>(
   return { found: true, ...(agree ? { question: first.question } : {}) };
 }
 
+/**
+ * How long a message of the user's is waited for once they sent it. Whatever
+ * takes one so that no run comes of it, a handler of its own or a provider
+ * without a login, tells nobody.
+ */
+const ON_ITS_WAY_MS = 60_000;
+/** When the user last sent something that is to begin a run, until one has begun. */
+let entered = 0;
+const enter = (text: string) => {
+  // A command is Pi's to run, and a shell line: no run comes of the words.
+  if (!/^\s*[/!]/.test(text)) entered = Date.now();
+};
+/**
+ * Whether a message of the user's is on its way to the model: Pi calls itself
+ * idle until its run begins, and refuses the message where another run began
+ * before that.
+ */
+export const onItsWay = (): boolean => Date.now() - entered < ON_ITS_WAY_MS;
+/** A message of the user's is in the conversation, or a run is over. */
+export function wentIn(): void {
+  entered = 0;
+}
+
 /** What the user sent and Pi has not handed on yet, oldest first. */
 const sent: Sent[] = [];
 
@@ -144,7 +168,9 @@ const sent: Sent[] = [];
  * them, or with none. Right before it is given to Pi.
  */
 export function sentWith(text: string, question: string | undefined): void {
-  if (text.trim() !== "") keep(sent, { text: text.trim(), question });
+  if (text.trim() === "") return;
+  keep(sent, { text: text.trim(), question });
+  enter(text);
 }
 
 /** What a hub handed on for the user, in a session it hosts. */
@@ -189,11 +215,15 @@ const arrived: (Sent & {
 /**
  * Notes that `text` reaches Pi as a message, from `source`. A client's prompt
  * over RPC that nobody handed on was sent with what the chat shows now, and
- * what an extension sends as the user's with nothing.
+ * what an extension sends as the user's with nothing. One that begins with a
+ * NUL, which no keyboard types, is a request that an extension takes for
+ * itself, as the hub's are: no message of the user's.
  */
 export function arrive(text: string, source: string): void {
   // Words are what it is found by again: without any it has no question.
-  if (text.trim() === "") return;
+  if (text.trim() === "" || text.startsWith("\0")) return;
+  // Whatever its first letter is: this one goes to the model.
+  if (source !== "extension") entered = Date.now();
   const question =
     source === "extension"
       ? undefined

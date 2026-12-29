@@ -1,6 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { expect, it, vi } from "vitest";
-import { HeldResults } from "../../../src/workflows/orca/objective-results.ts";
+import { afterEach, expect, it, vi } from "vitest";
+import { arrive, wentIn } from "../../../src/core/answers/api.ts";
+import { HeldResults } from "../../../src/session/agents/results.ts";
+
+afterEach(wentIn);
 
 const session = () => {
   const state = { idle: true };
@@ -12,7 +15,7 @@ const session = () => {
   });
   const results = new HeldResults(send);
   const add = (content: string, message = async () => said(content)) =>
-    results.add({ ctx, key: "a", message, failed });
+    results.add({ ctx, message, failed });
   const told = () => send.mock.calls.map(([{ content }]) => content);
   return { state, results, send, failed, add, told };
 };
@@ -97,4 +100,29 @@ it("says what could not be told and goes on, and tells nothing once cleared", as
   made();
   await looks();
   expect(s.told()).toEqual(["next"]);
+});
+
+it("never comes between what the user sent and its run, though Pi is idle until that begins", async () => {
+  const s = session();
+  s.add("one", async () => {
+    // Sent while this one was being worded.
+    if (s.told().length === 0) arrive("go", "interactive");
+    return said("one");
+  });
+  await looks();
+  await looks();
+  expect(s.told()).toEqual([]);
+  s.state.idle = false;
+  wentIn();
+  await looks();
+  expect(s.told()).toEqual([]);
+  s.state.idle = true;
+  s.results.clear();
+  arrive("again", "interactive");
+  s.add("two");
+  await looks();
+  expect(s.told()).toEqual([]);
+  wentIn();
+  await looks();
+  expect(s.told()).toEqual(["two"]);
 });

@@ -34,7 +34,13 @@ import {
   prActPresentation,
   prPresentation,
 } from "../../session/github/api.ts";
-import { SPAWN_AGENT, spawnPresentation } from "../../session/spawn/api.ts";
+import {
+  registerSpawnedAnswer,
+  SPAWN_AGENT,
+  SPAWNED_AGENTS,
+  spawnedPresentation,
+  spawnPresentation,
+} from "../../session/spawn/api.ts";
 import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
 import {
   GIT,
@@ -515,6 +521,7 @@ export function objectiveRenderers(): ConversationRenderers {
       registerMentionsRenderer(registry);
       registerRulesRenderer(registry);
       registerNotices(registry, AGENTS_NOTICE, AGENTS);
+      registerSpawnedAnswer(registry);
       registerNotices(registry, GITHUB_NOTICE, GIT);
       registerNotices(registry, WORKTREE_NOTICE, GIT);
       registerRenderers(registry);
@@ -542,6 +549,7 @@ export function objectiveRenderers(): ConversationRenderers {
       ),
       [WEB_RESEARCH]: webPresentation(),
       [SPAWN_AGENT]: spawnPresentation(),
+      [SPAWNED_AGENTS]: spawnedPresentation(),
       [HEALTH_TOOL]: healthPresentation(),
       ...Object.fromEntries(
         (Object.keys(HEALTH_TOOLS) as HealthTool[]).map((name) => [

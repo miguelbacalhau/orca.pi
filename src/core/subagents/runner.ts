@@ -125,6 +125,7 @@ interface Ending {
   exitCode: number | null;
   error?: string;
   outage?: OutageKind;
+  cut?: true;
   validated?: { value: unknown };
   /** The harness's own totals, which win over the stream's counts. */
   totals?: TokenUsage;
@@ -354,6 +355,7 @@ function createLaunch(
       exitCode,
       ...(errorMessage !== undefined ? { errorMessage } : {}),
       ...(ending.outage ? { outage: ending.outage } : {}),
+      ...(ending.cut ? { cut: true as const } : {}),
       ...reason,
       ...(usage === undefined ? {} : { usage }),
       ...(ending.validated ?? {}),
@@ -429,6 +431,7 @@ function createLaunch(
       : { provider: opts.provider }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(opts.exact === true ? { exact: true } : {}),
+    ...(opts.extension === undefined ? {} : { extension: opts.extension }),
     ...(opts.shells === undefined ? {} : { shells: opts.shells }),
     ...(tools === undefined ? {} : { tools }),
     ...(opts.web === true ? { web: true } : {}),
@@ -625,6 +628,7 @@ export function runSubagent(
         ...verdict,
         output,
         exitCode,
+        ...(outcome?.cut ? { cut: true as const } : {}),
         ...(outcome?.tokens === undefined ? {} : { totals: outcome.tokens }),
       });
     } catch (error) {

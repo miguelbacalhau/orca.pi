@@ -53,7 +53,10 @@ export interface WebDetails {
 }
 
 /** What a test stands in for; each defaults to the real thing. */
-export type WebDeps = CallDeps;
+export interface WebDeps extends CallDeps {
+  /** How long the agent may take before it is stopped. */
+  timeLimitMs: number;
+}
 
 /**
  * What Claude Code needs, after any failure of its own: one that is not on
@@ -126,7 +129,7 @@ export function webResearch(
   tool: ToolDefinition<typeof parameters, WebDetails>;
   calls: Pick<ReturnType<typeof agentCalls>, "stop" | "open">;
 } {
-  const deps = { ...callDeps(TIME_LIMIT_MS), ...overrides };
+  const deps = { ...callDeps(), timeLimitMs: TIME_LIMIT_MS, ...overrides };
   const calls = agentCalls();
 
   async function ask(

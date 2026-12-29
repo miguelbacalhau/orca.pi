@@ -836,6 +836,20 @@ describe("runSubagent lifecycle", () => {
     },
   );
 
+  it("completes with a part where the final reply reached the most its model may write, and says so", async () => {
+    const { handle, child } = await run();
+    const reply = JSON.parse(assistantEvent("The first half"));
+    reply.message.stopReason = "length";
+    child.emitStdout(`${JSON.stringify(reply)}\n`);
+    child.emitClose(0);
+    await expect(handle.wait()).resolves.toEqual({
+      status: "completed",
+      output: "The first half",
+      exitCode: 0,
+      cut: true,
+    });
+  });
+
   it("completes when a retry supersedes an errored reply", async () => {
     const { handle, child } = await run();
 

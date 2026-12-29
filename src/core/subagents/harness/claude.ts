@@ -32,7 +32,7 @@ import {
   readProjectMcp,
   worktreeDirectories,
 } from "./claude-project.ts";
-import { exactModel, ranAnother, sameModel } from "./exact.ts";
+import { bare, exactModel, ranAnother, sameModel } from "./exact.ts";
 import {
   type HostedProcess,
   LaunchCancelled,
@@ -645,6 +645,19 @@ export function prepareClaude(
   return claudeRuntime(deps).prepare(host, signal);
 }
 
+/** The words of an assistant `message` of the agent's own, none of a helper's of Claude Code's. */
+function textOf(message: Record<string, unknown>): string {
+  const content = isObject(message.message) ? message.message.content : [];
+  if (message.parent_tool_use_id || !Array.isArray(content)) return "";
+  return content
+    .flatMap((part) =>
+      isObject(part) && part.type === "text" && typeof part.text === "string"
+        ? [part.text]
+        : [],
+    )
+    .join("\n");
+}
+
 /** Starts the `claude` the SDK asks for on `host`, as its `SpawnedProcess`. */
 export function spawnClaude(
   host: ProcessHost,
@@ -778,10 +791,13 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       );
     const held = request.exact ? exactModel(request, "claude") : undefined;
     const granted = claudeTools(request.tools);
-    // An exact launch has its grants and nothing beside them: Yield only
-    // waits for background work, which an agent without a shell has none of.
-    const optional = request.exact
-      ? []
+    // One that is exact and only reads has its grants and nothing beside them:
+    // Yield only waits for background work, which it has none of.
+    const only = bare(request);
+    const optional = only
+      ? request.web === true
+        ? WEB_TOOLS
+        : []
       : optionalTools(granted, request.web === true);
     const offered = [...granted, ...optional];
     const schema = request.schema;
@@ -812,9 +828,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     const servers = serverNames.map(serverKey);
     // Isolated, only the project's own skills are listed to the model. The
     // Skill tool exists only when `tools` names it.
-    // An exact launch is listed none and has no Skill tool: a skill is the
-    // repository's way to have an agent do more than it was asked.
-    const skills = request.exact
+    // One that is exact and only reads is listed none and has no Skill tool: a
+    // skill is the repository's way to have an agent do more than it was asked.
+    const skills = only
       ? []
       : request.isolated
         ? projectSkills(request.cwd)
@@ -847,7 +863,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       abortController: controller,
       // Denies every call nothing pre-approved: there is nobody to ask. A
       // stage that edits has the same said by the adapter, but for a skill.
-      ...(granted.some((tool) => EDITING.has(tool)) && !request.exact
+      ...(granted.some((tool) => EDITING.has(tool))
         ? { permissionMode: "default", canUseTool: answerPermission(root) }
         : { permissionMode: "dontAsk" }),
       // Explicit: unset beside a custom spawn, the settings go on argv.
@@ -871,11 +887,13 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         // Empty hides it: what a commit's message ends with is the
         // repository's to say, and Claude Code would have it name Claude.
         attribution: { commit: "", pr: "" },
-        // An exact launch only reads, and a project's hook is a command:
-        // none runs, nor its status line. The project's settings still
-        // load, since its deny rules are among them. No fallback either,
-        // as far as a setting says it: each reply is held to the model.
-        ...(request.exact ? { disableAllHooks: true, fallbackModel: [] } : {}),
+        // A project's hook is a command: none runs for an exact launch that
+        // only reads, nor its status line. The project's settings still
+        // load, since its deny rules are among them.
+        ...(only ? { disableAllHooks: true } : {}),
+        // Each reply is held to the model: no fallback, as far as a setting
+        // says it.
+        ...(request.exact ? { fallbackModel: [] } : {}),
         ...(request.isolated
           ? {
               syncClaudeAiSkills: false,
@@ -991,6 +1009,8 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     let gone: HarnessExit | undefined;
     /** An exact launch's turn had a reply that the model it is held to wrote. */
     let replied = false;
+    /** What the turn's last reply with words said: all there is of one that is cut off. */
+    let partial = "";
 
     function settle(outcome: HarnessOutcome): void {
       const resolve = settleTurn;
@@ -1017,6 +1037,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           ok: true,
           output,
           exitCode: null,
+          ...(result.stop_reason === "max_tokens"
+            ? { cut: true as const }
+            : {}),
           ...reported,
           ...(schema === undefined
             ? {}
@@ -1037,7 +1060,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       const kind = outage.of(result);
       return {
         ok: false,
-        output,
+        output: output || partial,
         exitCode: null,
         error:
           subtype === "success"
@@ -1070,10 +1093,15 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         );
         if (mismatch !== undefined) fail(mismatch);
       } else if (message.type === "assistant") {
-        if (held === undefined) return;
-        const wrong = anotherModel(held, message);
-        if (wrong) fail(wrong);
-        else {
+        const wrong = held && anotherModel(held, message);
+        if (wrong) {
+          fail(wrong);
+          return;
+        }
+        // One that Claude Code made up says why there is none.
+        if (replyModel(message) !== SYNTHETIC)
+          partial = textOf(message) || partial;
+        if (held !== undefined) {
           const by = replyModel(message);
           replied ||= by !== undefined && by !== SYNTHETIC;
         }
@@ -1172,7 +1200,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           : errorText(streamFailure.error));
       return {
         ok: false,
-        output: "",
+        output: fatal === undefined ? partial : "",
         exitCode: gone?.exitCode ?? null,
         ...(error === undefined ? {} : { error }),
       };
@@ -1204,6 +1232,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           });
         return new Promise<HarnessOutcome>((resolve) => {
           settleTurn = resolve;
+          partial = "";
           outage.turn();
           input.push(prompt);
         });

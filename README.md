@@ -381,29 +381,36 @@ In the chat a call is a `Web` row with a title the model gives it, what the agen
 runs, and then how many pages the answer links and how long it took. Opened, it has the question and the start of the
 answer.
 
-### An agent on a model you name
+### Agents for any task, on any model
 
-Say "have gpt-5.5 look at this" or "ask Opus for a second opinion", and the session's model
-starts one agent for it with `spawn_agent`: in the hub, in an objective's session and in a plain
-Pi alike. The agent gets a task, reads the repository the session is in, and answers once. Only
-its answer comes back; what it read stays in its own transcript, which the
-[agents view](#live-agents-on-a) of that session shows like any other. An objective's room does
-not list it, as with web research: it belongs to no objective. The model may also start one by
-itself where an independent read is worth a model run.
+Say "look up how others do this", "have gpt-5.5 investigate that bug", "try it three ways" or
+"ask Opus for a second opinion", and the session's model starts an agent for it with
+`spawn_agent`: in the hub, in an objective's session and in a plain Pi alike, and as many as there
+are tasks. They work in the background and you go on talking. Each answer comes into the chat
+when it is there, and the model tells you what came of it. It may also start one by itself where
+a piece of work can go on beside the conversation.
 
-- **It only reads.** The agent has `read`, `grep`, `find` and `ls`, and a call can only take
-  some of those away: no shell, no tool that changes a file, no web, no MCP server, no skill of
-  Claude Code's, whatever the task or a file says. On Claude Code `find` and `ls` are one
-  tool, so leaving out only one of them changes nothing there. No hook of
-  `.claude/settings.json` runs for it, and on pi no package the project names is installed.
-  Pi's own startup still does what it does in any `pi` started there: it may run the
-  `npmCommand` of the project's settings to look for a package, and renames a legacy
-  `.pi/commands` to `.pi/prompts`. What the agent may read differs. On Claude Code the
-  repository's deny rules hold. On pi nothing applies them: the agent can read any file your
-  account can, a `.env` included, and what it reads goes to that model's provider.
+- **It can do what a task needs**: read and change files, run commands and use the web. The model
+  can take some of that away, as for an agent that must change nothing. The agent is told to do
+  its task and nothing beside it: to leave what is uncommitted alone, to commit and push nothing
+  unless the task says so, and to keep out of other worktrees. Those are instructions, not a
+  sandbox: it can do what you can do in a terminal.
+- **Where it works.** In the session's directory, beside you, or in a scratch worktree of its
+  own, which the model asks for when something is built or several agents change files. That one
+  is made at the commit your directory is on, beside the other worktrees (in an ordinary
+  checkout, with Orca's recordings), and set up by `.orca/setup` without secrets. It has nothing of
+  what is uncommitted in yours. It goes with the agent when every file in it is as the setup left
+  it, those that git ignores too; else it is kept, and the answer says where it is.
 - **It knows only the task.** It sees nothing of the conversation, so the model is told to give
   it one that is complete in itself. It reads the repository's instructions as any agent does,
-  and on pi also the `AGENTS.md`, the system prompt and the skills of your own agent directory.
+  and on pi also the `AGENTS.md` and the system prompt of your own agent directory.
+  One that has a shell or can edit gets the project's skills, and on Claude Code its hooks and
+  MCP servers, as the agents of a build do; on pi your own skills too, and the project's only once
+  you trust it. One that only reads gets none of them. On
+  Claude Code the repository's deny rules hold. On pi nothing applies them: the agent can read
+  any file your account can, a `.env` included, and what it reads goes to that model's provider.
+- **The web on pi** is [`web_research`](#web-research), which runs on Claude Code. Where that is
+  not signed in, an agent on pi goes without the web and the answer says so.
 - **The model, the harness and the thinking level** are what you named, and else what the
   default row of `/orca config` comes to. A model says its harness by itself:
   `claude-opus-5-6` runs on Claude Code, `openai/gpt-5.5` on pi, and an id that one provider
@@ -419,25 +426,38 @@ itself where an independent read is worth a model run.
   gives no answer. An added snapshot date or a gateway's route in the reported name is the
   same model; any other name is another, so a server that reports its models under names of
   its own cannot be asked this way.
-- **The model waits for it**, as for a shell command, fifteen minutes at most from the call.
-  You can type meanwhile, and `/abort` stops it, as the session's end does; no agent starts
-  after either, though a git lookup that was under way may still finish. Calls of one reply
-  run side by side, so two models can read the same thing at once, unless a tool of that
-  reply has to run alone, as those that write an objective do.
-- **Its answer is data.** It is cut at 16000 characters and reaches the model marked as data,
-  not instructions, with the model that wrote it.
+- **It takes the time its task takes**, unless you or the model name a limit in minutes. Ask what
+  runs, or say to stop one: the model does both (`spawned_agents`), and you hear what a stopped
+  one had said by then. What it started and left running, as a server, goes on when it answered, and
+  the answer names it; it ends when you quit Pi, and at once when the agent was stopped, failed or
+  had a worktree of its own. `/abort` ends the turn, not the agents. `/new`, `/resume` and a fork are refused
+  while any runs, and name them. `/reload` and quitting stop them; what they had said by then is told
+  after the reload, or when you open that session again.
+- **For a short question** the model can wait for the answer instead, as for a shell command.
+  `/abort` then stops that agent.
+- **Its answer is data**, marked so for the model, with the model that wrote it. One over 16000
+  characters reaches the model as its start and the file that has all of it, beside the
+  agent's recording. One that ended at the most its model may write in a reply is given as a part.
+- **It never comes before you.** An answer waits for a moment in which no turn runs and nothing you
+  sent is on its way to the model, for up to a minute after you sent it. Where Pi takes longer
+  than that to begin with your message, as when another extension holds it back, an answer may
+  begin first, and Pi then refuses your message with an error.
 
 Known limits: on pi a fallback is caught where pi reports the model that answered, and some of
 its provider clients do not, so an Azure deployment that you pointed at another model answers
 under the name you asked for. On Claude Code, a command the repository's settings name for
 signing in (`apiKeyHelper` and the like) is Claude Code's own to run, as in any `claude`
-started there. An agent on pi starts offline: a search tool that pi has not downloaded yet is
-not fetched for it.
+started there. One that only reads
+starts offline on pi: a search tool that pi has not downloaded yet is not fetched for it. A process
+that moved itself out of the group its shell gave it, as a daemon does on purpose, is not found as
+the agent's, and outlives it.
 
 In the chat a call is an `Agent` row with a title the model gives it, then the model that really
-runs with what the agent does, and once it answered how long it took. Opened, it has the start of
-the task and of the answer; all of it is in the agent's log on `a`. A call that came to nothing says why, with the model it was asked for,
-and opened what its harness said.
+runs, and a second row when the answer came, with how long it took. Opened, they have the start of
+the task and of the answer; all of it is in the agent's log on `a`, the
+[agents view](#live-agents-on-a) of that session. An objective's room does not list it there, as with web
+research: it belongs to no objective. A call that came to nothing says why, with the model it was
+asked for, and opened what its harness said.
 
 ### Claude Code's skills
 
@@ -616,7 +636,7 @@ Click a row to open it, or press `ctrl+o` for all of them: the same line, with t
   Opened, it has each in order, whole and with what it printed or changed.
 - `File` is what you mentioned with `@`, `Skill` a skill the model loads or `/skill:name` hands it,
   and `Rule` a path-scoped rule of `.claude/rules/`, when a matching file brings it in.
-- `Agent` and `Web` are the model's [agents](#an-agent-on-a-model-you-name) and
+- `Agent` and `Web` are the model's [agents](#agents-for-any-task-on-any-model) and
   [web research](#web-research). In an objective's chat `Agent` also says when a subagent of its
   session fails and no workflow owns it, unless its spawner reports the failure itself; in the hub
   that is a [notification](#notifications-on-n). `/git commit` and `/git pr create` report a failed

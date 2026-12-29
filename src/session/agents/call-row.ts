@@ -6,7 +6,7 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { plainText, wordsCapped } from "../../core/layout/api.ts";
-import { Lines, type RowSource } from "../../core/notice/api.ts";
+import { ChatRow, Lines, type RowSource } from "../../core/notice/api.ts";
 import { type Call, callRenderers } from "../../core/shell/api.ts";
 import { AGENT_COLOR } from "../../core/theme/api.ts";
 import { elapsed } from "./notice.ts";
@@ -127,6 +127,43 @@ function remedyOf({ failed = "", more = "", remedy }: Ending): string {
     )
     ? `to sign in, ${signIn}`
     : "";
+}
+
+/**
+ * The row of an answer that came in a message of its own, after its call:
+ * as its call's row, with the start of the answer once it is opened.
+ */
+export function answerRow(
+  name: string,
+  { title, tookMs, ...end }: Ending & { title: string; tookMs?: number },
+  theme: Theme,
+  opened: boolean,
+  pad?: number,
+): ChatRow {
+  const reason = spokenReason(end.failed ?? "", true);
+  const under = (end.failed ? end.more : end.answer) ?? "";
+  return new ChatRow(
+    theme,
+    { name, color: AGENT_COLOR },
+    {
+      row: {
+        text: titleOf(title, "") || "A task",
+        ...(end.failed ? { mark: "failed" as const } : {}),
+        details: [
+          reason,
+          flat(end.outcome),
+          flat(opened ? (end.runs ?? end.model) : end.model),
+          tookMs === undefined ? "" : elapsed(tookMs),
+        ].filter(Boolean),
+      },
+      opened,
+      body:
+        opened && under.trim()
+          ? [new Lines(startOf(under, ANSWER, theme))]
+          : [],
+    },
+    pad,
+  );
 }
 
 /** How the calls of such a tool draw. Everything from outside is drawn as plain text. */

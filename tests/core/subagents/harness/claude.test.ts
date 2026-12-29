@@ -113,7 +113,10 @@ const never = new Promise<unknown>(() => {});
 
 interface Script {
   /** The messages one turn yields, given its prompt and its number from 1. */
-  turn?(prompt: string, n: number): unknown[] | Promise<unknown[]>;
+  turn?(
+    prompt: string,
+    n: number,
+  ): unknown[] | Promise<unknown[]> | AsyncIterable<unknown>;
   initialization?: unknown;
   /** Have the query start a process through the adapter's spawn. */
   spawn?: Partial<ClaudeSpawnOptions> | true;
@@ -188,8 +191,16 @@ function fakeSdk(script: Script = {}) {
             Promise.resolve(script.turn?.(text, n) ?? [success()]),
             aborted,
           ]);
-          for (const message of out) yield message;
-          const last = out.at(-1) as { subtype?: string } | undefined;
+          let last: { subtype?: string } | undefined;
+          const messages = (async function* () {
+            yield* out;
+          })();
+          for (;;) {
+            const one = await Promise.race([messages.next(), aborted]);
+            if (one.done) break;
+            last = one.value as typeof last;
+            yield one.value;
+          }
           if (script.throwAfterErrorResult && last?.subtype !== "success")
             throw new Error("Claude Code returned an error result");
           if (script.throwAfterSuccess && last?.subtype === "success")
@@ -545,6 +556,48 @@ describe("the claude adapter's launch options", () => {
     },
   );
 
+  it("gives an exact launch that writes what any that writes has, but no other model", async () => {
+    const cwd = worktree({
+      ".claude/skills/audit/SKILL.md": "---\nname: audit\n---\n",
+      ".mcp.json": JSON.stringify({ mcpServers: { db: { command: "db" } } }),
+    });
+    const optionsOf = async (overrides: object) => {
+      const { adapter, seen } = harness();
+      const session = await adapter.launch?.(
+        launchOf(cwd, {
+          tools: WRITE,
+          model: "claude-haiku-5-5",
+          ...overrides,
+        }),
+        context(cwd).context,
+      );
+      await session?.close();
+      return seen.options ?? {};
+    };
+    const exact = await optionsOf({ exact: true });
+    const other = await optionsOf({});
+    for (const same of ["tools", "allowedTools", "skills", "mcpServers"])
+      expect(exact[same as "tools"]).toEqual(other[same as "tools"]);
+    expect(exact.settings).toMatchObject({ fallbackModel: [] });
+    expect(exact.settings).not.toHaveProperty("disableAllHooks");
+  });
+
+  it("gives an exact launch that only reads the web when it is granted", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness();
+    const session = await adapter.launch?.(
+      launchOf(cwd, {
+        tools: ["read"],
+        web: true,
+        exact: true,
+        model: "claude-haiku-5-5",
+      }),
+      context(cwd).context,
+    );
+    expect(seen.options?.tools).toEqual(["Read", "WebSearch", "WebFetch"]);
+    await session?.close();
+  });
+
   const assistant = (model: unknown, extra: object = {}) => ({
     type: "assistant",
     parent_tool_use_id: null,
@@ -755,11 +808,17 @@ describe("the claude adapter's launch options", () => {
         decisionClassification: "config",
       });
     }
-    for (const overrides of [
-      { tools: READ },
-      { tools: [...READ, "bash"] },
-      { tools: WRITE, exact: true, model: "claude-haiku-5-5" },
-    ]) {
+    // Exact is about its model: one that edits is asked for as any is.
+    expect(
+      (
+        await optionsOf({
+          tools: WRITE,
+          exact: true,
+          model: "claude-haiku-5-5",
+        })
+      ).permissionMode,
+    ).toBe("default");
+    for (const overrides of [{ tools: READ }, { tools: [...READ, "bash"] }]) {
       const options = await optionsOf(overrides);
       expect(options.permissionMode).toBe("dontAsk");
       expect(options).not.toHaveProperty("canUseTool");
@@ -1720,6 +1779,62 @@ describe("a claude session", () => {
     expect(seen.interrupts).toBe(1);
     expect(sdkAborted(seen.options)).toBe(true);
     await session.exited;
+  });
+
+  it.each(["cancelled", "failed"])(
+    "gives what the agent had said last when its turn is %s, and nothing of its helpers or of Claude Code's own",
+    async (how) => {
+      const cwd = worktree();
+      const said = (text: string, extra = {}, model = "claude-haiku-5-5") => ({
+        type: "assistant",
+        message: { model, content: [{ type: "text", text }] },
+        ...extra,
+      });
+      const { context: ctx, abort, events } = context(cwd);
+      const { adapter } = harness({
+        async *turn() {
+          yield said("First.");
+          yield said("FINDING");
+          yield said("A helper's.", { parent_tool_use_id: "t1" });
+          yield said("API Error", {}, "<synthetic>");
+          if (how === "failed")
+            yield {
+              type: "result",
+              subtype: "error_during_execution",
+              is_error: true,
+              errors: ["broke"],
+            };
+          else await new Promise(() => {});
+        },
+      });
+      const session = await adapter.launch?.(launchOf(cwd), ctx);
+      if (!session) throw new Error("no session");
+      const running = session.send("long");
+      await vi.waitFor(() =>
+        expect(JSON.stringify(events)).toContain("FINDING"),
+      );
+      if (how === "cancelled") {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        abort.abort();
+      }
+      await expect(running).resolves.toMatchObject({
+        ok: false,
+        output: "FINDING",
+      });
+      abort.abort();
+      await session.exited;
+    },
+  );
+
+  it("says of an answer that reached the most its model may write that it is cut", async () => {
+    const cut = async (extra = {}) => {
+      const cwd = worktree();
+      const { adapter } = harness({ turn: () => [success(extra)] });
+      const run = { ...launchOf(cwd), prompt: "go" };
+      return (await adapter.run(run, context(cwd).context)).cut;
+    };
+    expect(await cut({ stop_reason: "max_tokens" })).toBe(true);
+    expect(await cut({ stop_reason: "end_turn" })).toBeUndefined();
   });
 
   it("has every shell write itself down where the launch says, after the user's own file for that", async () => {

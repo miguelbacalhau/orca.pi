@@ -1,7 +1,7 @@
 /**
- * What a tool that runs one agent and holds its turn for the answer shares:
- * the wait, with everything that may end it early. How its row draws is in
- * `call-row.ts`.
+ * What a tool that runs one agent shares: the wait for its answer, with
+ * everything that may end it early, whether the turn is held for it or not
+ * (`detach`). How its row draws is in `call-row.ts`.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -34,15 +34,13 @@ export interface CallDeps {
     id: string,
     tell: (activity: string) => void,
   ): () => void;
-  /** How long the agent may take before it is stopped. */
-  timeLimitMs: number;
 }
 
 /**
  * The real thing: a spawn, and the agent's live transcript, told only when
  * it says another thing.
  */
-export function callDeps(timeLimitMs: number): CallDeps {
+export function callDeps(): CallDeps {
   return {
     spawn: (parent, definition, opts) => spawnAgent(parent, definition, opts),
     follow(sessionId, id, tell) {
@@ -56,7 +54,6 @@ export function callDeps(timeLimitMs: number): CallDeps {
         tell(now);
       });
     },
-    timeLimitMs,
   };
 }
 
@@ -64,17 +61,22 @@ export function callDeps(timeLimitMs: number): CallDeps {
 export interface CallStart {
   /** The call's own signal: its abort ends the call. */
   signal: AbortSignal | undefined;
-  /** How long the whole call may take, its setup included. */
-  timeLimitMs: number;
+  /** How long the whole call may take, its setup included; no limit without. */
+  timeLimitMs?: number | undefined;
   /** Why no answer came of a call that was ended, `late` when by its limit. */
   ended(late: boolean): string;
 }
 
 /** What a call that was ended rejects with: `CallStart.ended`'s words. */
-export class CallEnded extends Error {}
+export class CallEnded extends Error {
+  /** What its agent had said by then, if it ran. */
+  said = "";
+}
 
 /** One call, from before its first wait to its answer. */
 export interface AgentCall {
+  /** Aborted once the call ended early, for setup that is to end in order. */
+  signal: AbortSignal;
   /**
    * What `work` of the call's setup comes to, or a rejection as soon as the
    * call ended: a lookup that stalls holds no turn past its abort, its
@@ -96,12 +98,16 @@ export interface AgentCall {
       tell(activity: string): void;
     },
   ): Promise<SubagentResult>;
+  /** Ends it as its signal does: its agent is stopped. */
+  end(): void;
+  /** Its turn goes on without it: the turn's end stops it no more. */
+  detach(): void;
   /** The call is over, however it went: nothing of it is tracked any longer. */
   close(): void;
 }
 
 /**
- * The calls of a tool that wait for an agent each. A call is tracked from
+ * The calls of a tool that run an agent each. A call is tracked from
  * `begin`, before anything is awaited, so whatever ends it, its signal, its
  * time limit or `stop`, ends it wherever it is: nothing is launched after
  * that, and an agent that runs is killed, which settles it as aborted.
@@ -122,12 +128,16 @@ export function agentCalls(): {
       /** Set once the call ended early: whether by its limit. */
       let over: { late: boolean } | undefined;
       let handle: SubagentHandle | undefined;
+      const aborter = new AbortController();
       const ended = Promise.withResolvers<never>();
       ended.promise.catch(() => {});
+      let why: CallEnded | undefined;
       const end = (late: boolean): void => {
         if (over !== undefined) return;
         over = { late };
-        ended.reject(new CallEnded(start.ended(late)));
+        why = new CallEnded(start.ended(late));
+        aborter.abort();
+        ended.reject(why);
         handle?.kill();
       };
       const cancel = () => end(false);
@@ -137,10 +147,15 @@ export function agentCalls(): {
         gone: NONE,
       };
       calls.add(call);
-      const timer = setTimeout(() => end(true), start.timeLimitMs);
+      const timer =
+        start.timeLimitMs === undefined
+          ? undefined
+          : setTimeout(() => end(true), start.timeLimitMs);
+      const detach = () => start.signal?.removeEventListener("abort", cancel);
       start.signal?.addEventListener("abort", cancel, { once: true });
       if (stopped || start.signal?.aborted) cancel();
       return {
+        signal: aborter.signal,
         during(work) {
           if (over !== undefined) return ended.promise;
           const begun = work();
@@ -162,6 +177,7 @@ export function agentCalls(): {
             const result = await settled;
             // Whoever else killed it cancelled it.
             if (result.status === "aborted") end(false);
+            if (why) why.said = result.output.trim();
             return over === undefined || result.status === "failed"
               ? result
               : await ended.promise;
@@ -169,9 +185,11 @@ export function agentCalls(): {
             unfollow();
           }
         },
+        end: cancel,
+        detach,
         close() {
           clearTimeout(timer);
-          start.signal?.removeEventListener("abort", cancel);
+          detach();
           calls.delete(call);
         },
       };

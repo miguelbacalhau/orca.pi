@@ -92,6 +92,8 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       // The answers' first: mentions rewrites what is sent.
       ["on", "input"],
+      ["on", "message_start"],
+      ["on", "agent_settled"],
       ["on", "before_agent_start"],
       ["on", "input"],
       ["on", "before_agent_start"],
@@ -165,7 +167,16 @@ describe("orca.pi extension root entry", () => {
       ["registerTool", "web_research"],
       ["on", "session_start"],
       ["on", "session_shutdown"],
+      // Its answers', and what the session's end would stop.
+      ["on", "message_start"],
+      ["on", "agent_settled"],
+      ["on", "session_before_switch"],
+      ["on", "session_before_fork"],
+      ["on", "session_start"],
+      ["on", "resources_discover"],
       ["registerTool", "spawn_agent"],
+      ["registerTool", "spawned_agents"],
+      ["registerMessageRenderer", "spawn_agent:answer"],
       ["on", "session_start"],
       ["on", "session_shutdown"],
       ["on", "message_start"],
@@ -235,27 +246,27 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[20]?.({ type: "session_start", reason: "startup" }, {
-      mode: "tui",
-    } as ExtensionContext);
-    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[21]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("git")?.entryKey).toBe("g");
+    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[22]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(modeByName("git")?.entryKey).toBe("g");
     starts[23]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("agents")?.entryKey).toBe("a");
+    expect(modeByName("obj")?.entryKey).toBe("o");
     starts[24]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("health")?.entryKey).toBe("h");
+    expect(modeByName("agents")?.entryKey).toBe("a");
     starts[25]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
+    expect(modeByName("health")?.entryKey).toBe("h");
+    starts[26]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("notifications")?.entryKey).toBe("n");

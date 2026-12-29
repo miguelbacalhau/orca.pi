@@ -24,10 +24,16 @@ export interface HarnessRequest {
   provider?: string;
   thinking?: ThinkingLevel;
   /**
-   * Exactly what was asked for, or a failure: no tool beside the grants,
-   * no skill, and no other model than `model`.
+   * It runs `model` or fails. One that has neither a shell nor a tool that
+   * edits also has nothing beside its grants, and nothing of the project's
+   * that runs (`bare` in `exact.ts`).
    */
   exact?: boolean;
+  /**
+   * The file of an extension of Orca's that a pi child loads beside its
+   * model's own. Its tools are granted by name, as pi's are.
+   */
+  extension?: string;
   /** Every shell the launch gives a command writes its pid and the time there (`agentShells`). */
   shells?: string;
   /** Built-in tool grants; an empty list means none, absent means unrestricted. */
@@ -102,6 +108,8 @@ export interface HarnessOutcome {
    * error. A failure whatever `ok` says.
    */
   error?: string;
+  /** The final reply ended at the most its model may write, so `output` is not all of it. */
+  cut?: true;
   /**
    * Set beside `error` when the network or the provider failed, and not the
    * run: the same request may pass later (`outage.ts`).

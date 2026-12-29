@@ -19,6 +19,7 @@ export {
 export {
   type AgentRow,
   agentRow,
+  answerRow,
   type Ending,
   spokenReason,
   titleParameter,
@@ -67,5 +68,6 @@ export {
   elapsed,
   TRANSCRIPT_HINT,
 } from "./notice.ts";
+export { HeldResults, type Result } from "./results.ts";
 export { type AgentsSource, liveSource } from "./source.ts";
 export { sessionIdOf, spawnOptions } from "./spawn.ts";

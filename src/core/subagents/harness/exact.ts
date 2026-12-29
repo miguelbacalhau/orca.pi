@@ -19,6 +19,21 @@ export function exactModel(request: HarnessLaunch, harness: string): string {
   return request.model;
 }
 
+/** The grants with which an agent changes something. */
+const WRITES = new Set(["bash", "edit", "write"]);
+
+/**
+ * Whether an exact launch only reads: then it changes nothing, so nothing of
+ * the project's runs for it (a hook, a package pi would install), and it is
+ * offered no way to do more than it was asked, as a skill is. One that writes
+ * is an agent like any that does, but for its model.
+ */
+export const bare = ({
+  exact,
+  tools,
+}: Pick<HarnessLaunch, "exact" | "tools">): boolean =>
+  exact === true && tools?.some((tool) => WRITES.has(tool)) === false;
+
 /** What a provider may add to a model's id when it reports it: a window, a snapshot's date. */
 const WINDOW = /\[[^\]]*\]$/;
 const DATED = /[-@](\d{8}|\d{4}-\d{2}-\d{2})$/;

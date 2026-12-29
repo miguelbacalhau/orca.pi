@@ -51,14 +51,16 @@ export interface SpawnOptions {
   provider?: string;
   thinking?: ThinkingLevel;
   /**
-   * The child is exactly what was asked for, or fails: its tools are the
-   * grants and no other, so the harness adds none of its own, offers no
-   * skill and runs no hook of the project's, and it runs `model` alone
-   * (`harness/exact.ts`): a launch that names none, or on pi no `provider`,
-   * fails before it starts, and one whose reply another model wrote is
-   * stopped without an answer. For an agent a user named a model for.
+   * The child runs `model` or fails (`harness/exact.ts`): a launch that names
+   * none, or on pi no `provider`, fails before it starts, and one whose reply
+   * another model wrote is stopped without an answer. For an agent a user
+   * named a model for. One without a shell and without a tool that edits has
+   * its grants and no other tool, no skill, no hook of the project's; one
+   * that writes has what any agent that writes has.
    */
   exact?: boolean;
+  /** An extension of Orca's that a pi child loads, by its file; its tools are in `tools`. */
+  extension?: string;
   /**
    * Where every shell the child starts writes its pid (`agentShells`), for a
    * spawner that decides itself what becomes of what they leave running.
@@ -91,6 +93,8 @@ export interface SubagentResult {
   output: string;
   exitCode: number | null;
   errorMessage?: string;
+  /** The final reply ended at the most its model may write: `output` is not all of it. */
+  cut?: true;
   /**
    * Set on a `failed` run that the network or the provider failed, as its
    * harness knows it: the same run may pass later.

@@ -33,6 +33,7 @@ import { setupFile } from "../../../src/core/provision/api.ts";
 import { postDraft, settleDraft } from "../../../src/session/github/draft.ts";
 import * as origin from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
+import { Background } from "../../../src/session/spawn/background.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
@@ -2516,6 +2517,16 @@ describe("Orca objectives", () => {
       ]);
       working.research[2]?.();
       await vi.waitFor(() => expect(does()).toBe("this conversation"));
+
+      // So does an agent the model started: the session's end stops it too.
+      const agent = Promise.withResolvers<{ text: string; details: object }>();
+      new Background({ on: () => {} } as never).add(h.ctx, {
+        ...{ id: "abc123", title: "Look it up", runs: "a model", cwd: "/r" },
+        ...{ startedAt: 0, end: () => {}, outcome: agent.promise },
+        cut: () => ({ text: "", details: {} }),
+      });
+      await hookResult(h, "agent_settled");
+      expect(beside()).toEqual([{ what: "the agent on Look it up" }]);
       h.flag.objective = undefined;
 
       // What a session's end cut off is said by none after it: a reload

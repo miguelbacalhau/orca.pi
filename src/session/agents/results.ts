@@ -2,16 +2,16 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { onItsWay } from "../../core/answers/api.ts";
+
+/** Whether a turn may begin now, without coming between the user's message and its own. */
+const free = (ctx: ExtensionContext) => ctx.isIdle() && !onItsWay();
 
 type Message = Parameters<ExtensionAPI["sendMessage"]>[0];
 
 /** What came of something that ran beside the conversation, and begins a turn. */
 export interface Result {
   ctx: ExtensionContext;
-  /** The objective it is of. */
-  key: string;
-  /** It is a question of a build that runs, and no result of anything. */
-  asks?: true;
   /** What the conversation is told, as things stand by then; nothing when it is moot. */
   message(): Promise<Message | undefined>;
   failed(error: unknown): void;
@@ -22,26 +22,27 @@ const HELD_MS = 50;
 
 /**
  * Tells the conversation the results of what ran beside it, each in a turn of
- * its own, in order, once the session is idle. Pi's own queue would drop them
+ * its own, in order, once the session is idle and nothing the user sent is on
+ * its way to it (`onItsWay`). Pi's own queue would drop them
  * when the user takes back what they queued, and would add them to a run that
  * the user may be behind.
  */
-export class HeldResults {
-  private readonly held: Result[] = [];
+export class HeldResults<R extends Result = Result> {
+  private readonly held: R[] = [];
   /** The last one told, whose turn may be about to begin. */
-  private told: Result | undefined;
+  private told: R | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private delivering = false;
 
   constructor(private readonly send: (message: Message) => void) {}
 
-  add(result: Result): void {
+  add(result: R): void {
     this.held.push(result);
     void this.deliver();
   }
 
   /** Those whose turn is still to come: nobody else hears of it before that. */
-  get pending(): Result[] {
+  get pending(): R[] {
     const begins = this.told && !this.told.ctx.isIdle() ? [this.told] : [];
     return [...begins, ...this.held];
   }
@@ -50,7 +51,7 @@ export class HeldResults {
     this.told = undefined;
   }
 
-  /** Lets go of them as the session ends: the objective's records have them. */
+  /** Lets go of them as the session ends: whoever added them has them on record. */
   clear(): void {
     this.held.length = 0;
     this.told = undefined;
@@ -63,12 +64,12 @@ export class HeldResults {
     clearTimeout(this.timer);
     try {
       for (const next of [...this.held]) {
-        if (!next.ctx.isIdle()) break;
+        if (!free(next.ctx)) break;
         try {
           const message = await next.message();
           if (this.held[0] !== next) break;
           // A run began meanwhile: it is told after that one, as it is then.
-          if (message && !next.ctx.isIdle()) break;
+          if (message && !free(next.ctx)) break;
           this.held.shift();
           if (message) {
             this.told = next;

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { projectSkillPaths } from "./claude-project.ts";
-import { exactModel, ranAnother, sameModel } from "./exact.ts";
+import { bare, exactModel, ranAnother, sameModel } from "./exact.ts";
 import { createJsonlReader } from "./jsonl.ts";
 import { piOutage } from "./outage.ts";
 import { findOnPath } from "./path.ts";
@@ -113,13 +113,15 @@ export function piArgs(
   args.push("--no-extensions");
   const builtin = builtinProviders[request.model?.split("/")[0] ?? ""];
   if (builtin !== undefined) args.push("-e", builtin);
+  if (request.extension !== undefined) args.push("-e", request.extension);
   if (request.shells !== undefined) args.push("-e", SHELLS);
   if (request.approve) args.push("--approve");
   // Pi installs a package the project's settings name and that is missing,
-  // whatever else is turned off: an exact launch changes nothing, so it
+  // whatever else is turned off: one that only reads changes nothing, so it
   // starts offline, which only keeps pi from what it does as it starts (that
-  // install, its tools' download, a look for a newer catalog or version).
-  if (request.exact) args.push("--offline");
+  // install, its tools' download, a look for a newer catalog or version). Nor
+  // does it get a skill, which pi finds in a trusted project by itself.
+  if (bare(request)) args.push("--offline", "--no-skills");
   if (request.tools !== undefined)
     args.push(
       ...(request.tools.length
@@ -153,6 +155,8 @@ export interface PiReply {
    * an earlier failure, so only the final reply decides.
    */
   failure(): ReplyFailure | undefined;
+  /** Whether the last assistant message ended at the most its model may write. */
+  cut(): boolean;
 }
 
 /** A failed reply, as a `HarnessOutcome` says it. */
@@ -162,6 +166,7 @@ type ReplyFailure = Required<Pick<HarnessOutcome, "error">> &
 export function createPiReply(): PiReply {
   let text = "";
   let failure: ReplyFailure | undefined;
+  let cut = false;
   return {
     event(event) {
       if (typeof event !== "object" || event === null) return;
@@ -178,6 +183,7 @@ export function createPiReply(): PiReply {
       // Pi's JSON mode exits 0 even when the final reply is a provider
       // error, so the reply's own stop reason is the only record of it.
       failure = undefined;
+      cut = stopReason === "length";
       if (stopReason === "error" || stopReason === "aborted") {
         const error =
           typeof errorMessage === "string" && errorMessage !== ""
@@ -206,6 +212,7 @@ export function createPiReply(): PiReply {
     },
     output: () => text,
     failure: () => failure,
+    cut: () => cut,
   };
 }
 
@@ -558,6 +565,7 @@ export const piAdapter: HarnessAdapter = {
         exitCode: exit.code,
         // One that died failed by itself, whatever its last reply had met.
         ...(ok || failure === undefined ? failure : { error: failure.error }),
+        ...(reply.cut() ? { cut: true as const } : {}),
         ...(ok && failure === undefined && request.schema !== undefined
           ? { structured: parseStrictJson(output) }
           : {}),

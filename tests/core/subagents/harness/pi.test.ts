@@ -325,7 +325,7 @@ describe("the pi adapter", () => {
   });
 
   it.each([[[]], [["read", "grep"]]])(
-    "starts an exact launch offline, so that pi installs no package the project names, with the grant %j",
+    "starts an exact launch offline and without skills, so that pi installs no package the project names, with the grant %j",
     (tools) => {
       const exact = {
         ...request,
@@ -333,18 +333,50 @@ describe("the pi adapter", () => {
         model: "openai/gpt-4",
         provider: "openai",
       };
-      expect(piArgs({ ...exact, exact: true }, undefined)).toContain(
-        "--offline",
-      );
       const { prompt: _prompt, ...launch } = exact;
-      expect(piArgs({ ...launch, exact: true }, undefined)).toContain(
-        "--offline",
-      );
-      // Any other launch starts as it did.
-      expect(piArgs(exact, undefined)).not.toContain("--offline");
-      expect(piArgs(launch, undefined)).not.toContain("--offline");
+      for (const one of [exact, launch]) {
+        const args = piArgs({ ...one, exact: true }, undefined);
+        expect(args).toContain("--offline");
+        // Pi finds a trusted project's `.pi/skills` and `.agents/skills` itself.
+        expect(args).toContain("--no-skills");
+        // Any other launch starts as it did.
+        expect(piArgs(one, undefined)).not.toContain("--offline");
+        expect(piArgs(one, undefined)).not.toContain("--no-skills");
+      }
     },
   );
+
+  it.each([[["read", "bash"]], [["edit"]], [["write"]], [undefined]])(
+    "starts an exact launch that can change something as any other, with the grant %j",
+    (tools) => {
+      const { tools: _none, ...rest } = request;
+      expect(
+        piArgs(
+          {
+            ...rest,
+            ...(tools ? { tools } : {}),
+            model: "openai/gpt-4",
+            provider: "openai",
+            exact: true,
+          },
+          undefined,
+        ),
+      ).not.toContain("--offline");
+    },
+  );
+
+  it("loads the extension a launch names, whose tool its grant can name", () => {
+    const args = piArgs(
+      {
+        ...request,
+        tools: ["read", "web_research"],
+        extension: "/x/child.ts",
+      },
+      undefined,
+    );
+    expect(args[args.indexOf("/x/child.ts") - 1]).toBe("-e");
+    expect(args[args.indexOf("--tools") + 1]).toBe("read,web_research");
+  });
 
   const EXACT = { model: "openai/gpt-4", provider: "openai", exact: true };
   const stopped = (reported: string) =>
@@ -533,6 +565,14 @@ describe("the pi adapter", () => {
       error: "overloaded",
       outage: "certain",
     });
+  });
+
+  it("says of an answer that reached the most its model may write that it is cut, and of no earlier reply", async () => {
+    const cut = async (...lines: string[]) =>
+      (await (await runPi(`${lines.join("\n")}\n`, { code: 0 })).pending).cut;
+    const half = reply("Half", { stopReason: "length" });
+    expect(await cut(half)).toBe(true);
+    expect(await cut(half, reply("All of it"))).toBeUndefined();
   });
 
   it("has a run and a session write down where they are told what they start", async () => {
