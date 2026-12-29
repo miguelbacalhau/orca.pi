@@ -1,4 +1,6 @@
+import { plainText, wordsCapped } from "../../core/layout/api.ts";
 import { formatUsage } from "../../core/subagents/api.ts";
+import { runsOn } from "../../session/spawn/api.ts";
 import type { Command } from "./contracts.ts";
 import {
   type BaselineEntry,
@@ -140,7 +142,7 @@ export function renderSpike(spike: Spike): string {
   const ended = spike.state === "done" || spike.state === "abandoned";
   return [
     `# Spike ${spike.id}\n`,
-    `${state} · ${spike.minutes} min timebox · at ${short(spike.commit)}\n`,
+    `${state} · ${spike.minutes} min timebox · at ${short(spike.commit)}${spike.runs ? ` · ${runsOn(spike.runs)}` : ""}\n`,
     ...(spike.state === "waiting" && spike.worktree && !spike.preparing
       ? [
           `Look at it in ${spike.worktree}. What you want changed continues it; what you make of it ends it, and removes that worktree.\n`,
@@ -527,7 +529,12 @@ export interface DigestSources {
   verification?: Verification;
   spikes?: readonly Spike[];
   lastBuild?: LastBuild;
+  ahead?: { words: string; until?: string };
 }
+/** The user's own words as a line quotes them back: short, and on that line. */
+export const quotedWords = (words: string): string =>
+  `“${wordsCapped(plainText(words).replace(/\s+/g, " ").trim(), QUOTED)}”`;
+const QUOTED = 120;
 /** The most decisions of Orca's own that a digest lists, and the longest part of one. */
 const DECIDED = 5;
 const PART = 100;
@@ -546,6 +553,7 @@ export function renderDigest(
     verification,
     spikes = [],
     lastBuild,
+    ahead,
   }: DigestSources,
   state: ObjectiveState,
   /** Live phase marks by id, in place of the recorded ones. */
@@ -597,7 +605,12 @@ export function renderDigest(
       : []),
     ...(proposal !== undefined
       ? [
-          `Proposed plan ${proposal} is not installed; /obj start shows it, or plans again when the objective changed`,
+          `Proposed plan ${proposal} is not installed; /obj start builds it while it waits, or plans again when the objective changed`,
+        ]
+      : []),
+    ...(ahead
+      ? [
+          `Approved in advance: the next plan is built as soon as it is ready${ahead.until === undefined ? "" : `, up to ${ahead.until}`}, on ${forModel ? "their" : "your"} word ${quotedWords(ahead.words)}`,
         ]
       : []),
   ].join("\n");

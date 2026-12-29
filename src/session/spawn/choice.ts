@@ -320,13 +320,15 @@ export function chosen(
 }
 
 /** What a choice runs on, in words: the model, where it is not Pi's the harness, and the thinking level. */
-export function runsOn(
-  choice: Pick<Chosen, "harness" | "model" | "thinking">,
-): string {
+export function runsOn(choice: {
+  harness: string;
+  model: string;
+  thinking?: string | null;
+}): string {
   return [
     choice.harness === "claude"
       ? `${choice.model} on Claude Code`
       : choice.model,
-    ...(choice.thinking === null ? [] : [`${choice.thinking} thinking`]),
+    ...(choice.thinking ? [`${choice.thinking} thinking`] : []),
   ].join(", ");
 }

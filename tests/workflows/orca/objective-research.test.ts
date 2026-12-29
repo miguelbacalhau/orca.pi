@@ -107,6 +107,20 @@ const atStatus = (mark: string, script: string) =>
   );
 
 describe("researchObjective", () => {
+  it("runs on what the user named for it, keeps that, and records nothing where it is not offered", async () => {
+    const agent = vi.fn<StageRunner>(async () => answer as never);
+    const s = await setup(agent as StageRunner);
+    const { key } = s.objective;
+    await expect(
+      researchObjective(s.run, key, undefined, { model: "no-such" }),
+    ).rejects.toThrow("no-such");
+    expect(agent).not.toHaveBeenCalled();
+    const { research } = await researchObjective(s.run, key, undefined, {
+      model: "fake/other",
+    });
+    expect(agent.mock.calls[0][0].options.model).toBe("fake/other");
+    expect(research.runs).toMatchObject({ harness: "pi", model: "fake/other" });
+  });
   it("researches the idea once, at the base commit, in a snapshot it removes", async () => {
     const agent = vi.fn<StageRunner>(async () => answer as never);
     const s = await setup(agent as StageRunner);

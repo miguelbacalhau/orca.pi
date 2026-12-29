@@ -39,20 +39,32 @@ export const refusals = {
   /** A build while the objective is planned. */
   planning: {
     model:
-      "Not started: the objective is being planned. Its plan is posted in the chat when it is ready, and the build follows the user's approval of it; obj_stop, or /obj stop, stops the planning",
-    user: "No build started: the objective is being planned. The plan is posted here when it is ready, and the build follows your approval. /obj stop stops the planning.",
+      "Not started: the objective is being planned. Its plan is posted in the chat when it is ready, and waits there for the user's approval. When they said to build it once it is ready, that is their approval in advance: record it with obj_start alone, or from the hub with hub_start and `build`. Nothing else can be built meanwhile; obj_stop, or /obj stop, stops the planning",
+    user: "No build started: the objective is being planned. The plan is posted here when it is ready, and the build follows your approval. To give it now, say in the chat to build the plan once it is ready. /obj stop stops the planning.",
   },
-  /** A plan that waits, and a message that was not sent with it before the user. */
-  planUnseen: {
+  /** An order to build that was sent from Discuss mode. */
+  discussed: {
     model:
-      "Not started, and nothing approved: a plan waits in the chat, and the message this turn answers was not sent with that plan before the user. It came before the plan did, with another plan or while the plan was not on their screen, from a mode that only discusses, or it is no message of theirs. Do not try again in this turn. Tell them in a line to look at the plan in the chat and to say whether to build it; once they then say so, call obj_start without asking again.",
-    user: "No build started, and nothing was approved: your message was not sent with this plan in front of you. Look at the plan in the chat, then say again whether to build it or what to change.",
+      "Not started, and nothing approved: the message this turn answers was sent from Discuss mode, which only talks things through. Do not try again in this turn. Say in a line what would be built, and that they order it from insert mode.",
+    user: "No build started, and nothing was approved: your message was sent from Discuss mode, which only talks things through. Say it again from insert mode.",
   },
-  /** A second approval by the message that gave one already. */
-  planAnswered: {
+  /** An approval in advance that nobody gave. */
+  aheadNotAsked: {
     model:
-      "Not started: this message approved the plan already, and nothing came of that; the plan still waits. It does not approve twice. Do not try again in this turn. Tell the user what went wrong, and that the plan is built once they say so again.",
-    user: "No build started: your message approved the plan once already, and nothing came of that. The plan still waits: say again to build it.",
+      "Nothing done: only the user approves a plan before there is one, and this turn did not come from them. Plan without `build`: the plan is posted in the chat, and waits for them.",
+    user: "Nothing was planned: a plan is built without your look at it only when you say so, and this did not come from a message of yours.",
+  },
+  /** An approval in advance taken back for nobody. */
+  aheadNotWithdrawn: {
+    model:
+      "Nothing taken back: the approval in advance is the user's, and this turn did not come from them. Say in a line why it should go, and wait.",
+    user: "Your approval in advance stands: it is taken back only when you ask for it, and this did not come from a message of yours.",
+  },
+  /** A spike ended early for nobody. */
+  spikeStopNotAsked: {
+    model:
+      "Not ended: only the user has a spike ended before it is over or judged, and this turn did not come from them. Do not try again now. Say in a line why it should end, and wait: once they say so, do it without asking again.",
+    user: "The spike goes on: it is ended early only when you ask for it, and this did not come from a message of yours. /obj spike stop ends it.",
   },
   /** An ad hoc phase that would go on into the installed plan while a newer one waits. */
   planWaits: {
@@ -111,11 +123,11 @@ export const refusals = {
   /** A spike that is named without what to do with it. What follows says how. */
   spikeUnsaid: {
     model: "Pass one of `feedback` (the user wants spike",
-    user: "The spike was neither continued nor ended: the call did not say which.",
+    user: "The spike was neither continued nor ended: the call did not say which of the two.",
   },
   /** What the user said of a spike, without which one. */
   spikeUnnamed: {
-    model: "`feedback` and `judgement` are about a spike that waits",
+    model: "`feedback`, `judgement` and `stop` are about a spike there is",
     user: "No spike was changed: the call did not say which one it is about.",
   },
   /** A spike without its question. */
@@ -123,10 +135,11 @@ export const refusals = {
     model: "A new spike needs its `question`",
     user: "No spike started: the call did not say what it is to find out.",
   },
-  /** A judgement with a timebox. */
-  spikeJudgedTimed: {
-    model: "A judgement ends the spike: `minutes` is the timebox of a turn",
-    user: "The spike was not ended: the call gave it more time as well.",
+  /** An end with what only a turn takes. */
+  spikeEndTurned: {
+    model:
+      "That ends the spike: `minutes`, `model`, `harness` and `thinking` are of a turn",
+    user: "The spike was not ended: the call gave it another turn as well.",
   },
   /** A stop of what is over by now. What follows says what began since. */
   stopMeantOver: {
@@ -168,13 +181,21 @@ export const refusals = {
 export const advice = {
   whichObjectives: ". hub_look without one lists them",
   readAgain: '. Read again with obj_update {read: "objective"}',
-  keepsQuestion: ": pass `spike` with `feedback` or `judgement` alone",
+  keepsQuestion: ": pass `spike` with `feedback`, `judgement` or `stop`",
   restore: ". When the user asks for it back, hub_archive restores it",
+  aheadKept:
+    ". The approval in advance is recorded and stands: it builds the next plan as soon as that is ready, so do not ask for it again",
+  endSpikes:
+    ". If they say to go ahead without that, call this again with `endSpikes`: it ends what is theirs to judge first, and keeps its code and findings for the planner",
 } as const;
 
 /** What the user reads in the place of such an advice, where they can do something. */
 const forUser: Partial<Record<keyof typeof advice, string>> = {
   restore: ". /obj archive --undo brings it back.",
+  aheadKept:
+    ". Your approval in advance is kept: the next plan is built as soon as it is ready.",
+  endSpikes:
+    ". To go ahead without, say so in the objective's chat, or end each with /obj spike stop.",
 };
 
 /** The error a tool throws to refuse with `one`. */
@@ -191,6 +212,9 @@ export function shownError(error: string): string {
     (one) => text === one.model || text.startsWith(one.model),
   );
   if (known) return known.user;
+  // What a call names is refused as `spawn_agent` does: the finding, then the advice.
+  const unnamed = /^No agent was started: .*?\.(?= )/.exec(text);
+  if (unnamed) return unnamed[0];
   for (const [name, said] of Object.entries(advice)) {
     const at = text.indexOf(said);
     if (at >= 0)

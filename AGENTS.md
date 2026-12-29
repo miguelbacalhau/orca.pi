@@ -313,12 +313,17 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   theirs (`objective-questions.ts`): the plan's is the only one an objective asks, and it shows the
   phases alone (`approvalSummary`, with no hint of the key: `renderDocument`), the whole document
   being its `details`. An ordinary message
-  answers it. The model reads the message and calls `obj_start` when it is a clear yes, but its word
-  approves nothing: `obj_start` approves the plan that waits only while `userBehind`, and only when
-  the message the turn answers was sent with that very question in the chat before the user
-  (`userSaw` of `session/origin`); otherwise it refuses with `PLAN_UNSEEN`. `/obj start` typed with
-  it before them approves the same way (`saw` of `goOn`). In doubt nothing is approved, and nothing
-  else approves: no other tool, no `HubRequest`, nothing a hub sends. So the question's id is taken at
+  answers it. The model reads the message and calls `obj_start` when it clearly orders the build: that
+  judgement is the model's, and the tool's description says how. What is not its own to say is that
+  the user is behind it: `obj_start` approves the plan that waits only on `userOrder()`
+  (`session/origin`), the user's own words, which none has in a turn that did not come from them or
+  that answers a message from Discuss mode. When nothing says that the plan was before them
+  (`userSaw`) it is built all the same, and the answer and the row say which plan it was and that
+  (`unseen`). `/obj start` approves the plan that waited as it was typed, and only shows one that
+  came after (`since` of `waitingPlan`). The hub's start carries the user's words (`words` of
+  `HubRequest`), and nothing else a hub sends approves. `userSaw` still binds a reply to the
+  doctor's proposal and to a pull request's draft, which are done only for a message sent with that
+  very question. So the question's id is taken at
   the key press (`Origin.question` in the editor: `core/answers` for the hub's chat, `Room.asking`
   for what a room shows) and goes with the submission. The editor gives a key only the question that
   its frames have drawn for a moment (`see`, `read`), none under a screen, none under a mode's `note`
@@ -337,8 +342,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   gets the question shown then, before any other extension rewrites it; what an extension sends
   gets none, and takes nothing that was noted), and `questionBefore` when the message reaches the
   model, once, which is where `userSaw` comes from. What a template or another extension made of
-  the words is no message that was sent, and approves nothing. A command gets its question through
-  `SlashAlias.run` or, typed as a `/` line, `takeSent`. A hosted session shows no question of its
+  the words is no message that was sent, and has no question. A hosted session shows no question of its
   own (`showQuestion`) and takes only what its hub hands on: `ObjectiveSession.fromUser` says the
   question right before the words (`HubRequest`'s `sent`, for a question the session says it asks),
   with no other send of the user's between the two, and the session keeps it for those very words
@@ -346,8 +350,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   sends touches it. After words that Pi did not take, the next ones say theirs first, were it
   none, until Pi took the words of the last send that said one (`unsure`).
   Never go by the text of a message for whether it approves, and never look
-  for a question in what the hub says. A message approves once: `obj_start` refuses a second
-  approval by the one that was recorded (`answeredSince`), whatever came of the first.
+  for a question in what the hub says. An order made once is done once: a start that was asked for
+  before the last recorded approval is refused (`answeredSince`), but not while that very plan
+  still waits, since nothing came of it.
   Whoever asks keeps the question in a record under an id that stays, asks again from that
   (`askPlan`: as the objective is loaded or its lease taken, and after `/tree` or a compaction,
   which withdraw it first, by the selected key alone, and ask again only with the lease
@@ -368,6 +373,20 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or stops goes
   through (`free`), and the session's end waits for it (`answering`). The session announces what
   waits to its hub (`announceAsked`, under a status key that an Orca from before does not read).
+- The user may approve a plan that is still to come: `approved-ahead` in the journal, with their
+  words and `until`. `aheadOf` alone says whether one stands: the last, unless `ahead-withdrawn` or
+  `plan-installed` followed. So a newer one replaces it, only an installation uses it up, and what
+  failed, was outdated or could not be built leaves it, as do feedback and the session's end. It
+  is recorded only on `userOrder()`: by `obj_plan` or `hub_start` with `build`, and by `obj_start`
+  while a planning pass runs, never by a parameter that says what the user said, and never while a
+  build runs. `obj_stop` with `approval`, and the user's stop of the planning (`pass.stop`, never
+  `stopAll`), take it back. A plan it stands for is posted without a question and then goes
+  through `approve` like any other (`buildAhead`), with the words that were recorded, so every
+  rule of an approval holds. When that cannot be, the plan asks after all and the chat says why.
+  What the review found and nothing resolved holds nothing up, and is told in the plan's row
+  (`planBuilding`). Loading an objective plans nothing: it only goes on with a plan that was
+  presented after the word and cut off before its approval was recorded (`cutOffAhead`), once a
+  session.
 - No surface asks about a plan while a build runs: its end does.
 - An approval of a plan is the user's last word: a start they asked for before the last recorded one
   is refused (`answeredSince`). When they asked is the time of their message, not of its turn
@@ -526,9 +545,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   them: a start and a stop are asked of the session (`HubRequest`), a kind of their own that no
   message can become; it makes every check, and says whether it plans or builds. It cannot know who
   is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
-  lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
-  publishing. A tool that passes the user's reply on (`obj_start`, `health_answer`,
-  `git_pr_answer`) is none: it acts only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
+  lock's token. A gate keeps the model from acting on its own idea and never
+  stands against what the user said: what is theirs to order (approving, ending, cancelling) has a
+  tool that acts while `userBehind`, whose refusal tells the model what to do once told, and never
+  that only the user can, by a command. What cannot be done, or would destroy work, is still
+  refused, with what stands in the way. `health_answer` and `git_pr_answer` pass a reply on, and act
+  only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
   `newsOf` adds to it, and `lose` what failed after a tool returned. What of it is the user's is taken in up
   to `told` (`Visits.note`), and the model is told, with the user's next message and never by a turn of its own, up to `heard`: from
@@ -552,8 +574,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   records lock. Its scratch worktree is created exclusively under a random name with its identity
   recorded; cleanup removes that directory and registration and no other. `sweepSpikes` settles what
   a dead session left, before each new spike and in an archive, which refuses while another session
-  runs one (this session's are stopped first). Only the user stops one early (`/obj spike stop`); no
-  tool does. An undrained scratch worktree is never removed automatically. Whatever removes a
+  runs one (this session's are stopped first). Only the user has one stopped early, by
+  `/obj spike stop` or by `obj_spike` with `stop` while `userBehind`: both are `endSpike` of
+  `ObjActions`. An undrained scratch worktree is never removed automatically. Whatever removes a
   spike's worktree saves its code first (`saveCode`: `saveWork` on a ref of the spike's own,
   without its notes file), writes the ref into the record, and keeps the worktree when either
   fails or something still works there. The ref is for reading: nothing merges, moves or removes it.
@@ -564,7 +587,15 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   judges it or ends it unjudged with `/obj spike stop`. A later turn that comes to nothing leaves
   the earlier findings and waits again (`endSpike` with an `error`). The judgement is the user's:
   `obj_spike` takes one only while `userBehind`. `planningRefusal` refuses until it is judged
-  (`spikeOwed`). Everything that ends a turn or a spike goes through `settleScratch`: a worktree
+  (`spikeOwed`), or until the user says to plan without them: `endSpikes` of `obj_plan` and
+  `hub_start` ends each by that same code and marks it `forPlan`, by which the planner and
+  `planIdentity` take it though nothing cites it (`planSpikes`). That is the first part of the
+  planning pass (`endOwedSpikes`), so whatever stops the pass stops it, and one that goes on or may
+  still write fails the pass. `sweepSpikes` marks one it abandons with code of it on a ref. `runs` is the harness, model and
+  thinking level that were named for a spike, an investigation or the research, judged by
+  `namedChoice` through `spawn_agent`'s `chosen`, and absent when it is the row's. A later turn of
+  a spike goes by it, and changes a part of it, never of the row; the whole name is judged again. A
+  cell of a row whose stored value is not offered any more (`ignored`) is refused there, not replaced. Everything that ends a turn or a spike goes through `settleScratch`: a worktree
   marked undrained is never removed, one whose making was cut off (`preparing`) is never saved,
   and only a turn's own end signals what works there: `sweepSpikes` signals nothing, since what a
   dead session left and what the user started since cannot be told apart. A turn's end is in the
@@ -672,8 +703,10 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   started since the model was asked for its reply (`known`). It opens no picker: a call that does not
   say when to stop a build is refused, and the model asks in the chat.
 - `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws
-  `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. The model has
-  two tools for it: `obj_plan`, whose plan the user approves, and `obj_start`, which builds the
+  `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. Its `order` has the
+  user's words, and says whether they approve the plan that waits (`now`) or the one to come
+  (`ahead`). The model has
+  two tools for it: `obj_plan`, whose plan the user approves, then or in advance, and `obj_start`, which builds the
   installed plan, or approves and builds the one that waits, only while the user is behind the run
   (`userBehind`), and asks for no confirmation. An ad-hoc `phase` without `until` builds alone
   while a plan waits, and approves nothing.
@@ -1018,8 +1051,9 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
 7. Orca never takes the input to ask. A command that says enough is done. Where something would
    be lost it refuses, says what, and prints the exact command that goes ahead (`--stop`,
    `--discard`, `--convert`, `now`). A real question (a plan, the doctor's, a pull request's
-   draft) is an entry in the chat that an ordinary message answers, and what it leads to is done
-   only for a message sent with that very question before the user. A list from `core/picker`
+   draft) is an entry in the chat that an ordinary message answers. What the doctor's and a draft's
+   lead to is done only for a message sent with that very question before the user; a plan is
+   built whenever they order it. A list from `core/picker`
    that a typed command opens is the one exception (`/obj open`, `/obj archive --undo`,
    `/git worktree`).
 
@@ -1198,10 +1232,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   incompatible record. A question a tool asks takes the call's `signal`, which withdraws it. A
   command that opens a `picker` or a `menu` first asks `withoutTerminal`.
 - `session/origin` alone answers whether the user is behind the current run: from a message of
-  theirs until the reply that answers it, and with which question before them they sent it
-  (`userSaw`), which only a message they typed has. Whatever only the user may start checks
+  theirs until the reply that answers it, with which question before them they sent it
+  (`userSaw`), which only a message they typed has, and in which words (`userOrder`), which a
+  message from Discuss mode (`DISCUSS_NOTE`) has none of. Whatever only the user may start checks
   `userBehind()` where it starts. A command that sends a message for the user marks it with
-  `fromUser`. Every user message counts as theirs, over RPC too, so never send a notice of ours
+  `fromUser`, which takes the line they typed. Every user message counts as theirs, over RPC too, so never send a notice of ours
   with `sendUserMessage`: it only relays a command line.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
@@ -1343,7 +1378,7 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   no `Yield`, and runs none of the project's hooks (`disableAllHooks`), while the project's
   settings still load for their deny rules. What a call names is judged by what
   `session/agents` offers, and the rest is the default row's (`chosen` in `choice.ts`, the one
-  place for it): what is not offered is refused with some that are, a model nobody named
+  place for it, for every tool that takes a model): what is not offered is refused with some that are, a model nobody named
   included, which is taken as the whole name it is and never looked up by its id, and none is
   ever run in the place of the one that was named, nor on a harness that does not offer it. So
   a name that begins with a provider of pi's is never a gateway's id, and a call takes no

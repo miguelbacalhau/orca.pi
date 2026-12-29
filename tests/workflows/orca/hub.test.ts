@@ -803,7 +803,7 @@ describe("the hub's tools", () => {
     );
   });
 
-  it("have an objective planned that has no plan, or none that still builds, and leave its approval to the user", async () => {
+  it("have an objective planned that has no plan, or none that still builds, and build it only on the user's order", async () => {
     const key = await f.objective("Two more files", true);
     const waits = async (title: string) => {
       await vi.waitFor(
@@ -845,18 +845,15 @@ describe("the hub's tools", () => {
     await vi.waitFor(() => expect(session(key).reply).toBeDefined(), wait);
     expect(await waits("Build plan 2?")).toBe(first);
     expect(f.journal(key)).not.toContain("plan-answered");
-    // Nor does what the user sends without that plan before them, or with
-    // another question.
-    const sends = async (question?: string) => {
-      await session(key).fromUser(go, undefined, question);
-      await vi.waitFor(() => expect(session(key).busy).toBe(false), wait);
-    };
-    await sends();
-    await sends("another");
-    expect(await waits("Build plan 2?")).toBe(first);
-    expect(f.journal(key)).not.toContain("plan-answered");
-    // Their word with it before them does: installed, and built.
-    await sends(first);
+    // The user's order here does, though its plan is not on their screen: it is
+    // installed and built there, and the answer says which plan that was.
+    expect(
+      await data("hub_start", { objective: key, build: true }),
+    ).toMatchObject({
+      status: "started",
+      approved: "plan 2",
+      next: expect.stringContaining("was not on their screen here"),
+    });
     await vi.waitFor(() => expect(session(key).asked).toEqual([]), wait);
     await vi.waitFor(
       () => expect(f.journal(key)).toContain("executor-started"),
@@ -886,6 +883,47 @@ describe("the hub's tools", () => {
     );
     expect(f.journal(key).filter((e) => e === "executor-started")).toEqual(
       builds,
+    );
+    await session(key).stop();
+  });
+
+  it("have an objective planned and built on one order of the user's", async () => {
+    const key = await f.objective("Files at once", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    expect(
+      await unasked("hub_start", { objective: key, build: true }),
+    ).toContain("Not done");
+    expect(
+      await data("hub_start", { objective: key, build: true, until: "P1" }),
+    ).toMatchObject({
+      status: "planning, nothing is built yet",
+      next: expect.stringContaining("the approval they gave in advance"),
+    });
+    await vi.waitFor(
+      () => expect(f.journal(key)).toContain("executor-started"),
+      wait,
+    );
+    expect(session(key).asked).toEqual([]);
+    const types = f.journal(key);
+    const steps = ["approved-ahead", "plan-presented", "plan-answered"];
+    expect(types.filter((type) => steps.includes(type))).toEqual(steps);
+    // Only the user has it end at once, or after a phase they name.
+    const build = String(runningBuild(f.repo, key)).slice(0, 8);
+    const stop = { objective: key, build };
+    expect(await unasked("hub_stop", { ...stop, mode: "now" })).toContain(
+      "only the user cancels a build at once",
+    );
+    expect(await data("hub_stop", { ...stop, after: "P1" })).toMatchObject({
+      status: "stopping",
+      after: "P1",
+    });
+    expect(await data("hub_stop", { ...stop, mode: "now" })).toMatchObject({
+      status: "stopping",
+      mode: "now",
+    });
+    await vi.waitFor(
+      () => expect(f.journal(key)).toContain("executor-stopped"),
+      wait,
     );
     await session(key).stop();
   });

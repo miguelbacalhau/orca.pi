@@ -43,6 +43,17 @@ export const objectiveKeySchema = Type.String({
   pattern: "^[0-9]{8}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,39}$",
 });
 
+/**
+ * The harness, model and thinking level that were named for one agent, in the
+ * place of its row's: as they were judged then, and judged again when another
+ * turn goes by them.
+ */
+export const namedChoiceSchema = Type.Object(
+  { harness: text, model: text, thinking: Type.Optional(text) },
+  { additionalProperties: false },
+);
+export type NamedChoice = Static<typeof namedChoiceSchema>;
+
 const entry = <T extends TSchema>(id: T) =>
   Type.Object({ id, text }, { additionalProperties: false });
 
@@ -257,6 +268,10 @@ export const spikeSchema = Type.Object(
     commit: sha,
     /** The user judges it: it waits for them once its agent answered. */
     judge: Type.Optional(Type.Literal(true)),
+    /** What its agent runs on, where that was named for this spike: else the row's. */
+    runs: Type.Optional(namedChoiceSchema),
+    /** Ended, unjudged, so that the plan could be made: the planner reads it, cited or not. */
+    forPlan: Type.Optional(Type.Literal(true)),
     /** How many turns of its agent ended with findings. */
     turns: Type.Optional(Type.Integer({ minimum: 1 })),
     /** What the user wanted changed, each time it went on: one entry a turn. */
@@ -350,11 +365,13 @@ export function spikeSummary(
   | "look"
   | "worktree"
   | "judgement"
+  | "runs"
 > {
   const { id, state, question, verdict, answer, error, judgement } = spike;
   return JSON.parse(
     JSON.stringify({
       ...{ id, state, question, verdict, answer, error, judgement },
+      runs: spike.runs,
       // Whose it is to judge, while that is still to come.
       ...(spike.judge && !judgement && state !== "abandoned"
         ? { judge: true }
@@ -758,6 +775,7 @@ export const researchSchema = Type.Object(
     commit: sha,
     /** The research agent's answer as JSON, or why there is none. */
     detail: text,
+    runs: Type.Optional(namedChoiceSchema),
   },
   { additionalProperties: false },
 );
@@ -776,6 +794,7 @@ export const objectiveInvestigationSchema = Type.Union([
       kind: investigationKind,
       question: text,
       commit: sha,
+      runs: Type.Optional(namedChoiceSchema),
       status: Type.Literal("completed"),
       findings: investigationSchema,
     },
@@ -789,6 +808,7 @@ export const objectiveInvestigationSchema = Type.Union([
       kind: investigationKind,
       question: text,
       commit: sha,
+      runs: Type.Optional(namedChoiceSchema),
       status: Type.Literal("failed"),
       error: text,
     },
@@ -1278,6 +1298,17 @@ export const journalPayloads = {
     { question: text },
     { additionalProperties: false },
   ),
+  /**
+   * The user approved the plan that is still to come, in the words of the
+   * message it is from: it stands for the next one that is put before them,
+   * until that is installed or they take it back.
+   */
+  "approved-ahead": Type.Object(
+    { words: text, until: Type.Optional(phaseId) },
+    { additionalProperties: false },
+  ),
+  /** They took that back, or stopped the planning it was for. */
+  "ahead-withdrawn": Type.Object({}, { additionalProperties: false }),
   "build-approved": Type.Object({ proposal: count, identity: text, tip: sha }),
   "plan-installed": Type.Object(
     {

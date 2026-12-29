@@ -269,18 +269,16 @@ describe("a row that only read or loaded instructions", () => {
 
   it("says a refusal in the user's words, and keeps the model's for the model", () => {
     // What `obj_start` throws tells the model what to do next.
-    expect(refusal(refusals.planUnseen).message).toBe(
-      refusals.planUnseen.model,
-    );
+    expect(refusal(refusals.discussed).message).toBe(refusals.discussed.model);
     const lines = chatRow(
       tools.obj_start,
       {},
-      { text: refusals.planUnseen.model, isError: true },
+      { text: refusals.discussed.model, isError: true },
       { expanded: true },
     )
       .map((line) => line.trim())
       .join(" ");
-    expect(lines).toContain("your message was not sent with this plan");
+    expect(lines).toContain("your message was sent from Discuss mode");
     expect(lines).not.toContain("Do not try again");
     expect(lines).not.toContain("obj_start");
     // Every refusal has both, and none shows the model's instructions.

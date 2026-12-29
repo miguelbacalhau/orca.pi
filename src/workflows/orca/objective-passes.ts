@@ -1,10 +1,14 @@
 import type { ObjectiveOwner } from "./objective-owner.ts";
+import { withdrawAhead } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
 /** A planning pass this session runs, until its plan waits for the user. */
 export interface PlanningPass {
   key: string;
-  /** Ends it, for the user, who is shown no plan of it. */
+  /**
+   * Ends it, for the user, who is shown no plan of it. It takes back the
+   * approval they gave in advance: the session's end alone leaves that.
+   */
   stop(): void;
 }
 
@@ -39,6 +43,7 @@ export class PlanningRunner {
       stop: () => {
         stopped = true;
         over.abort(new Error("Planning was stopped"));
+        withdrawAhead(repo, key);
       },
     };
     this.active.set(key, pass);

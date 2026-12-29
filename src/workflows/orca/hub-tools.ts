@@ -7,7 +7,7 @@ import type {
 import { type TSchema, Type } from "typebox";
 import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
-import { userAsked, userBehind } from "../../session/origin/api.ts";
+import { userAsked, userBehind, userOrder } from "../../session/origin/api.ts";
 import { worktreeTool } from "../../session/worktrees/api.ts";
 import type { ObjActions } from "./commands.ts";
 import { type LastWords, lastWords } from "./last-words.ts";
@@ -171,17 +171,24 @@ function saidLast(key: string): LastWords {
  */
 function assertStarts(
   records: ObjectiveRecords,
-  until: string | undefined,
+  {
+    until,
+    build = false,
+    endSpikes = false,
+  }: { until?: string; build?: boolean; endSpikes?: boolean },
 ): void {
   // `reach` says it of an archived one.
   if (records.objective.archive) return;
-  if (until !== undefined && !records.plan)
+  if (until !== undefined && !build && !records.plan)
     throw new Error(
-      "Not started: `until` names a phase of an approved plan, and there is none. Without it, its session plans the objective first",
+      "Not started: `until` names a phase of an approved plan, and there is none. Without it, its session plans the objective first. When the user said to build that plan once it is ready, call this again with `build` as well",
     );
+  // One that waits is approved as it is.
+  const plans =
+    planFirst(records) && !(build && records.proposal !== undefined);
   const missing =
-    until === undefined && planFirst(records)
-      ? planningRefusal(records)
+    plans && (build || until === undefined)
+      ? planningRefusal(endSpikes ? { ...records, spikes: [] } : records)
       : undefined;
   if (missing !== undefined)
     throw new Error(
@@ -500,23 +507,42 @@ export function hubTools(
   const start = tool({
     name: "hub_start",
     description:
-      "Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again: only the user's own word there approves it. Never for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase.",
+      'Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again, for the user to approve there. `build: true` is their approval: of the plan that waits, or in advance of the one that is made now, which is then built as soon as it is ready. Pass it only when their message clearly orders that build ("plan it and build it", "build the plan of X"), never for a yes to something else, a question or a yes with a condition. Never call this for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase. `endSpikes: true`, only when they said to go ahead without judging them, ends the spikes that are theirs to judge first, and keeps their code and findings for the planner.',
     parameters: Type.Object(
-      { objective, until: Type.Optional(phaseId) },
+      {
+        objective,
+        until: Type.Optional(phaseId),
+        build: Type.Optional(Type.Literal(true)),
+        endSpikes: Type.Optional(Type.Literal(true)),
+      },
       strict,
     ),
-    execute: async ({ objective: ref, until }, _ctx, signal) => {
+    execute: async (
+      { objective: ref, until, build, endSpikes },
+      _ctx,
+      signal,
+    ) => {
       if (!userBehind()) throw refusal(refusals.hubNotAsked);
       const when = userAsked();
+      const words = build && userOrder();
+      if (build && !words) throw refusal(refusals.discussed);
       const found = find(repo, ref);
       const { key, title } = found;
-      assertStarts(loadRecords(repo, key), until);
+      assertStarts(loadRecords(repo, key), { until, build, endSpikes });
       const session = await reach(found, signal);
       // The launch took its time, and a call may outlive the run that made it.
       if (!userBehind()) throw refusal(refusals.hubNotAsked);
       const plans = Promise.withResolvers<{ because?: string }>();
       const asked = session
-        .start(when, until, (because) => plans.resolve({ because }))
+        .start(
+          {
+            asked: when,
+            ...(until === undefined ? {} : { until }),
+            ...(words ? { words } : {}),
+            ...(endSpikes ? { endSpikes } : {}),
+          },
+          (because) => plans.resolve({ because }),
+        )
         .catch((error) => {
           throw new Error(why(error));
         });
@@ -553,22 +579,27 @@ export function hubTools(
             status: "planning, nothing is built yet",
             ...(because === undefined ? {} : { because: line(because, 300) }),
             session: standing(key),
-            next: `The plan is posted in its session's chat and waits there for the user's approval, which you cannot give: they go in with ${goIn(found)} and say so there. Do not ask for it again`,
+            next: words
+              ? `The plan is posted in its session's chat once it is ready, and installed and built at once, on the approval they gave in advance. Say so in a line. Do not ask for it again`
+              : `The plan is posted in its session's chat and waits there for the user's approval: they go in with ${goIn(found)} and say so there, or tell you to build it, and you call this with \`build\`. Do not ask for it again`,
           },
           // Its plan calls for the user by itself, as a notification.
-          `Planning ${titled(title)}\nTo approve its plan: ${goIn(found)}`,
+          words
+            ? `Planning ${titled(title)}\nIts plan is built as soon as it is ready`
+            : `Planning ${titled(title)}\nTo approve its plan: ${goIn(found)}`,
         );
       }
-      const { phases, build } = begun.value;
+      const { phases, build: token, approved } = begun.value;
       return toolResult(
         {
           objective: key,
           status: "started",
           phases: phases.length ? phases : "final acceptance",
-          build: buildId(build),
-          next: `The user is told when it ends or needs them. hub_stop with this build ends it after its current phase`,
+          build: buildId(token),
+          ...(approved === undefined ? {} : { approved: `plan ${approved}` }),
+          next: `${approved === undefined ? "" : `Plan ${approved} was not on their screen here: say in a line that it is the one that is built. `}The user is told when it ends or needs them. hub_stop with this build ends it`,
         },
-        `Build started · ${titled(title)} · ${phases.join(", ") || "final acceptance"}`,
+        `${approved === undefined ? "" : `Plan ${approved} approved · `}Build started · ${titled(title)} · ${phases.join(", ") || "final acceptance"}`,
       );
     },
   });
@@ -576,9 +607,29 @@ export function hubTools(
   const stop = tool({
     name: "hub_stop",
     description:
-      "Ask a running build to stop once its current phase is done. `build` is the one that is meant, as hub_start or hub_look returned it: no later one is stopped. Cancelling at once is the user's.",
-    parameters: Type.Object({ objective, build: text }, strict),
-    execute: async ({ objective: ref, build: meant }, _ctx, signal) => {
+      "Ask a running build to stop once its current phase is done, or once phase `after` is, or with `mode: now` at its next checkpoint, which only the user may ask for. `build` is the one that is meant, as hub_start or hub_look returned it: no later one is stopped.",
+    parameters: Type.Object(
+      {
+        objective,
+        build: text,
+        after: Type.Optional(phaseId),
+        mode: Type.Optional(
+          Type.Union([Type.Literal("now"), Type.Literal("after")]),
+        ),
+      },
+      strict,
+    ),
+    execute: async (
+      { objective: ref, build: meant, after: named, mode },
+      _ctx,
+      signal,
+    ) => {
+      const now = mode === "now";
+      if (now && named !== undefined)
+        throw new Error(
+          "`after` names the phase it stops after: pass it without `mode: now`",
+        );
+      if (now && !userBehind()) throw refusal(refusals.stopNowNotAsked);
       const found = find(repo, ref);
       const { key, title } = found;
       const over = () => {
@@ -603,7 +654,13 @@ export function hubTools(
       let after: string | undefined;
       try {
         // A session that does not answer holds no turn that was cut off.
-        ({ after } = await unless(signal, session.stopBuild(token)));
+        ({ after } = await unless(
+          signal,
+          session.stopBuild(token, {
+            ...(now ? { now } : {}),
+            ...(named === undefined ? {} : { after: named }),
+          }),
+        ));
       } catch (error) {
         if (runningBuild(repo, key) !== token) return over();
         throw error;
@@ -612,10 +669,16 @@ export function hubTools(
         {
           objective: key,
           status: "stopping",
-          after: after ?? "what it does now",
-          next: `To cancel it at once the user goes in with ${goIn(found)} and runs /obj stop now`,
+          ...(now
+            ? { mode }
+            : {
+                after: after ?? "what it does now",
+                next: "To end it at once, when the user says so, call this with `mode: now`",
+              }),
         },
-        `${titled(title)} stops after ${after ?? "what it does now"}`,
+        now
+          ? `${titled(title)} stops at its next checkpoint`
+          : `${titled(title)} stops after ${after ?? "what it does now"}`,
       );
     },
   });
@@ -623,7 +686,7 @@ export function hubTools(
   const archive = tool({
     name: "hub_archive",
     description:
-      "Archive an objective when the user asks for that, without confirming, as `/obj archive` does: it ends the objective's session and removes its worktree and branch. One that has not landed is set aside, its commits kept and its uncommitted changes committed first. Refused in a turn that did not come from the user, and while it is built or planned or a spike of it waits for their judgement: never stop or end any of that only to archive. With `undo` it restores an archived one instead, its branch as it was; `/obj open` then adds the worktree back.",
+      "Archive an objective when the user asks for that, without confirming, as `/obj archive` does: it ends the objective's session and removes its worktree and branch. One that has not landed is set aside, its commits kept and its uncommitted changes committed first. Refused in a turn that did not come from the user, and while it is built or planned or a spike of it waits for their judgement: stop or end any of that first only when the user says so. With `undo` it restores an archived one instead, its branch as it was; `/obj open` then adds the worktree back.",
     parameters: Type.Object(
       { objective, undo: Type.Optional(Type.Boolean()) },
       strict,

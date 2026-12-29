@@ -861,6 +861,29 @@ describe("planObjective", () => {
       "Plan for Two files · ! 1 unresolved serious finding",
     );
   });
+  it("shows the findings that stand when the revision is the same plan again, in the closed row too", async () => {
+    const { agent } = scripted({
+      plans: [draft(), draft()],
+      findings: [finding("critical"), finding("medium", "F2")],
+    });
+    const s = await setup(agent);
+    expect(await planObjective(s.gate, s.key)).toMatchObject({
+      status: "presented",
+      proposal: 1,
+    });
+    expect(lastReview(s)).toMatchObject({ revision: { status: "unchanged" } });
+    const shown = s.shown();
+    expect(shown?.title).toBe(
+      "Plan for Two files · ! 1 unresolved serious finding",
+    );
+    expect(shown?.serious).toHaveLength(1);
+    expect(shown?.details).toContain("answered with the same plan");
+    expect(shown?.summary.split("\n")).toEqual([
+      "! F1 (critical) A critical problem",
+      "P1 Create a",
+      "P2 Create b",
+    ]);
+  });
   it("replans from the installed plan, numbering on", async () => {
     const extended = draft([
       phase(1, {
@@ -1115,7 +1138,7 @@ describe("planningRefusal", () => {
     });
     // What its agent builds is theirs to judge before the plan is made.
     expect(planningRefusal(loadRecords(s.repo, s.key))).toMatch(
-      /^Spike S1 is the user's to judge, and its turn still runs.*\/obj spike stop S1$/,
+      /^Spike S1 is the user's to judge, and its turn still runs.*call this again with `endSpikes`/,
     );
     // One nobody judges holds no plan up.
     startSpike(s.repo, s.key, {
@@ -1145,7 +1168,7 @@ describe("planningRefusal", () => {
       "kept",
     );
     expect(planningRefusal(loadRecords(s.repo, s.key))).toMatch(
-      /^Spike S1 waits for the user's judgement.*or type \/obj spike stop S1$/,
+      /^Spike S1 waits for the user's judgement.*call this again with `endSpikes`/,
     );
     await expect(planObjective(s.gate, s.key)).rejects.toThrow(
       "Spike S1 waits for the user's judgement",

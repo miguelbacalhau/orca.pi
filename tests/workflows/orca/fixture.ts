@@ -278,6 +278,7 @@ async function base() {
     model: { provider: "fake", id: "model" },
     thinkingLevel: "off",
     modelRegistry: {
+      getAll: () => [],
       getAvailable: () => [
         { provider: "fake", id: "model" },
         { provider: "fake", id: "other" },

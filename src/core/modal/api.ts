@@ -59,7 +59,7 @@ export {
   screenHints,
   type WayOut,
 } from "./keys.ts";
-export { hideNotes } from "./note.ts";
+export { DISCUSS_NOTE, hideNotes, onlyDiscusses } from "./note.ts";
 export {
   confirm,
   endQuestions,

@@ -33,7 +33,7 @@ import {
   type RowKeys,
   thinkingChoices,
 } from "../../session/agents/api.ts";
-import { fromUser, type Seen } from "../../session/origin/api.ts";
+import { fromUser } from "../../session/origin/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
@@ -93,11 +93,29 @@ import { type SpikeRunner, sweepSpikes } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { endsWith, liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
+import { shownError } from "./refusals.ts";
 import { loadedObjective } from "./selection.ts";
 import { standingText } from "./status.ts";
 import type { Repository } from "./store.ts";
 
 /** What the verbs need from the wiring function's locals. */
+/** A start the user ordered, by `/obj start` or through the hub. */
+export interface GoOnRequest {
+  /** When they did. */
+  asked: number;
+  until?: string;
+  why: string;
+  /**
+   * Their words. They approve the plan that waits: `now` one that waited as
+   * they gave them, `ahead` whichever waits, and the next one while none does.
+   */
+  order?: { words: string; approves: "now" | "ahead" };
+  /** Whether what is theirs to judge is ended first, where it keeps the plan. */
+  endSpikes?: boolean;
+  /** What a stop holds for already, by whoever forgets it. */
+  build?: BuildRequest;
+}
+
 export interface OrcaCommandDeps {
   pi: ExtensionAPI;
   getRepo(ctx: ExtensionContext): Promise<Repository>;
@@ -111,14 +129,14 @@ export interface OrcaCommandDeps {
   /**
    * Send the loaded objective's context message into this session, as a
    * follow-up: the conversation's instructions and the objective. A turn it
-   * triggers with when the user `asked` may start a build: only a command that
-   * asks for one sends it so.
+   * triggers with when the user `asked`, in the `words` of their command, may
+   * start a build: only a command that asks for one sends it so.
    */
   loadContext(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    triggerTurn: boolean | { asked: number },
+    triggerTurn: boolean | { asked: number; words: string },
     said?: string | ContextDetails,
   ): void | Promise<void>;
   /**
@@ -128,24 +146,17 @@ export interface OrcaCommandDeps {
   provision(repo: Repository, objective: Objective): void;
   /**
    * Goes on with objective `key`: plans it for the user's approval, which
-   * `planning` hears, or builds it, which it resolves with; a plan that waits
-   * is approved by it when they asked with that one before them (`saw`). It
-   * does nothing once the user approved a plan of it since they `asked`.
+   * `planning` hears, or builds it, which it resolves with; a plan that waited
+   * as they gave the command is approved by it. It does nothing once the user
+   * approved a plan of it since they `asked`.
    */
   goOn(
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
-    asked: {
-      asked: number;
-      until?: string;
-      why: string;
-      saw?: Seen;
-      /** What a stop holds for already, by whoever forgets it. */
-      build?: BuildRequest;
-    },
+    asked: GoOnRequest,
     planning: (because?: string) => void,
-  ): Promise<ActiveLoop | undefined>;
+  ): Promise<{ loop: ActiveLoop; approved?: number } | undefined>;
   /** Whether this session instance has ended: what it cut short is no news. */
   over(): boolean;
   /** The planning pass this session runs for objective `key`. */
@@ -156,8 +167,6 @@ export interface OrcaCommandDeps {
   loops: Pick<LoopExecutor, "start" | "active" | "ask" | "cancel" | "forget">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop" | "end">;
-  /** The command that runs, and the question that was in the chat before the user as they gave it. */
-  saw(): Seen | undefined;
   /** The one objective this session is for, when a hub hosts it. */
   hosted(): string | undefined;
   /** Whether the model here can create an objective: only the hub's can. */
@@ -245,6 +254,20 @@ export interface ObjActions {
   ): Promise<string>;
   /** Restores the archived `objective`, as `archive` archives one. */
   restore(repo: Repository, objective: Objective): Promise<string>;
+  /**
+   * Ends spike `id` for the user, unjudged. One this session runs is stopped
+   * through the runner's own stop, so it is recorded as abandoned and its
+   * worktree goes as any ended spike's does; one that waits for their
+   * judgement is ended without one, whichever session ran it. `say` hears
+   * what they are told. Resolves with what the conversation, which waits for
+   * its findings, has to know, or with nothing when there was none to end.
+   */
+  endSpike(
+    repo: Repository,
+    key: string,
+    id: string,
+    say: (text: string, level: "info" | "warning") => void,
+  ): Promise<{ told: string; row: string } | undefined>;
 }
 
 export const NO_OBJECTIVE =
@@ -625,14 +648,17 @@ export function createObjCommand(
       );
     const request = `The user ran /obj new without an idea: create one objective from this conversation, with hub_new, at once and without asking back. Give it everything that was settled here and nothing that was not: the idea as the user put it, the outcome, requirements, non-goals, constraints, design and decisions, and as decisions without an answer the questions still open.${base === undefined ? "" : ` Its base is ${JSON.stringify(base)}, which the user named.`} When nothing was settled that could be built, create none and invent nothing: ask the user what it should be.`;
     pi.sendMessage(
-      fromUser({
-        customType: "orca:context",
-        content: request,
-        display: true,
-        details: {
-          summary: "New objective · from this conversation",
-        } satisfies ContextDetails,
-      }),
+      fromUser(
+        {
+          customType: "orca:context",
+          content: request,
+          display: true,
+          details: {
+            summary: "New objective · from this conversation",
+          } satisfies ContextDetails,
+        },
+        "/obj new",
+      ),
       { triggerTurn: true, deliverAs: "followUp" },
     );
   };
@@ -847,19 +873,7 @@ export function createObjCommand(
     },
   };
 
-  /**
-   * `/obj spike stop <S<n>>`: ends one spike this session runs, through the
-   * runner's own stop, so it is recorded as abandoned and its worktree goes
-   * as any ended spike's does. The conversation, which waits for its
-   * findings, learns there are none. One that waits for the user's judgement
-   * is ended without one, whichever session ran it.
-   */
-  const stopSpike = async (
-    ctx: ObjContext,
-    repo: Repository,
-    key: string,
-    id: string,
-  ): Promise<void> => {
+  const endSpike: ObjActions["endSpike"] = async (repo, key, id, say) => {
     let running = spikes.active.get(`${key}/${id}`);
     // The turn of one the user judges is over but for its cleanup, and it
     // waits after that: ended then, as one that waits.
@@ -874,9 +888,9 @@ export function createObjCommand(
       if (recorded()?.state === "running")
         try {
           const kept = await sweepSpikes(ownedExec, repo, key);
-          if (kept.length) ctx.ui.notify(kept.join("\n"), "warning");
+          if (kept.length) say(kept.join("\n"), "warning");
         } catch (error) {
-          ctx.ui.notify(
+          say(
             `Spike ${id} could not be settled: ${errorMessage(error)}`,
             "warning",
           );
@@ -884,27 +898,22 @@ export function createObjCommand(
       const spike = recorded();
       if (spike?.state === "waiting") {
         const ended = await spikes.end({ exec: ownedExec, repo }, key, id);
-        ctx.ui.notify(
+        say(
           `Spike ${id} ended without a judgement${ended.outcome.problem ? `; its scratch worktree ${ended.spike.worktree} is kept (${ended.outcome.problem})` : ""}`,
           ended.outcome.problem ? "warning" : "info",
         );
-        if (loadedObjective(repo) !== key) return;
-        await loadContext(
-          ctx,
-          repo,
-          `The user ended spike ${id} without judging it: what it found stands as findings, and says nothing of what they make of it.${
+        return {
+          told: `The user ended spike ${id} without judging it: what it found stands as findings, and says nothing of what they make of it.${
             saveFailure(ended.spike) && ended.spike.worktree
               ? ` Its code could not be saved (${saveFailure(ended.spike)}), so its scratch worktree ${ended.spike.worktree} is kept.`
               : ended.spike.ref
                 ? ` ${ended.spike.refEarlier ? "An earlier state of its code" : "Its code"} is kept on ${ended.spike.ref}, for reference only.`
                 : ""
           } Do not start it again unless they ask.`,
-          false,
-          `${id} ended`,
-        );
-        return;
+          row: `${id} ended`,
+        };
       }
-      ctx.ui.notify(
+      say(
         spike === undefined
           ? `The loaded objective has no spike ${id}.`
           : spike.state === "running"
@@ -912,36 +921,45 @@ export function createObjCommand(
             : `Spike ${id} has ended already (${spikeLine(spike)}).`,
         "info",
       );
-      return;
+      return undefined;
     }
     if (running.ending()) {
-      ctx.ui.notify(`Spike ${id} is ending already.`, "info");
-      return;
+      say(`Spike ${id} is ending already.`, "info");
+      return undefined;
     }
     running.stop("Stopped by the user");
-    ctx.ui.notify(`Spike ${id} stopping`, "info");
+    say(`Spike ${id} stopping`, "info");
     // The runner tells the user of an end that could not be recorded; the
     // conversation still has to know that no findings come.
     const recorded = await running.done.catch(() => undefined);
-    if (loadedObjective(repo) !== key) return;
     const code =
       recorded && saveFailure(recorded) && recorded.worktree
         ? ` What it had written could not be saved (${saveFailure(recorded)}), so its scratch worktree ${recorded.worktree} is kept${recorded.ref ? `; ${recorded.ref} holds an earlier state of it` : ""}.`
         : recorded?.ref
           ? ` What it had written is kept on ${recorded.ref}, for reference only.`
           : "";
-    await loadContext(
-      ctx,
-      repo,
-      `${
+    return {
+      told: `${
         recorded && recorded.state !== "abandoned"
           ? // A later turn: what the turns before found is still its answer.
             `The user stopped spike ${id} in a later turn, and ended it without judging it: what it had found before stands (${spikeLine(recorded)}), and says nothing of what they make of it.`
           : `The user stopped spike ${id} before it had an answer: its question is still open.`
       }${code}${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
-      false,
-      `${id} stopped`,
+      row: `${id} stopped`,
+    };
+  };
+  /** `/obj spike stop <S<n>>`: `endSpike`, and the conversation told. */
+  const stopSpike = async (
+    ctx: ObjContext,
+    repo: Repository,
+    key: string,
+    id: string,
+  ): Promise<void> => {
+    const ended = await endSpike(repo, key, id, (text, level) =>
+      ctx.ui.notify(text, level),
     );
+    if (ended && loadedObjective(repo) === key)
+      await loadContext(ctx, repo, ended.told, false, ended.row);
   };
   const status: Verb<ObjContext> = {
     usage: "[slug]",
@@ -1024,8 +1042,6 @@ export function createObjCommand(
           "take the objective forward: plan it for your approval, approve and build the plan that waits before you, or build the approved plan, one commit per phase; instructions build one small phase of their own",
         run: async (rest, ctx) => {
           const given = Date.now();
-          // Before any wait: what the chat showed them as they ran it.
-          const saw = deps.saw();
           let parsed: ReturnType<typeof parseLoop>;
           try {
             parsed = parseLoop(rest);
@@ -1033,6 +1049,7 @@ export function createObjCommand(
             throw new UsageError(errorMessage(error));
           }
           const { until, instructions } = parsed;
+          const line = ["/obj start", ...rest].join(" ");
           // Looked at before any wait, in which that build may end or be stopped.
           if (!instructions && loops.active.has(loadedKey() ?? "")) {
             ctx.ui.notify(ALREADY_RUNNING, "error");
@@ -1062,13 +1079,13 @@ export function createObjCommand(
                   ctx,
                   repo,
                   `The user ran /obj start${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_start with it${until ? ` and until ${until}` : ""}.`,
-                  { asked: given },
+                  { asked: given, words: line },
                   "Build · writing the ad-hoc phase",
                 );
                 return;
               }
               try {
-                const loop = await goOn(
+                const built = await goOn(
                   ctx,
                   repo,
                   key,
@@ -1076,7 +1093,7 @@ export function createObjCommand(
                     asked: given,
                     until,
                     why: "The user ran /obj start.",
-                    saw,
+                    order: { words: line, approves: "now" },
                     build: key === asked ? build : undefined,
                   },
                   (because) => {
@@ -1084,15 +1101,15 @@ export function createObjCommand(
                       ctx.ui.notify(`Planning again: ${because}`, "info");
                   },
                 );
-                if (loop)
+                if (built)
                   ctx.ui.notify(
-                    `Build started · ${loop.phases.join(", ") || "final acceptance"}`,
+                    `Build started · ${built.loop.phases.join(", ") || "final acceptance"}`,
                     "info",
                   );
               } catch (error) {
                 // Why no plan validated is told already.
                 if (!(error instanceof NoPlan) && !over())
-                  ctx.ui.notify(errorMessage(error), "error");
+                  ctx.ui.notify(shownError(errorMessage(error)), "error");
               }
             });
           try {
@@ -1251,6 +1268,7 @@ export function createObjCommand(
   return Object.assign(command, {
     create,
     inspect,
+    endSpike,
     archive: async (
       ctx: ExtensionContext,
       repo: Repository,

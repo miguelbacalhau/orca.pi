@@ -14,6 +14,9 @@ import {
 import {
   addAdHocPhase,
   addBaseline,
+  answeredSince,
+  approveAhead,
+  approvedAhead,
   archiveObjective,
   createObjective,
   installPlan,
@@ -45,6 +48,7 @@ import {
   stateOf,
   updateObjective,
   updatePhase,
+  withdrawAhead,
   withRecords,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { readSection } from "../../../src/workflows/orca/objective-tools.ts";
@@ -1081,6 +1085,34 @@ describe("research, investigations and provisioning", () => {
       type: "investigated",
       data: { number: 2, kind: "audit", status: "completed" },
     });
+  });
+  it("keeps an approval in advance until a plan is installed or it is taken back, the last one alone", () => {
+    const r = discussed();
+    expect(approvedAhead(r, KEY)).toBeUndefined();
+    expect(withdrawAhead(r, KEY)).toBe(false);
+    approveAhead(r, KEY, { words: "plan and build" });
+    approveAhead(r, KEY, { words: "up to P1", until: "P1" });
+    // Neither a plan, nor feedback on it, nor one that went out of date uses it up.
+    saveProposal(r, KEY, draft());
+    journal(r, KEY, "proposal-feedback", { number: 1, feedback: "Bluer" });
+    journal(r, KEY, "planning-ended", { status: "outdated" });
+    expect(approvedAhead(r, KEY)).toEqual({ words: "up to P1", until: "P1" });
+    expect(loadRecords(r, KEY).ahead).toEqual(approvedAhead(r, KEY));
+    installPlan(r, KEY, 1);
+    expect(approvedAhead(r, KEY)).toBeUndefined();
+    approveAhead(r, KEY, { words: "the next one too" });
+    expect(withdrawAhead(r, KEY)).toBe(true);
+    expect(approvedAhead(r, KEY)).toBeUndefined();
+    expect(loadRecords(r, KEY)).not.toHaveProperty("ahead");
+  });
+  it("takes an approval of the plan that still waits for no last word", () => {
+    const r = discussed();
+    const asked = Date.now() - 1000;
+    journal(r, KEY, "plan-answered", { question: "q1", words: "go" });
+    expect(answeredSince(r, KEY, asked)).toBe(true);
+    expect(answeredSince(r, KEY, asked, "q2")).toBe(true);
+    expect(answeredSince(r, KEY, asked, "q1")).toBe(false);
+    expect(answeredSince(r, KEY, Date.now() + 1000)).toBe(false);
   });
   it("reads provisioning's last outcome from the journal", () => {
     const r = discussed();

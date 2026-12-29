@@ -467,6 +467,13 @@ describe("objective documents", () => {
         "## Limits\n\n- no big bodies\n",
       ].join("\n"),
     );
+    // What was named for it, and nothing of the row's.
+    expect(
+      renderSpike({
+        ...spike,
+        runs: { harness: "claude", model: "claude-opus-5-6", thinking: "high" },
+      }),
+    ).toContain("claude-opus-5-6 on Claude Code, high thinking");
     const kept = renderSpike({
       ...spike,
       ref: "refs/orca/k/S1",
@@ -534,8 +541,25 @@ describe("objective documents", () => {
         "Phases: 1/2 done",
         "  P1 Create a · ✓ done bbbbbbb",
         "  P2 Create b · ✕ blocked on D2",
-        "Proposed plan 2 is not installed; /obj start shows it, or plans again when the objective changed",
+        "Proposed plan 2 is not installed; /obj start builds it while it waits, or plans again when the objective changed",
       ].join("\n"),
     );
+  });
+  it("shows the approval in advance in the user's own words, short and on one line", () => {
+    const shown = (words: string, until?: string) =>
+      renderDigest(
+        {
+          objective: objective(),
+          decisions: [],
+          ahead: { words, ...(until ? { until } : {}) },
+        },
+        "discussing",
+      )
+        .split("\n")
+        .at(-1);
+    expect(shown("plan it\nand build it", "P2")).toBe(
+      "Approved in advance: the next plan is built as soon as it is ready, up to P2, on your word “plan it and build it”",
+    );
+    expect(shown("go ".repeat(100))?.length).toBeLessThan(230);
   });
 });

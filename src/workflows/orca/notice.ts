@@ -10,6 +10,7 @@ import {
   type RowSource,
 } from "../../core/notice/api.ts";
 import { ONE_DARK } from "../../core/theme/api.ts";
+import { quotedWords } from "./documents.ts";
 import type { Objective } from "./objective.ts";
 
 /**
@@ -144,9 +145,21 @@ export const objectiveLines = {
     title: string,
     proposal: number,
     phases: readonly { id: string; title: string }[],
+    /** The approval they gave before there was a plan, and what its review holds against it. */
+    ahead?: { words: string; serious: readonly string[] },
   ) =>
     [
-      `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"}`,
+      `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"}${
+        ahead
+          ? ` · as you said before it was ready: ${quotedWords(ahead.words)}`
+          : ""
+      }`,
+      ...(ahead?.serious.length
+        ? [
+            `! ${ahead.serious.length} serious finding${ahead.serious.length === 1 ? "" : "s"} of its review ${ahead.serious.length === 1 ? "is" : "are"} not resolved. /obj stop now ends the build.`,
+            ...ahead.serious.map((one) => `- ${one}`),
+          ]
+        : []),
       title,
       ...phases.map((p) => `${p.id} ${p.title}`),
     ].join("\n"),

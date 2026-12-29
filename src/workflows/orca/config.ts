@@ -14,6 +14,7 @@ import {
 } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
 import {
+  type Cell,
   type CellChoices,
   DEFAULT_ROW,
   defaultKeys,
@@ -57,6 +58,8 @@ export type ToolRow = (typeof toolRows)[number];
 export function stageKeys(stage: Stage | ToolRow): RowKeys {
   return rowKeys(stage);
 }
+
+const CELLS: readonly Cell[] = ["harness", "model", "thinking"];
 
 /**
  * Where the repository's orca settings live: beside `.orca/pi/`, under the
@@ -287,6 +290,11 @@ export interface ResolvedModels {
   harnesses: Record<ConfigRow, Harness>;
   /** Keys whose stored value is not offered and so fell back. */
   fallbacks: string[];
+  /**
+   * The cells of each row that hold what stands in for such a value, its own
+   * or the one it inherits: not what the repository chose.
+   */
+  ignored: Record<Stage | ToolRow, Cell[]>;
 }
 
 /**
@@ -314,8 +322,20 @@ export function resolveModels(
   const on: Partial<Record<ConfigRow, Harness>> = {
     [DEFAULT_ROW]: defaults.configured.harness,
   };
+  const ignored: Partial<ResolvedModels["ignored"]> = {};
   const row = (stage: Stage | ToolRow): StageChoice => {
     const resolved = resolveRow(ctx, stored, stage, defaults.configured);
+    const keys = rowKeys(stage);
+    const above = rowKeys(DEFAULT_ROW);
+    ignored[stage] = CELLS.filter(
+      (cell) =>
+        resolved.fallbacks.includes(keys[cell]) ||
+        (defaults.fallbacks.includes(above[cell]) &&
+          [undefined, INHERIT].includes(stored[keys[cell]]) &&
+          // A model is inherited on the default row's harness only.
+          (cell !== "model" ||
+            resolved.configured.harness === defaults.configured.harness)),
+    );
     on[stage] = resolved.configured.harness;
     fallbacks.push(...resolved.fallbacks);
     return resolved.choice;
@@ -332,6 +352,7 @@ export function resolveModels(
     tools,
     harnesses: on as Record<ConfigRow, Harness>,
     fallbacks,
+    ignored: ignored as ResolvedModels["ignored"],
   };
 }
 

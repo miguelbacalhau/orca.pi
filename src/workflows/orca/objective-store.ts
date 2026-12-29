@@ -337,16 +337,70 @@ export function planSeen(repo: Repository, key: string): string {
 
 /**
  * Whether the user answered a plan of objective `key` since `asked`. That is
- * their last word: what they asked for before it starts nothing any more.
+ * their last word: what they asked for before it starts nothing any more. An
+ * approval of the plan that waits as `waits`, of which nothing came, is none:
+ * what they asked for is still to be done.
  */
 export const answeredSince = (
   repo: Repository,
   key: string,
   asked: number,
+  waits?: string,
 ): boolean =>
   journalEvents(repo, key).some(
-    ({ type, at }) => type === "plan-answered" && Date.parse(at) >= asked,
+    ({ type, at, data }) =>
+      type === "plan-answered" &&
+      Date.parse(at) >= asked &&
+      (data as JournalPayload<"plan-answered">).question !== waits,
   );
+
+/** The user's approval of a plan that is still to come. */
+export type AheadApproval = JournalPayload<"approved-ahead">;
+/**
+ * The approval in advance that stands by the journal `history`: the last one,
+ * unless they took it back since or a plan was installed, which is what it was
+ * for. A plan that failed, went out of date or was refused leaves it.
+ */
+export function aheadOf(
+  history: readonly JournalEvent[],
+): AheadApproval | undefined {
+  const last = history.findLast(({ type }) =>
+    ["approved-ahead", "ahead-withdrawn", "plan-installed"].includes(type),
+  );
+  return last?.type === "approved-ahead"
+    ? (last.data as AheadApproval)
+    : undefined;
+}
+export const approvedAhead = (
+  repo: Repository,
+  key: string,
+): AheadApproval | undefined => aheadOf(journalEvents(repo, key));
+/**
+ * Records that the user approved the next plan of objective `key`, in place
+ * of what they said of it before. Only for words of theirs, which the caller
+ * has seen to (`userOrder`).
+ */
+export function approveAhead(
+  repo: Repository,
+  key: string,
+  { words, until }: AheadApproval,
+): void {
+  withRecords(repo, key, () => {
+    if (loadObjective(repo, key).archive)
+      throw new Error(`Objective ${key} is archived`);
+    journal(repo, key, "approved-ahead", {
+      words,
+      ...(until === undefined ? {} : { until }),
+    });
+  });
+}
+/** Takes that back; false when none stands. */
+export const withdrawAhead = (repo: Repository, key: string): boolean =>
+  withRecords(repo, key, () => {
+    if (!approvedAhead(repo, key)) return false;
+    journal(repo, key, "ahead-withdrawn", {});
+    return true;
+  });
 
 /** Everything the objective's state, digest and documents read. */
 export interface ObjectiveRecords {
@@ -364,6 +418,8 @@ export interface ObjectiveRecords {
   spikes: Spike[];
   /** How the last build ended, and what was decided before it. */
   lastBuild: LastBuild;
+  /** The user's approval of the next plan, while it stands. */
+  ahead?: AheadApproval;
 }
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
@@ -371,6 +427,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const objective = loadObjective(repo, key);
   const decisions = loadDecisions(repo, key);
   const history = journalEvents(repo, key);
+  const ahead = aheadOf(history);
   return {
     objective,
     decisions,
@@ -385,6 +442,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     ),
     spikes: loadSpikes(repo, key),
     lastBuild: lastBuildOf(history),
+    ...(ahead ? { ahead } : {}),
   };
 }
 /** What the locks of an objective say runs on it, which its state reads beside the records. */
@@ -1099,6 +1157,7 @@ export function saveResearch(
       status: research.status,
       commit: research.commit,
       detail: research.detail,
+      ...(research.runs ? { runs: research.runs } : {}),
     } satisfies Research,
     "research",
   );
@@ -1190,7 +1249,7 @@ function writeSpike(repo: Repository, key: string, spike: Spike): Spike {
 export function startSpike(
   repo: Repository,
   key: string,
-  spike: Pick<Spike, "question" | "minutes" | "commit" | "judge">,
+  spike: Pick<Spike, "question" | "minutes" | "commit" | "judge" | "runs">,
   /**
    * Called with the id before the record is written, under the records
    * lock: where the caller takes the spike's own lock, so no reader ever
@@ -1219,6 +1278,7 @@ export function startSpike(
       minutes: spike.minutes,
       commit: spike.commit,
       judge: spike.judge,
+      runs: spike.runs,
       worktree: scratch.worktree,
       worktreeIdentity: scratch.worktreeIdentity,
       startedAt: new Date().toISOString(),
@@ -1397,7 +1457,7 @@ export function continueSpike(
   repo: Repository,
   key: string,
   id: string,
-  turn: { feedback: string; minutes: number },
+  turn: { feedback: string; minutes: number; runs?: Spike["runs"] },
   /**
    * Called with the spike before anything is written, under the records
    * lock: where the caller takes the spike's own lock, and makes a new
@@ -1441,6 +1501,7 @@ export function continueSpike(
       state: "running",
       minutes: turn.minutes,
       feedback: [...(prior.feedback ?? []), turn.feedback],
+      ...(turn.runs ? { runs: turn.runs } : {}),
     });
     journal(repo, key, "spike-continued", { id });
     return record;
@@ -1495,6 +1556,13 @@ export function judgeSpike(
     });
     completeSpike(repo, key, record, journalEvents(repo, key));
     return record;
+  });
+}
+/** Has the planner read spike `id`, which ended without a judgement so that it could plan. */
+export function keepForPlan(repo: Repository, key: string, id: string): void {
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (prior) writeSpike(repo, key, { ...prior, forPlan: true });
   });
 }
 /**

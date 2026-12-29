@@ -17,10 +17,13 @@ import {
 import { withSpawnScope } from "../../core/subagents/api.ts";
 import { integrationGit, moveWork, saveWork } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
+import type { Asked } from "../../session/spawn/api.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
 import { validate } from "./contracts.ts";
 import { noteSetupFailure } from "./health-provision.ts";
+import { namedChoice } from "./named-choice.ts";
 import {
+  type NamedChoice,
   RESAVE,
   type Spike,
   type SpikeFindings,
@@ -88,6 +91,8 @@ export interface SpikeRequest {
   minutes?: number;
   /** The user judges it: it waits for them once its agent answered. */
   judge?: boolean;
+  /** What its agent runs on, where the user named that: else the row's. */
+  named?: Asked;
 }
 /** A turn of a spike this session runs. */
 export interface ActiveSpike {
@@ -959,12 +964,23 @@ export class SpikeRunner {
   constructor(private readonly options: SpikeRunnerOptions = {}) {}
 
   /** What a turn needs before anything is written: the row, and the records settled. */
-  private async ready(run: SnapshotAgent, key: string) {
+  private async ready(
+    run: SnapshotAgent,
+    key: string,
+    named?: Asked,
+    before?: NamedChoice,
+  ) {
     const { repo, ctx } = run;
     const { objective } = readableRecords(repo, key);
     if (objective.archive) throw new Error(`Objective ${key} is archived`);
     // Resolved before anything is written: a row that does not read refuses here.
-    const row = resolveModels(ctx, repo).tools.spike;
+    const choice = namedChoice(
+      ctx,
+      resolveModels(ctx, repo),
+      "spike",
+      named,
+      before,
+    );
     const kept = await sweepSpikes(run.exec, repo, key);
     if (kept.length)
       try {
@@ -972,7 +988,7 @@ export class SpikeRunner {
       } catch {
         /* observer only */
       }
-    return { objective, row };
+    return { objective, ...choice };
   }
 
   /**
@@ -990,7 +1006,7 @@ export class SpikeRunner {
     if (!question) throw new Error("A spike needs its question");
     const minutes = timebox(request.minutes);
     const { repo } = run;
-    const { objective, row } = await this.ready(run, key);
+    const { objective, row, runs } = await this.ready(run, key, request.named);
     // The tip or nothing: a spike on another commit would answer for other code.
     const commit = await integrationGit(run.exec, repo.commonDir)
       .resolve(`refs/heads/${objective.branch}`)
@@ -1012,6 +1028,7 @@ export class SpikeRunner {
           minutes,
           commit,
           ...(request.judge ? { judge: true as const } : {}),
+          ...(runs ? { runs } : {}),
         },
         (id) => {
           owner = acquireOwnership(spikeLock(repo, key, id));
@@ -1036,13 +1053,14 @@ export class SpikeRunner {
    * Has a spike that waits for the user run another turn on their
    * `feedback`, in the worktree it has, inside a new timebox. A worktree
    * that is gone is made again at the spike's commit, with the code its ref
-   * holds. Returns once it is recorded as running, as `start` does.
+   * holds. It runs on what was named for the spike, with what `named` changes
+   * of that. Returns once it is recorded as running, as `start` does.
    */
   async continue(
     run: SnapshotAgent,
     key: string,
     id: string,
-    request: { feedback: string; minutes?: number },
+    request: Pick<SpikeRequest, "minutes" | "named"> & { feedback: string },
   ): Promise<ActiveSpike> {
     run.signal?.throwIfAborted();
     const feedback = request.feedback.trim();
@@ -1050,7 +1068,12 @@ export class SpikeRunner {
       throw new Error("A spike goes on with what the user wants changed");
     const minutes = timebox(request.minutes);
     const { repo } = run;
-    const { row } = await this.ready(run, key);
+    const { row, runs } = await this.ready(
+      run,
+      key,
+      request.named,
+      loadSpikes(repo, key).find((s) => s.id === id)?.runs,
+    );
     // What works in its worktree now is the user's (a preview they
     // started), which the end of a turn there would end with the agent's.
     const waits = loadSpikes(repo, key).find((s) => s.id === id);
@@ -1075,21 +1098,27 @@ export class SpikeRunner {
     let former: Turn["former"];
     let spike: Spike;
     try {
-      spike = continueSpike(repo, key, id, { feedback, minutes }, (prior) => {
-        owner = claimSpike(repo, key, id);
-        if (
-          prior.worktree !== undefined &&
-          isScratch(prior.worktree, prior.worktreeIdentity) &&
-          // One that was never made whole holds half of its code at most,
-          // and one whose removal had begun what that left.
-          !prior.preparing &&
-          !prior.removing
-        )
-          return undefined;
-        former = prior;
-        made = makeScratch(repo, key, id);
-        return { worktree: made, worktreeIdentity: scratchIdentity(made) };
-      });
+      spike = continueSpike(
+        repo,
+        key,
+        id,
+        { feedback, minutes, runs },
+        (prior) => {
+          owner = claimSpike(repo, key, id);
+          if (
+            prior.worktree !== undefined &&
+            isScratch(prior.worktree, prior.worktreeIdentity) &&
+            // One that was never made whole holds half of its code at most,
+            // and one whose removal had begun what that left.
+            !prior.preparing &&
+            !prior.removing
+          )
+            return undefined;
+          former = prior;
+          made = makeScratch(repo, key, id);
+          return { worktree: made, worktreeIdentity: scratchIdentity(made) };
+        },
+      );
     } catch (error) {
       try {
         if (made !== undefined)

@@ -76,7 +76,7 @@ TypeScript directly.
    the worktree, and the records, and takes you into the objective's own session, which researches
    the code and starts the discussion. `/hub` goes back to where you were.
 5. **Plan and build.** Say go or run `/obj start`. It posts a plan in the chat, and builds it once
-   you say so there, in your own words.
+   you say so there, in your own words. "Plan it and build it" does both without waiting for you.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
    progress, open decisions and agent transcripts.
 7. **Deliver.** Once every phase is done and the delivery is verified, the work is ready to
@@ -242,6 +242,7 @@ The model reads one more sentence under each message you send from it, also one 
 works: "Discuss only: talk this through and make no code changes."
 
 - It asks and blocks nothing: tools, commands and `!` lines work as always, and what runs goes on.
+  Only a plan is never approved by a message from here, not even in advance.
 - The mode you press `enter` in decides, not the one you typed in. As from insert, sending goes back
   to normal mode: `d` again for the next one, or `i` for a plain one. Nothing stays on.
 - It works on the conversation you are in, the hub's or an objective's.
@@ -827,13 +828,15 @@ You can also stay in the hub and tell its model what you want:
   waiting when Pi quits is lost.
 - **Have an objective started**, without being asked back, and only when you asked for it in the
   hub. An approved plan is built. Without one the objective is planned, and the plan waits in its
-  session's chat for your approval, which nothing the hub sends can give. Asked only for a plan, the hub passes that on and builds nothing.
-- **Have a build stop** after its current phase.
+  session's chat for your approval. Say "plan it and build it", or that a plan which waits there be
+  built, and it is, up to the phase you name: your words are recorded with the objective as the
+  approval. Asked only for a plan, the hub passes that on and builds nothing.
+- **Have a build stop** after its current phase, after one you name, or at once when you say so.
 - **Have an objective archived**, or an archived one restored, without being asked back, and only
   when you asked for it: it does what `/obj archive` and its `--undo` do, and refuses what they refuse.
 
 What is yours stays yours: approving a plan, answering an objective's questions, cancelling and
-publishing. The hub says what waits and how to go in. It hears of what it asked for
+publishing happen on your word and never on the model's own idea. The hub says what waits and how to go in. It hears of what it asked for
 (a question, a reply you have not read, the end of a build) with your next message, and never starts to talk by itself.
 
 For small work that needs no objective the hub has Pi's normal tools. Its `edit` and `write` are
@@ -880,7 +883,7 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   | It has | `/obj start` |
   |---|---|
   | no plan | plans, without an interview, and posts the plan for you to approve |
-  | a proposed plan that waits | approves and builds it, when you ran it with that plan in the chat before you; otherwise shows it again, or a new one when the spec changed |
+  | a proposed plan that waits | approves and builds it; one that came into the chat only after you gave the command is shown instead, and a new one is made when the spec changed |
   | an approved plan | builds it phase by phase in the objective's worktree, or resumes, then runs final acceptance |
   | a plan that no longer fits: a design point the next phase cites or a repository check changed, or a blocked phase cannot go on unchanged | plans again and asks you |
   | an open decision, no outcome or no requirements | says what is missing |
@@ -890,8 +893,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     objective what should change.
   - `--until P<n>` stops after that phase. `/obj start <instructions>` adds one small phase of its
     own to the plan, ahead of the pending ones, builds that one and stops, unless `--until` names a
-    later phase. It is refused while a phase is active. `--until` approves a plan that waits before
-    you like `/obj start` alone, and builds it up to that phase. `/obj start <instructions>`
+    later phase. It is refused while a phase is active. `--until` approves a plan that waits
+    like `/obj start` alone, and builds it up to that phase. `/obj start <instructions>`
     approves nothing: it only ever builds the installed plan, and is refused when there is none, or
     with `--until` while a newer one waits for your approval.
   - **The plan.** The planner reads the objective branch as it is committed and writes the
@@ -917,22 +920,32 @@ All of this is there only in a Pi with a terminal that can host sessions and was
       yes with a condition, approves nothing.
 
     There is no way to install a plan without building it; a plan you do not want built yet
-    simply waits. The model reads your message, but its word is not enough: an approval counts
-    only when you sent that message yourself, with that very plan in the chat before you and
-    long enough to have seen it. A message from before the plan appeared, one sent while an
-    earlier plan was there, one from the Discuss mode, a turn that a result or the hub began,
-    a plan that appeared in the instant before you pressed Enter, or one in an objective's
-    chat that was never on your screen, neither among its rows nor in the panel beside them,
-    approves nothing: you are asked to look at the plan and say so. Once you have seen it, it
-    stays seen wherever you scroll. The same holds when Orca cannot tell which of two messages
-    with the same words was sent with the plan, and for a message that a prompt template or
-    another extension rewrote on its way; a file you name with `@` and an image go along, but
-    for an image so large that Pi adds a note about resizing it. A message approves once:
-    when something went wrong after it, say so again. Your own words are recorded as the approval. When the
+    simply waits. The model reads your message and judges whether it orders the build: a yes to
+    another question of its own is none. What it cannot do is approve on its own idea: an
+    approval counts only while it answers a message of yours, so none comes from a turn that a
+    result or the hub began, and a message from the [Discuss mode](#only-discussing) approves
+    nothing. When you order the build of a plan that may never have been on your screen, it is
+    built, and the answer says which plan that is and that you may not have seen it. Your own
+    words are recorded as the approval. When the
     objective, its decisions, its branch, the installed plan or the checks changed since the plan
     was made, your approval installs nothing: the chat says so, and `/obj start` plans again. When
     Orca was cut off between your approval and the installation, the plan waits again, and never
     goes on by itself.
+  - **Your approval in advance.** You need not wait for the plan. Say "plan it and build it", or
+    while it is made "when it is ready, go on, up to P2", and the next plan is built as soon as
+    it is there. It is still posted, for you to read, and the chat says what it was built on:
+    `Building plan 2 · 4 phases · as you said before it was ready: “…”`. What its review found and
+    the revision did not resolve, or did not touch, holds nothing up: the plan's row says what it
+    is before it is opened, here and wherever a plan is posted, and so does this one.
+    - It is kept with the objective, over a reload and a restart. The digest, `/obj status` and
+      the `o` view say that it stands, with your words. It
+      holds for one plan: the one that is installed uses it up. A planning that fails, a plan
+      that is out of date before it is ready, or one that cannot be built does not, and you are
+      told that it still stands.
+    - What you ask to change meanwhile does not take it back. "Show me the plan first" does, and
+      so does stopping the planning. "Plan it" alone is no approval.
+    - After a restart nothing is planned again by itself. A plan that was ready when Orca was cut
+      off is built once the objective is loaded again.
   - A plan that waited when Orca was updated from a version that took `1` or `2` is posted again in
     this form and approved the same way. `2`, which only saved a plan, is gone.
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
@@ -959,8 +972,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   `/obj start` goes on. A stopped build never restarts by itself.
 - `/obj spike stop <S<n>>` stops a spike this session runs. One without findings yet is recorded
   as abandoned, its scratch worktree is removed, and the conversation is told its question is
-  still open. Only
-  you can stop a spike; the conversation cannot. A spike that waits for your judgement it ends
+  still open. You
+  can also just say so in the chat; the conversation never does it unasked. A spike that waits for your judgement it ends
   without one, whichever session ran it; one stopped in a later turn ends with what it had
   found before. A spike whose session is gone is settled by it too.
 - `/obj status [<slug>]` prints the digest of the objective you are in, or of the one you name: its state, each phase's live row, open
@@ -1173,19 +1186,19 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_update` | reads the digest or a section; writes the outcome, requirements, non-goals, constraints and design |
 | `obj_decide` | adds or updates a decision |
 | `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, research can run commands to look things up, in a snapshot, and an audit only reads, in the objective's worktree where that is the tip |
-| `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, and ends it with your judgement |
+| `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, ends it with your judgement, and stops one when you say so |
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
-| `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
+| `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval, or to build it at once when you ordered that; it runs in the background |
 | `obj_settle` | decides for a running build how a phase goes on, only among what the build offers, or answers the agent that builds; with a reason |
-| `obj_start` | starts or resumes the build of the installed plan |
-| `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`) |
+| `obj_start` | starts or resumes the build of the installed plan, builds the plan that waits when you order it, and records your approval of one that is still made |
+| `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`), and takes back your approval in advance |
 | `obj_archive` | archives the objective when you ask for it (`/obj archive`), once the reply is over; what you write or stop before that takes it back |
 
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
 one a spike's findings began, it cannot start one: it says what it would build and waits. It
-never approves a plan, drafts a pull request only when you ask for one, and archives only when
+never approves a plan of its own accord, drafts a pull request only when you ask for one, and archives only when
 you ask it to.
 
 The discussion is a hub. For a question it cannot settle by talking, it proposes a route, and
@@ -1257,8 +1270,9 @@ its agent has answered, if its objective is still loaded in that session. They a
   - Ending it signals nothing in its worktree: a preview you started there keeps it until
     you stop that, and the next spike or an archive removes it then.
   - Until you have judged it, no plan is made: while it waits, and while a turn of it runs,
-    `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say to skip it once it waits, or type `/obj spike stop S1`, which
-    ends it without a judgement, also while its turn runs. Building a plan you approved is not held up. An archive
+    `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say
+    to plan without it, and the spike is ended first, also while its turn runs: its code and what
+    it found are kept, and the planner reads them. `/obj spike stop S1` ends it without planning. Building a plan you approved is not held up. An archive
     refuses while it waits, and names that command.
   - It is not counted as work that runs: quitting and switching ask nothing about it.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
@@ -1285,7 +1299,10 @@ its agent has answered, if its objective is still loaded in that session. They a
 - Its scratch worktree, like Orca's other temporary checkouts, is named `orca..<kind>-…`.
   `/git worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
 - The digest and the `o` view list the objective's spikes, and say which waits for you
-  (`S2 waits for you`). It runs on the `spike` row.
+  (`S2 waits for you`). It runs on the `spike` row, or on the model, harness and thinking level
+  you name for it ("have astra do it"), which hold for its later turns too, where you may change
+  one of them alone, and are shown with
+  it. What is not offered is refused, with what is. An investigation and the research take the same.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets every
 requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's

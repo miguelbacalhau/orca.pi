@@ -6,6 +6,7 @@ import {
   type Exec,
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
+import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { projectCommands, readChecks } from "./checks.ts";
@@ -38,6 +39,7 @@ import {
   withCheckout,
 } from "./objective-research.ts";
 import {
+  aheadOf,
   executorLock,
   installPlan,
   journal,
@@ -65,6 +67,7 @@ import {
   uncitedDesign,
   validatePlan,
 } from "./plan-validation.ts";
+import { advice } from "./refusals.ts";
 import { digest, lockPresent, type Repository } from "./store.ts";
 
 /**
@@ -130,11 +133,10 @@ export function planningRefusal(
   if (owed.length) {
     const ids = owed.map((s) => s.id);
     const one = ids.length === 1;
-    const skip = `To plan without, they say to skip it (then obj_spike with \`spike\` and their words as \`judgement\`, once it waits) or type /obj spike stop ${ids[0]}`;
     // A turn of one runs: what it builds is theirs to judge after it.
     return owed.every(spikeWaits)
-      ? `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for the user's judgement, which the plan is to be made with: plan once they have said what they make of ${one ? "it" : "each"}. ${skip}`
-      : `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "is" : "are"} the user's to judge, and ${one ? "its" : "a"} turn still runs: plan once they have seen what it builds and said what they make of it. ${skip}`;
+      ? `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for the user's judgement, which the plan is to be made with: plan once they have said what they make of ${one ? "it" : "each"}${advice.endSpikes}`
+      : `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "is" : "are"} the user's to judge, and ${one ? "its" : "a"} turn still runs: plan once they have seen what it builds and said what they make of it${advice.endSpikes}`;
   }
   const held = new Set(
     (plan?.phases ?? []).flatMap((p) =>
@@ -207,7 +209,9 @@ export type Revision =
   /** Revised into the proposal shown; final, not reviewed again. */
   | { status: "revised"; from: number }
   /** The revision failed validation twice: the reviewed proposal is shown. */
-  | { status: "refused"; refusals: PlanRefusal[] };
+  | { status: "refused"; refusals: PlanRefusal[] }
+  /** The revision was the same plan again, which answers nothing: it is shown. */
+  | { status: "unchanged" };
 export type PlanningOutcome =
   /** It waits for the user's answer (`waitingPlan`). */
   | { status: "presented"; proposal: number }
@@ -222,7 +226,7 @@ const PLAN =
   "Write the whole next plan for this objective as the requested JSON, following your instructions. `installed` is the plan installed now (null for the first plan); `nextPhase` is the id the first new phase takes.";
 /** Said with every request that has the planner write a plan. */
 const SPIKES =
-  "`spikes`, when given, is reference data as its `note` says: plan from the spec. A spike sets no requirement and no design, but what it found about how to measure is evidence that acceptance goes by. A spike changes no citation: a phase cites the design points it realizes and the decided decisions that direct it, as your instructions say, and its implementer is then given the spikes those rest on.";
+  "`spikes`, when given, is reference data as its `note` says: plan from the spec. A spike sets no requirement and no design, but what it found about how to measure is evidence that acceptance goes by. A spike changes no citation: a phase cites the design points it realizes and the decided decisions that direct it, as your instructions say, and its implementer is then given the spikes those rest on. A spike that no design point and no decision cites was ended by the user so that this plan could be made: what it found by then stands, and they judged none of it.";
 const DECLINED =
   "`declined` is the last proposal, which the user wants changed or which the objective changed under; the objective and decisions are as they stand now. Reuse what still holds.";
 const REFUSED =
@@ -272,14 +276,21 @@ const madeFor = (
 ): boolean =>
   identity === planIdentity(repo, records, commit, checks) ||
   identity === planIdentity(repo, { ...records, spikes: [] }, commit, checks);
-/** The spikes a plan is made with: those the design and the decisions it plans from cite. */
+/**
+ * The spikes a plan is made with: those the design and the decisions it plans
+ * from cite, and those the user had ended so that it could be made.
+ */
 const planSpikes = (
   objective: Objective,
   decisions: readonly Decision[],
   spikes: readonly Spike[],
 ): SpikeReference[] =>
   citedSpikes(
-    [...objective.design, ...decisions.filter((d) => !settlesNothing(d))],
+    [
+      ...objective.design,
+      ...decisions.filter((d) => !settlesNothing(d)),
+      { evidence: spikes.filter((s) => s.forPlan).map((s) => s.id) },
+    ],
     spikes,
   );
 
@@ -305,6 +316,8 @@ export function waitingPlan(
 ):
   | (JournalPayload<"plan-presented"> & {
       asks: ChatQuestion;
+      /** When it was put before them. */
+      since: number;
       /** Whether an approval of it was recorded, of which nothing came. */
       interrupted: boolean;
     })
@@ -323,8 +336,31 @@ export function waitingPlan(
       id: presented.question,
       title: `Build plan ${presented.proposal}?`,
     },
+    since: Date.parse(last.at),
     interrupted: events.slice(at).some(({ type }) => type === "plan-answered"),
   };
+}
+
+/**
+ * Whether the plan that waits as `waits` was put before the user on an approval
+ * they gave before it, and what that does was cut off: one of which an approval
+ * was recorded waits for them again, as any other.
+ */
+export function cutOffAhead(
+  repo: Repository,
+  key: string,
+  { question, interrupted }: { question: string; interrupted: boolean },
+): boolean {
+  if (interrupted) return false;
+  const events = journalEvents(repo, key);
+  const at = events.findLastIndex(
+    ({ type, data }) =>
+      type === "plan-presented" &&
+      (data as JournalPayload<"plan-presented">).question === question,
+  );
+  return (
+    aheadOf(events) !== undefined && aheadOf(events.slice(0, at)) !== undefined
+  );
 }
 
 /** The proposal that was shown as `presented`, unless another one is there now. */
@@ -359,7 +395,15 @@ export function presentedPlan(
   key: string,
   presented: JournalPayload<"plan-presented">,
 ):
-  | { title: string; asks: string; summary: string; details: string }
+  | {
+      title: string;
+      /** The same in the objective's own chat, which knows what it is for. */
+      name: string;
+      summary: string;
+      details: string;
+      /** The serious findings of its review that stand, a line each. */
+      serious: string[];
+    }
   | undefined {
   const objective = loadObjective(repo, key);
   const proposal = shownProposal(repo, key, presented);
@@ -376,24 +420,29 @@ export function presentedPlan(
     loadDecisions(repo, key),
     loadPlan(repo, key),
   );
-  // A revision that was refused leaves what the review found as it was: the
-  // title says so, since the phases alone look ready to build.
-  const unresolved =
-    revision.status === "refused"
-      ? findings.filter(
-          (f) => f.severity === "critical" || f.severity === "high",
-        ).length
-      : 0;
-  const found = unresolved
-    ? ` · ! ${unresolved} unresolved serious finding${unresolved === 1 ? "" : "s"}`
+  // A revision that was refused, or changed nothing, leaves what the review
+  // found as it was: the title says so and the closed row what it is, since the
+  // phases alone look ready to build.
+  const serious = ["refused", "unchanged"].includes(revision.status)
+    ? findings.filter(blocking)
+    : [];
+  const found = serious.length
+    ? ` · ! ${serious.length} unresolved serious finding${serious.length === 1 ? "" : "s"}`
     : "";
   const { total, dropped } = phaseCounts(proposal.plan.phases);
+  const name = `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${found}`;
   return {
     title: `Plan for ${objective.title}${found}`,
-    // In the objective's own chat, which knows what it is for.
-    asks: `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${found} · build it?`,
-    summary: approvalSummary(proposal),
+    name,
+    summary: [
+      ...serious.map(
+        (f) =>
+          `! ${f.id} (${f.severity}) ${plainText(wordsCapped(f.rationale, FOUND_CHARS))}`,
+      ),
+      approvalSummary(proposal),
+    ].join("\n"),
     details,
+    serious: serious.map((f) => findingLine(f).slice("- ".length)),
   };
 }
 
@@ -627,8 +676,8 @@ export class StillWaits extends Error {}
  * the user's `words`, which are recorded as the approval before anything
  * comes of it. Throws while a build or a planning pass runs, or when another
  * plan waits by now, and then nothing is recorded and the plan still waits.
- * Only for what the user themselves wrote with that very question before
- * them, which the caller has seen to.
+ * Only by an order of the user's (`userOrder`), or the approval they gave in
+ * advance, which the caller has seen to.
  */
 export async function installApproved(
   exec: Exec,
@@ -840,6 +889,8 @@ async function draftAndReview(
       findings,
       revision: { status: "refused", refusals: revised.refusals },
     };
+  if (digest(revised.plan) === digest(reviewed.plan))
+    return { proposal: reviewed, findings, revision: { status: "unchanged" } };
   return {
     proposal: saveProposal(repo, key, revised.plan),
     findings,
@@ -874,9 +925,11 @@ export function approvalDocument(
       ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision, which answers them (a rebuttal is a risk entry) and is final: it was not reviewed again. The findings on proposal ${revision.from}:\n\n${lines}`
       : revision.status === "refused"
         ? `The review found serious problems (critical or high), and the planner's revision broke the rules of a plan twice, so it was thrown away. This is the plan as it was reviewed, with those problems unresolved:\n\n${lines}\n\nWhy the revision was refused:\n\n${sayRefusals(revision.refusals)}`
-        : findings.length
-          ? `No critical or high findings. Remaining findings:\n\n${lines}`
-          : "The review found nothing.";
+        : revision.status === "unchanged"
+          ? `The review found serious problems (critical or high), and the planner answered with the same plan and no word on them. This is that plan, with those problems unresolved:\n\n${lines}`
+          : findings.length
+            ? `No critical or high findings. Remaining findings:\n\n${lines}`
+            : "The review found nothing.";
   // Not a failure: the user decides whether the plan is missing something
   // or the point needs no work.
   const unbound = uncited.length
@@ -902,6 +955,15 @@ export function approvalDocument(
   return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}${dropped}${before}${unbound}\n\n## Review\n\n${review}\n`;
 }
 
+/** How much of a finding a closed row shows: the whole of it is in the document. */
+const FOUND_CHARS = 200;
+/** `text` on one line that is drawn as Markdown: nothing of it may open what another closes. */
+const plainText = (text: string): string =>
+  text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\`*_~\]<>|#$]/g, "\\$&");
+
 /**
  * What the chat shows of a plan before it is expanded: its phases, a line
  * each, with the title as plain text, whatever it has in it, and which of them
@@ -911,12 +973,7 @@ export function approvalDocument(
 export function approvalSummary({ plan }: Pick<Proposal, "plan">): string {
   return plan.phases
     .map(({ id, title, state, dropped }) => {
-      // It is drawn as Markdown: nothing of a title may open what another closes.
-      const plain = title
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/[\\`*_~\]<>|#$]/g, "\\$&");
-      return `${id} ${plain}${dropped ? ` · ${droppedBy({ dropped })}` : state === "done" ? " · done" : ""}`;
+      return `${id} ${plainText(title)}${dropped ? ` · ${droppedBy({ dropped })}` : state === "done" ? " · done" : ""}`;
     })
     .join("\n");
 }

@@ -18,7 +18,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { showQuestion, takeSent } from "../../../src/core/answers/api.ts";
 import { quitting } from "../../../src/core/execution/api.ts";
-import { dispatch, registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
 import {
   builtinCommands,
   createCmdMode,
@@ -956,27 +956,6 @@ describe("the question that what is typed in the hub is sent with", () => {
     expect(h.hub).toEqual(["submit go"]);
     // Not the plan that came since: nothing approves that one.
     expect(sent("go")).toBe("q1");
-  });
-
-  it("goes with a command to what runs it in the hub, and is none from under a screen", () => {
-    const given: string[] = [];
-    registerSlashAlias({ sendUserMessage: () => {} } as never, {
-      name: "obj",
-      description: "Objectives",
-      run: (args, question) => void given.push(`${args}: ${question}`),
-    });
-    registerMode({
-      name: "cover",
-      entryKey: "v",
-      renderScreen: () => ["COVER"],
-      handleInput(data, mode) {
-        if (data === "s") dispatch("obj", "/obj start", mode.target);
-      },
-    });
-    h.send("/", ..."obj start", ENTER);
-    read();
-    h.send("v", "s");
-    expect(given).toEqual(["start: q1", "start: undefined"]);
   });
 
   it("goes to a room with the question that room showed, and is none once nobody asks", async () => {

@@ -24,6 +24,17 @@ export function withoutNotes(text: string): string {
   return out;
 }
 
+/** The note of Discuss mode (`modes/discuss`): what is sent under it orders nothing. */
+export const DISCUSS_NOTE =
+  "Discuss only: talk this through and make no code changes.";
+
+/**
+ * Whether `text` was sent from Discuss mode. Asked of the text alone, so that
+ * a session without modes, as a hub hosts one, knows it too.
+ */
+export const onlyDiscusses = (text: string): boolean =>
+  text.includes(under(DISCUSS_NOTE));
+
 /** The mark of a message that was sent from a mode with a note, in that mode's color. */
 export function sentFrom(text: string): RowSign | undefined {
   const mode = [...modalRegistry().modes.values()].find(

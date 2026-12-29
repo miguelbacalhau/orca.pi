@@ -23,6 +23,7 @@ import {
   scratchName,
 } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
+import type { Asked } from "../../session/spawn/api.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
 import {
   investigationSchema,
@@ -31,7 +32,12 @@ import {
   validate,
 } from "./contracts.ts";
 import { noteSetupFailure } from "./health-provision.ts";
-import type { ObjectiveInvestigation, Research } from "./objective.ts";
+import { namedChoice, names } from "./named-choice.ts";
+import type {
+  NamedChoice,
+  ObjectiveInvestigation,
+  Research,
+} from "./objective.ts";
 import {
   executorLock,
   loadDecisions,
@@ -520,15 +526,18 @@ function inSnapshot<T extends TSchema>(
  * well, so the discussion goes on from the idea.
  */
 export async function researchObjective(
-  run: SnapshotAgent,
+  asked: SnapshotAgent,
   key: string,
   /** Hears that it researches now: nothing was recorded, and it holds the lock. */
   begun?: () => void,
+  /** What its agent runs on, where the user named that: else the row's. */
+  named?: Asked,
 ): Promise<{ research: Research; restored: boolean }> {
-  run.signal?.throwIfAborted();
-  readableRecords(run.repo, key);
-  const prior = loadResearch(run.repo, key);
+  asked.signal?.throwIfAborted();
+  readableRecords(asked.repo, key);
+  const prior = loadResearch(asked.repo, key);
   if (prior) return { research: prior, restored: true };
+  const { run, runs } = runOn(asked, "research", named);
   const owner = acquireOwnership(researchLock(run.repo, key));
   try {
     const again = loadResearch(run.repo, key);
@@ -560,6 +569,7 @@ export async function researchObjective(
         status,
         commit: objective.base.commit,
         detail,
+        ...(runs ? { runs } : {}),
       }),
       restored: false,
     };
@@ -571,6 +581,20 @@ export async function researchObjective(
 export interface InvestigationRequest {
   kind: "research" | "audit";
   question: string;
+  /** What its agent runs on, where the user named that: else the row's. */
+  named?: Asked;
+}
+/** `run` with what `named` says of the row `stage`, and what a record keeps of it. */
+function runOn(
+  run: SnapshotAgent,
+  stage: "research" | "plan-review",
+  named: Asked | undefined,
+): { run: SnapshotAgent; runs?: NamedChoice } {
+  if (!named || !names(named)) return { run };
+  const resolved = resolveModels(run.ctx, run.repo);
+  const { row, runs } = namedChoice(run.ctx, resolved, stage, named);
+  const rows = { ...resolved.models, [stage]: row };
+  return { run: { ...run, rows }, runs };
 }
 /**
  * One investigation for the discussion, at the objective branch's tip:
@@ -579,15 +603,18 @@ export interface InvestigationRequest {
  * decisions. Saved under the objective either way.
  */
 export async function investigateObjective(
-  run: SnapshotAgent,
+  asked: SnapshotAgent,
   key: string,
   request: InvestigationRequest,
   /** Hears that nothing refuses it: whatever fails from here on is recorded. */
   begun?: () => void,
 ): Promise<ObjectiveInvestigation> {
-  run.signal?.throwIfAborted();
+  asked.signal?.throwIfAborted();
   if (!request.question.trim())
     throw new Error("An investigation question is required");
+  const stage = request.kind === "audit" ? "plan-review" : "research";
+  // What is not offered refuses here, before anything is recorded.
+  const { run, runs } = runOn(asked, stage, request.named);
   const { repo } = run;
   const { objective } = readableRecords(repo, key);
   if (objective.archive) throw new Error(`Objective ${key} is archived`);
@@ -612,7 +639,7 @@ export async function investigateObjective(
         run,
         key,
         commit,
-        request.kind === "audit" ? "plan-review" : "research",
+        stage,
         investigationSchema,
         (provisioning) =>
           JSON.stringify({
@@ -631,6 +658,7 @@ export async function investigateObjective(
       kind: request.kind,
       question: request.question,
       commit,
+      ...(runs ? { runs } : {}),
       status: "completed",
       findings,
     });
@@ -640,6 +668,7 @@ export async function investigateObjective(
       kind: request.kind,
       question: request.question,
       commit,
+      ...(runs ? { runs } : {}),
       status: "failed",
       error: error instanceof Error ? error.message : String(error),
     });

@@ -22,10 +22,9 @@ export interface SlashAlias {
   /**
    * Does in the hub what the command does, called with its arguments while the
    * key that gave it is known (`whenGiven`), in place of a line sent to Pi. It
-   * reports its own failures. `question` is what the hub's chat showed the
-   * user as they gave it.
+   * reports its own failures.
    */
-  run?(args: string, question?: string): void;
+  run?(args: string): void;
 }
 
 type Dispatch = (line: string, target: Target) => void;
@@ -99,8 +98,8 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
   const send: AliasAnchor = (line, to) => {
     // A definition of an older build knows no conversation, and none is guessed.
     if (!to) throw new Error(`/${name} is of an older Orca: restart Pi`);
-    void to.deliver(line, "prompt", (line, question) => {
-      if (alias.run) alias.run(line.slice(target.length + 1).trim(), question);
+    void to.deliver(line, "prompt", (line) => {
+      if (alias.run) alias.run(line.slice(target.length + 1).trim());
       else pi.sendUserMessage(line, { expandPromptTemplates: true });
     });
   };

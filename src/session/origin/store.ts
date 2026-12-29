@@ -1,4 +1,5 @@
 import { questionBefore } from "../../core/answers/api.ts";
+import { onlyDiscusses } from "../../core/modal/api.ts";
 
 /** A question in the chat, and the message the user sent with it before them. */
 export interface Seen {
@@ -13,9 +14,14 @@ export interface Seen {
  * between runs. It is never stored, so a new session instance starts with
  * nobody behind it.
  */
-export const origin: { asked: number | undefined; saw: Seen | undefined } = {
+export const origin: {
+  asked: number | undefined;
+  saw: Seen | undefined;
+  said: string | undefined;
+} = {
   asked: undefined,
   saw: undefined,
+  said: undefined,
 };
 
 /**
@@ -44,21 +50,35 @@ export function userSaw(): Seen | undefined {
   return origin.saw;
 }
 
+/**
+ * The user's own words in the message the model answers now, which may order
+ * something: undefined when they are not behind it, and when that message was
+ * sent from Discuss mode, which orders nothing. That they do order it is for
+ * the model to read; that they are the user's is for nobody else to say.
+ */
+export function userOrder(): string | undefined {
+  const { asked, saw, said = "" } = origin;
+  if (asked === undefined || onlyDiscusses(said)) return undefined;
+  return (saw?.words ?? said).trim() || "(a message without text)";
+}
+
 /** Takes `message` for what the model answers, when it is the user's. */
 export function begin(message: Parameters<typeof askedAt>[0]): void {
   const asked = askedAt(message);
   if (asked === undefined) return;
+  const typed = message.role === "user";
   origin.asked = asked;
-  origin.saw =
-    message.role === "user"
-      ? questionBefore(wordsOf(message.content), message.timestamp)
-      : undefined;
+  origin.said = typed ? wordsOf(message.content) : sentAs(message.details);
+  origin.saw = typed
+    ? questionBefore(origin.said ?? "", message.timestamp)
+    : undefined;
 }
 
 /** Nobody is behind what comes next. */
 export function nobody(): void {
   origin.asked = undefined;
   origin.saw = undefined;
+  origin.said = undefined;
 }
 
 /** The text of a message's `content`. */
@@ -73,18 +93,24 @@ const wordsOf = (content: unknown): string =>
           .join("\n")
       : "";
 
-/** When each message sent for the user was asked for, by its `details`: pi passes them on as they are. */
-const sent = new WeakMap<object, number>();
+/** When each message sent for the user was asked for, and by which words, by its `details`: pi passes them on as they are. */
+const sent = new WeakMap<object, { asked: number; words: string }>();
+const sentAs = (details: unknown): string | undefined =>
+  typeof details === "object" && details !== null
+    ? sent.get(details)?.words
+    : undefined;
 
 /**
  * Marks `message`, for `pi.sendMessage`, as sent for the user: by a command
- * they ran, at `asked`, to have the model do exactly what it says.
+ * they ran, at `asked`, to have the model do exactly what it says. `words` is
+ * the command as they gave it.
  */
 export function fromUser<T extends { details: object }>(
   message: T,
+  words: string,
   asked = Date.now(),
 ): T {
-  sent.set(message.details, asked);
+  sent.set(message.details, { asked, words });
   return message;
 }
 
@@ -99,6 +125,6 @@ export function askedAt(message: {
   return message.role === "custom" &&
     typeof message.details === "object" &&
     message.details !== null
-    ? sent.get(message.details)
+    ? sent.get(message.details)?.asked
     : undefined;
 }

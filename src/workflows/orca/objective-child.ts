@@ -181,18 +181,28 @@ export const isHubPrompt = (text: string): boolean =>
 export type HubRequest =
   /**
    * Go on with the objective as `/obj start` does, unless the user answered a
-   * plan of it since they `asked` the hub. It answers once it builds, or once the plan it
-   * made waits for the user, having said that it plans.
+   * plan of it since they `asked` the hub. Their `words` approve the plan that
+   * waits, or else the next one: without any, none is built that they did not
+   * approve in its chat. `endSpikes` ends first what they still had to judge.
+   * It answers once it builds, or once the plan it made waits for the user,
+   * having said that it plans.
    */
-  | { start: { asked: number; until?: string } }
+  | {
+      start: {
+        asked: number;
+        until?: string;
+        words?: string;
+        endSpikes?: true;
+      };
+    }
   /**
    * The user sends `words` now, a message or a command, with `question` of its
    * chat before them, or with none: what the hub hands on next, and it holds
    * for nothing else. It approves nothing by itself.
    */
   | { sent: { question?: string; words: string } }
-  /** Stop the build whose lock has this token after its current phase. */
-  | { stop: string };
+  /** Stop the build whose lock has this token: after its current phase or the one named, or `now`. */
+  | { stop: string; after?: string; now?: true };
 
 /** The prompt that carries `what` as `id`: encoded, so nothing on the way reads it. */
 export const hubPrompt = (

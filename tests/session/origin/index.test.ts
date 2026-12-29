@@ -11,10 +11,12 @@ import {
   sentWith,
   showQuestion,
 } from "../../../src/core/answers/api.ts";
+import { DISCUSS_NOTE } from "../../../src/core/modal/api.ts";
 import {
   fromUser,
   userAsked,
   userBehind,
+  userOrder,
   userSaw,
 } from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
@@ -27,6 +29,8 @@ let pi: PiSession;
 let seen: boolean[];
 /** The question each such call found the user's message sent with. */
 let saw: (string | undefined)[];
+/** The words each such call found that may order something. */
+let ordered: (string | undefined)[];
 /** The question the chat shows. */
 let asking: string | undefined;
 /** What `probe` does before it looks. */
@@ -39,6 +43,7 @@ beforeEach(() => {
   fs.mkdirSync(cwd);
   seen = [];
   saw = [];
+  ordered = [];
   asking = undefined;
   showQuestion(() => asking);
   during = undefined;
@@ -68,6 +73,7 @@ async function start(options: Partial<PiOptions> = {}) {
           await during?.();
           seen.push(userBehind());
           saw.push(userSaw()?.question);
+          ordered.push(userOrder());
           return { content: [], details: {}, terminate };
         },
       });
@@ -193,10 +199,34 @@ describe("whether the user is behind the run", () => {
     expect(seen).toEqual([false, true]);
   });
 
+  it("gives the user's own words, and none of a message that only discusses or is not theirs", async () => {
+    await start();
+    const says = async (text: string) => {
+      pi.script(probe(), done());
+      await pi.session.prompt(text);
+    };
+    await says("plan it and build it");
+    await says(`build it\n\n${DISCUSS_NOTE}`);
+    pi.script(probe(), done(), probe(), done());
+    pi.api.sendMessage(theirs(), { triggerTurn: true });
+    await settled();
+    pi.api.sendMessage(fromUser(theirs(), "/obj start a flag"), {
+      triggerTurn: true,
+    });
+    await settled();
+    expect(seen).toEqual([true, true, false, true]);
+    expect(ordered).toEqual([
+      "plan it and build it",
+      undefined,
+      undefined,
+      "/obj start a flag",
+    ]);
+  });
+
   it("counts a message a command sends for the user, at once or queued", async () => {
     await start();
     const send = () =>
-      pi.api.sendMessage(fromUser(theirs()), {
+      pi.api.sendMessage(fromUser(theirs(), "/do it"), {
         triggerTurn: true,
         deliverAs: "followUp",
       });
@@ -248,7 +278,7 @@ describe("whether the user is behind the run", () => {
     during = async () => {
       asked.push(userAsked());
       if (asked.length > 1) return;
-      pi.api.sendMessage(fromUser(theirs(), 1000), {
+      pi.api.sendMessage(fromUser(theirs(), "/do it", 1000), {
         triggerTurn: true,
         deliverAs: "followUp",
       });
@@ -405,7 +435,7 @@ describe("whether the user is behind the run", () => {
     // A result that comes by itself, after what they sent with it before them.
     pi.api.sendMessage(theirs(), { triggerTurn: true });
     await settled();
-    pi.api.sendMessage(fromUser(theirs()), { triggerTurn: true });
+    pi.api.sendMessage(fromUser(theirs(), "/do it"), { triggerTurn: true });
     await settled();
     expect(seen).toEqual([true, false, true]);
     expect(saw).toEqual(["q1", undefined, undefined]);

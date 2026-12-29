@@ -801,35 +801,35 @@ export class ObjectiveSession {
    * plan or to build, with every check of its own: nothing when the user
    * answered a plan of it since they `asked`. Resolves with the build once it runs,
    * which its worktree's setup may delay. It says at once when it plans
-   * instead, and resolves with nothing once that plan waits for the user. Rejects with
-   * what went wrong. Only for a run of the hub the user is behind, which the
+   * instead, and resolves with nothing once that plan waits for the user, or
+   * with its build where their `words` approved it. Rejects with what went wrong. Only for a run of the hub the user is behind, which the
    * caller has checked: nothing here can.
    */
   async start(
-    asked: number,
-    until: string | undefined,
+    start: Extract<HubRequest, { start: unknown }>["start"],
     planning: (because?: string) => void,
-  ): Promise<{ phases: string[]; build: string } | undefined> {
+  ): Promise<StartedBuild | undefined> {
     const over = Promise.withResolvers<void>();
     try {
-      return (await this.ask(
-        { start: { asked, ...(until === undefined ? {} : { until }) } },
-        (because) => {
-          void this.working("planning", over.promise);
-          planning(because);
-        },
-      )) as { phases: string[]; build: string } | undefined;
+      return (await this.ask({ start }, (because) => {
+        void this.working("planning", over.promise);
+        planning(because);
+      })) as StartedBuild | undefined;
     } finally {
       over.resolve();
     }
   }
 
   /**
-   * Stops build `token` once its current phase is done, which it resolves
-   * with, if there is one. Rejects when that build is over, whatever runs then.
+   * Stops build `token` once its current phase is done, or the one `how`
+   * names, which it resolves with, if there is one; or `now`, which only the
+   * user asks for. Rejects when that build is over, whatever runs then.
    */
-  async stopBuild(token: string): Promise<{ after?: string }> {
-    return (await this.ask({ stop: token })) as { after?: string };
+  async stopBuild(
+    token: string,
+    how: { after?: string; now?: true } = {},
+  ): Promise<{ after?: string }> {
+    return (await this.ask({ stop: token, ...how })) as { after?: string };
   }
 
   /** Has the user, and the hub's model, told that something was asked in vain. */
@@ -876,6 +876,13 @@ export class ObjectiveSession {
     await this.child?.stop(deadline);
     await this.ended;
   }
+}
+
+/** A build that a session started for the hub, and the plan this approved, if it did. */
+export interface StartedBuild {
+  phases: string[];
+  build: string;
+  approved?: number;
 }
 
 /** Every objective session of this process. */
