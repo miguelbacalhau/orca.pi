@@ -12,6 +12,7 @@ import {
   probeOwnership,
   STALE_MS,
 } from "../../../src/core/execution/api.ts";
+import { scratchIdentity } from "../../../src/core/worktree/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import type { Spike } from "../../../src/workflows/orca/objective.ts";
 import { RESAVE } from "../../../src/workflows/orca/objective.ts";
@@ -45,7 +46,6 @@ import {
   spikeScratchPrefix,
   startSpike,
 } from "../../../src/workflows/orca/objective-store.ts";
-import { scratchIdentity } from "../../../src/workflows/orca/scratch.ts";
 import {
   type StageRunner,
   stageRunner,
@@ -1940,7 +1940,7 @@ describe("sweeping spikes", () => {
         "-e",
         `import * as fs from "node:fs";
         import { acquireOwnership } from ${module("core/execution/api.ts")};
-        import { scratchIdentity } from ${module("workflows/orca/scratch.ts")};
+        import { scratchIdentity } from ${module("core/worktree/api.ts")};
         import { executorLock, spikeLock, startSpike } from ${module("workflows/orca/objective-store.ts")};
         const repo = ${JSON.stringify(s.repo)};
         const key = ${JSON.stringify(s.key)};

@@ -10,6 +10,7 @@ import {
   ManualRecovery,
   STALE_MS,
 } from "../../../src/core/execution/api.ts";
+import { scratchIdentity } from "../../../src/core/worktree/api.ts";
 import { VERSION } from "../../../src/workflows/orca/contracts.ts";
 import {
   investigateObjective,
@@ -29,7 +30,6 @@ import {
   objectiveDir,
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
-import { scratchIdentity } from "../../../src/workflows/orca/scratch.ts";
 import {
   objectiveSessions,
   recordedAgents,

@@ -15,7 +15,17 @@ import {
   provisionWorktree,
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
-import { integrationGit, moveWork, saveWork } from "../../core/worktree/api.ts";
+import {
+  endScratchProcesses,
+  integrationGit,
+  isScratch,
+  moveWork,
+  removeScratch,
+  saveWork,
+  scratchBusy,
+  scratchIdentity,
+  submoduleWork,
+} from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import type { Asked } from "../../session/spawn/api.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
@@ -55,13 +65,6 @@ import {
   undrainedReason,
   withRecords,
 } from "./objective-store.ts";
-import {
-  endScratchProcesses,
-  isScratch,
-  removeScratch,
-  scratchIdentity,
-  scratchProcesses,
-} from "./scratch.ts";
 import { objectiveSpawns } from "./sessions.ts";
 import { writeTools } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
@@ -322,69 +325,6 @@ export async function saveCode(
 }
 
 /**
- * The submodules of the checkout at `cwd`, at any depth, that hold what no
- * commit of the checkout would: changed or new files in one that is checked
- * out, any file where one is not. From the index's own gitlinks, and each
- * asked itself, so one that the checkout's status takes for untouched is
- * looked at too.
- */
-async function submoduleWork(exec: Exec, cwd: string): Promise<string[]> {
-  const git = async (directory: string, ...args: string[]) => {
-    const result = await exec.exec("git", args, { cwd: directory });
-    if (result.code !== 0)
-      throw new Error(
-        `git ${args[0]} failed: ${result.stderr.trim() || result.code}`,
-      );
-    return result.stdout;
-  };
-  const found: string[] = [];
-  const look = async (directory: string, prefix: string): Promise<void> => {
-    const links = (await git(directory, "ls-files", "--stage", "-z"))
-      .split("\0")
-      .filter((entry) => entry.startsWith("160000 "))
-      .map((entry) => entry.slice(entry.indexOf("\t") + 1));
-    if (!links.length) return;
-    for (const link of links) {
-      const at = path.join(directory, link);
-      if (fs.existsSync(path.join(at, ".git"))) {
-        // Asked of the submodule itself, and with every new file: what
-        // the checkout's status says of it leaves those out where the
-        // user's configuration shows none (`status.showUntrackedFiles`).
-        const changed = await git(
-          at,
-          ...["status", "--porcelain", "-z", "--untracked-files=all"],
-          "--ignore-submodules=none",
-        );
-        if (changed) found.push(prefix + link);
-        else await look(at, `${prefix}${link}/`);
-      } else if (
-        fs.statSync(at, { throwIfNoEntry: false })?.isDirectory() &&
-        fs.readdirSync(at).length > 0
-      )
-        found.push(prefix + link);
-    }
-  };
-  await look(cwd, "");
-  return found;
-}
-
-/** Why a scratch worktree is not to be removed now: something works in it, or nobody can say. */
-async function busy(
-  exec: Exec,
-  cwd: string,
-  identity: string | undefined,
-): Promise<string | undefined> {
-  const working = await scratchProcesses(exec, cwd, identity).catch(
-    () => undefined,
-  );
-  return working === undefined
-    ? "the system does not say what works in it"
-    : working.length
-      ? `pid ${working.join(", ")} works in it`
-      : undefined;
-}
-
-/**
  * Removes a spike's scratch worktree (`removeScratch`), and says in its
  * record that this began before anything is deleted: what a removal cut off
  * leaves there is never taken for the spike's code. A record that names
@@ -417,7 +357,7 @@ async function resumeRemoval(
   if (cwd === undefined) return undefined;
   try {
     assertSpikeScratch(repo, key, spike.id, cwd);
-    const working = await busy(exec, cwd, spike.worktreeIdentity);
+    const working = await scratchBusy(exec, cwd, spike.worktreeIdentity);
     if (working !== undefined)
       return `Spike ${spike.id}'s scratch worktree ${cwd}, whose removal had begun, is kept: ${working}`;
     await removeSpikeScratch(exec, repo, key, spike, cwd);
@@ -554,7 +494,7 @@ export async function sweepSpikes(
                 );
               const working = settled.removed
                 ? undefined
-                : await busy(exec, cwd, spike.worktreeIdentity);
+                : await scratchBusy(exec, cwd, spike.worktreeIdentity);
               if (working !== undefined)
                 kept.push(
                   `Spike ${spike.id}'s session ended during its turn, and in its worktree ${cwd} ${working}: what its session left running or you started since, which nothing here ends. The spike goes on once that is gone`,
@@ -618,7 +558,11 @@ export async function sweepSpikes(
           if (undrained !== undefined && there) {
             scratch = { undrained };
             // Once nothing works there its code is saved; the tree stays.
-            const working = await busy(exec, cwd, spike.worktreeIdentity);
+            const working = await scratchBusy(
+              exec,
+              cwd,
+              spike.worktreeIdentity,
+            );
             const saved = working === undefined ? await save(cwd) : undefined;
             if (working !== undefined && !spike.preparing) {
               // What is there is on no ref: one of a turn before is not it.
@@ -642,7 +586,7 @@ export async function sweepSpikes(
           // told apart. Whatever works there keeps the worktree, and once
           // it is gone the next spike or an archive saves and removes it.
           const working = there
-            ? await busy(exec, cwd, spike.worktreeIdentity)
+            ? await scratchBusy(exec, cwd, spike.worktreeIdentity)
             : undefined;
           if (working !== undefined) {
             // What it wrote is on no ref: one of a turn before is not it.
@@ -659,7 +603,7 @@ export async function sweepSpikes(
             );
           // Saving took a while: whoever came to work there meanwhile stays.
           const since = there
-            ? await busy(exec, cwd, spike.worktreeIdentity)
+            ? await scratchBusy(exec, cwd, spike.worktreeIdentity)
             : undefined;
           if (since !== undefined)
             throw new Error(
@@ -891,7 +835,7 @@ async function settleScratch(
   if (marked !== undefined) {
     // They may be there yet, and write: nothing of it counts as saved
     // before somebody saw them gone.
-    const working = await busy(exec, cwd, spike.worktreeIdentity);
+    const working = await scratchBusy(exec, cwd, spike.worktreeIdentity);
     if (working !== undefined) {
       const pending: SpikeCode = {
         unsaved: `its processes could not be ended (${marked})`,
@@ -943,7 +887,7 @@ async function settleScratch(
   if (how.stay) return { ...saved, removed: false };
   try {
     // Saving took a while: whoever came to work there meanwhile stays.
-    problem = await busy(exec, cwd, spike.worktreeIdentity);
+    problem = await scratchBusy(exec, cwd, spike.worktreeIdentity);
     if (problem === undefined)
       await removeSpikeScratch(exec, repo, key, spike, cwd);
   } catch (error) {
@@ -1082,7 +1026,7 @@ export class SpikeRunner {
       waits.worktree !== undefined &&
       isScratch(waits.worktree, waits.worktreeIdentity)
     ) {
-      const working = await busy(
+      const working = await scratchBusy(
         run.exec,
         waits.worktree,
         waits.worktreeIdentity,
@@ -1346,7 +1290,7 @@ export class SpikeRunner {
         const there = () => fs.lstatSync(old, { throwIfNoEntry: false });
         try {
           const working = there()
-            ? await busy(exec, old, former.worktreeIdentity)
+            ? await scratchBusy(exec, old, former.worktreeIdentity)
             : undefined;
           if (working !== undefined) throw new Error(working);
           await removeSpikeScratch(exec, repo, key, former, old);
@@ -1507,7 +1451,11 @@ export class SpikeRunner {
       if (!turn.fresh) {
         // Saving took a while: a preview the user started meanwhile is
         // theirs, and no turn's end is to end it.
-        const working = await busy(run.exec, cwd, spike.worktreeIdentity);
+        const working = await scratchBusy(
+          run.exec,
+          cwd,
+          spike.worktreeIdentity,
+        );
         if (working !== undefined)
           throw new Error(
             `Something works in its worktree (${working}): the user stops what they started there first`,

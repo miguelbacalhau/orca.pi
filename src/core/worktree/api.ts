@@ -59,6 +59,15 @@ export {
   workOnto,
 } from "./saved-work.ts";
 export { isScratchName, scratchName } from "./scratch.ts";
+export {
+  endScratchProcesses,
+  isScratch,
+  removeScratch,
+  scratchBusy,
+  scratchIdentity,
+  scratchProcesses,
+  submoduleWork,
+} from "./scratch-checkout.ts";
 export type {
   CommitOptions,
   CommitResult,

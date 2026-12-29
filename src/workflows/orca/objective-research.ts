@@ -18,9 +18,13 @@ import {
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
 import {
+  endScratchProcesses,
   integrationGit,
   isScratchName,
+  removeScratch,
+  scratchIdentity,
   scratchName,
+  scratchProcesses,
 } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import type { Asked } from "../../session/spawn/api.ts";
@@ -52,12 +56,6 @@ import {
   saveInvestigation,
   saveResearch,
 } from "./objective-store.ts";
-import {
-  endScratchProcesses,
-  removeScratch,
-  scratchIdentity,
-  scratchProcesses,
-} from "./scratch.ts";
 import { objectiveSpawns } from "./sessions.ts";
 import { type AgentKind, readTools, type StageRunner } from "./stage-runner.ts";
 import {

@@ -1,14 +1,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Exec, quitting } from "../../core/execution/api.ts";
-import { integrationGit } from "../../core/worktree/api.ts";
-import type { Repository } from "./store.ts";
+import { type Exec, quitting } from "../execution/api.ts";
+import { integrationGit } from "./integration-git.ts";
 
 /**
- * The end of a scratch worktree, a spike's or a snapshot's: what still works
- * in it, and its removal. Whoever makes one creates its directory exclusively
- * and records its identity before git fills it, so that only this very
- * directory and its registration are ever removed.
+ * The end of a scratch worktree, a spike's, a snapshot's or an agent's: what
+ * still works in it, what is in it that no commit has, and its removal.
+ * Whoever makes one creates its directory exclusively and records its identity
+ * before git fills it, so that only this very directory and its registration
+ * are ever removed.
  */
 
 /**
@@ -41,7 +41,7 @@ export function isScratch(
  */
 export async function removeScratch(
   exec: Exec,
-  repo: Repository,
+  repo: { commonDir: string },
   cwd: string,
   identity: string | undefined,
 ): Promise<void> {
@@ -194,4 +194,70 @@ export async function endScratchProcesses(
   }
   if (!found) return "the system does not say what works in it";
   return found.length ? `pid ${found.join(", ")} still works in it` : undefined;
+}
+
+/**
+ * The submodules of the checkout at `cwd`, at any depth, that hold what no
+ * commit of the checkout would: changed or new files in one that is checked
+ * out, any file where one is not. From the index's own gitlinks, and each
+ * asked itself, so one that the checkout's status takes for untouched is
+ * looked at too.
+ */
+export async function submoduleWork(
+  exec: Exec,
+  cwd: string,
+): Promise<string[]> {
+  const git = async (directory: string, ...args: string[]) => {
+    const result = await exec.exec("git", args, { cwd: directory });
+    if (result.code !== 0)
+      throw new Error(
+        `git ${args[0]} failed: ${result.stderr.trim() || result.code}`,
+      );
+    return result.stdout;
+  };
+  const found: string[] = [];
+  const look = async (directory: string, prefix: string): Promise<void> => {
+    const links = (await git(directory, "ls-files", "--stage", "-z"))
+      .split("\0")
+      .filter((entry) => entry.startsWith("160000 "))
+      .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+    if (!links.length) return;
+    for (const link of links) {
+      const at = path.join(directory, link);
+      if (fs.existsSync(path.join(at, ".git"))) {
+        // Asked of the submodule itself, and with every new file: what
+        // the checkout's status says of it leaves those out where the
+        // user's configuration shows none (`status.showUntrackedFiles`).
+        const changed = await git(
+          at,
+          ...["status", "--porcelain", "-z", "--untracked-files=all"],
+          "--ignore-submodules=none",
+        );
+        if (changed) found.push(prefix + link);
+        else await look(at, `${prefix}${link}/`);
+      } else if (
+        fs.statSync(at, { throwIfNoEntry: false })?.isDirectory() &&
+        fs.readdirSync(at).length > 0
+      )
+        found.push(prefix + link);
+    }
+  };
+  await look(cwd, "");
+  return found;
+}
+
+/** Why a scratch worktree is not to be removed now: something works in it, or nobody can say. */
+export async function scratchBusy(
+  exec: Exec,
+  cwd: string,
+  identity: string | undefined,
+): Promise<string | undefined> {
+  const working = await scratchProcesses(exec, cwd, identity).catch(
+    () => undefined,
+  );
+  return working === undefined
+    ? "the system does not say what works in it"
+    : working.length
+      ? `pid ${working.join(", ")} works in it`
+      : undefined;
 }
