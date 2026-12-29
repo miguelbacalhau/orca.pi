@@ -535,6 +535,12 @@ export interface DigestSources {
 export const quotedWords = (words: string): string =>
   `“${wordsCapped(plainText(words).replace(/\s+/g, " ").trim(), QUOTED)}”`;
 const QUOTED = 120;
+/** That an approval in advance stands, on which of the user's words, and what comes of it. */
+export const aheadSays = (
+  { words, until }: { words: string; until?: string },
+  whose: "your" | "their" = "your",
+): string =>
+  `Approved in advance, on ${whose} word ${quotedWords(words)}: the next plan is built as soon as it is ready${until === undefined ? "" : `, up to ${until}`}`;
 /** The most decisions of Orca's own that a digest lists, and the longest part of one. */
 const DECIDED = 5;
 const PART = 100;
@@ -608,10 +614,6 @@ export function renderDigest(
           `Proposed plan ${proposal} is not installed; /obj start builds it while it waits, or plans again when the objective changed`,
         ]
       : []),
-    ...(ahead
-      ? [
-          `Approved in advance: the next plan is built as soon as it is ready${ahead.until === undefined ? "" : `, up to ${ahead.until}`}, on ${forModel ? "their" : "your"} word ${quotedWords(ahead.words)}`,
-        ]
-      : []),
+    ...(ahead ? [aheadSays(ahead, forModel ? "their" : "your")] : []),
   ].join("\n");
 }

@@ -40,6 +40,7 @@ import {
 } from "./objective-research.ts";
 import {
   aheadOf,
+  approvedAhead,
   executorLock,
   installPlan,
   journal,
@@ -50,12 +51,15 @@ import {
   loadProposal,
   loadRecords,
   type ObjectiveRecords,
+  type Order,
   PlanRefused,
   pendingProposal,
   planningLock,
   readableRecords,
   saveProposal,
   saveReview,
+  spent,
+  spentRefusal,
   withRecords,
 } from "./objective-store.ts";
 import {
@@ -67,7 +71,7 @@ import {
   uncitedDesign,
   validatePlan,
 } from "./plan-validation.ts";
-import { advice } from "./refusals.ts";
+import { advice, refusals } from "./refusals.ts";
 import { digest, lockPresent, type Repository } from "./store.ts";
 
 /**
@@ -226,7 +230,7 @@ const PLAN =
   "Write the whole next plan for this objective as the requested JSON, following your instructions. `installed` is the plan installed now (null for the first plan); `nextPhase` is the id the first new phase takes.";
 /** Said with every request that has the planner write a plan. */
 const SPIKES =
-  "`spikes`, when given, is reference data as its `note` says: plan from the spec. A spike sets no requirement and no design, but what it found about how to measure is evidence that acceptance goes by. A spike changes no citation: a phase cites the design points it realizes and the decided decisions that direct it, as your instructions say, and its implementer is then given the spikes those rest on. A spike that no design point and no decision cites was ended by the user so that this plan could be made: what it found by then stands, and they judged none of it.";
+  "`spikes`, when given, is reference data as its `note` says: plan from the spec. A spike sets no requirement and no design, but what it found about how to measure is evidence that acceptance goes by. A spike changes no citation: a phase cites the design points it realizes and the decided decisions that direct it, as your instructions say, and its implementer is then given the spikes those rest on. A spike that no design point and no decision cites was ended early, by the user so that this plan could be made or with its session: what it found by then stands, and they judged none of it.";
 const DECLINED =
   "`declined` is the last proposal, which the user wants changed or which the objective changed under; the objective and decisions are as they stand now. Reuse what still holds.";
 const REFUSED =
@@ -265,7 +269,8 @@ const planIdentity = (
 /**
  * Whether a plan presented under `identity` was made for the records as
  * they stand. One presented before spikes were handed to the planner says
- * nothing of them: it holds while everything else does.
+ * nothing of them: it holds while everything else does, but for those the user
+ * had ended for a plan (`forPlan`), which no such plan has read.
  */
 const madeFor = (
   identity: string,
@@ -275,7 +280,13 @@ const madeFor = (
   checks?: ReturnType<typeof readChecks>,
 ): boolean =>
   identity === planIdentity(repo, records, commit, checks) ||
-  identity === planIdentity(repo, { ...records, spikes: [] }, commit, checks);
+  identity ===
+    planIdentity(
+      repo,
+      { ...records, spikes: records.spikes?.filter((s) => s.forPlan) },
+      commit,
+      checks,
+    );
 /**
  * The spikes a plan is made with: those the design and the decisions it plans
  * from cite, and those the user had ended so that it could be made.
@@ -353,13 +364,15 @@ export function cutOffAhead(
 ): boolean {
   if (interrupted) return false;
   const events = journalEvents(repo, key);
+  const installed = loadPlan(repo, key)?.proposal;
   const at = events.findLastIndex(
     ({ type, data }) =>
       type === "plan-presented" &&
       (data as JournalPayload<"plan-presented">).question === question,
   );
   return (
-    aheadOf(events) !== undefined && aheadOf(events.slice(0, at)) !== undefined
+    aheadOf(events, installed) !== undefined &&
+    aheadOf(events.slice(0, at), installed) !== undefined
   );
 }
 
@@ -538,13 +551,16 @@ export async function planObjective(
         number: declined?.number ?? previous?.proposal ?? 0,
         feedback: gate.feedback,
       });
-    const last = journalEvents(repo, key).findLast(
+    const said = journalEvents(repo, key).filter(
       (e) => e.type === "proposal-reviewed" || e.type === "proposal-feedback",
     );
-    const feedback =
-      last?.type === "proposal-feedback"
-        ? (last.data as { feedback: string }).feedback
-        : undefined;
+    const last = said.at(-1);
+    // All of it since the last plan that was made: a pass that another took
+    // the place of answered none.
+    const wanted = said
+      .slice(said.findLastIndex((e) => e.type === "proposal-reviewed") + 1)
+      .map(({ data }) => (data as { feedback: string }).feedback);
+    const feedback = wanted.length ? wanted.join("\n\n") : undefined;
     // After feedback the same plan is no answer, however good its review was.
     const prior =
       declined && last?.type === "proposal-reviewed"
@@ -674,8 +690,10 @@ export class StillWaits extends Error {}
 /**
  * Installs the plan that waits as `question` and approves one build of it, by
  * the user's `words`, which are recorded as the approval before anything
- * comes of it. Throws while a build or a planning pass runs, or when another
- * plan waits by now, and then nothing is recorded and the plan still waits.
+ * comes of it. Those they sent for this very plan approve it unless they are
+ * `spent` by now, those they gave `ahead` while they stand. Throws while a
+ * build or a planning pass runs, or when another plan waits by now, and then
+ * nothing is recorded and the plan still waits.
  * Only by an order of the user's (`userOrder`), or the approval they gave in
  * advance, which the caller has seen to.
  */
@@ -684,7 +702,7 @@ export async function installApproved(
   repo: Repository,
   key: string,
   question: string,
-  words: string,
+  { words, asked, ahead }: Order & { ahead?: boolean },
   /** Why no build of the plan could begin, asked of the one that still holds. */
   refusal: (
     proposal: Proposal,
@@ -723,6 +741,10 @@ export async function installApproved(
           "The objective is being planned. Approve the plan that waits then.",
         ),
       );
+    if (ahead && approvedAhead(repo, key)?.asked !== asked)
+      throw new StillWaits(refusals.wordTakenBack.model);
+    const how = ahead ? undefined : spent(repo, key, asked, question);
+    if (how) throw new StillWaits(spentRefusal(how).model);
     const { proposal: number } = waits;
     // Read once: a build is approved with the checks the plan was held to.
     const checks = readChecks(repo.root);

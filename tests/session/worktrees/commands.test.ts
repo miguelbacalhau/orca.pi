@@ -223,10 +223,13 @@ describe("runWorktreeCommand", () => {
       ["add", "add: needs a branch name"],
       ["add x to y", "add: usage: add <branch> [from <ref>]"],
       ["add x from", "add: usage: add <branch> [from <ref>]"],
-      ["remove a b", "remove: takes at most one worktree name, and --discard"],
+      [
+        "remove a b",
+        "remove: takes at most one worktree name, and --discard or --discard-commits",
+      ],
       [
         "remove a --force",
-        "remove: takes at most one worktree name, and --discard",
+        "remove: takes at most one worktree name, and --discard or --discard-commits",
       ],
       ["init a b c", "init: usage: init [--convert | <url> [<path>]]"],
       ["init --convert url", "init: usage: init [--convert | <url> [<path>]]"],
@@ -596,11 +599,11 @@ describe("runWorktreeCommand", () => {
       "topic-a",
     );
     expect(WORKTREE_USAGE).toMatch(
-      /\/git worktree remove \[<name>\] \[--discard\] +remove a worktree and Pi's saved sessions of it/,
+      /\/git worktree remove \[<name>\] \[--discard \| --discard-commits\] +remove a worktree and Pi's saved sessions of it/,
     );
   });
 
-  it("says of a clean worktree that commits of a repository of its own go with it, and removes it only with --discard", async () => {
+  it("says of a clean worktree that commits of a repository of its own go with it, and removes it only on a word for those", async () => {
     await runWorktreeCommand(pi, fakeCtx(repo.main).ctx, "add topic/sub");
     const dir = path.join(repo.root, "topic-sub");
     const source = path.join(repo.root, "sub-source");
@@ -627,20 +630,28 @@ describe("runWorktreeCommand", () => {
     expect(kept.notify).toHaveBeenLastCalledWith(
       [
         "Not removed: topic-sub has commits or a stash in a repository of its own that no remote of it has, which go with it (lib).",
-        "/git worktree remove topic-sub --discard removes it all the same, with Pi's saved sessions of this worktree and those commits.",
+        "/git worktree remove topic-sub --discard-commits removes it all the same, with Pi's saved sessions of this worktree and what only that repository has.",
       ].join("\n"),
       "warning",
+    );
+    expect(fs.existsSync(dir)).toBe(true);
+    // To discard what is uncommitted is no word for those, which it says.
+    fs.writeFileSync(path.join(dir, "wip.txt"), "wip\n");
+    const discards = fakeCtx(repo.main);
+    await runWorktreeCommand(pi, discards.ctx, "remove topic-sub --discard");
+    expect(discards.notify.mock.lastCall?.[0]).toMatch(
+      /^Not removed: topic-sub has commits or a stash in a repository/,
     );
     expect(fs.existsSync(dir)).toBe(true);
     await runWorktreeCommand(
       pi,
       fakeCtx(repo.main).ctx,
-      "remove topic-sub --discard",
+      "remove topic-sub --discard-commits",
     );
     expect(fs.existsSync(dir)).toBe(false);
     expect(appendEntry).toHaveBeenLastCalledWith(
       ...notice(
-        "Removed topic-sub and Pi's saved sessions of it and the commits that only its own repository had (lib)\nBranch topic/sub is kept. To delete it: git branch -d topic/sub",
+        "Removed topic-sub and Pi's saved sessions of it, and discarded its uncommitted changes, and the commits or stash that only its own repository had (lib)\nBranch topic/sub is kept. To delete it: git branch -d topic/sub",
         "success",
       ),
     );
@@ -734,7 +745,9 @@ describe("runWorktreeCommand", () => {
     await runWorktreeCommand(pi, ctx, "remove --discard");
     expect(switchSession).toHaveBeenCalledOnce();
     expect(nextSend).toHaveBeenCalledWith(
-      "/git worktree remove feature --discard",
+      expect.stringMatching(
+        /^\/git worktree remove feature --discard --is=\d+:\d+/,
+      ),
       {
         expandPromptTemplates: true,
       },
@@ -750,10 +763,40 @@ describe("runWorktreeCommand", () => {
     expect(headerCwd(switchSession.mock.calls[0]?.[0] as string)).toBe(
       repo.main,
     );
-    expect(nextSend).toHaveBeenCalledWith("/git worktree remove feature", {
-      expandPromptTemplates: true,
-    });
+    expect(nextSend).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/git worktree remove feature --is=\d+:\d+/),
+      {
+        expandPromptTemplates: true,
+      },
+    );
     expect(fs.existsSync(repo.feature)).toBe(true);
+  });
+
+  it("names the checkout that was meant in the next session too, whatever is at its path by then", async () => {
+    const { ctx, nextSend } = fakeCtx(repo.feature);
+    const { ino } = fs.lstatSync(repo.feature);
+    const aside = `${repo.feature}-aside`;
+    // Replaced while the session is left, by one with work of its own.
+    ctx.waitForIdle = async () => {
+      fs.renameSync(repo.feature, aside);
+      fs.cpSync(aside, repo.feature, { recursive: true });
+    };
+    try {
+      await runWorktreeCommand(pi, ctx, "remove");
+      const [[line]] = nextSend.mock.calls as unknown as [[string]];
+      expect(line).toMatch(new RegExp(`--is=\\d+:${ino}(:|$)`));
+      await expect(
+        runWorktreeCommand(
+          pi,
+          fakeCtx(repo.main).ctx,
+          line.replace("/git worktree ", ""),
+        ),
+      ).rejects.toThrow("another worktree is at");
+      expect(fs.existsSync(repo.feature)).toBe(true);
+    } finally {
+      fs.rmSync(repo.feature, { recursive: true });
+      fs.renameSync(aside, repo.feature);
+    }
   });
 
   it("rejects the picker and init outside TUI mode", async () => {

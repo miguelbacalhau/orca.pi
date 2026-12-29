@@ -28,11 +28,13 @@ export interface Repository {
   root: string;
   storage: string;
 }
+/** Thrown by `repository` where there is no layout it can work in. */
+export class NoLayout extends Error {}
 /**
  * Thrown by `repository` in a conventional checkout `/git worktree init` could
  * convert: no layout yet rather than a broken one.
  */
-export class NotBareLayout extends Error {
+export class NotBareLayout extends NoLayout {
   constructor(reason: string) {
     super(reason);
     this.name = "NotBareLayout";
@@ -43,7 +45,7 @@ export async function repository(exec: Exec, cwd: string): Promise<Repository> {
   if (location.kind === "none")
     throw location.convertible
       ? new NotBareLayout(location.reason)
-      : new Error(location.reason);
+      : new NoLayout(location.reason);
   return repositoryAt(fs.realpathSync(location.commonDir));
 }
 /** The repository whose real common directory is `commonDir`. */

@@ -1,16 +1,14 @@
 import type { ObjectiveOwner } from "./objective-owner.ts";
-import { withdrawAhead } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
 /** A planning pass this session runs, until its plan waits for the user. */
 export interface PlanningPass {
   key: string;
-  /**
-   * Ends it, for the user, who is shown no plan of it. It takes back the
-   * approval they gave in advance: the session's end alone leaves that.
-   */
+  /** Ends it, for the user, who is shown no plan of it. */
   stop(): void;
 }
+/** How a pass ended that came to no plan: `replaced` by another, which goes on in its place. */
+export type PassEnded = { status: "stopped" } | { status: "replaced" };
 
 /**
  * The planning passes one session instance runs, one per objective, beside its
@@ -22,44 +20,57 @@ export class PlanningRunner {
   readonly active = new Map<string, PlanningPass>();
   private readonly running = new Map<
     PlanningPass,
-    { over: AbortController; done: Promise<unknown> }
+    {
+      end(how: PassEnded["status"]): void;
+      over: AbortController;
+      done: Promise<unknown>;
+    }
   >();
 
   constructor(private readonly owner: Pick<ObjectiveOwner, "hold">) {}
 
-  /** Runs `work` as the pass of objective `key`, which ends once `signal` aborts. */
+  /**
+   * Runs `work` as the pass of objective `key`, which ends once `signal`
+   * aborts. One that runs already is refused, unless this one `replaces` it:
+   * then it is this one's from now on, which begins once that one is gone, and
+   * whatever that one came to meanwhile is no plan of it.
+   */
   async run<T>(
     repo: Repository,
     key: string,
     work: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T | { status: "stopped" }> {
-    if (this.active.has(key))
+    replaces = false,
+  ): Promise<T | PassEnded> {
+    const before = this.running.get(this.active.get(key) as PlanningPass);
+    if (before && !replaces)
       throw new Error("A planning pass for this objective is already running");
     const release = this.owner.hold(repo, key, "its planning");
     const over = new AbortController();
-    let stopped = false;
-    const pass: PlanningPass = {
-      key,
-      stop: () => {
-        stopped = true;
-        over.abort(new Error("Planning was stopped"));
-        withdrawAhead(repo, key);
-      },
+    let ended: PassEnded["status"] | undefined;
+    const end = (how: PassEnded["status"]) => {
+      ended ??= how;
+      over.abort(new Error("Planning was stopped"));
     };
+    const pass: PlanningPass = { key, stop: () => end("stopped") };
     this.active.set(key, pass);
+    before?.end("replaced");
     const done = (async () => {
       try {
-        return await work(over.signal);
+        await before?.done.catch(() => undefined);
+        over.signal.throwIfAborted();
+        const result = await work(over.signal);
+        // What it came to as it was replaced is not what the user wants made.
+        return ended === "replaced" ? { status: ended } : result;
       } catch (error) {
-        if (stopped) return { status: "stopped" as const };
+        if (ended) return { status: ended };
         throw error;
       } finally {
-        this.active.delete(key);
+        if (this.active.get(key) === pass) this.active.delete(key);
         this.running.delete(pass);
         release();
       }
     })();
-    this.running.set(pass, { over, done });
+    this.running.set(pass, { end, over, done });
     return done;
   }
 

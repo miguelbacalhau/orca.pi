@@ -27,6 +27,10 @@ import {
   notifications,
   refreshNotifications,
 } from "../../../src/core/notifications/api.ts";
+import {
+  clearDefaultWorktree,
+  setDefaultWorktree,
+} from "../../../src/core/worktree/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { prepareSession } from "../../../src/session/worktrees/session.ts";
 import {
@@ -45,14 +49,18 @@ import {
 import { runningBuild } from "../../../src/workflows/orca/objective-owner.ts";
 import {
   archiveObjective,
+  endSpike,
   executorLock,
   journal,
+  journalEvents,
   loadDecisions,
   loadObjective,
   loadPlan,
+  loadSpikes,
   objectiveDir,
   objectiveKeys,
   saveDecision,
+  startSpike,
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -60,7 +68,11 @@ import { objectiveStanding } from "../../../src/workflows/orca/objective-view.ts
 import { newsOf } from "../../../src/workflows/orca/objective-visits.ts";
 import { refusals, shownError } from "../../../src/workflows/orca/refusals.ts";
 import { standingText } from "../../../src/workflows/orca/status.ts";
-import { git } from "../../core/worktree/fixture.ts";
+import {
+  createConventionalRepo,
+  exec,
+  git,
+} from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
 import {
   ENTRY,
@@ -82,6 +94,7 @@ let bare: string;
 const TOOLS = [
   "git_worktree",
   "hub_archive",
+  "hub_close",
   "hub_look",
   "hub_new",
   "hub_send",
@@ -501,16 +514,109 @@ describe("the hub's tools", () => {
     await session(planned).stop();
   });
 
-  it("add no worktree back and write nothing about one that is missing", async () => {
-    const { worktree } = loadObjective(f.repo, bare);
-    const before = f.journal(bare);
-    fs.renameSync(worktree, `${worktree}-away`);
-    expect(await one("hub_send", { objective: bare, message: "Hi" })).toBe(
-      `The worktree of ${bare} is missing. The user adds it back with /obj open sort-list`,
+  it("add a missing worktree back once the user asks for something there, and never otherwise", async () => {
+    const key = await f.objective("Lost its place");
+    const { worktree } = loadObjective(f.repo, key);
+    const before = f.journal(key);
+    git(f.bare.main, "worktree", "remove", worktree);
+    const call: Call = ["hub_send", { objective: key, message: "Hi" }];
+    expect(await unasked(...call)).toContain(
+      `The worktree of ${key} is missing. It is added back once the user asks for something there`,
     );
     expect(fs.existsSync(worktree)).toBe(false);
-    expect(f.journal(bare)).toEqual(before);
-    fs.renameSync(`${worktree}-away`, worktree);
+    expect(f.journal(key)).toEqual(before);
+    expect(objectiveHost().get(f.repo, key)).toBeUndefined();
+    expect(await data(...call)).toMatchObject({ status: "delivered" });
+    expect(fs.existsSync(worktree)).toBe(true);
+    await session(key).stop();
+  });
+
+  it("close a session when the user asks, and end what runs there only when they said that too", async () => {
+    const key = await f.objective("Close me. Plan for good", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    expect(await data("hub_close", { objective: key })).toEqual({
+      objective: key,
+      status: "not closed",
+      reason: expect.stringContaining("No session of"),
+    });
+    await data("hub_start", { objective: key });
+    await plansForGood(session(key));
+    const close: Call = ["hub_close", { objective: key }];
+    expect(
+      await unasked("hub_close", { objective: key, stop: true }),
+    ).toContain(refusals.hubNotAsked.model);
+    expect(await data(...close)).toMatchObject({
+      status: "not closed",
+      runs: expect.stringContaining("the planning"),
+      next: expect.stringContaining("`stop: true`"),
+    });
+    expect(session(key).over).toBe(false);
+    expect(
+      await data("hub_close", { objective: key, stop: true }),
+    ).toMatchObject({ status: "closed" });
+    expect(session(key).over).toBe(true);
+    expect(loadObjective(f.repo, key).archive).toBeUndefined();
+  });
+
+  it("stop a planning, take back an approval in advance and end a spike when the user asks, and never otherwise", async () => {
+    const key = await f.objective("Stop me. Plan for good", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    await data("hub_start", { objective: key, build: true });
+    await plansForGood(session(key));
+    // Whoever looks at it reads that the next plan is built, and on which words.
+    const digest = async () =>
+      (await data("hub_look", { objective: key })).digest;
+    expect(await digest()).toContain(
+      "Approved in advance, on their word “please”: the next plan is built as soon as it is ready",
+    );
+    const ways: JsonObject[] = [{ approval: true }, { spike: "S1" }, {}];
+    for (const more of ways)
+      expect(await unasked("hub_stop", { objective: key, ...more })).toContain(
+        refusals.hubNotAsked.model,
+      );
+    expect(await digest()).toContain("Approved in advance");
+    expect(
+      await data("hub_stop", { objective: key, approval: true }),
+    ).toMatchObject({ status: "stopped" });
+    expect(await digest()).not.toContain("Approved in advance");
+    // The planning goes on until they have that stopped.
+    expect(session(key).beside.map(({ what }) => what)).toEqual([
+      "the planning",
+    ]);
+    expect(await one("hub_stop", { objective: key, after: "P1" })).toContain(
+      "`mode` and `after` are for a build that runs",
+    );
+    expect(await data("hub_stop", { objective: key })).toMatchObject({
+      status: "stopped",
+      what: expect.stringContaining("the planning"),
+    });
+    await vi.waitFor(() => expect(session(key).beside).toEqual([]), wait);
+    expect(await data("hub_stop", { objective: key })).toMatchObject({
+      status: "nothing stopped",
+    });
+    await session(key).stop();
+    // Without its session, by the hub itself.
+    startSpike(f.repo, key, {
+      question: "Does it look right?",
+      minutes: 5,
+      commit: git(f.bare.main, "rev-parse", "HEAD"),
+      judge: true,
+    });
+    endSpike(f.repo, key, "S1", {
+      state: "waiting",
+      verdict: "yes",
+      answer: "It does",
+      tried: [],
+      learned: [],
+      limits: [],
+      faked: [],
+    });
+    expect(await data("hub_stop", { objective: key, spike: "S1" })).toEqual({
+      objective: key,
+      status: "stopped",
+      what: expect.stringContaining("ended spike S1 without judging it"),
+    });
+    expect(loadSpikes(f.repo, key)[0]?.state).toBe("done");
   });
 
   it("pass on what a session says as data in one line, and hear of what they asked in this conversation only", async () => {
@@ -833,7 +939,7 @@ describe("the hub's tools", () => {
     // A request to plan is none to build.
     const { description } =
       pi.api.getAllTools().find(({ name }) => name === "hub_start") ?? {};
-    expect(description).toMatch(/only to plan.*hub_send/);
+    expect(description).toMatch(/`plan: true` is for .*only to plan/);
     // Neither starting it again nor a message of the hub's approves it,
     // though the session's model calls obj_start for it.
     expect(await data("hub_start", { objective: key })).toMatchObject({
@@ -887,14 +993,57 @@ describe("the hub's tools", () => {
     await session(key).stop();
   });
 
+  it("are there as soon as the checkout the session is in is converted", async () => {
+    const plain = createConventionalRepo();
+    const own = await start({ cwd: plain.root });
+    try {
+      expect(hubTools(own)).toEqual(["git_worktree"]);
+      own.script(
+        fauxAssistantMessage([
+          fauxToolCall("git_worktree", { action: "init", convert: true }),
+        ]),
+        fauxAssistantMessage("ok"),
+      );
+      await own.say("convert it");
+      await vi.waitFor(() => expect(hubTools(own)).toContain("hub_new"), wait);
+    } finally {
+      await own.dispose();
+      plain.cleanup();
+    }
+  });
+
+  it("create an objective on the default there is now, whoever set it", async () => {
+    git(
+      f.bare.main,
+      "worktree",
+      "add",
+      "-q",
+      "-b",
+      "next/x",
+      `${f.bare.main}-next`,
+    );
+    const set = (name: string) =>
+      setDefaultWorktree(exec, f.repo.commonDir, name);
+    // By another session than this one, which nobody told.
+    await set(path.basename(`${f.bare.main}-next`));
+    try {
+      const made = await data("hub_new", { idea: "On the next one" });
+      expect(loadObjective(f.repo, made.objective).base.ref).toBe("next/x");
+      await session(made.objective)?.stop();
+    } finally {
+      await clearDefaultWorktree(exec, f.repo.commonDir);
+    }
+  });
+
   it("have an objective planned and built on one order of the user's", async () => {
     const key = await f.objective("Files at once", true);
+    updateObjective(f.repo, key, { outcome: "In three steps" });
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     expect(
       await unasked("hub_start", { objective: key, build: true }),
     ).toContain("Not done");
     expect(
-      await data("hub_start", { objective: key, build: true, until: "P1" }),
+      await data("hub_start", { objective: key, build: true, until: "P2" }),
     ).toMatchObject({
       status: "planning, nothing is built yet",
       next: expect.stringContaining("the approval they gave in advance"),
@@ -907,15 +1056,25 @@ describe("the hub's tools", () => {
     const types = f.journal(key);
     const steps = ["approved-ahead", "plan-presented", "plan-answered"];
     expect(types.filter((type) => steps.includes(type))).toEqual(steps);
+    // Up to the phase they named, though the plan has a third.
+    expect(loadPlan(f.repo, key)?.phases).toHaveLength(3);
+    expect(
+      journalEvents(f.repo, key).find((e) => e.type === "executor-started")
+        ?.data,
+    ).toMatchObject({ phases: ["P1", "P2"] });
     // Only the user has it end at once, or after a phase they name.
     const build = String(runningBuild(f.repo, key)).slice(0, 8);
     const stop = { objective: key, build };
     expect(await unasked("hub_stop", { ...stop, mode: "now" })).toContain(
       "only the user cancels a build at once",
     );
-    expect(await data("hub_stop", { ...stop, after: "P1" })).toMatchObject({
+    // The build itself is what hears the phase: it covers no third one.
+    expect(await refused("hub_stop", { ...stop, after: "P3" })).toContain(
+      "P3 is not a phase this build covers: it stops after P2 at the latest",
+    );
+    expect(await data("hub_stop", { ...stop, after: "P2" })).toMatchObject({
       status: "stopping",
-      after: "P1",
+      after: "P2",
     });
     expect(await data("hub_stop", { ...stop, mode: "now" })).toMatchObject({
       status: "stopping",
@@ -925,6 +1084,102 @@ describe("the hub's tools", () => {
       () => expect(f.journal(key)).toContain("executor-stopped"),
       wait,
     );
+    await session(key).stop();
+  });
+
+  it("have an objective only planned, again and as the user wants it changed, over a plan that could be built", async () => {
+    const key = await f.objective("Planned anew", true);
+    const waits = async (title: string) => {
+      await vi.waitFor(
+        () => expect(session(key).asked.map((q) => q.title)).toEqual([title]),
+        wait,
+      );
+      expect(f.journal(key)).not.toContain("executor-started");
+      expect(loadPlan(f.repo, key)?.proposal).toBe(1);
+    };
+    expect(
+      await unasked("hub_start", { objective: key, plan: true }),
+    ).toContain("Not done");
+    expect(
+      await refused("hub_start", { objective: key, plan: true, until: "P1" }),
+    ).toContain("`plan` alone builds nothing");
+    expect(
+      await data("hub_start", { objective: key, plan: true }),
+    ).toMatchObject({ status: "planning, nothing is built yet" });
+    await waits("Build plan 2?");
+    await data("hub_start", { objective: key, feedback: "Other names" });
+    await waits("Build plan 3?");
+    expect(
+      journalEvents(f.repo, key).findLast(
+        ({ type }) => type === "proposal-feedback",
+      )?.data,
+    ).toMatchObject({ feedback: "Other names" });
+    // One of a spike that is theirs to judge goes with it, as they said.
+    startSpike(f.repo, key, {
+      question: "Reads well?",
+      minutes: 5,
+      commit: git(f.bare.main, "rev-parse", "HEAD"),
+      judge: true,
+    });
+    endSpike(f.repo, key, "S1", {
+      state: "waiting",
+      verdict: "yes",
+      answer: "It does",
+      tried: [],
+      learned: [],
+      limits: [],
+      faked: [],
+    });
+    await data("hub_start", { objective: key, plan: true, endSpikes: true });
+    await waits("Build plan 4?");
+    expect(loadSpikes(f.repo, key)[0]).toMatchObject({
+      state: "done",
+      forPlan: true,
+    });
+    await session(key).stop();
+  });
+
+  it("build nothing by an order from before the user took it back, however late it arrives", async () => {
+    const key = await f.objective("Too late", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    await data("hub_send", { objective: key, message: "Hello" });
+    const asked = Date.now();
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(asked));
+    // Nothing stood yet that could be taken back.
+    expect(
+      await data("hub_stop", { objective: key, approval: true }),
+    ).toMatchObject({ status: "nothing stopped" });
+    const planning = vi.fn();
+    expect(
+      await session(key).start({ asked, words: "build it" }, planning),
+    ).toBeUndefined();
+    expect(planning).toHaveBeenCalled();
+    expect(session(key).asked.map((q) => q.title)).toEqual(["Build plan 2?"]);
+    expect(f.journal(key)).not.toContain("approved-ahead");
+    // Nor does it approve the plan that waits by now.
+    await expect(
+      session(key).start({ asked, words: "build it" }, planning),
+    ).rejects.toThrow("took their approval back");
+    expect(loadPlan(f.repo, key)).toBeUndefined();
+    await session(key).stop();
+  });
+
+  it("refuse an order that a session of an older Orca's host would carry in part, and say what helps", async () => {
+    const key = await f.objective("Hosted by the old", true);
+    await data("hub_send", { objective: key, message: "Hello" });
+    // As after a reload over an update: the session is of the class it was.
+    Object.defineProperty(session(key), "takesOrders", { value: undefined });
+    const before = f.journal(key);
+    const ways: Call[] = [
+      ["hub_start", { objective: key, until: "P1" }],
+      ["hub_start", { objective: key, build: true }],
+      ["hub_stop", { objective: key }],
+      ["hub_stop", { objective: key, approval: true }],
+    ];
+    for (const call of ways)
+      expect(await refused(...call)).toBe(refusals.olderHost.model);
+    expect(f.journal(key)).toEqual(before);
+    expect(shownError(refusals.olderHost.model)).toContain("Quit Pi and start");
     await session(key).stop();
   });
 
@@ -1154,7 +1409,7 @@ describe("the hub's edit and write", () => {
         path: refused[0],
         edits: [{ oldText: "a", newText: "b" }],
       }),
-    ).toContain(`/obj open sort-list`);
+    ).toContain("Message that session with hub_send.");
     expect(
       await one("nest", {
         tool: "write",
@@ -1196,7 +1451,7 @@ describe("the hub's edit and write", () => {
     const saved = fs.readFileSync(json, "utf8");
     fs.writeFileSync(json, "{");
     expect(editRefusal(f.repo, at, f.bare.main)).toContain(
-      "/obj open gone-now",
+      `the worktree of objective ${key}, whose session changes it`,
     );
     fs.writeFileSync(json, saved);
     archiveObjective(f.repo, key, {

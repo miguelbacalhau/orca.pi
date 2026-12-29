@@ -997,7 +997,9 @@ describe("/health status", () => {
       home: f.home,
       create: vi.fn(async (_ctx, _repo, idea: string, title: string) => {
         made.push({ idea, title });
-        return key === undefined ? undefined : { key };
+        return key === undefined
+          ? undefined
+          : { key, title: "Fix lint", branch: "feature/fix-lint" };
       }),
     };
     const entry = writeEntry(
@@ -1059,9 +1061,19 @@ describe("/health status", () => {
     );
     deps.create.mockImplementationOnce(async () => {
       decide(f.dir, other.id, { state: "dismissed" });
-      return { key: "20261225-110000-other" };
+      return {
+        key: "20261225-110000-other",
+        title: "Other",
+        branch: "feature/other",
+      };
     });
-    await runDoctor(f.ctx, deps, { verb: "fix", id: other.id });
+    // The model that had it fixed hears what was made, and what of the mark.
+    const heard = vi.fn();
+    await runDoctor(f.ctx, { ...deps, heard }, { verb: "fix", id: other.id });
+    expect(heard).toHaveBeenCalledWith(
+      "Created Other for it\nObjective 20261225-110000-other, on feature/other. The report keeps the mark that was set meanwhile.",
+      "info",
+    );
     expect(readMarks(f.dir).get(other.id)?.decided?.state).toBe("dismissed");
   });
 

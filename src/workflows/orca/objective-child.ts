@@ -184,6 +184,8 @@ export type HubRequest =
    * plan of it since they `asked` the hub. Their `words` approve the plan that
    * waits, or else the next one: without any, none is built that they did not
    * approve in its chat. `endSpikes` ends first what they still had to judge.
+   * With `plan` a new plan is what they want, also over an installed one, and
+   * changed as its `feedback` says.
    * It answers once it builds, or once the plan it made waits for the user,
    * having said that it plans.
    */
@@ -193,6 +195,7 @@ export type HubRequest =
         until?: string;
         words?: string;
         endSpikes?: true;
+        plan?: { feedback?: string };
       };
     }
   /**
@@ -202,7 +205,26 @@ export type HubRequest =
    */
   | { sent: { question?: string; words: string } }
   /** Stop the build whose lock has this token: after its current phase or the one named, or `now`. */
-  | { stop: string; after?: string; now?: true };
+  | { stop: string; after?: string; now?: true }
+  /**
+   * Stop at once, for the user, what they named where no build runs: the
+   * approval they gave in advance, the spike with this id, or else what
+   * `/obj stop` stops, a build that only starts, the planning or the investigations.
+   */
+  | { halt: Halt };
+
+/** What the user has stopped that is no running build, and when they asked for it. */
+export interface Halt {
+  asked: number;
+  approval?: true;
+  spike?: string;
+}
+/** What came of it: for a model, and for its row. `stopped` is false where there was nothing. */
+export interface Halted {
+  stopped: boolean;
+  what: string;
+  row: string;
+}
 
 /** The prompt that carries `what` as `id`: encoded, so nothing on the way reads it. */
 export const hubPrompt = (

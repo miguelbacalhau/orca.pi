@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, type TUI } from "@earendil-works/pi-tui";
@@ -16,6 +17,7 @@ import {
   vi,
 } from "vitest";
 import { joinRows } from "../../../src/core/chat/api.ts";
+import { runWorktreeCommand } from "../../../src/session/worktrees/commands.ts";
 import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
   WORKTREE_TOOL,
@@ -27,15 +29,17 @@ import {
   type BareRepo,
   createAgentDir,
   createBareRepo,
+  createConventionalRepo,
   exec,
   git,
 } from "../../core/worktree/fixture.ts";
 
 /** Whether the turn came from the user, as `session/origin` says it. */
-const origin = vi.hoisted(() => ({ behind: true }));
+const origin = vi.hoisted(() => ({ behind: true, asked: 1 }));
 vi.mock("../../../src/session/origin/api.ts", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   userBehind: () => origin.behind,
+  userAsked: () => origin.asked,
 }));
 
 describe("git_worktree", () => {
@@ -43,7 +47,16 @@ describe("git_worktree", () => {
   let agent: ReturnType<typeof createAgentDir>;
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   const appendEntry = vi.fn();
-  const pi = { ...exec, appendEntry } as unknown as ExtensionAPI;
+  const sendUserMessage = vi.fn();
+  /** What the tool of the last call listens to. */
+  const handlers = new Map<string, (event: object) => void>();
+  const pi = {
+    ...exec,
+    appendEntry,
+    sendUserMessage,
+    on: (event: string, handler: (event: object) => void) =>
+      handlers.set(event, handler),
+  } as unknown as ExtensionAPI;
   const notify = vi.fn();
   const switchSession = vi.fn();
 
@@ -63,6 +76,8 @@ describe("git_worktree", () => {
     appendEntry.mockClear();
     notify.mockClear();
     switchSession.mockClear();
+    sendUserMessage.mockClear();
+    origin.asked = 1;
   });
   afterEach(() => {
     worktrees.set(undefined);
@@ -120,19 +135,22 @@ describe("git_worktree", () => {
     );
     expect(added.details).toEqual({ told: true });
 
-    // One with uncommitted work stays: discarding it is the user's line.
+    // One with uncommitted work stays until they say to discard it.
     const kept = path.join(repo.root, "topic-tool");
     fs.writeFileSync(path.join(kept, "wip.txt"), "wip\n");
     const refused = await call({ action: "remove", name: "topic-tool" });
     expect(names()).toContain("topic-tool");
     expect(refused.text).toMatch(
-      /^Not removed: topic-tool has 1 uncommitted change.*\n\/git worktree remove topic-tool --discard removes it all the same.*\n\nOnly the user discards work: tell them that line, which they type themselves\.$/s,
+      /^Not removed: topic-tool has 1 uncommitted change.*\n\/git worktree remove topic-tool --discard removes it all the same.*\n\nSay what would be lost\. Once the user says to discard it, call this again with `discard: true`\.$/s,
     );
-    fs.rmSync(path.join(kept, "wip.txt"));
-    const removed = await call({ action: "remove", name: "topic-tool" });
+    const removed = await call({
+      action: "remove",
+      name: "topic-tool",
+      discard: true,
+    });
     expect(names()).not.toContain("topic-tool");
     expect(removed.text).toContain(
-      "Removed topic-tool and Pi's saved sessions of it",
+      "Removed topic-tool and Pi's saved sessions of it, and discarded its uncommitted changes",
     );
     expect(switchSession).not.toHaveBeenCalled();
   });
@@ -140,82 +158,163 @@ describe("git_worktree", () => {
   it("does nothing in a turn that did not come from the user", async () => {
     origin.behind = false;
     const before = names();
-    for (const params of [
-      { action: "add", name: "topic/unasked" },
-      { action: "remove", name: "feature" },
-    ]) {
-      const { text, details } = await call(params);
+    const wip = path.join(repo.feature, "unasked.txt");
+    fs.writeFileSync(wip, "wip\n");
+    for (const [params, cwd] of [
+      [{ action: "add", name: "topic/unasked" }],
+      [{ action: "remove", name: "feature" }],
+      [{ action: "remove", name: "feature", discard: true }],
+      [{ action: "remove", name: "feature" }, repo.feature],
+      [{ action: "init", convert: true }],
+    ] as [object, string?][]) {
+      const { text, details } = await call(params, cwd);
       expect(text).toBe(
-        "Nothing done: a worktree is added or removed only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line what you would do, and wait: once they tell you to, do it without asking again.",
+        "Nothing done: a worktree is added or removed, and the repository converted, only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line what you would do, and wait: once they tell you to, do it without asking again.",
       );
       expect(details).toEqual({
         user: "No worktree was added or removed: that is done only when you ask for it, and this did not come from a message of yours.",
         level: "warning",
       });
+      handlers.get("agent_settled")?.({ aborted: false });
     }
+    fs.rmSync(wip);
     expect(names()).toEqual(before);
     expect(appendEntry).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
+    expect(sendUserMessage).not.toHaveBeenCalled();
   });
 
-  it("refuses what is the user's alone, and names the line to type", async () => {
-    const before = names();
-    for (const params of [
-      { action: "remove", name: "--discard" },
-      { action: "add", name: "topic/x", from: "--force" },
-      { action: "add", name: "init --convert" },
-    ]) {
-      const { text, details } = await call(params);
-      expect(text, JSON.stringify(params)).toBe(
-        "Nothing done: `name` and `from` are one name each, and no option. Discarding uncommitted changes (--discard) and /git worktree init are the user's alone: tell them the line to type.",
+  it("removes the worktree the session is in once the run is over, unless the user writes or stops it before", async () => {
+    // Named by its branch, it is the same worktree.
+    const leave = (more = {}) =>
+      call({ action: "remove", name: "feature/x", ...more }, repo.feature);
+    const settle = (aborted = false) =>
+      handlers.get("agent_settled")?.({ aborted });
+    const { text, details } = await leave();
+    expect(text).toMatch(
+      /^feature is the worktree this session is in: it is removed once your reply is over, and the session moves to the default worktree\. Nothing is removed yet/,
+    );
+    expect(details).toEqual({
+      user: "feature is removed once this reply is over",
+      level: "info",
+    });
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    settle();
+    expect(sendUserMessage.mock.calls).toEqual([
+      [
+        expect.stringMatching(/^\/git worktree remove feature\/x --is=\d+:\d+/),
+        { expandPromptTemplates: true },
+      ],
+    ]);
+    // Once: the next run that ends removes nothing.
+    settle();
+    expect(sendUserMessage).toHaveBeenCalledTimes(1);
+
+    await leave({ discard: true });
+    settle();
+    expect(sendUserMessage).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^\/git worktree remove feature\/x --discard --is=/,
+      ),
+      { expandPromptTemplates: true },
+    );
+
+    sendUserMessage.mockClear();
+    await leave();
+    settle(true);
+    await leave();
+    // What the model says next is no message of theirs.
+    handlers.get("message_start")?.({});
+    origin.asked = 2;
+    handlers.get("message_start")?.({});
+    settle();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    expect(names()).toContain("feature");
+  });
+
+  it("removes no other worktree that took the place of the one it was asked for", async () => {
+    await call({ action: "add", name: "topic/place", from: "main" });
+    const place = path.join(repo.root, "topic-place");
+    await call({ action: "remove", name: "topic-place", discard: true }, place);
+    git(repo.commonDir, "worktree", "move", place, `${place}-moved`);
+    git(repo.commonDir, "worktree", "add", "-q", "--detach", place);
+    fs.writeFileSync(path.join(place, "theirs.txt"), "theirs\n");
+    handlers.get("agent_settled")?.({ aborted: false });
+    const [[line]] = sendUserMessage.mock.calls;
+    const run = (args: string) =>
+      runWorktreeCommand(
+        pi,
+        {
+          cwd: repo.main,
+          mode: "tui",
+          hasUI: true,
+          ui: { notify, setWidget: () => {} },
+          sessionManager: { getSessionFile: () => undefined },
+        } as unknown as ExtensionCommandContext,
+        args,
       );
+    await expect(
+      run(String(line).replace("/git worktree ", "")),
+    ).rejects.toThrow("Not removed: another worktree is at");
+    expect(fs.existsSync(path.join(place, "theirs.txt"))).toBe(true);
+    await run("remove topic-place --discard");
+    await run("remove topic-place-moved");
+    expect(names()).not.toContain("topic-place");
+  });
+
+  it("says what a conversion does, and converts on the user's word", async () => {
+    const plain = createConventionalRepo();
+    try {
+      const looked = await call({ action: "init" }, plain.root);
+      expect(looked.text).toContain("Nothing was changed.");
+      expect(looked.text).toContain("call this again with `convert: true`.");
+      expect(fs.existsSync(path.join(plain.root, ".bare"))).toBe(false);
+      const { text } = await call(
+        { action: "init", convert: true },
+        plain.root,
+      );
+      expect(text).toContain("Converted: main is a clean worktree of main");
+      expect(fs.existsSync(path.join(plain.root, ".bare"))).toBe(true);
+    } finally {
+      plain.cleanup();
+    }
+  });
+
+  it("refuses a request that is none, and fails with what the command refuses", async () => {
+    const before = names();
+    for (const [params, says] of [
+      [
+        { action: "remove" },
+        "Nothing done: `name` is missing, the branch to add or the worktree to remove.",
+      ],
+      [
+        { action: "remove", name: "feature", from: "main" },
+        "Nothing done: `remove` takes no `from`.",
+      ],
+      [
+        { action: "add", name: "topic/x", discard: true },
+        "Nothing done: `add` takes no `discard`.",
+      ],
+      [
+        { action: "init", path: "there" },
+        "Nothing done: `path` is for a `url`.",
+      ],
+    ] as const) {
+      const { text, details } = await call(params);
+      expect(text, JSON.stringify(params)).toBe(says);
       expect(details.level).toBe("warning");
     }
-    // The worktree the session is in: removing it would move the user.
-    const inside = await call(
-      { action: "remove", name: "feature" },
-      repo.feature,
-    );
-    expect(inside.text).toBe(
-      "Nothing removed: feature is the worktree this session is in, and removing it moves the user to another. That is theirs to do, with /git worktree remove feature, which says what stands in its way: tell them.",
-    );
-    expect(inside.details.user).toBe(
-      "Not removed: feature is the worktree you are in. /git worktree remove feature is yours to type.",
-    );
-    // Named by its branch, it is the same worktree.
-    expect(
-      (await call({ action: "remove", name: "feature/x" }, repo.feature)).text,
-    ).toBe(inside.text);
-    // Whatever else the command does is theirs to type.
-    expect((await call({ action: "switch", name: "main" })).text).toBe(
-      "Nothing done: this tool adds and removes a worktree, and nothing else. /git worktree switch main is the user's to type: tell them the line.",
-    );
-    expect((await call({ action: "init" })).text).toBe(
-      "Nothing done: this tool adds and removes a worktree, and nothing else. /git worktree init is the user's to type: tell them the line.",
-    );
-    expect((await call({ action: "remove" })).text).toBe(
-      "Nothing done: `name` is missing, the branch to add or the worktree to remove.",
-    );
-    // The flag that loses work is theirs, with the whole line.
-    const discard = await call({ action: "remove", name: "feature --discard" });
-    expect(discard.text).toBe(
-      "Nothing done: discarding uncommitted changes is the user's alone. Tell them to type /git worktree remove feature --discard.",
-    );
-    expect(
-      (await call({ action: "remove", name: "--discard feature" })).text,
-    ).toBe(discard.text);
-    expect(discard.details.user).toBe(
-      "Not removed: discarding what is uncommitted in feature is yours to do, by typing /git worktree remove feature --discard.",
-    );
-    expect((await call({ action: "prune", name: "main" })).text).toBe(
-      "Nothing done: this tool adds and removes a worktree, and nothing else. The rest of /git worktree is the user's to type: tell them the line.",
-    );
-    expect(names()).toEqual(before);
-    expect(switchSession).not.toHaveBeenCalled();
-    // What the command refuses, the tool fails with.
     await expect(call({ action: "remove", name: "nope" })).rejects.toThrow(
       'unknown worktree "nope"',
     );
+    expect(names()).toEqual(before);
+    // No option passes for a name.
+    const { properties } = worktreeTool(pi).parameters as unknown as {
+      properties: Record<string, { pattern: string }>;
+    };
+    for (const one of ["name", "from", "url", "path"])
+      for (const word of ["--discard", "feature --discard", "--force"])
+        expect(word).not.toMatch(new RegExp(properties[one].pattern));
   });
 
   it("draws nothing where the command said it, and a failure in git's voice", () => {

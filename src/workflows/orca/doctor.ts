@@ -126,6 +126,7 @@ import {
   setupRecord,
   textOf,
 } from "./installed.ts";
+import type { Objective } from "./objective.ts";
 import { asQuestion } from "./objective-questions.ts";
 import { refusal, refusals } from "./refusals.ts";
 import { readTools, type StageRunner } from "./stage-runner.ts";
@@ -1071,7 +1072,7 @@ export interface DoctorCommandDeps {
     repo: Repository,
     idea: string,
     title: string,
-  ): Promise<{ key: string } | undefined>;
+  ): Promise<Pick<Objective, "key" | "title" | "branch"> | undefined>;
   /** Called when a mark or an install changed what the health list shows. */
   changed?(): void;
   /**
@@ -2077,13 +2078,21 @@ export async function runDoctor(
   if (fix.route === "objective" && entry && repo && deps.create) {
     const { idea, title } = objectiveOf(entry);
     const made = await deps.create(ctx, repo, idea, title);
-    if (!made) return;
-    decide(
+    if (!made) {
+      deps.heard?.("No objective was created for it: see the chat", "error");
+      return;
+    }
+    const done = decide(
       item.dir,
       item.id,
       { state: "done", note: `objective ${made.key}` },
       undefined,
       item.decided?.at ?? null,
+    );
+    // The chat has said so already, by the notice of its creation.
+    deps.heard?.(
+      `Created ${made.title} for it\nObjective ${made.key}, on ${made.branch}. ${done ? "The report is marked done." : "The report keeps the mark that was set meanwhile."}`,
+      "info",
     );
     deps.changed?.();
     return;

@@ -193,7 +193,9 @@ lists all of it.
   do what they say, and none of them asks: `add` stays where you are and prints the
   `/git worktree switch` that goes there. `remove` deletes the worktree and Pi's saved sessions of
   it, keeps the branch and prints the `git branch -d` that deletes it. It refuses a worktree
-  with uncommitted changes, naming them, until you add `--discard`. It also refuses the
+  with uncommitted changes, naming them, until you add `--discard`. Files that git ignores go with
+  the worktree unnamed, as with git's own `git worktree remove`. Where a submodule there has commits
+  or a stash that are nowhere else, it names it and wants `--discard-commits`. It also refuses the
   worktree of an objective another session owns, or that a build, a spike, planning or
   provisioning works on. Nothing merges a worktree's branch for you: that is git's own
   `git merge`, or a rebase, in a shell.
@@ -226,13 +228,12 @@ The session's model reaches these through tools, as it reaches `/obj` and `/heal
 
 | Tool | What it does |
 |---|---|
-| `git_pr` | `/git pr create` and `/git pr ready`, only when you ask for a pull request in a message of yours. It is never called because work is finished, and `create` only puts the draft in the chat: opening it stays your reply |
+| `git_pr` | `/git pr create` and `/git pr ready`, only when you ask for a pull request in a message of yours, and `/git pr refresh`. It is never called because work is finished, and `create` only puts the draft in the chat: opening it stays your reply |
 | `git_pr_answer` | passes your reply to a draft on: open, change or decline |
-| `git_worktree` | `/git worktree add` and `remove` with their setup and guards, in the hub only and only when you ask. A removal deletes Pi's saved sessions of that worktree, as the command does. It discards no uncommitted work and does not remove the worktree you are in: for those it names the line you type |
+| `git_worktree` | `/git worktree add` and `remove` with their setup and guards, in the hub only and only when you ask. A removal deletes Pi's saved sessions of that worktree, as the command does, and uncommitted changes go only when you said so; a submodule's commits that are nowhere else only when you said that too. Files that git ignores go with the worktree. The worktree you are in is removed once the reply is over; what you write or stop before that takes it back. Outside the layout it does `/git worktree init` |
 
-The rest has no tool on purpose: a switch, the view and `/git pr web` move you or show you
-something, the default worktree is your setting, `/git worktree init` rebuilds the repository,
-and listing, merging, committing and reading a pull request are what git and `gh` do in the
+The default worktree is a setting, which `orca_config` changes. The rest has no tool on purpose:
+a switch, the view and `/git pr web` move you or show you something, and listing, merging, committing and reading a pull request are what git and `gh` do in the
 agent's shell.
 
 ### Only discussing
@@ -822,16 +823,24 @@ You can also stay in the hub and tell its model what you want:
 - **Have an objective created** from what you discussed: say so, or run `/obj new` without an idea.
   It writes down what was settled, and the objective's session starts with the research. You stay
   where you are.
-- **Pass something on** to an objective, whose session starts when it does not run (when its
-  worktree is missing, `/obj open` adds it back first). The message
+- **Pass something on** to an objective, whose session starts when it does not run (a missing
+  worktree is added back first). The message
   arrives as the hub's, not as yours, and waits until the session is done with what it does. One still
   waiting when Pi quits is lost.
 - **Have an objective started**, without being asked back, and only when you asked for it in the
   hub. An approved plan is built. Without one the objective is planned, and the plan waits in its
   session's chat for your approval. Say "plan it and build it", or that a plan which waits there be
   built, and it is, up to the phase you name: your words are recorded with the objective as the
-  approval. Asked only for a plan, the hub passes that on and builds nothing.
-- **Have a build stop** after its current phase, after one you name, or at once when you say so.
+  approval. Asked only for a plan, or for one that is changed, the hub has that made and builds
+  nothing, also where a plan is installed already. An approval in advance that you gave before
+  still holds for the new plan, and the hub says so. A small phase of its own, as
+  `/obj start <instructions>` builds, it starts from what you say too.
+- **Have something stopped**: a build after its current phase, after one you name, or at once, a
+  planning, investigations or a spike. Your approval in advance is taken back the same way.
+  After an update and a `/reload` a session may still be followed by the Orca from before. What
+  that one cannot carry whole is refused until you restart Pi, and said to be.
+- **Have a session closed**, as `/obj close` does, and what runs in it stopped when you say that too,
+  which takes back an approval in advance as any stop does.
 - **Have an objective archived**, or an archived one restored, without being asked back, and only
   when you asked for it: it does what `/obj archive` and its `--undo` do, and refuses what they refuse.
 
@@ -842,6 +851,16 @@ publishing happen on your word and never on the model's own idea. The hub says w
 For small work that needs no objective the hub has Pi's normal tools. Its `edit` and `write` are
 refused in the worktree of an objective and in Orca's records; `bash` is only told to keep out.
 All of this is there only in a Pi with a terminal that can host sessions and was not started in an objective's worktree.
+
+### Ask instead of typing
+
+Whatever you can type, the model does when you ask for it in words, with the command's own code and
+its guards. A tool that changes something acts only in a turn you began, and what it cannot do it
+answers with what stands in the way.
+
+- An objective's chat does what is about that objective. A worktree, Orca's setup and other
+  objectives are the hub's: ask there. Where another objective stands, either chat says.
+- What only moves your screen stays yours: opening a view or an objective, and switching worktrees.
 
 ### Objective verbs
 
@@ -876,14 +895,14 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - Opening never authorizes planning or execution.
 - `/obj close <slug>` closes the background session of the objective you name. When that would
   stop a build, planning, an investigation, a spike or a turn at work, it refuses and says
-  which; `/obj close <slug> --stop` stops that too. The conversation
+  which; `/obj close <slug> --stop` stops that too, and takes back an approval in advance. The conversation
   and the records stay, `/obj open` starts the session again, and `/obj start` goes on with the build.
 - `/obj start` takes the objective forward from where it stands:
 
   | It has | `/obj start` |
   |---|---|
   | no plan | plans, without an interview, and posts the plan for you to approve |
-  | a proposed plan that waits | approves and builds it; one that came into the chat only after you gave the command is shown instead, and a new one is made when the spec changed |
+  | a proposed plan that waits | approves and builds it; one that came into the chat only after you gave the command is shown instead, and when the spec changed a new one is made, which waits for you |
   | an approved plan | builds it phase by phase in the objective's worktree, or resumes, then runs final acceptance |
   | a plan that no longer fits: a design point the next phase cites or a repository check changed, or a blocked phase cannot go on unchanged | plans again and asks you |
   | an open decision, no outcome or no requirements | says what is missing |
@@ -928,7 +947,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     built, and the answer says which plan that is and that you may not have seen it. Your own
     words are recorded as the approval. When the
     objective, its decisions, its branch, the installed plan or the checks changed since the plan
-    was made, your approval installs nothing: the chat says so, and `/obj start` plans again. When
+    was made, your approval installs nothing: `/obj start` makes a new plan, as the model does for
+    your word, and that one waits for you again. When
     Orca was cut off between your approval and the installation, the plan waits again, and never
     goes on by itself.
   - **Your approval in advance.** You need not wait for the plan. Say "plan it and build it", or
@@ -942,8 +962,11 @@ All of this is there only in a Pi with a terminal that can host sessions and was
       holds for one plan: the one that is installed uses it up. A planning that fails, a plan
       that is out of date before it is ready, or one that cannot be built does not, and you are
       told that it still stands.
-    - What you ask to change meanwhile does not take it back. "Show me the plan first" does, and
-      so does stopping the planning. "Plan it" alone is no approval.
+    - What you ask to change meanwhile does not take it back: the plan that is made is given up,
+      and the one that is built is made with what you said. "Show me the plan first" does, and
+      so does stopping the planning, or a build that is only starting. "Plan it" alone is no approval.
+    - One message approves one plan. What you wrote before you took an approval back, or before you
+      approved another plan, approves nothing any more, however late it arrives.
     - After a restart nothing is planned again by itself. A plan that was ready when Orca was cut
       off is built once the objective is loaded again.
   - A plan that waited when Orca was updated from a version that took `1` or `2` is posted again in
@@ -1026,11 +1049,12 @@ are said to the objective itself: go in first, or
     names one.
   - `/health done <id>`, `dismiss <id>` and `reopen <id>` record what you decided.
   - The session's model has these as tools. It may read the status whenever it likes
-    (`health_look`). It fixes (`health_fix`, in the hub only) and marks (`health_mark`) only
+    (`health_look`). It fixes (`health_fix`, `/orca init` too) and marks (`health_mark`) only
     when you ask it to in a message of yours, and then without asking again. What a fix
     proposes still waits in the chat for your reply, and for a report that an objective
     fixes the model creates that objective with its own tool.
-- `/orca config` opens the configuration menu.
+- `/orca config` opens the configuration menu. The session's model reads the same settings, and
+  changes them when you say so (`orca_config`): all that you asked for in one go, or none of it.
   - General sets the default worktree, the same setting as `/git worktree default`, and **Checks at
     once**: how many objectives may run [the repository's checks](#checks-of-parallel-builds)
     together. It is 1 unless you raise it.
@@ -1188,7 +1212,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_investigate` | runs a research or audit agent at the branch tip, in the background: neither changes anything, research can run commands to look things up, in a snapshot, and an audit only reads, in the objective's worktree where that is the tip |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree; continues one that waits for you with your feedback, ends it with your judgement, and stops one when you say so |
 | `obj_interview` | starts an interview about the spec, or one section of it |
-| `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
+| `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base; or says where another objective stands |
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval, or to build it at once when you ordered that; it runs in the background |
 | `obj_settle` | decides for a running build how a phase goes on, only among what the build offers, or answers the agent that builds; with a reason |
 | `obj_start` | starts or resumes the build of the installed plan, builds the plan that waits when you order it, and records your approval of one that is still made |
@@ -1271,13 +1295,15 @@ its agent has answered, if its objective is still loaded in that session. They a
     you stop that, and the next spike or an archive removes it then.
   - Until you have judged it, no plan is made: while it waits, and while a turn of it runs,
     `obj_plan`, and `/obj start` or the hub's start where they would plan, refuse and name it. Say
-    to plan without it, and the spike is ended first, also while its turn runs: its code and what
-    it found are kept, and the planner reads them. `/obj spike stop S1` ends it without planning. Building a plan you approved is not held up. An archive
+    to plan without it, and the spike is ended first, also while its turn runs or while a plan is
+    made already: its code and what it found or had noted are kept, and the planner reads them.
+    That is part of the planning, which `/obj stop` stops. While a spike cannot be ended, nothing is planned. `/obj spike stop S1` ends it without planning. Building a plan you approved is not held up. An archive
     refuses while it waits, and names that command.
   - It is not counted as work that runs: quitting and switching ask nothing about it.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
-  as inconclusive when they held nothing. `/obj spike stop S1` ends one early, as abandoned.
-  A spike whose session died is recorded as abandoned. One that had findings from an earlier
+  as inconclusive when they held nothing. `/obj spike stop S1` ends one early, with what its notes
+  held, and as abandoned when they held nothing.
+  A spike whose session died is recorded as abandoned, and the next planner is given the code it left. One that had findings from an earlier
   turn keeps them instead: stopped, it ends with them, and after its session died it waits on.
   One whose turn was over when its session ended, with only its cleanup cut off, ends as that
   turn did. Nothing that still works in the worktree of a session that died is ended for you,

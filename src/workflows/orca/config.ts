@@ -295,6 +295,8 @@ export interface ResolvedModels {
    * or the one it inherits: not what the repository chose.
    */
   ignored: Record<Stage | ToolRow, Cell[]>;
+  /** The cells of each row that it does not take from the default row. */
+  own: Record<Stage | ToolRow, Cell[]>;
 }
 
 /**
@@ -323,15 +325,21 @@ export function resolveModels(
     [DEFAULT_ROW]: defaults.configured.harness,
   };
   const ignored: Partial<ResolvedModels["ignored"]> = {};
+  const own: Partial<ResolvedModels["own"]> = {};
   const row = (stage: Stage | ToolRow): StageChoice => {
     const resolved = resolveRow(ctx, stored, stage, defaults.configured);
     const keys = rowKeys(stage);
     const above = rowKeys(DEFAULT_ROW);
+    const unset = (cell: Cell) =>
+      [undefined, INHERIT].includes(stored[keys[cell]]);
+    own[stage] = CELLS.filter(
+      (cell) => !unset(cell) && !resolved.fallbacks.includes(keys[cell]),
+    );
     ignored[stage] = CELLS.filter(
       (cell) =>
         resolved.fallbacks.includes(keys[cell]) ||
         (defaults.fallbacks.includes(above[cell]) &&
-          [undefined, INHERIT].includes(stored[keys[cell]]) &&
+          unset(cell) &&
           // A model is inherited on the default row's harness only.
           (cell !== "model" ||
             resolved.configured.harness === defaults.configured.harness)),
@@ -353,6 +361,7 @@ export function resolveModels(
     harnesses: on as Record<ConfigRow, Harness>,
     fallbacks,
     ignored: ignored as ResolvedModels["ignored"],
+    own: own as ResolvedModels["own"],
   };
 }
 

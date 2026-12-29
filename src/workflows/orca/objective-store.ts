@@ -78,6 +78,7 @@ import {
 } from "./objective.ts";
 import { type LastBuild, lastBuildOf } from "./outcome.ts";
 import { sayRefusals, validatePlan } from "./plan-validation.ts";
+import { refusal, refusals } from "./refusals.ts";
 import {
   atomicText,
   digest,
@@ -335,71 +336,138 @@ export function planSeen(repo: Repository, key: string): string {
   ]);
 }
 
+/** What the user approved a plan with: their words, and when they sent them. */
+export interface Order {
+  words: string;
+  asked: number;
+}
+/** Their approval of a plan that is still to come. */
+export type AheadApproval = JournalPayload<"approved-ahead">;
+
 /**
- * Whether the user answered a plan of objective `key` since `asked`. That is
- * their last word: what they asked for before it starts nothing any more. An
- * approval of the plan that waits as `waits`, of which nothing came, is none:
- * what they asked for is still to be done.
+ * Why what the user asked for at `asked` approves nothing any more: they
+ * answered a plan since, by which that word, or a later one, was used up, or
+ * they took back what they had said by then. An approval of the plan in
+ * `but`, of which nothing came, uses nothing up. This is the one rule of
+ * every approval: a message approves once, and none from before the user
+ * changed their mind.
  */
-export const answeredSince = (
-  repo: Repository,
-  key: string,
+export function spentBy(
+  history: readonly JournalEvent[],
   asked: number,
-  waits?: string,
-): boolean =>
-  journalEvents(repo, key).some(
+  but?: string,
+): "answered" | "taken back" | undefined {
+  if (withdrawnAfter(history, asked)) return "taken back";
+  return history.some(
     ({ type, at, data }) =>
       type === "plan-answered" &&
       Date.parse(at) >= asked &&
-      (data as JournalPayload<"plan-answered">).question !== waits,
+      (data as JournalPayload<"plan-answered">).question !== but,
+  )
+    ? "answered"
+    : undefined;
+}
+/** Whether they took back what they had said at `asked`. One message may do both: "stop that, and build this". */
+const withdrawnAfter = (history: readonly JournalEvent[], asked: number) =>
+  history.some(
+    ({ type, data }) =>
+      type === "ahead-withdrawn" &&
+      (data as JournalPayload<"ahead-withdrawn">).asked > asked,
   );
+/** The same of objective `key` as its journal is now. */
+export const spent = (
+  repo: Repository,
+  key: string,
+  asked: number,
+  but?: string,
+) => spentBy(journalEvents(repo, key), asked, but);
+/** What an approval that is `spent` is refused with. */
+export const spentRefusal = (how: "answered" | "taken back") =>
+  how === "answered" ? refusals.wordUsed : refusals.wordTakenBack;
 
-/** The user's approval of a plan that is still to come. */
-export type AheadApproval = JournalPayload<"approved-ahead">;
 /**
  * The approval in advance that stands by the journal `history`: the last one,
- * unless they took it back since or a plan was installed, which is what it was
+ * unless they took it back or a plan was installed on it, which is what it was
  * for. A plan that failed, went out of date or was refused leaves it.
+ * `installed` is the proposal the installed plan is: where the journal was cut
+ * off before it said so, the approval that was recorded of it does.
  */
 export function aheadOf(
   history: readonly JournalEvent[],
+  installed: number | undefined,
 ): AheadApproval | undefined {
-  const last = history.findLast(({ type }) =>
-    ["approved-ahead", "ahead-withdrawn", "plan-installed"].includes(type),
-  );
-  return last?.type === "approved-ahead"
-    ? (last.data as AheadApproval)
-    : undefined;
+  const at = history.findLastIndex(({ type }) => type === "approved-ahead");
+  if (at < 0) return undefined;
+  const word = history[at]?.data as AheadApproval;
+  if (
+    withdrawnAfter(history, word.asked) ||
+    // By the same message, once it was recorded.
+    withdrawnAfter(history.slice(at), word.asked - 1)
+  )
+    return undefined;
+  const question = history.findLast(
+    ({ type, data }) =>
+      type === "plan-presented" &&
+      (data as JournalPayload<"plan-presented">).proposal === installed,
+  )?.data as JournalPayload<"plan-presented"> | undefined;
+  return history
+    .slice(at)
+    .some(
+      ({ type, data }) =>
+        type === "plan-installed" ||
+        (type === "plan-answered" &&
+          (data as JournalPayload<"plan-answered">).question ===
+            question?.question),
+    )
+    ? undefined
+    : word;
 }
 export const approvedAhead = (
   repo: Repository,
   key: string,
-): AheadApproval | undefined => aheadOf(journalEvents(repo, key));
+): AheadApproval | undefined =>
+  aheadOf(journalEvents(repo, key), loadPlan(repo, key)?.proposal);
 /**
  * Records that the user approved the next plan of objective `key`, in place
  * of what they said of it before. Only for words of theirs, which the caller
- * has seen to (`userOrder`).
+ * has seen to (`userOrder`). Throws when those are `spentBy` now; `but` is the
+ * plan whose approval by them came to nothing. What they said later stands.
  */
 export function approveAhead(
   repo: Repository,
   key: string,
-  { words, until }: AheadApproval,
+  { words, asked, until }: AheadApproval,
+  but?: string,
 ): void {
   withRecords(repo, key, () => {
     if (loadObjective(repo, key).archive)
       throw new Error(`Objective ${key} is archived`);
+    const stands = approvedAhead(repo, key);
+    if (stands && stands.asked > asked) return;
+    // The same word again is no second approval.
+    const how =
+      stands?.asked === asked ? undefined : spent(repo, key, asked, but);
+    if (how) throw refusal(spentRefusal(how));
     journal(repo, key, "approved-ahead", {
       words,
+      asked,
       ...(until === undefined ? {} : { until }),
     });
   });
 }
-/** Takes that back; false when none stands. */
-export const withdrawAhead = (repo: Repository, key: string): boolean =>
+/**
+ * Takes back what the user had approved until they `asked` for that, what is
+ * still on its way here included; false when none of it stood.
+ */
+export const withdrawAhead = (
+  repo: Repository,
+  key: string,
+  asked: number,
+): boolean =>
   withRecords(repo, key, () => {
-    if (!approvedAhead(repo, key)) return false;
-    journal(repo, key, "ahead-withdrawn", {});
-    return true;
+    const stood = approvedAhead(repo, key);
+    journal(repo, key, "ahead-withdrawn", { asked });
+    return stood !== undefined && stood.asked <= asked;
   });
 
 /** Everything the objective's state, digest and documents read. */
@@ -427,7 +495,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const objective = loadObjective(repo, key);
   const decisions = loadDecisions(repo, key);
   const history = journalEvents(repo, key);
-  const ahead = aheadOf(history);
+  const ahead = aheadOf(history, plan?.proposal);
   return {
     objective,
     decisions,

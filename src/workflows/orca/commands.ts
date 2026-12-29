@@ -29,6 +29,7 @@ import {
   isHarness,
 } from "../../core/subagents/api.ts";
 import {
+  INHERIT,
   modelChoices,
   type RowKeys,
   thinkingChoices,
@@ -41,6 +42,7 @@ import {
 } from "../../session/worktrees/api.ts";
 import {
   type ConfigRow,
+  checksAtOnceKey,
   configDefinition,
   defaultKeys,
   renderModels,
@@ -90,7 +92,12 @@ import {
   parseNew,
 } from "./objective-session.ts";
 import { type SpikeRunner, sweepSpikes } from "./objective-spike.ts";
-import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
+import {
+  loadObjective,
+  loadPlan,
+  loadSpikes,
+  withdrawAhead,
+} from "./objective-store.ts";
 import { endsWith, liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
 import { shownError } from "./refusals.ts";
@@ -112,6 +119,11 @@ export interface GoOnRequest {
   order?: { words: string; approves: "now" | "ahead" };
   /** Whether what is theirs to judge is ended first, where it keeps the plan. */
   endSpikes?: boolean;
+  /**
+   * Only a plan is wanted, also where one is installed that could be built: a
+   * new one, that is made with what they want changed, and waits for them.
+   */
+  plan?: { feedback?: string };
   /** What a stop holds for already, by whoever forgets it. */
   build?: BuildRequest;
 }
@@ -235,6 +247,8 @@ export type CreateObjective = (
 /** What `/obj` does that a tool does too, when the user asks a model for it. */
 export interface ObjActions {
   create: CreateObjective;
+  /** Where objective `key` stands, as `/obj status` says it. */
+  standing(repo: Repository, key: string): Promise<string>;
   /** What archiving objective `key` would do, for a session in `cwd`; throws why it cannot be. */
   inspect(
     repo: Repository,
@@ -254,6 +268,22 @@ export interface ObjActions {
   ): Promise<string>;
   /** Restores the archived `objective`, as `archive` archives one. */
   restore(repo: Repository, objective: Objective): Promise<string>;
+  /** Adds back the worktree of `objective` where it is missing; whether it was. */
+  addWorktree(
+    ctx: ExtensionContext,
+    repo: Repository,
+    objective: Objective,
+  ): Promise<boolean>;
+  /**
+   * Ends the session this Pi hosts for `objective`. While something runs there
+   * it does so only to `stop` that too: else `runs` says what does.
+   */
+  close(
+    ctx: ExtensionContext,
+    repo: Repository,
+    objective: Objective,
+    stop: boolean,
+  ): Promise<{ closed: boolean; says: string; runs?: string }>;
   /**
    * Ends spike `id` for the user, unjudged. One this session runs is stopped
    * through the runner's own stop, so it is recorded as abandoned and its
@@ -296,20 +326,84 @@ export function requireUI(ctx: ExtensionContext): void {
 }
 
 /** The first word of `/orca config <target> …`: one stage or tool row, every one of them, or the default rows. */
-const configTargets = [...stages, ...toolRows, "all", "default"] as const;
+export const configTargets = [
+  ...stages,
+  ...toolRows,
+  "all",
+  "default",
+] as const;
 const CONFIG_USAGE = "<stage>|all|default [<harness>] [<model> [<thinking>]]";
 type ConfigTarget = (typeof configTargets)[number];
-function isConfigTarget(word: string): word is ConfigTarget {
+export function isConfigTarget(word: string): word is ConfigTarget {
   return (configTargets as readonly string[]).includes(word);
 }
 /** The rows `/orca config <target>` writes: `all` is every row but the default. */
-function configRows(target: ConfigTarget): Array<{
+export function configRows(target: ConfigTarget): Array<{
   name: ConfigRow;
   keys: RowKeys;
 }> {
   if (target === "default") return [{ name: "default", keys: defaultKeys }];
   const names = target === "all" ? [...stages, ...toolRows] : [target];
   return names.map((name) => ({ name, keys: stageKeys(name) }));
+}
+
+/** What of `/orca config` is to be another; `rows` are the ones `harness`, `model` and `thinking` are for. */
+export interface ConfigChanges {
+  rows?: ConfigTarget;
+  /** `inherit` for the default row's, which only the other rows can take. */
+  harness?: Harness | typeof INHERIT;
+  model?: string;
+  thinking?: string;
+  checksAtOnce?: number;
+}
+
+/**
+ * Saves `changes`, all of them in one write or, where one of them is not
+ * offered, none, which it throws. Returns the settings that were reset by it:
+ * a model or thinking level that a row's new harness does not offer.
+ */
+export function saveConfig(
+  ctx: ExtensionContext,
+  repo: Repository,
+  { rows, harness, model: typed, thinking, checksAtOnce }: ConfigChanges,
+): string[] {
+  const current = resolveModels(ctx, repo);
+  // Every row of the target is checked, each against what its own
+  // harness offers, before any of them is written.
+  const changes: Array<[string, string]> =
+    checksAtOnce === undefined ? [] : [[checksAtOnceKey, `${checksAtOnce}`]];
+  const refusals: string[] = [];
+  for (const { name, keys } of rows === undefined ? [] : configRows(rows)) {
+    const inherits = name !== "default";
+    const on =
+      harness === INHERIT
+        ? current.harnesses.default
+        : (harness ?? current.harnesses[name]);
+    if (harness === INHERIT && !inherits)
+      refusals.push(`${name}: it is what the others inherit from`);
+    else if (harness !== undefined) changes.push([keys.harness, harness]);
+    if (typed !== undefined) {
+      const offered = modelChoices(ctx, on, inherits);
+      const model = on === "pi" ? canonicalModel(typed) : typed;
+      if (offered.options.includes(model)) changes.push([keys.model, model]);
+      else
+        refusals.push(
+          `${name}: unknown model "${typed}" on ${on}; expected ${offered.default} or one of its models`,
+        );
+    }
+    if (thinking !== undefined) {
+      const offered = thinkingChoices(on, inherits);
+      if (offered.options.includes(thinking))
+        changes.push([keys.thinking, thinking]);
+      else
+        refusals.push(
+          `${name}: unknown thinking level "${thinking}" on ${on}; expected one of ${offered.options.join(", ")}`,
+        );
+    }
+  }
+  if (refusals.length)
+    throw new UsageError(`${refusals.join("\n")}\nNothing was saved.`);
+  return setSettings(ctx.cwd, configDefinition(ctx, repo), changes);
 }
 
 export function createObjCommand(
@@ -455,13 +549,13 @@ export function createObjCommand(
     try {
       inspection = await inspect(repo, key, ctx.cwd);
     } catch (error) {
-      ctx.ui.notify(errorMessage(error), "warning");
+      ctx.ui.notify(shownError(errorMessage(error)), "warning");
       return;
     }
     try {
       await carryOut(ctx, repo, inspection, from, () => ctx.waitForIdle());
     } catch (error) {
-      ctx.ui.notify(errorMessage(error), "error");
+      ctx.ui.notify(shownError(errorMessage(error)), "error");
     }
   };
 
@@ -667,11 +761,11 @@ export function createObjCommand(
    * Adds back the worktree of `objective`, which `/obj archive --undo` left
    * without one, or which was removed by hand.
    */
-  const addWorktree = async (
-    ctx: ExtensionContext,
-    repo: Repository,
-    objective: Objective,
-  ): Promise<boolean> => {
+  const addWorktree: ObjActions["addWorktree"] = async (
+    ctx,
+    repo,
+    objective,
+  ) => {
     const added = await owner.during(repo, objective.key, "/obj open", () =>
       reattachWorktree(pi, repo, objective),
     );
@@ -800,6 +894,48 @@ export function createObjCommand(
       if (readOnly !== undefined) ctx.ui.notify(readOnly, "warning");
     },
   };
+  const closeSession: ObjActions["close"] = async (
+    ctx,
+    repo,
+    { key, title, slug },
+    stop,
+  ) => {
+    const running = session(repo, key);
+    if (!running)
+      return {
+        closed: false,
+        says:
+          key === loadedObjective(repo)
+            ? `${title} is this conversation's own: /quit ends it`
+            : (ownedElsewhere(repo, key) ?? `No session of ${title} runs`),
+      };
+    // Read right before it acts: what runs now is what is said or ended.
+    const runs = [...endsWith(repo, key, running).values()].join(" and ");
+    if (runs && !stop) {
+      const build = runningBuild(repo, key);
+      return {
+        closed: false,
+        runs,
+        says: [
+          `Not closed: the session of ${title} is running ${runs}.`,
+          `/obj close ${slug} --stop stops that and closes it. The conversation and what is done are kept${build === undefined ? "" : ", and /obj start goes on with the build"}.`,
+        ].join("\n"),
+      };
+    }
+    // They end it themselves: what ended there before is read. Said
+    // before the wait too, which a reload may not outlast with its hub.
+    deps.retire(repo, key);
+    await running.stop();
+    const raised = deps.retire(repo, key);
+    const says = `Closed the session of ${title}${runs ? `, which stopped ${runs}` : ""}`;
+    // Inside it, the conversation says that it ended.
+    if (visits()?.current !== key) ctx.ui.notify(says, "info");
+    // What the stop itself ran into is no news that a close settles.
+    // A context that a reload replaced says nothing: they stay unread.
+    for (const problem of raised) ctx.ui.notify(problem, "warning");
+    deps.saidProblems(repo, key);
+    return { closed: true, says };
+  };
   /**
    * `/obj close`: ends the session this Pi hosts for an objective. It asks
    * nothing: while something runs there it refuses, says what, and names the
@@ -829,47 +965,13 @@ export function createObjCommand(
       }
       const objective = named(ctx, repo, ref);
       if (!objective) return;
-      const { key, title, slug } = objective;
-      const running = session(repo, key);
-      if (!running) {
-        ctx.ui.notify(
-          key === loadedObjective(repo)
-            ? `${title} is this conversation's own: /quit ends it`
-            : (ownedElsewhere(repo, key) ?? `No session of ${title} runs`),
-          "info",
-        );
-        return;
-      }
-      // Read right before it acts: what runs now is what is said or ended.
-      const ends = [...endsWith(repo, key, running).values()];
-      if (ends.length && !stop) {
-        const build = runningBuild(repo, key);
-        ctx.ui.notify(
-          [
-            `Not closed: the session of ${title} is running ${ends.join(" and ")}.`,
-            `/obj close ${slug} --stop stops that and closes it. The conversation and what is done are kept${build === undefined ? "" : ", and /obj start goes on with the build"}.`,
-          ].join("\n"),
-          "warning",
-        );
-        return;
-      }
-      // They end it themselves: what ended there before is read. Said
-      // before the wait too, which a reload may not outlast with its hub.
-      deps.retire(repo, key);
-      await running.stop();
-      const raised = deps.retire(repo, key);
-      // Inside it, the conversation says that it ended.
-      if (visits()?.current !== key)
-        ctx.ui.notify(
-          ends.length
-            ? `Closed the session of ${title}, which stopped ${ends.join(" and ")}`
-            : `Closed the session of ${title}`,
-          "info",
-        );
-      // What the stop itself ran into is no news that a close settles.
-      // A context that a reload replaced says nothing: they stay unread.
-      for (const problem of raised) ctx.ui.notify(problem, "warning");
-      deps.saidProblems(repo, key);
+      const { closed, says, runs } = await closeSession(
+        ctx,
+        repo,
+        objective,
+        stop,
+      );
+      if (!closed) ctx.ui.notify(says, runs ? "warning" : "info");
     },
   };
 
@@ -961,6 +1063,19 @@ export function createObjCommand(
     if (ended && loadedObjective(repo) === key)
       await loadContext(ctx, repo, ended.told, false, ended.row);
   };
+  /** Where objective `key` stands, as `/obj status` says it. */
+  const standing = async (repo: Repository, key: string): Promise<string> => {
+    // What the disk cannot say: that a build of this session is to stop.
+    const digest = await liveDigest(
+      pi,
+      repo,
+      key,
+      loops.active.get(key)?.stopping() !== undefined,
+    );
+    // One this Pi hosts is not somebody else's.
+    const readOnly = session(repo, key) ? undefined : ownedElsewhere(repo, key);
+    return readOnly === undefined ? digest : `${digest}\n${readOnly}`;
+  };
   const status: Verb<ObjContext> = {
     usage: "[slug]",
     description:
@@ -974,21 +1089,7 @@ export function createObjCommand(
           : named(ctx, repo, rest[0])?.key;
       if (rest[0] !== undefined && key === undefined) return;
       if (key) {
-        // What the disk cannot say: that a build of this session is to stop.
-        const digest = await liveDigest(
-          pi,
-          repo,
-          key,
-          loops.active.get(key)?.stopping() !== undefined,
-        );
-        // One this Pi hosts is not somebody else's.
-        const readOnly = session(repo, key)
-          ? undefined
-          : ownedElsewhere(repo, key);
-        ctx.ui.notify(
-          readOnly === undefined ? digest : `${digest}\n${readOnly}`,
-          "info",
-        );
+        ctx.ui.notify(await standing(repo, key), "info");
         return;
       }
       ctx.ui.notify(NO_OBJECTIVE, "info");
@@ -1127,6 +1228,7 @@ export function createObjCommand(
         run: async (rest, ctx) => {
           if (rest.length > 1 || (rest[0] !== undefined && rest[0] !== "now"))
             throw new UsageError("takes at most now");
+          const given = Date.now();
           const now = rest[0] === "now";
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -1135,16 +1237,19 @@ export function createObjCommand(
             return;
           }
           const loop = loops.active.get(key);
-          if (!loop && loops.cancel(key)) {
-            // It may wait for its turn while the objective is still planned.
-            planning(key)?.stop();
-            ctx.ui.notify("Stopping the build before it begins…", "info");
-            return;
-          }
-          const pass = planning(key);
-          if (!loop && pass) {
-            pass.stop();
-            ctx.ui.notify("Stopping the planning…", "info");
+          const starting = !loop && loops.cancel(key);
+          // Such a start may wait for its turn while the objective is planned.
+          const pass = loop ? undefined : planning(key);
+          if (starting || pass) {
+            // What they had approved by now builds nothing any more.
+            withdrawAhead(repo, key, given);
+            pass?.stop();
+            ctx.ui.notify(
+              starting
+                ? "Stopping the build before it begins…"
+                : "Stopping the planning…",
+              "info",
+            );
             return;
           }
           if (!loop && investigations.stop(key)) {
@@ -1266,6 +1371,7 @@ export function createObjCommand(
     },
   });
   return Object.assign(command, {
+    standing,
     create,
     inspect,
     endSpike,
@@ -1281,6 +1387,8 @@ export function createObjCommand(
       return carryOut(ctx, repo, inspection, from, async () => {}, signal);
     },
     restore,
+    addWorktree,
+    close: closeSession,
   });
 }
 
@@ -1314,7 +1422,6 @@ export function createOrcaCommand(
           "choose the default worktree, how many checks run at once and per-stage harness, model and thinking defaults (bare: open the menu)",
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
-          const def = configDefinition(ctx, repo);
           if (rest.length === 0) {
             if (
               withoutTerminal(
@@ -1354,42 +1461,12 @@ export function createOrcaCommand(
                 `needs a harness (${harnesses.join(", ")}), a model, or both`,
               );
             if (extra.length) throw new UsageError("takes at most four words");
-            const current = resolveModels(ctx, repo);
-            // Every row of the target is checked, each against what its own
-            // harness offers, before any of them is written.
-            const changes: Array<[string, string]> = [];
-            const refusals: string[] = [];
-            for (const { name, keys } of configRows(target)) {
-              const inherits = name !== "default";
-              const on = harness ?? current.harnesses[name];
-              if (harness !== undefined) changes.push([keys.harness, harness]);
-              if (typed !== undefined) {
-                const offered = modelChoices(ctx, on, inherits);
-                const model = on === "pi" ? canonicalModel(typed) : typed;
-                if (offered.options.includes(model))
-                  changes.push([keys.model, model]);
-                else
-                  refusals.push(
-                    `${name}: unknown model "${typed}" on ${on}; expected ${offered.default} or one of its models`,
-                  );
-              }
-              if (thinking !== undefined) {
-                const offered = thinkingChoices(on, inherits);
-                if (offered.options.includes(thinking))
-                  changes.push([keys.thinking, thinking]);
-                else
-                  refusals.push(
-                    `${name}: unknown thinking level "${thinking}" on ${on}; expected one of ${offered.options.join(", ")}`,
-                  );
-              }
-            }
-            if (refusals.length)
-              throw new UsageError(
-                `${refusals.join("\n")}\nNothing was saved.`,
-              );
-            // One write. A row whose stored model or thinking level its
-            // new harness does not offer is reset in it.
-            const resets = setSettings(ctx.cwd, def, changes);
+            const resets = saveConfig(ctx, repo, {
+              rows: target,
+              ...(harness === undefined ? {} : { harness }),
+              ...(typed === undefined ? {} : { model: typed }),
+              ...(thinking === undefined ? {} : { thinking }),
+            });
             ctx.ui.notify(
               [
                 renderModels(resolveModels(ctx, repo)),

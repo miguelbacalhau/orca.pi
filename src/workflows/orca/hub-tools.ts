@@ -13,9 +13,10 @@ import type { ObjActions } from "./commands.ts";
 import { type LastWords, lastWords } from "./last-words.ts";
 import { buildOf } from "./loop.ts";
 import { objectiveLines } from "./notice.ts";
-import { type Objective, phaseId } from "./objective.ts";
+import { type Objective, phaseId, spikeId } from "./objective.ts";
 import { namedArchive } from "./objective-archive.ts";
 import { newObjective } from "./objective-checkout.ts";
+import type { Halt, Halted } from "./objective-child.ts";
 import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
 import {
   type ObjectiveOwner,
@@ -55,12 +56,13 @@ import type { Repository } from "./store.ts";
 
 /**
  * What the hub's model may do with the objectives: read them all, create one,
- * message a session, have it plan or build, ask a build to stop after its
- * phase, and archive or restore one when the user asks for that. Whatever is
- * the user's alone has no tool here: approving, answering, cancelling,
- * publishing. The records are read as every surface reads them, and written
- * only while an objective is created, archived or restored; the rest is asked
- * of its session, which decides.
+ * message a session, have it plan or build, and, when the user asks for it,
+ * stop what runs there, close its session, and archive or restore one. What
+ * the user does by answering in an objective's chat has no tool here: judging a
+ * spike, a question. The records are read as every surface reads them, and
+ * written only while an objective is created, archived or restored, or one
+ * without a session has something stopped; the rest is asked of its session,
+ * which decides.
  */
 export interface HubDeps {
   /** The leases this session holds. */
@@ -69,8 +71,10 @@ export interface HubDeps {
   created(repo: Repository, key: string): void;
   /** The session of an objective, launched when none runs. The user stays where they are. */
   run(repo: Repository, key: string): ObjectiveSession;
-  /** What `/obj archive` and its `--undo` do, with their notice in the chat. */
-  archives: Pick<ObjActions, "archive" | "restore">;
+  /** What `/obj archive`, its `--undo`, `/obj close` and `/obj open` do, with what they say in the chat. */
+  actions: Pick<ObjActions, "archive" | "restore" | "close" | "addWorktree">;
+  /** Stops for the user what of an objective without a session is no running build. */
+  halt(repo: Repository, key: string, what: Halt): Promise<Halted>;
 }
 
 /**
@@ -175,24 +179,29 @@ function assertStarts(
     until,
     build = false,
     endSpikes = false,
-  }: { until?: string; build?: boolean; endSpikes?: boolean },
+    plan = false,
+  }: { until?: string; build?: boolean; endSpikes?: boolean; plan?: boolean },
 ): void {
   // `reach` says it of an archived one.
   if (records.objective.archive) return;
+  if (plan && until !== undefined && !build)
+    throw new Error(
+      "Not planned: `until` says where a build stops, and `plan` alone builds nothing. Pass it with `build` as well, when the user said to build the new plan",
+    );
   if (until !== undefined && !build && !records.plan)
     throw new Error(
       "Not started: `until` names a phase of an approved plan, and there is none. Without it, its session plans the objective first. When the user said to build that plan once it is ready, call this again with `build` as well",
     );
   // One that waits is approved as it is.
   const plans =
-    planFirst(records) && !(build && records.proposal !== undefined);
+    plan || (planFirst(records) && !(build && records.proposal !== undefined));
   const missing =
     plans && (build || until === undefined)
       ? planningRefusal(endSpikes ? { ...records, spikes: [] } : records)
       : undefined;
   if (missing !== undefined)
     throw new Error(
-      `Not started: it has no approved plan, and cannot be planned yet. ${missing}. That is discussed in its session: ${goIn(records.objective)}`,
+      `Not started: ${plan ? "" : "it has no approved plan, and "}${plan ? "it cannot" : "cannot"} be planned yet. ${missing}. That is discussed in its session: ${goIn(records.objective)}`,
     );
 }
 
@@ -214,23 +223,27 @@ export function hubTools(
   /**
    * Its session, up; launched when none runs. A refusal names the objective by
    * its key: a title is a session's words, which reach the model as data only.
+   * A worktree that is missing is added back on the user's word.
    */
   const reach = async (
-    { key, slug, worktree, archive }: Objective,
+    ctx: ExtensionContext,
+    found: Objective,
     signal: AbortSignal | undefined,
   ): Promise<ObjectiveSession> => {
+    const { key, worktree, archive } = found;
     if (archive)
-      throw new Error(
-        `${key} is archived${advice.restore} with \`undo\`; ${goIn({ slug })} then adds its worktree back`,
-      );
+      throw new Error(`${key} is archived${advice.restore} with \`undo\``);
     let session = hostedSession(repo, key);
     if (!session) {
       const owned = ownedElsewhere(repo, key);
       if (owned !== undefined) throw new Error(owned);
-      if (!fs.existsSync(worktree))
-        throw new Error(
-          `The worktree of ${key} is missing. The user adds it back with ${goIn({ slug })}`,
-        );
+      if (!fs.existsSync(worktree)) {
+        if (!userBehind())
+          throw new Error(
+            `The worktree of ${key} is missing. It is added back once the user asks for something there: say so, and wait`,
+          );
+        await deps.actions.addWorktree(ctx, repo, found);
+      }
       follow(key);
       session = deps.run(repo, key);
     }
@@ -246,6 +259,11 @@ export function hubTools(
         `Nothing was sent: the session of ${key} did not start: ${why(error)}`,
       );
     }
+    return session;
+  };
+  /** `session`, which is to carry an order of the user's: one that would drop a part of it is refused. */
+  const ordered = (session: ObjectiveSession): ObjectiveSession => {
+    if (!session.takesOrders) throw refusal(refusals.olderHost);
     return session;
   };
   const standing = (key: string) =>
@@ -341,7 +359,7 @@ export function hubTools(
           objective: key,
           session: does,
           ...build(key),
-          digest: cut(await liveDigest(pi, repo, key), DIGEST),
+          digest: cut(await liveDigest(pi, repo, key, false, true), DIGEST),
           ...saidLast(key),
           ...(session?.queued.length
             ? { queued: session.queued.map((said) => line(said, 200)) }
@@ -477,10 +495,10 @@ export function hubTools(
       { objective, message: Type.String({ minLength: 1, maxLength: 20_000 }) },
       strict,
     ),
-    execute: async ({ objective: ref, message }, _ctx, signal) => {
+    execute: async ({ objective: ref, message }, ctx, signal) => {
       const found = find(repo, ref);
       const { key, title } = found;
-      const session = await reach(found, signal);
+      const session = await reach(ctx, found, signal);
       const sent = session.fromHub(message);
       const read = await within(sent, patience.delivery, signal);
       if (!read)
@@ -507,19 +525,23 @@ export function hubTools(
   const start = tool({
     name: "hub_start",
     description:
-      'Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again, for the user to approve there. `build: true` is their approval: of the plan that waits, or in advance of the one that is made now, which is then built as soon as it is ready. Pass it only when their message clearly orders that build ("plan it and build it", "build the plan of X"), never for a yes to something else, a question or a yes with a condition. Never call this for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase. `endSpikes: true`, only when they said to go ahead without judging them, ends the spikes that are theirs to judge first, and keeps their code and findings for the planner.',
+      'Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again, for the user to approve there. `build: true` is their approval: of the plan that waits, or in advance of the one that is made now, which is then built as soon as it is ready. Pass it only when their message clearly orders that build ("plan it and build it", "build the plan of X"), never for a yes to something else, a question or a yes with a condition. `plan: true` is for a request that is only to plan, or to plan again: it never builds, even where a plan is installed, and the new plan waits there for their approval, unless they said to build that one too (`build`). `feedback`, in their words, is what they want changed in the plan there is, also in one that is being made: a new one is planned with it. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase. `endSpikes: true`, only when they said to go ahead without judging them, ends the spikes that are theirs to judge first, and keeps their code and findings for the planner.',
     parameters: Type.Object(
       {
         objective,
         until: Type.Optional(phaseId),
         build: Type.Optional(Type.Literal(true)),
+        plan: Type.Optional(Type.Literal(true)),
+        feedback: Type.Optional(
+          Type.String({ minLength: 1, maxLength: 20_000 }),
+        ),
         endSpikes: Type.Optional(Type.Literal(true)),
       },
       strict,
     ),
     execute: async (
-      { objective: ref, until, build, endSpikes },
-      _ctx,
+      { objective: ref, until, build, plan, feedback, endSpikes },
+      ctx,
       signal,
     ) => {
       if (!userBehind()) throw refusal(refusals.hubNotAsked);
@@ -528,8 +550,14 @@ export function hubTools(
       if (build && !words) throw refusal(refusals.discussed);
       const found = find(repo, ref);
       const { key, title } = found;
-      assertStarts(loadRecords(repo, key), { until, build, endSpikes });
-      const session = await reach(found, signal);
+      const only = plan || feedback !== undefined;
+      assertStarts(loadRecords(repo, key), {
+        until,
+        build,
+        endSpikes,
+        plan: only,
+      });
+      const session = ordered(await reach(ctx, found, signal));
       // The launch took its time, and a call may outlive the run that made it.
       if (!userBehind()) throw refusal(refusals.hubNotAsked);
       const plans = Promise.withResolvers<{ because?: string }>();
@@ -540,6 +568,9 @@ export function hubTools(
             ...(until === undefined ? {} : { until }),
             ...(words ? { words } : {}),
             ...(endSpikes ? { endSpikes } : {}),
+            ...(only
+              ? { plan: feedback === undefined ? {} : { feedback } }
+              : {}),
           },
           (because) => plans.resolve({ because }),
         )
@@ -607,11 +638,13 @@ export function hubTools(
   const stop = tool({
     name: "hub_stop",
     description:
-      "Ask a running build to stop once its current phase is done, or once phase `after` is, or with `mode: now` at its next checkpoint, which only the user may ask for. `build` is the one that is meant, as hub_start or hub_look returned it: no later one is stopped.",
+      "Stop something of an objective. With `build`, the running build that is meant, as hub_start or hub_look returned it (no later one is stopped): once its current phase is done, once phase `after` is, or with `mode: now` at its next checkpoint, which only the user may ask for. The rest is without `build`, at once, and only when the user asks for it: alone, a build that is only starting, else the planning (an approval in advance goes with it), else the investigations; with `approval: true` it takes back their approval in advance and stops nothing, as when they want to see the plan first after all; with `spike` it ends that spike without a judgement.",
     parameters: Type.Object(
       {
         objective,
-        build: text,
+        build: Type.Optional(text),
+        approval: Type.Optional(Type.Literal(true)),
+        spike: Type.Optional(spikeId),
         after: Type.Optional(phaseId),
         mode: Type.Optional(
           Type.Union([Type.Literal("now"), Type.Literal("after")]),
@@ -620,10 +653,55 @@ export function hubTools(
       strict,
     ),
     execute: async (
-      { objective: ref, build: meant, after: named, mode },
+      { objective: ref, build: meant, approval, spike, after: named, mode },
       _ctx,
       signal,
     ) => {
+      if (
+        [meant, approval, spike].filter((one) => one !== undefined).length > 1
+      )
+        throw new Error(
+          "Nothing stopped: pass one of `build`, `approval` and `spike`",
+        );
+      if (meant === undefined) {
+        if (!userBehind()) throw refusal(refusals.hubNotAsked);
+        const found = find(repo, ref);
+        const { key, title } = found;
+        const running = build(key).build;
+        if (
+          running !== undefined &&
+          approval === undefined &&
+          spike === undefined
+        )
+          throw new Error(
+            `Nothing stopped: build ${running} runs. Pass it as \`build\`, with \`after\` or \`mode: now\` as the user said`,
+          );
+        if (mode !== undefined || named !== undefined)
+          throw new Error(
+            "Nothing stopped: `mode` and `after` are for a build that runs",
+          );
+        const what = {
+          asked: userAsked(),
+          ...(approval ? { approval } : {}),
+          ...(spike === undefined ? {} : { spike }),
+        };
+        const session = hostedSession(repo, key);
+        const { stopped, ...halted } = await unless(
+          signal,
+          (session && ordered(session).halt(what)) ??
+            deps.owner.during(repo, key, "hub_stop", () =>
+              deps.halt(repo, key, what),
+            ),
+        );
+        return toolResult(
+          {
+            objective: key,
+            status: stopped ? "stopped" : "nothing stopped",
+            what: halted.what,
+          },
+          `${titled(title)} · ${halted.row}`,
+        );
+      }
       const now = mode === "now";
       if (now && named !== undefined)
         throw new Error(
@@ -656,7 +734,7 @@ export function hubTools(
         // A session that does not answer holds no turn that was cut off.
         ({ after } = await unless(
           signal,
-          session.stopBuild(token, {
+          ordered(session).stopBuild(token, {
             ...(now ? { now } : {}),
             ...(named === undefined ? {} : { after: named }),
           }),
@@ -686,7 +764,7 @@ export function hubTools(
   const archive = tool({
     name: "hub_archive",
     description:
-      "Archive an objective when the user asks for that, without confirming, as `/obj archive` does: it ends the objective's session and removes its worktree and branch. One that has not landed is set aside, its commits kept and its uncommitted changes committed first. Refused in a turn that did not come from the user, and while it is built or planned or a spike of it waits for their judgement: stop or end any of that first only when the user says so. With `undo` it restores an archived one instead, its branch as it was; `/obj open` then adds the worktree back.",
+      "Archive an objective when the user asks for that, without confirming, as `/obj archive` does: it ends the objective's session and removes its worktree and branch. One that has not landed is set aside, its commits kept and its uncommitted changes committed first. Refused in a turn that did not come from the user, and while it is built or planned or a spike of it waits for their judgement: stop or end any of that first only when the user says so. With `undo` it restores an archived one instead, its branch as it was; its worktree is added back by the next hub_send or hub_start the user asks for, or as they go in.",
     parameters: Type.Object(
       { objective, undo: Type.Optional(Type.Boolean()) },
       strict,
@@ -698,10 +776,10 @@ export function hubTools(
       if (undo) {
         found = namedArchive(repo, ref);
         if (!found) throw new Error(`No archived objective ${ref}`);
-        says = await deps.archives.restore(repo, found);
+        says = await deps.actions.restore(repo, found);
       } else {
         found = find(repo, ref);
-        says = await deps.archives.archive(ctx, repo, found.key, signal);
+        says = await deps.actions.archive(ctx, repo, found.key, signal);
       }
       const status = undo ? "restored" : "archived";
       const result = toolResult(
@@ -718,6 +796,42 @@ export function hubTools(
     },
   });
 
+  const close = tool({
+    name: "hub_close",
+    description:
+      "Close the background session of an objective when the user asks for that, without confirming, as `/obj close` does: its conversation and records stay, and the next message starts it again. While something runs there nothing is closed, and it says what does: `stop: true` ends that too, only when the user said so. Refused in a turn that did not come from the user.",
+    parameters: Type.Object(
+      { objective, stop: Type.Optional(Type.Boolean()) },
+      strict,
+    ),
+    execute: async ({ objective: ref, stop = false }, ctx) => {
+      if (!userBehind()) throw refusal(refusals.hubNotAsked);
+      const found = find(repo, ref);
+      const { closed, says, runs } = await deps.actions.close(
+        ctx,
+        repo,
+        found,
+        stop,
+      );
+      return toolResult(
+        {
+          objective: found.key,
+          status: closed ? "closed" : "not closed",
+          ...(runs
+            ? {
+                runs: line(runs, 500),
+                next: "Say what runs there. Once the user says to stop that too, call this again with `stop: true`",
+              }
+            : closed
+              ? {}
+              : { reason: line(says, 500) }),
+        },
+        says,
+        { look: runs !== undefined && !closed },
+      );
+    },
+  });
+
   // A worktree is the repository's, so its tool is the hub's alone.
-  return [look, create, send, start, stop, archive, worktreeTool(pi)];
+  return [look, create, send, start, stop, close, archive, worktreeTool(pi)];
 }

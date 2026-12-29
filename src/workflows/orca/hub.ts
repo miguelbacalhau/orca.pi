@@ -116,7 +116,7 @@ export function editRefusal(
     if (!within(landing(objectiveWorktree(repo, slug)), file)) continue;
     // One that does not read may be another build's, which works on it.
     if (archived(repo, key)) continue;
-    return `Refused: this is in the worktree of objective ${key}, whose session changes it. Message that session with hub_send, or have the user go in with /obj open ${slug}.`;
+    return `Refused: this is in the worktree of objective ${key}, whose session changes it. Message that session with hub_send.`;
   }
   return undefined;
 }

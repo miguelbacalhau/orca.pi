@@ -84,6 +84,7 @@ export const HUB_TOOL_LABELS = {
   hub_send: "Message",
   hub_start: "Start",
   hub_stop: "Stop",
+  hub_close: "Close",
   hub_archive: "Archive",
 } as const;
 export type HubTool = keyof typeof HUB_TOOL_LABELS;
@@ -402,6 +403,15 @@ export const healthPresentation = () =>
     source: HEALTH,
   });
 
+/** The tool that reads and changes what `/orca config` does. */
+export const CONFIG_TOOL = "orca_config";
+/** How its rows draw: a read leaves none. */
+export const configPresentation = () =>
+  toolPresentation(CONFIG_TOOL, "Config", {
+    hidden: (args) => Object.keys(args ?? {}).every((name) => name === "stage"),
+    source: ORCA,
+  });
+
 /** How the rows of the hub's tool `name` draw. */
 export const hubPresentation = (name: HubTool) =>
   toolPresentation(name, HUB_TOOL_LABELS[name], ROWS[name]);
@@ -540,6 +550,7 @@ export function objectiveRenderers(): ConversationRenderers {
         ]),
       ),
       [OLD_ANSWER_TOOL]: oldAnswerPresentation(),
+      [CONFIG_TOOL]: configPresentation(),
       [PR_TOOL]: prPresentation(),
       [OLD_PR_TOOL]: prPresentation(OLD_PR_TOOL),
       [PR_ACT_TOOL]: prActPresentation(),

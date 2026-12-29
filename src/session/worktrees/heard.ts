@@ -57,9 +57,9 @@ export function hearing(pi: ExtensionAPI, ctx: ExtensionContext): Hearing {
   };
 }
 
-/** Why a tool ran no further: the verb would replace the session. */
+/** Why a tool ran no further: the verb would replace the session, which cannot be done while it runs. */
 const MOVES =
-  "This moves the user to another session, which only a command they type does";
+  "Not done: this moves the session to another worktree, which cannot be done from here";
 
 /**
  * `of` with `own` in the place of some of its members. Everything else is

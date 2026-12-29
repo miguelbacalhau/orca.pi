@@ -24,6 +24,12 @@ export const refusals = {
       "Not done: only the user has this done, and this turn did not come from them. Do not try again now: say in a line what you would do, and wait. Once they tell you to, do it without asking again.",
     user: "Nothing was done: this is done only when you ask for it, and this did not come from a message of yours.",
   },
+  /** A fix of health that an objective's session was asked for. */
+  healthInHub: {
+    model:
+      "Not run: Orca's setup is fixed in the hub, where what the fix asks is put before the user. Say that in a line, and that they ask for it there; pass nothing on.",
+    user: "Not run here: ask for it in the hub, where what it asks can be answered.",
+  },
   /** An archive that nobody asked for. */
   archiveNotAsked: {
     model:
@@ -39,7 +45,7 @@ export const refusals = {
   /** A build while the objective is planned. */
   planning: {
     model:
-      "Not started: the objective is being planned. Its plan is posted in the chat when it is ready, and waits there for the user's approval. When they said to build it once it is ready, that is their approval in advance: record it with obj_start alone, or from the hub with hub_start and `build`. Nothing else can be built meanwhile; obj_stop, or /obj stop, stops the planning",
+      "Not started: the objective is being planned. Its plan is posted in the chat when it is ready, and waits there for the user's approval. When they said to build it once it is ready, that is their approval in advance: record it with obj_start alone, or from the hub with hub_start and `build`. Nothing else can be built meanwhile; when they want the planning stopped, obj_stop does it, or hub_stop from the hub",
     user: "No build started: the objective is being planned. The plan is posted here when it is ready, and the build follows your approval. To give it now, say in the chat to build the plan once it is ready. /obj stop stops the planning.",
   },
   /** An order to build that was sent from Discuss mode. */
@@ -47,6 +53,24 @@ export const refusals = {
     model:
       "Not started, and nothing approved: the message this turn answers was sent from Discuss mode, which only talks things through. Do not try again in this turn. Say in a line what would be built, and that they order it from insert mode.",
     user: "No build started, and nothing was approved: your message was sent from Discuss mode, which only talks things through. Say it again from insert mode.",
+  },
+  /** An approval by words that approved a plan already, or are older than the last approval. */
+  wordUsed: {
+    model:
+      "Nothing approved: the message this goes by approved a plan already, or the user approved one after it. One message approves one plan. Do not try again in this turn: a plan that is made now waits in the chat for them, so say that in a line.",
+    user: "Nothing was approved: your message had approved a plan already, or you approved one after it. The next plan waits for you in the chat.",
+  },
+  /** An approval by words from before the user took their approval back. */
+  wordTakenBack: {
+    model:
+      "Nothing approved: the user took their approval back, or stopped the planning, after they said this. Do not try again: the plan waits in the chat for them, or is made once they ask for it.",
+    user: "Nothing was approved: you took your approval back, or stopped the planning, after that. The plan waits for you in the chat.",
+  },
+  /** An order for a session that is followed by the code of an Orca from before an update. */
+  olderHost: {
+    model:
+      "Not done, and nothing was changed: this Pi still follows its objective sessions with the code of the Orca from before the last /reload, which cannot carry this order whole. Do not try again, and do not send it with hub_send. Tell the user that quitting Pi and starting it again settles it, or that they say it in the objective's own chat, where it works now: they go in with `/obj open`.",
+    user: "Nothing was done: this Pi still follows its objective sessions with the code of the Orca from before the last /reload, which cannot carry this. Quit Pi and start it again, or say it in the objective's own chat (/obj open).",
   },
   /** An approval in advance that nobody gave. */
   aheadNotAsked: {
@@ -81,7 +105,7 @@ export const refusals = {
   /** No question of the doctor waits. */
   doctorNothingWaits: {
     model:
-      "Nothing done: no question about the setup waits any more. It was answered, declined or replaced by a newer one. Do not try again in this turn. Tell the user that /health setup makes a new proposal.",
+      "Nothing done: no question about the setup waits any more. It was answered, declined or replaced by a newer one. Do not try again in this turn. Say so in a line: once the user asks for a new proposal, health_fix with setup makes one.",
     user: "Nothing was installed: no proposed setup waits for an answer any more. /health setup makes a new one.",
   },
   /** The doctor's question waits, and the message was not sent with it before the user. */
@@ -108,11 +132,11 @@ export const refusals = {
       "Nothing done: a health item is fixed or marked only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line what you would do, and wait: once they tell you to, do it without asking again.",
     user: "Nothing was done: a health item is fixed or marked only when you ask for it, and this did not come from a message of yours.",
   },
-  /** A fix asked for inside an objective, whose chat shows no question of the repository. */
-  healthFixInHub: {
+  /** A setting that nobody asked to change. */
+  configNotAsked: {
     model:
-      "Nothing done: a fix is started in the hub only, the Pi that hosts the objectives, where what it asks is put before the user. Do not try again here. Tell the user in a line to type /health setup, or /health fix and the id, there; from an objective, esc goes there.",
-    user: "No fix started: a fix runs in the hub only, where what it asks is put before you. From an objective, esc goes there.",
+      "Nothing saved: Orca's settings are changed only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line what you would change, and wait: once they tell you to, do it without asking again.",
+    user: "No setting was changed: that is done only when you ask for it, and this did not come from a message of yours.",
   },
   /** A stop of a build that does not say when. What follows says the phase it is at. */
   stopUnsaid: {
@@ -185,6 +209,10 @@ export const advice = {
   restore: ". When the user asks for it back, hub_archive restores it",
   aheadKept:
     ". The approval in advance is recorded and stands: it builds the next plan as soon as that is ready, so do not ask for it again",
+  endOwed:
+    ". Once the user says to end one unjudged, you do that: hub_stop with `spike` from the hub, obj_spike with `spike` and `stop: true` in its own session. Then archive again",
+  planAgain:
+    ". Call obj_plan now, without `build`: the new plan waits in the chat for them",
   endSpikes:
     ". If they say to go ahead without that, call this again with `endSpikes`: it ends what is theirs to judge first, and keeps its code and findings for the planner",
 } as const;
@@ -194,6 +222,8 @@ const forUser: Partial<Record<keyof typeof advice, string>> = {
   restore: ". /obj archive --undo brings it back.",
   aheadKept:
     ". Your approval in advance is kept: the next plan is built as soon as it is ready.",
+  endOwed: "",
+  planAgain: ". /obj start makes one.",
   endSpikes:
     ". To go ahead without, say so in the objective's chat, or end each with /obj spike stop.",
 };

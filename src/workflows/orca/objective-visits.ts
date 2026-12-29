@@ -555,6 +555,7 @@ export class Visits {
     const { session } = event;
     const visit = this.visits.get(objectiveDir(session.repo, session.key));
     const mine = visit?.session === session ? visit : undefined;
+    // A host from before an update keeps no lines, and hands the record on.
     if (event.type === "record") {
       this.archive(session);
       mine?.conversation.read(event.record);

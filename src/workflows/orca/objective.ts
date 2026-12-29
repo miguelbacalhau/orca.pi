@@ -1300,15 +1300,22 @@ export const journalPayloads = {
   ),
   /**
    * The user approved the plan that is still to come, in the words of the
-   * message it is from: it stands for the next one that is put before them,
-   * until that is installed or they take it back.
+   * message it is from, which they sent when it was `asked`: it stands for the
+   * next one that is put before them, until that is installed or they take it
+   * back.
    */
   "approved-ahead": Type.Object(
-    { words: text, until: Type.Optional(phaseId) },
+    { words: text, asked: count, until: Type.Optional(phaseId) },
     { additionalProperties: false },
   ),
-  /** They took that back, or stopped the planning it was for. */
-  "ahead-withdrawn": Type.Object({}, { additionalProperties: false }),
+  /**
+   * They took back what they had approved until they `asked` for this, or
+   * stopped the planning it was for: also where nothing was recorded yet.
+   */
+  "ahead-withdrawn": Type.Object(
+    { asked: count },
+    { additionalProperties: false },
+  ),
   "build-approved": Type.Object({ proposal: count, identity: text, tip: sha }),
   "plan-installed": Type.Object(
     {

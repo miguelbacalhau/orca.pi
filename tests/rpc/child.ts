@@ -23,7 +23,7 @@ import wireWorktrees from "../../src/session/worktrees/index.ts";
 import wireOrca from "../../src/workflows/orca/index.ts";
 import { objectiveHost } from "../../src/workflows/orca/objective-host.ts";
 import { repository } from "../../src/workflows/orca/store.ts";
-import { draft } from "../workflows/orca/objective-fixture.ts";
+import { draft, phase } from "../workflows/orca/objective-fixture.ts";
 
 /** This file, which the sessions a hub under test hosts load too. */
 const entry = fileURLToPath(import.meta.url);
@@ -34,7 +34,8 @@ const entry = fileURLToPath(import.meta.url);
  * that is a JSON list of `[tool, arguments]` pairs makes the model call
  * those tools in one turn; it answers anything else, and every result, with
  * `ok`; a pair named `fail` has that very reply fail. An implementer never answers: its build goes on until it is stopped.
- * Nor does a planner whose objective says "Plan for good".
+ * Nor does a planner whose objective says "Plan for good"; one that says
+ * "In three" gets three phases, and any other two.
  * `/owned <file>` starts an owned child that heeds no TERM and writes its pid
  * to the file. `/ask [objective]` is a command that asks a yes or no.
  * Not a test file.
@@ -64,7 +65,9 @@ export default function child(pi: ExtensionAPI): void {
       return stuck();
     }
     return request.stage === "planner"
-      ? draft()
+      ? request.prompt.includes("In three")
+        ? draft([phase(1), phase(2), phase(3)])
+        : draft()
       : request.stage === "plan-review"
         ? { findings: [] }
         : {

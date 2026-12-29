@@ -39,8 +39,8 @@ const isName = (word: string) => /^[^\s-]\S*$/.test(word);
  * the draft `/git pr create` put in the chat. Its word opens nothing: the reply
  * counts only while the user is behind the run and only when their message
  * was sent with that very draft before them (`answerDraft`). And `git_pr`,
- * the model's way to `/git pr create` and `/git pr ready`: it runs the verb's
- * own code only in a turn that came from the user, so a draft is never made
+ * the model's way to `/git pr create`, `ready` and `refresh`: but for the
+ * last, which only reads, it runs the verb's own code only in a turn that came from the user, so a draft is never made
  * because work is finished, and `create` only puts the draft in the chat,
  * whose answer stays the user's. The rows under the first one's old name
  * (`OLD_PR_TOOL`) keep their renderer, so a chat from then still draws.
@@ -56,10 +56,14 @@ export function registerPrTool(pi: ExtensionAPI): void {
     ...prActPresentation(),
     executionMode: "sequential",
     description:
-      "Drafts a pull request for the branch (`create`) or takes its pull request out of draft (`ready`), as /git pr create and /git pr ready do. Call it only when the user asks for a pull request, or for theirs to be marked ready, in the message this turn answers: it is refused in a turn that did not come from them. Never call it, and never offer it, because work is finished or a build ended: how work lands is the project's own way and the user's word. `create` publishes nothing: it puts the draft in the chat before the user, whose reply decides (git_pr_answer), so end your turn after it. With `ready: true` the draft is for a pull request that is ready for review at once; `base` names the branch it merges into, when it is not the default. `ready` asks nothing and takes `number` where the branch has several pull requests. Reading a pull request, its comments and its checks is gh's own, in a shell.",
+      "Drafts a pull request for the branch (`create`), takes its pull request out of draft (`ready`), or has Orca look at GitHub again for what it shows of them (`refresh`, at any time), as /git pr create, ready and refresh do. Call the first two only when the user asks for a pull request, or for theirs to be marked ready, in the message this turn answers: they are refused in a turn that did not come from them. Never call them, and never offer them, because work is finished or a build ended: how work lands is the project's own way and the user's word. `create` publishes nothing: it puts the draft in the chat before the user, whose reply decides (git_pr_answer), so end your turn after it. With `ready: true` the draft is for a pull request that is ready for review at once; `base` names the branch it merges into, when it is not the default. `ready` asks nothing and takes `number` where the branch has several pull requests. Reading a pull request, its comments and its checks is gh's own, in a shell.",
     parameters: Type.Object(
       {
-        action: Type.Union([Type.Literal("create"), Type.Literal("ready")]),
+        action: Type.Union([
+          Type.Literal("create"),
+          Type.Literal("ready"),
+          Type.Literal("refresh"),
+        ]),
         ready: Type.Optional(Type.Boolean()),
         base: Type.Optional(Type.String({ minLength: 1 })),
         number: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -72,7 +76,8 @@ export function registerPrTool(pi: ExtensionAPI): void {
         content: [{ type: "text" as const, text: model }],
         details: { user, level: "warning" },
       });
-      if (!userBehind())
+      // It only reads again.
+      if (params.action !== "refresh" && !userBehind())
         return refused(
           "Nothing done: a pull request is drafted or marked ready only when the user asks for it, and this turn did not come from them. Do not try again now, and do not offer one because work is finished. If they ask for one, call this then, without asking again.",
           "Nothing was done about a pull request: one is drafted or marked ready only when you ask for it, and this did not come from a message of yours.",
@@ -86,7 +91,7 @@ export function registerPrTool(pi: ExtensionAPI): void {
         return refused(
           create
             ? "Nothing done: `create` drafts a new pull request, so it takes no `number`."
-            : "Nothing done: `ready` takes only `number`; `ready: true` and `base` are for `create`.",
+            : `Nothing done: \`${params.action}\` takes only \`number\`; \`ready: true\` and \`base\` are for \`create\`.`,
           "Nothing was done about a pull request: the agent's request was not one.",
         );
       if (params.base !== undefined && !isName(params.base))
@@ -101,7 +106,7 @@ export function registerPrTool(pi: ExtensionAPI): void {
         heard.ctx,
         create
           ? `create${params.ready ? " --ready" : ""}${params.base === undefined ? "" : ` --base ${params.base}`}`
-          : `${params.number === undefined ? "" : `#${params.number} `}ready`,
+          : `${params.number === undefined ? "" : `#${params.number} `}${params.action}`,
         signal,
       );
       const said = heard.said.filter(

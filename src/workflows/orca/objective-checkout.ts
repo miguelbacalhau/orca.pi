@@ -2,7 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
+import { refreshWorktrees } from "../../session/worktrees/api.ts";
 import { defaultBase } from "./config.ts";
 import type { Objective } from "./objective.ts";
 import { createObjectiveWorktree } from "./objective-session.ts";
@@ -30,7 +30,8 @@ export async function newObjective(
   const objective = await createObjectiveWorktree(pi, repo, {
     idea,
     ...(title === undefined ? {} : { title }),
-    base: base ?? defaultBase(worktrees.get()),
+    // Looked up now: another session may have set another default since.
+    base: base ?? defaultBase(await refreshWorktrees(pi, ctx.cwd)),
     cwd: ctx.cwd,
   });
   created(repo, objective.key);

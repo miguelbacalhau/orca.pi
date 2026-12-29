@@ -858,7 +858,7 @@ export async function answerDraft(
   const draft = waitingDraft();
   if (!draft)
     return refused(
-      "Nothing opened: no pull request draft waits in this chat. Tell the user that /git pr create drafts one.",
+      "Nothing opened: no pull request draft waits in this chat. When the user asked for a pull request, git_pr with create drafts one.",
       "Nothing opened: no pull request draft waits here. /git pr create drafts one.",
     );
   if (saw?.question !== draft.id) {
@@ -867,7 +867,7 @@ export async function answerDraft(
     const now = askedNow();
     if (now !== draft.id)
       return refused(
-        "Nothing opened, and nothing changed: another question was put in the chat after this draft, and the user's replies go to that one now. Do not call this again for that message. Tell the user to answer or decline the later question first, or to run /git pr create, which drafts again and puts the draft last.",
+        "Nothing opened, and nothing changed: another question was put in the chat after this draft, and the user's replies go to that one now. Do not call this again for that message. Tell the user to answer or decline the later question first, or, when they would have this one first, draft it again with git_pr, which puts it last.",
         "Nothing opened: another question came into the chat after this draft and takes your replies now. Answer or decline that one first, or run /git pr create, which drafts again and puts the draft last.",
       );
     return refused(
@@ -941,7 +941,7 @@ export async function answerDraft(
       "warning",
     );
     return {
-      model: `Nothing opened${left ? `, and nothing more pushed${seen ? "" : `. ${left}`}` : " and nothing pushed"}: ${why}. The draft is dropped; the user runs /git pr create for a new one.`,
+      model: `Nothing opened${left ? `, and nothing more pushed${seen ? "" : `. ${left}`}` : " and nothing pushed"}: ${why}. The draft is dropped: once the user asks for a new one, git_pr drafts it.`,
       user: "",
       level: "warning",
       told: true,

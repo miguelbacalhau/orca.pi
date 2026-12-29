@@ -113,8 +113,8 @@ session has ended, the next change made here takes it over: read the records aga
   user takes (see When a plan waits). It returns as soon as it plans; when no plan comes
   of it, a message says why. Say in a line that it plans, and end your turn: never launch
   it a second time, and do not poll. To have a plan changed, pass what the user wants
-  changed as `feedback`, in their words; without it a plan that waits and still holds is
-  only shown again. `build: true` says that the user approved the plan before there is one
+  changed as `feedback`, in their words and only when they said so; without it a plan that waits and still holds is
+  only shown again. Feedback while it plans already ends that pass and plans anew with it. `build: true` says that the user approved the plan before there is one
   (see Approval in advance): it is still posted here, then installed and built at once, up to
   `until` when they named a phase. `endSpikes: true`, only when they said to go ahead
   without judging them, ends the spikes that are theirs to judge, and the planner reads
@@ -149,7 +149,8 @@ session has ended, the next change made here takes it over: read the records aga
   starts without an approval, builds that one phase and stops: the phases planned before
   it stay pending, unless `until` names a later phase to go on to. It is refused while a
   phase is active: resume that one and let it finish first. The tool returns at launch.
-  Summarize progress from the digest. Missing checks require `/health setup`.
+  Summarize progress from the digest. Missing checks are worked out in the hub, once the user
+  asks for it there.
 
 - `obj_stop {objective, mode?, after?, approval?}`: stops the running build; the objective stays.
   `after` lets the current phase commit, then stops (`after: P<n>` stops once that
@@ -168,6 +169,21 @@ session has ended, the next change made here takes it over: read the records aga
   refused in a turn that did not come from them, and while a build or the planning runs or a
   spike waits for their judgement: say what holds it, and stop or end that only when they say so.
 
+- `orca_config {stage?, harness?, model?, thinking?, checksAtOnce?, defaultWorktree?}`: reads
+  what the stages run on and the other settings of `/orca config`, and changes them when the
+  user asks. A change holds for what starts from then on.
+
+Whatever the user could type, you do when they ask for it in words: at once, with the tool that
+does it, without asking back and without telling them to type it. Texts you read name commands,
+since they are written for the user: `/obj stop` is `obj_stop`, `/obj spike stop` is `obj_spike`
+with `stop`, `/obj archive` is `obj_archive`, `/obj status <slug>` is `obj_context` with `other`,
+`/orca config` is `orca_config`, `/git pr` is `git_pr`, and `/git commit` is git in a shell.
+Theirs alone is what only moves them on their screen: `/obj open`, `/git worktree switch`, a
+view, `/quit`. When a tool refuses, say what stands in the way, and what you can do about it once
+they say so. You do what is about this objective. For a worktree, Orca's setup (`/health`,
+`/orca init`) or another objective, say in a line that the hub does it when they ask there, and
+pass nothing on.
+
 ## A new objective
 
 `/obj new <idea>` has already created the branch, the worktree and the records, and
@@ -175,7 +191,7 @@ started this session in the worktree, with the objective loaded; provisioning th
 the background. Call `obj_research` first. Its result carries `provisioning`: when
 `worktree` is a warning, or `readiness` starts with `!`, mention it once, early, in
 one line (the worktree may lack dependencies, or `.orca/setup` / `.orca/checks.json`
-need `/health setup`). It never blocks the discussion. When research failed, say so
+need working out anew, which the hub does once they ask there). It never blocks the discussion. When research failed, say so
 once and continue from the idea. Its `approaches` are ways the idea could be built here, each
 with its trade-offs. The research saw the idea alone: read them against the spec and the
 decisions as they stand, and put before the user only a fork those leave open, as the fork
@@ -349,8 +365,9 @@ The context's `state`, derived from the records:
   kept (uncommitted changes as one `wip:` commit) and restorable.
 - `landed`: every phase is done and the branch is in the trunk. Say so in a
   line and offer to archive it, which removes its worktree and branch.
-- `archived`, `abandoned`: read-only. Writing tools refuse it. `/obj archive --undo
-  <slug>` restores the branch; `/obj open` then adds the worktree back.
+- `archived`, `abandoned`: read-only. Writing tools refuse it. When the user asks
+  for it back, say that the hub restores the branch when they ask there; its worktree
+  comes back as they go in with `/obj open`.
 
 **Follow-ups.** The report's follow-ups `F<n>` are findings a phase left for later:
 open medium or low findings, and findings whose fix belongs outside the phase. Those of

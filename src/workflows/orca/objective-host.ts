@@ -23,6 +23,8 @@ import type { Objective } from "./objective.ts";
 import {
   type Announcement,
   type Beside,
+  type Halt,
+  type Halted,
   type HubRequest,
   hubPrompt,
   isHubPrompt,
@@ -241,6 +243,13 @@ export const askedOf = (session: {
 
 /** One launch of an objective's session. */
 export class ObjectiveSession {
+  /**
+   * That it carries the user's orders as `HubRequest` has them now. One that an
+   * older Orca's host launched does not say so, since a `/reload` leaves both
+   * as they were: it would drop what it does not know of an order, such as
+   * where a build stops.
+   */
+  readonly takesOrders: boolean = true;
   state: SessionState = { name: "launching" };
   /** Resolves once it is ready; rejects with why it failed or ended before. */
   readonly ready: Promise<void>;
@@ -830,6 +839,11 @@ export class ObjectiveSession {
     how: { after?: string; now?: true } = {},
   ): Promise<{ after?: string }> {
     return (await this.ask({ stop: token, ...how })) as { after?: string };
+  }
+
+  /** Stops, for the user, what they named that is no running build. */
+  async halt(halt: Halt): Promise<Halted> {
+    return (await this.ask({ halt })) as Halted;
   }
 
   /** Has the user, and the hub's model, told that something was asked in vain. */

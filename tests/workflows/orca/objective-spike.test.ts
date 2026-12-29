@@ -28,6 +28,7 @@ import {
   type SpikeRunnerOptions,
   spikeLeft,
   spikeNotes,
+  spikesOwed,
   sweepSpikes,
 } from "../../../src/workflows/orca/objective-spike.ts";
 import {
@@ -46,6 +47,7 @@ import {
   spikeScratchPrefix,
   startSpike,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { shownError } from "../../../src/workflows/orca/refusals.ts";
 import {
   type StageRunner,
   stageRunner,
@@ -292,8 +294,15 @@ describe("a spike", () => {
       ["done", `refs/orca/${s.key}/S1`],
       ["done", `refs/orca/${s.key}/S2`],
       ["abandoned", `refs/orca/${s.key}/S3`],
-      ["abandoned", `refs/orca/${s.key}/S4`],
+      ["done", `refs/orca/${s.key}/S4`],
     ]);
+    // The one the user stopped keeps what it had noted by then.
+    expect(ended[3]).toMatchObject({
+      verdict: "inconclusive",
+      faked: ["no auth"],
+      look: "node probe.js",
+      limits: [expect.stringMatching(/was cut off \(Stopped by the user\)/)],
+    });
     // One ref each, and none beside it for what was staged.
     expect(
       git(s.bare.main, "for-each-ref", "--format=%(refname)", "refs/orca"),
@@ -721,8 +730,9 @@ wait
     expect(first.every(alive)).toBe(true);
     stopped.stop("Stopped by the user");
     expect(await stopped.done).toMatchObject({
-      state: "abandoned",
-      error: "Stopped by the user",
+      state: "done",
+      verdict: "partial",
+      answer: "Halfway",
     });
     expect(first.some(alive)).toBe(false);
     expect(s.ended[0].outcome).toEqual({ stopped: true });
@@ -1484,6 +1494,46 @@ describe("a spike the user judges", () => {
     expect(await begun.done).toMatchObject({ state: "abandoned" });
   });
 
+  it("keeps what a first turn left when its session or the user ends it, for the user or else for the planner", async () => {
+    const turn =
+      (notes?: object): StageRunner =>
+      ({ options }) => {
+        const cwd = options.cwd as string;
+        fs.writeFileSync(path.join(cwd, "mock.html"), "half\n");
+        if (notes) fs.writeFileSync(spikeNotes(cwd), JSON.stringify(notes));
+        return new Promise<never>(() => {});
+      };
+    const partial = { verdict: "partial", look: "open mock.html" };
+    const agent = vi
+      .fn<StageRunner>()
+      .mockImplementationOnce(turn(partial))
+      .mockImplementationOnce(turn())
+      .mockImplementationOnce(turn(partial));
+    const s = await setup(agent as StageRunner);
+    const begin = async (question: string, n: number) => {
+      const spike = await s.spikes.start(s.run, s.key, {
+        question,
+        judge: true,
+      });
+      await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(n));
+      return spike;
+    };
+    await begin("Noted?", 1);
+    await begin("Nothing noted?", 2);
+    await s.spikes.stopAll("Its session ended before it did");
+    const stopped = await begin("Stopped?", 3);
+    stopped.stop("Stopped by the user");
+    await stopped.done;
+    const [noted, bare, ended] = loadSpikes(s.repo, s.key);
+    expect(noted).toMatchObject({ state: "waiting", ...partial });
+    expect(bare).toMatchObject({
+      state: "abandoned",
+      forPlan: true,
+      ref: `refs/orca/${s.key}/S2`,
+    });
+    expect(ended).toMatchObject({ state: "done", ...partial });
+  });
+
   it("never loses code a later turn could not save, and lets no turn change code that is on no ref", async () => {
     /** A repository of its own, which git would keep none of the files of. */
     const nest = (cwd: string) => {
@@ -1911,6 +1961,8 @@ describe("sweeping spikes", () => {
     expect(first.worktree).toBeUndefined();
     // What its session left in the worktree is saved before that goes.
     expect(first.ref).toBe(`refs/orca/${s.key}/S1`);
+    // Nobody saw what it left: the next planner is given it.
+    expect(first.forPlan).toBe(true);
     expect(git(s.bare.main, "show", `${first.ref}:half.js`)).toBe("half done");
     expect(second).toMatchObject({ id: "S2", state: "running" });
     expect(fs.existsSync(dead.cwd)).toBe(false);
@@ -2317,5 +2369,16 @@ describe("sweeping spikes", () => {
     expect(probeOwnership(archiveLock(s.repo, s.key)).verdict).toBe("free");
     live.release();
     git(s.bare.main, "worktree", "remove", "--force", live.cwd);
+  });
+});
+
+describe("spikesOwed", () => {
+  it("tells the model how to end one on the user's word, and the user what they can do", () => {
+    const said = spikesOwed(["S1"], "a-slug");
+    expect(said).toContain("hub_stop with `spike`");
+    expect(said).toContain("obj_spike with `spike` and `stop: true`");
+    expect(shownError(said)).toBe(
+      "Spike S1 waits for your judgement, and an archive would end it without one.\n/obj open a-slug goes to the objective. There, judge it in the chat, or end it unjudged: /obj spike stop S1",
+    );
   });
 });

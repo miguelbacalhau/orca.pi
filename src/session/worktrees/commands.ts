@@ -34,6 +34,7 @@ import {
   commit,
   convertToBare,
   inspectCheckout,
+  isScratch,
   leftovers,
   locateRepo,
   pending,
@@ -42,6 +43,7 @@ import {
   removeWorktree,
   resolveScratch,
   resolveWorktree,
+  scratchIdentity,
   stagedFiles,
   unmatched,
   unpushedSubmodules,
@@ -61,6 +63,14 @@ import { claimRemoval } from "./removal.ts";
 import { removeSessionDir } from "./session.ts";
 import { refreshWorktrees, setDefault, worktrees } from "./store.ts";
 import { switchToWorktree } from "./switch.ts";
+
+/** What `/git worktree remove` may be told to lose: uncommitted changes, and what only a submodule there has too. */
+const DISCARDS = ["--discard", "--discard-commits"];
+
+/** Names the very checkout a removal is for, where the removal comes later than the word for it. */
+const IS = "--is=";
+export const removalOf = (worktree: string): string =>
+  `${IS}${scratchIdentity(worktree)}`;
 
 /** One `/git worktree` invocation: the runner and the session it runs in. */
 export interface WorktreeInvocation {
@@ -457,21 +467,28 @@ const command = defineCommand<WorktreeInvocation>({
       },
     },
     remove: {
-      usage: "[<name>] [--discard]",
+      usage: "[<name>] [--discard | --discard-commits]",
       description:
-        "remove a worktree and Pi's saved sessions of it; --discard also where it has uncommitted changes",
+        "remove a worktree and Pi's saved sessions of it; --discard also where it has uncommitted changes, --discard-commits where a submodule's own commits or stash go with it too",
       complete: (done, word) =>
-        "--discard".startsWith(word) && word !== ""
-          ? [{ value: "--discard", label: "--discard" }]
-          : done.filter((one) => one !== "--discard").length === 0
+        word.startsWith("-")
+          ? DISCARDS.filter((one) => one.startsWith(word)).map((value) => ({
+              value,
+              label: value,
+            }))
+          : done.filter((one) => !DISCARDS.includes(one)).length === 0
             ? nameItems(word)
             : [],
-      run: async (rest, inv) => {
-        const discard = rest.includes("--discard");
-        const names = rest.filter((word) => word !== "--discard");
+      run: async (words, inv) => {
+        // Of whoever asked before the session left it, or its run ended.
+        const [is] = words.filter((word) => word.startsWith(IS));
+        const rest = words.filter((word) => word !== is);
+        const commits = rest.includes("--discard-commits");
+        const discard = commits || rest.includes("--discard");
+        const names = rest.filter((word) => !DISCARDS.includes(word));
         if (names.length > 1 || names.some((word) => word.startsWith("--"))) {
           throw new UsageError(
-            "takes at most one worktree name, and --discard",
+            "takes at most one worktree name, and --discard or --discard-commits",
           );
         }
         const at = await locate(inv);
@@ -483,6 +500,19 @@ const command = defineCommand<WorktreeInvocation>({
           throw new Error("remove needs a worktree name when not inside one");
         }
         const entry = resolve(snapshot, targetRef, "scratch");
+        // Taken before it is left, and once: both the look below and the
+        // command that goes on in the next session are about this very one.
+        const meant =
+          is ??
+          (entry.path === snapshot.active ? removalOf(entry.path) : undefined);
+        /** The name and the path may be another checkout's by now. */
+        const same = () => {
+          if (meant && !isScratch(entry.path, meant.slice(IS.length)))
+            throw new Error(
+              `Not removed: another worktree is at ${entry.path} than the one that was to be removed. Nothing was deleted.`,
+            );
+        };
+        same();
         if (entry.path === snapshot.default) {
           throw new Error(
             `${entry.name} is the default worktree; set another default first`,
@@ -511,10 +541,10 @@ const command = defineCommand<WorktreeInvocation>({
           const nested = (await unpushedSubmodules(pi, entry.path)).map(
             (one) => one.name,
           );
-          if ((changes.length === 0 && nested.length === 0) || discard)
+          if ((changes.length === 0 || discard) && (!nested.length || commits))
             return [];
           const lost = [
-            ...(changes.length
+            ...(changes.length && !discard
               ? [
                   `${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}, which removing it would discard (${someOf(changes)})`,
                 ]
@@ -528,7 +558,7 @@ const command = defineCommand<WorktreeInvocation>({
           ctx.ui.notify(
             [
               `Not removed: ${entry.name} has ${lost}.`,
-              `/git worktree remove ${entry.name} --discard removes it all the same, with Pi's saved sessions of this worktree${nested.length ? " and those commits" : ""}.`,
+              `/git worktree remove ${entry.name} ${nested.length ? "--discard-commits" : "--discard"} removes it all the same, with Pi's saved sessions of this worktree${nested.length ? " and what only that repository has" : ""}.`,
             ].join("\n"),
             "warning",
           );
@@ -552,7 +582,7 @@ const command = defineCommand<WorktreeInvocation>({
             snapshot.default,
             async (next) => {
               await next.sendUserMessage(
-                `/git worktree remove ${entry.name}${discard ? " --discard" : ""}`,
+                `/git worktree remove ${entry.name}${commits ? " --discard-commits" : discard ? " --discard" : ""} ${meant}`,
                 { expandPromptTemplates: true },
               );
             },
@@ -563,6 +593,7 @@ const command = defineCommand<WorktreeInvocation>({
           // Looked at again with the claim held: what changed since is not lost.
           if ((await kept()).length > 0) return;
           if (await isLocked()) throw new Error(lockedSays);
+          same();
           // Forced only by the flag. Without it git's own removal refuses
           // whatever was written there since the look, and nothing is lost.
           const changed =
@@ -590,7 +621,7 @@ const command = defineCommand<WorktreeInvocation>({
           worktreeNotice(
             pi,
             [
-              `Removed ${entry.name} and Pi's saved sessions of it${force ? ", and discarded its uncommitted changes" : ""}${nested.length ? `${force ? "," : ""} and the commits that only its own repository had (${someOf(nested)})` : ""}`,
+              `Removed ${entry.name} and Pi's saved sessions of it${force ? ", and discarded its uncommitted changes" : ""}${nested.length ? `${force ? "," : ""} and the commits or stash that only its own repository had (${someOf(nested)})` : ""}`,
               ...(entry.branch === undefined
                 ? []
                 : [

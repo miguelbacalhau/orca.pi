@@ -49,6 +49,7 @@ import {
   installApproved,
   waitingPlan,
 } from "../../../src/workflows/orca/objective-planning.ts";
+import { SpikeRunner } from "../../../src/workflows/orca/objective-spike.ts";
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
   loadObjective,
@@ -615,6 +616,7 @@ describe("Orca commands and conversation tools", () => {
         "obj_start",
         "obj_stop",
         "obj_update",
+        "orca_config",
       ]);
       const prompt = (file: string) =>
         fs
@@ -1529,6 +1531,10 @@ describe("Orca commands and conversation tools", () => {
       expect(h.posted()).toEqual([]);
 
       behind.mockReturnValue(true);
+      // What a fix asks shows in the hub alone: an objective's session runs none.
+      h.flag.objective = "20260102-100000-two-files";
+      await expect(setUp()).rejects.toThrow(refusals.healthInHub.model);
+      h.flag.objective = undefined;
       const marked = await done();
       expect(marked.details).toMatchObject({
         summary: `Marked done: ${entry.id}. It comes back if the same problem is seen again.`,
@@ -1592,17 +1598,110 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("starts no fix for the model outside the hub", async () => {
+  it("runs a fix for the model outside the hub as the command does", async () => {
     const h = await harness(proposes);
     vi.spyOn(origin, "userBehind").mockReturnValue(true);
     // No terminal: this session hosts no objective.
     Object.assign(h.ctx, { mode: "rpc" });
     try {
       await h.start();
-      await expect(h.call("health_fix", { id: "setup" })).rejects.toThrow(
-        refusals.healthFixInHub.model,
+      await h.call("health_fix", { id: "init" });
+      expect(h.posted()).toMatchObject([
+        { title: "Install this setup script and these checks?" },
+      ]);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("reads the settings freely, and changes them only on the user's word", async () => {
+    const h = await harness();
+    const file = path.join(h.repo.root, ".orca", "configs", "orca.json");
+    const stored = () => JSON.parse(fs.readFileSync(file, "utf8"));
+    const config = async (params: object) =>
+      data(await h.call("orca_config", params));
+    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
+    try {
+      await h.start();
+      expect(await config({})).toMatchObject({
+        stages: { research: { harness: "pi", model: "fake/model" } },
+        checksAtOnce: 1,
+        defaultWorktree: null,
+      });
+      expect(await config({ stage: "research" })).toMatchObject({
+        stages: { research: { model: "fake/model" } },
+        offered: { models: expect.arrayContaining(["inherit", "fake/other"]) },
+      });
+      const changes = {
+        stage: "research",
+        model: "fake/other",
+        thinking: "high",
+        checksAtOnce: 2,
+        defaultWorktree: "feature",
+      };
+      for (const one of [
+        changes,
+        { checksAtOnce: 2 },
+        { defaultWorktree: "feature" },
+      ])
+        await expect(config(one)).rejects.toThrow(
+          refusals.configNotAsked.model,
+        );
+      expect(fs.existsSync(file)).toBe(false);
+
+      behind.mockReturnValue(true);
+      expect(await config(changes)).toMatchObject({
+        saved: [
+          "research runs on pi · fake/other · high",
+          "checks at once: 2",
+          "Default worktree: feature",
+        ],
+        checksAtOnce: 2,
+        defaultWorktree: "feature",
+      });
+      expect(stored()).toEqual({
+        "research.model": "fake/other",
+        "research.thinking": "high",
+        "checks.atOnce": "2",
+      });
+      // A level alone, which the command line has no words for.
+      await config({ stage: "research", thinking: "low" });
+      expect(stored()["research.thinking"]).toBe("low");
+      // Back to the default row's, which is said of each value.
+      expect(await config({ stage: "research" })).toMatchObject({
+        stages: { research: { own: ["model", "thinking"] } },
+        offered: { harnesses: expect.arrayContaining(["inherit", "pi"]) },
+      });
+      await config({ stage: "research", harness: "claude" });
+      expect(stored()["research.harness"]).toBe("claude");
+      const again = await config({
+        stage: "research",
+        harness: "inherit",
+        model: "inherit",
+        thinking: "inherit",
+      });
+      expect(again.stages.research).toMatchObject({ harness: "pi", own: [] });
+      await expect(
+        config({ stage: "default", harness: "inherit" }),
+      ).rejects.toThrow("it is what the others inherit from");
+      // Nothing is saved where the rest cannot be.
+      await expect(
+        config({ checksAtOnce: 3, defaultWorktree: "nope" }),
+      ).rejects.toThrow(
+        /^Nothing was saved: unknown worktree "nope"; there is .*feature/,
       );
-      expect(h.posted()).toEqual([]);
+      // All of it or none, and what there is instead.
+      await expect(
+        config({ stage: "research", model: "fake/othr", checksAtOnce: 3 }),
+      ).rejects.toThrow(
+        /unknown model "fake\/othr" on pi.*\nNothing was saved\.\nOffered there: .*fake\/other/,
+      );
+      await expect(config({ model: "fake/other" })).rejects.toThrow(
+        "`stage` is missing",
+      );
+      await expect(
+        config({ stage: "research", checksAtOnce: 3 }),
+      ).rejects.toThrow("`stage` needs a harness, a model or a thinking level");
+      expect(stored()["checks.atOnce"]).toBe("2");
     } finally {
       await h.stop();
     }
@@ -1745,6 +1844,12 @@ describe("Orca commands and conversation tools", () => {
       h.ctx.cwd = checkout;
       await h.start();
       expect(h.ctx.ui.notify).not.toHaveBeenCalled();
+      // It can become Orca's place, on the user's word, and one can be cloned
+      // where there is nothing yet.
+      expect(h.tools.delete("git_worktree")).toBe(true);
+      h.ctx.cwd = os.tmpdir();
+      await h.start();
+      expect(h.tools.delete("git_worktree")).toBe(true);
 
       h.ctx.cwd = cwd;
       git(h.repo.commonDir, "config", "extensions.worktreeConfig", "true");
@@ -1996,7 +2101,7 @@ describe("Orca objectives", () => {
         "info",
       );
       await expect(h.call("obj_update", { objective: key })).rejects.toThrow(
-        "the user works on it in its own",
+        "The hub_* tools reach it from the hub",
       );
       await h.obj("open", "nothing-here");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
@@ -2868,7 +2973,7 @@ describe("Orca objectives", () => {
       // model hears that it installed nothing.
       write({ outcome: "Two other files" });
       await expect(h.go(key)).rejects.toThrow(
-        /^Nothing was installed or built: .* \/obj start plans again/,
+        /^Nothing was installed or built: .*Call obj_plan now, without `build`/,
       );
       expect(
         objectiveStore
@@ -2942,7 +3047,8 @@ describe("Orca objectives", () => {
     const approved = async () => {
       const waits = waitingPlan(h.repo, key);
       if (!waits) throw new Error("No plan waits");
-      return (await installApproved(h.pi, h.repo, key, waits.question, "go"))
+      const order = { words: "go", asked: Date.now() + 1 };
+      return (await installApproved(h.pi, h.repo, key, waits.question, order))
         .status;
     };
     const event = (name: string) => h.hooks.get(name)?.({} as never, h.ctx);
@@ -3033,10 +3139,15 @@ describe("Orca objectives", () => {
   /** An objective ready to be planned, by a planner that waits until it is let go. */
   const planned = async (review: object = { findings: [] }) => {
     const drafts: (() => void)[] = [];
+    const prompts: string[] = [];
     let plan: () => unknown = () => draft();
-    const h = await harness((async (request: { stage: string }) => {
+    const h = await harness((async (request: {
+      stage: string;
+      prompt: string;
+    }) => {
       if (request.stage === "plan-review") return review;
       if (request.stage !== "planner") return discussion(request as never);
+      prompts.push(request.prompt);
       await new Promise<void>((resolve) => drafts.push(resolve));
       return plan();
     }) as never);
@@ -3048,6 +3159,8 @@ describe("Orca objectives", () => {
       key,
       events,
       types: () => events().map(({ type }) => type),
+      /** What the planner was asked, in order. */
+      prompts: () => prompts,
       plans: (made: () => unknown) => {
         plan = made;
       },
@@ -3152,10 +3265,10 @@ describe("Orca objectives", () => {
       expect(ahead()).toBeUndefined();
       await h.send(words);
       expect(await h.start()).toMatchObject({ status: "approved in advance" });
-      expect(ahead()).toEqual({ words });
+      expect(ahead()).toMatchObject({ words });
       // What stands is said wherever the objective is.
       expect(data(await h.call("obj_context", {})).objective.digest).toContain(
-        `Approved in advance: the next plan is built as soon as it is ready, on their word “${words}”`,
+        `Approved in advance, on their word “${words}”: the next plan is built as soon as it is ready`,
       );
       // An ad hoc phase is no word about the plan.
       await expect(
@@ -3174,7 +3287,7 @@ describe("Orca objectives", () => {
         expect(h.told().at(-1)).toContain("call obj_plan again now"),
       );
       expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(true);
-      expect(ahead()).toEqual({ words });
+      expect(ahead()).toMatchObject({ words });
       // So does a plan that breaks the rules, twice.
       h.plans(() => draft([]));
       await h.plan();
@@ -3184,7 +3297,7 @@ describe("Orca objectives", () => {
         expect(h.told().at(-1)).toContain("No plan validated"),
       );
       expect(h.told().at(-1)).toContain("still stands");
-      expect(ahead()).toEqual({ words });
+      expect(ahead()).toMatchObject({ words });
 
       // They take it back alone, and the planning goes on.
       h.plans(() => draft());
@@ -3206,7 +3319,7 @@ describe("Orca objectives", () => {
       // Or by stopping what it was for.
       await h.plan({ feedback: "other names" });
       await h.start();
-      expect(ahead()).toEqual({ words: "show me the plan first" });
+      expect(ahead()).toMatchObject({ words: "show me the plan first" });
       await h.obj("stop");
       expect(ahead()).toBeUndefined();
       await vi.waitFor(() =>
@@ -3225,7 +3338,9 @@ describe("Orca objectives", () => {
     await h.plan({ build: true });
     await vi.waitFor(() => expect(h.types()).toContain("approved-ahead"));
     await h.stop();
-    expect(objectiveStore.approvedAhead(h.repo, h.key)).toEqual({ words });
+    expect(objectiveStore.approvedAhead(h.repo, h.key)).toMatchObject({
+      words,
+    });
     h.rewire();
     await h.begins("resume");
     try {
@@ -3262,6 +3377,253 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
+  it("builds no plan that was made without what they want changed, by an approval with it or from before", async () => {
+    const h = await planned();
+    const start = starts();
+    try {
+      await h.send("plan it");
+      await h.plan();
+      await vi.waitFor(() => expect(h.prompts()).toHaveLength(1));
+      await h.send("use other names, then build it");
+      const again = h.plan({ feedback: "other names", build: true });
+      // The pass that ran comes to its plan all the same: it is no longer wanted.
+      await h.drafted();
+      expect(await again).toMatchObject({ status: "started" });
+      expect(start).not.toHaveBeenCalled();
+      expect(h.types()).not.toContain("plan-answered");
+      expect(h.told().join("\n")).not.toContain("The planning was stopped");
+      await vi.waitFor(() => expect(h.prompts()).toHaveLength(2));
+      // An approval that stands holds for no pass their feedback comes into.
+      await h.send("and one file each");
+      const once = h.plan({ feedback: "one file each" });
+      await h.drafted();
+      await once;
+      expect(start).not.toHaveBeenCalled();
+      await h.drafted();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      // The plan that is built was asked for with all of it.
+      const last = h.prompts().at(-1);
+      expect(last).toContain("other names");
+      expect(last).toContain("one file each");
+      expect(h.types().filter((type) => type === "plan-answered")).toHaveLength(
+        1,
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+  it("approves one plan with one message, by whatever way the model asks", async () => {
+    const h = await planned();
+    const start = starts();
+    start.mockRejectedValueOnce(new Error("no checks are configured"));
+    try {
+      await h.send("plan it");
+      await h.plan();
+      await h.drafted();
+      await vi.waitFor(() => expect(h.posted()).toHaveLength(1));
+      await h.send("build plan one");
+      await expect(h.start()).rejects.toThrow("is installed, but its build");
+      await expect(h.plan({ build: true })).rejects.toThrow(
+        "approved a plan already",
+      );
+      expect(h.types()).not.toContain("approved-ahead");
+      // Their next word is another one.
+      await h.send("plan again and build that");
+      await h.plan({ build: true });
+      await h.drafted();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    } finally {
+      await h.stop();
+    }
+  });
+  it("makes a new plan for /obj start when the one that waits is out of date, and has that wait", async () => {
+    const h = await planned();
+    const start = starts();
+    try {
+      await h.send("plan it");
+      await h.plan();
+      await h.drafted();
+      await vi.waitFor(() => expect(h.posted()).toHaveLength(1));
+      h.settle();
+      objectiveStore.updateObjective(h.repo, h.key, { outcome: "Two others" });
+      sentWith("/obj start", askedNow());
+      const command = h.obj("start");
+      await h.drafted();
+      await command;
+      expect(h.types()).toContain("plan-outdated");
+      expect(h.posted()).toHaveLength(2);
+      expect(waitingPlan(h.repo, h.key)?.proposal).toBe(2);
+      expect(start).not.toHaveBeenCalled();
+      expect(loadPlan(h.repo, h.key)).toBeUndefined();
+      // The model is told what makes one where their word came by it.
+      objectiveStore.updateObjective(h.repo, h.key, { outcome: "Two more" });
+      await h.send("build it");
+      await expect(h.start()).rejects.toThrow("Call obj_plan now");
+    } finally {
+      await h.stop();
+    }
+  });
+  /** One that is planned with a spike that waits for the user's judgement. */
+  const spiked = async () => {
+    const h = await planned();
+    objectiveStore.startSpike(h.repo, h.key, {
+      question: "Reads well?",
+      minutes: 5,
+      commit: "a".repeat(40),
+      judge: true,
+    });
+    const waits = (scratch?: "kept") =>
+      objectiveStore.endSpike(
+        h.repo,
+        h.key,
+        "S1",
+        {
+          state: "waiting",
+          verdict: "yes",
+          answer: "The mock reads well",
+          tried: [],
+          learned: [],
+          limits: [],
+          faked: [],
+        },
+        scratch,
+      );
+    const spike = () => loadSpikes(h.repo, h.key)[0];
+    return { ...h, waits, spike };
+  };
+  it("stops on the user's word, and with the session, while it ends the spikes a plan is to go without", async () => {
+    for (const how of ["stop", "tool", "quit"] as const) {
+      const h = await spiked();
+      h.waits();
+      const start = starts();
+      const held = Promise.withResolvers<void>();
+      const end = SpikeRunner.prototype.end;
+      const ends = vi
+        .spyOn(SpikeRunner.prototype, "end")
+        .mockImplementation(async function (this: SpikeRunner, ...args) {
+          await held.promise;
+          return end.apply(this, args);
+        });
+      try {
+        await h.send("forget the spike, plan it and build it");
+        const plan = h.plan({ endSpikes: true, build: true }).then(
+          ({ status }) => status,
+          (error) => String(error),
+        );
+        await vi.waitFor(() => expect(ends).toHaveBeenCalled());
+        let over: Promise<unknown> | undefined;
+        if (how === "stop") {
+          await h.obj("stop", "now");
+          expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+            "Stopping the planning…",
+            "info",
+          );
+        } else if (how === "tool")
+          expect(
+            data(await h.call("obj_stop", { objective: h.key })).status,
+          ).toBe("stopped");
+        else over = h.stop();
+        held.resolve();
+        expect(await plan).toMatch(/stopped|session/i);
+        await over;
+        expect(h.prompts()).toEqual([]);
+        expect(start).not.toHaveBeenCalled();
+        const stands = objectiveStore.approvedAhead(h.repo, h.key);
+        // The session's end alone takes nothing back.
+        if (how === "quit") expect(stands).toBeDefined();
+        else expect(stands).toBeUndefined();
+      } finally {
+        held.resolve();
+        if (how !== "quit") await h.stop();
+        ends.mockRestore();
+        start.mockRestore();
+      }
+    }
+  });
+  it("plans nothing while a spike could not be ended, or may still write", async () => {
+    const h = await spiked();
+    h.waits();
+    const ends = vi.spyOn(SpikeRunner.prototype, "end");
+    try {
+      await h.send("forget the spike and plan it");
+      ends.mockRejectedValueOnce(new Error("records are locked"));
+      await expect(h.plan({ endSpikes: true })).rejects.toThrow(
+        /records are locked/,
+      );
+      // Whatever it said, it is still theirs to judge.
+      ends.mockResolvedValueOnce({
+        spike: h.spike(),
+        outcome: { stopped: true },
+      });
+      await expect(h.plan({ endSpikes: true })).rejects.toThrow(
+        /Spike S1 could not be ended/,
+      );
+      expect(h.spike().state).toBe("waiting");
+      ends.mockImplementationOnce(async (_run, _key, id) => {
+        objectiveStore.judgeSpike(h.repo, h.key, id, undefined, () => {});
+        const file = path.join(
+          objectiveStore.objectiveDir(h.repo, h.key),
+          "spikes",
+          `${id}.json`,
+        );
+        const record = {
+          ...h.spike(),
+          worktree: "/gone/spike",
+          undrained: "pid 7 does not end",
+          unsaved: "its processes could not be ended",
+        };
+        fs.writeFileSync(file, JSON.stringify(record));
+        return { spike: h.spike(), outcome: { stopped: true } } as never;
+      });
+      await expect(h.plan({ endSpikes: true })).rejects.toThrow(
+        /Spike S1 is stopped, but some of its processes still run/,
+      );
+      expect(h.prompts()).toEqual([]);
+      expect(h.types()).not.toContain("plan-presented");
+    } finally {
+      await h.stop();
+    }
+  });
+  it("ends the spikes and plans anew when they say so while it plans already", async () => {
+    const h = await planned();
+    const start = starts();
+    try {
+      await h.send("plan it");
+      await h.plan();
+      await vi.waitFor(() => expect(h.prompts()).toHaveLength(1));
+      objectiveStore.startSpike(h.repo, h.key, {
+        question: "Reads well?",
+        minutes: 5,
+        commit: "a".repeat(40),
+        judge: true,
+      });
+      objectiveStore.endSpike(h.repo, h.key, "S1", {
+        state: "waiting",
+        verdict: "yes",
+        answer: "The mock reads well",
+        tried: [],
+        learned: [],
+        limits: [],
+        faked: [],
+      });
+      await h.send("forget the spike, and build the plan once it is ready");
+      const plan = h.plan({ endSpikes: true, build: true });
+      await h.drafted();
+      expect(await plan).toMatchObject({
+        status: "started",
+        spikesEnded: [expect.stringContaining("S1")],
+      });
+      expect(loadSpikes(h.repo, h.key)[0]).toMatchObject({
+        state: "done",
+        forPlan: true,
+      });
+      await h.drafted();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      expect(h.prompts().at(-1)).toContain("The mock reads well");
+    } finally {
+      await h.stop();
+    }
+  });
   it.each([
     ["builds a plan that was made on it", true],
     ["builds none from before it", false],
@@ -3276,7 +3638,10 @@ describe("Orca objectives", () => {
       const presented = journal.findLast(
         ({ type }) => type === "plan-presented",
       )?.data;
-      objectiveStore.approveAhead(h.repo, h.key, { words: "go when ready" });
+      objectiveStore.approveAhead(h.repo, h.key, {
+        words: "go when ready",
+        asked: Date.now(),
+      });
       // Cut off between the plan and what their word does with it.
       if (before)
         objectiveStore.journal(h.repo, h.key, "plan-presented", {
@@ -3294,7 +3659,7 @@ describe("Orca objectives", () => {
           await new Promise((resolve) => setImmediate(resolve));
           expect(askedNow()).toBe(question);
           expect(start).not.toHaveBeenCalled();
-          expect(objectiveStore.approvedAhead(h.repo, h.key)).toEqual({
+          expect(objectiveStore.approvedAhead(h.repo, h.key)).toMatchObject({
             words: "go when ready",
           });
         }
@@ -3772,7 +4137,7 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("installs the plan and builds nothing when /obj stop comes over the approval, and tells the model of a build by /obj start only once it runs", async () => {
+  it("approves nothing when /obj stop comes over the approval, builds nothing when it comes after, and tells the model of a build by /obj start only once it runs", async () => {
     const h = await waiting();
     const start = vi.spyOn(LoopExecutor.prototype, "start");
     const release = h.holdGit();
@@ -3784,9 +4149,24 @@ describe("Orca objectives", () => {
         "info",
       );
       release();
-      expect(await going()).toContain(
+      expect(await going()).toContain("the user took their approval back");
+      expect(loadPlan(h.repo, h.key)).toBeUndefined();
+      expect(h.types()).not.toContain("plan-answered");
+      // It waits as before. Once their word installed it, a stop keeps the build.
+      const executor = LoopExecutor.prototype as unknown as {
+        begin(): Promise<never>;
+      };
+      const begin = vi
+        .spyOn(executor, "begin")
+        .mockImplementationOnce(async () => {
+          await h.obj("stop");
+          throw new Error("cut off");
+        });
+      h.settle();
+      await expect(h.go(h.key)).rejects.toThrow(
         "Plan 1 is installed, but its build did not start: The build was stopped before it began",
       );
+      begin.mockRestore();
       expect(loadPlan(h.repo, h.key)?.proposal).toBe(1);
       expect(h.types()).not.toContain("executor-started");
       expect(h.told().join("\n")).not.toContain("its build runs");
@@ -4475,6 +4855,24 @@ describe("Orca objectives", () => {
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("--undo takes at most a slug"),
         "error",
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+  it("reads where another objective stands, by its name, and keeps its own loaded", async () => {
+    const h = await harness(discussion);
+    try {
+      const other = await h.begin("First idea");
+      const key = await h.begin("Second idea");
+      const context = await h.call("obj_context", { other: "first-idea" });
+      expect(data(context)).toMatchObject({
+        objective: other,
+        status: expect.stringContaining("First idea"),
+      });
+      expect(loadedObjective(h.repo)).toBe(key);
+      await expect(h.call("obj_context", { other: "no-such" })).rejects.toThrow(
+        "no-such",
       );
     } finally {
       await h.stop();

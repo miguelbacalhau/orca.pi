@@ -88,12 +88,12 @@ export type Base = RowChoice & { ignored?: readonly Cell[] };
 function lost(cell: "harness" | "model", offers: string): Refusal {
   return new Refusal(
     `No agent was started: the ${cell} stored as the repository's default is not offered any more.`,
-    `Name a ${cell}${offers}, or have the user choose the default again with /orca config.`,
+    `Name a ${cell}${offers}, or ask the user which the default is to be, and set it with orca_config.`,
   );
 }
 
 /** `all` as a refusal names them: those most like `asked` first, and how many more there are. */
-function some(all: readonly string[], asked = ""): string {
+export function likeliest(all: readonly string[], asked = ""): string {
   if (all.length === 0) return "none";
   const wanted = asked.toLowerCase();
   const words = wanted.split(/[^a-z0-9]+/).filter((word) => word.length > 1);
@@ -159,7 +159,7 @@ function named(
 function onlyOnClaude(ctx: ExtensionContext, what: string): Refusal {
   return new Refusal(
     `No agent was started: ${what} comes from Claude Code, which an agent on the pi harness cannot reach.`,
-    `Leave the harness out or name claude, or name a model that pi offers: ${some(harnessModels(ctx, "pi"))}.`,
+    `Leave the harness out or name claude, or name a model that pi offers: ${likeliest(harnessModels(ctx, "pi"))}.`,
   );
 }
 
@@ -223,7 +223,7 @@ export function chosen(
     if (harness === base.harness && ignored.includes("model"))
       throw lost(
         "model",
-        `: ${harness} offers ${some(harnessModels(ctx, harness))}`,
+        `: ${harness} offers ${likeliest(harnessModels(ctx, harness))}`,
       );
     const own = harness === base.harness ? base.model : ownModel(ctx, harness);
     if (harness === "pi" && own?.startsWith(CLAUDE_MODELS))
@@ -231,7 +231,7 @@ export function chosen(
     if (own === null)
       throw new Refusal(
         `No agent was started: nothing says which model the ${harness} harness would run.`,
-        `Name a model. ${harness} offers: ${some(harnessModels(ctx, harness))}.`,
+        `Name a model. ${harness} offers: ${likeliest(harnessModels(ctx, harness))}.`,
       );
     // What nobody named is held to what is offered all the same, and as it
     // stands: a row's model is a whole name, never an id to look up.
@@ -239,7 +239,7 @@ export function chosen(
     if (!harnessModels(ctx, harness).includes(model))
       throw new Refusal(
         `No agent was started: the ${harness} harness does not offer ${quoted(model)}, the model it would run on by default.`,
-        `Name a model. ${harness} offers: ${some(harnessModels(ctx, harness))}.`,
+        `Name a model. ${harness} offers: ${likeliest(harnessModels(ctx, harness))}.`,
       );
   } else {
     const tried =
@@ -260,7 +260,8 @@ export function chosen(
           : `No agent was started: the ${harness} harness offers no model called ${quoted(wanted)}.`,
         `${tried
           .map(
-            (one) => `${one} offers: ${some(harnessModels(ctx, one), wanted)}.`,
+            (one) =>
+              `${one} offers: ${likeliest(harnessModels(ctx, one), wanted)}.`,
           )
           .join(" ")} ${
           tried.includes("pi") && ofProvider(ctx, wanted)
@@ -271,7 +272,7 @@ export function chosen(
     if (found.models.length > 1)
       throw new Refusal(
         `No agent was started: more than one model is called ${quoted(wanted)}.`,
-        `They are: ${some(found.models)}. Call again with one of them in full, or ask the user which they mean.`,
+        `They are: ${likeliest(found.models)}. Call again with one of them in full, or ask the user which they mean.`,
       );
     harness = found.harness;
     model = found.models[0] as string;
@@ -286,7 +287,7 @@ export function chosen(
   if (harness === "pi" && pi === undefined)
     throw new Refusal(
       `No agent was started: pi does not offer ${quoted(model)}.`,
-      `pi offers: ${some(harnessModels(ctx, "pi"), model)}. ${AGAIN}`,
+      `pi offers: ${likeliest(harnessModels(ctx, "pi"), model)}. ${AGAIN}`,
     );
   const on = (thinking: ThinkingLevel | null): Chosen =>
     pi

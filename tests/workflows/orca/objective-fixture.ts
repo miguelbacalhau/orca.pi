@@ -141,7 +141,9 @@ export function approvePlan(
 ) {
   const waits = waitingPlan(repo, key);
   if (!waits) throw new Error("No plan waits");
-  return installApproved(exec, repo, key, waits.question, words);
+  // After whatever was answered in this very millisecond.
+  const asked = Date.now() + 1;
+  return installApproved(exec, repo, key, waits.question, { words, asked });
 }
 export function installed(
   phases: Phase[] = [phase(1), phase(2)],

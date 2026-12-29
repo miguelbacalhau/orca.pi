@@ -320,8 +320,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   that answers a message from Discuss mode. When nothing says that the plan was before them
   (`userSaw`) it is built all the same, and the answer and the row say which plan it was and that
   (`unseen`). `/obj start` approves the plan that waited as it was typed, and only shows one that
-  came after (`since` of `waitingPlan`). The hub's start carries the user's words (`words` of
-  `HubRequest`), and nothing else a hub sends approves. `userSaw` still binds a reply to the
+  came after (`at` of `waitingPlan`). The hub's start carries the user's words, the id of their
+  message and where the journal stood as it was sent (`HubRequest`), and nothing else a hub sends approves. `userSaw` still binds a reply to the
   doctor's proposal and to a pull request's draft, which are done only for a message sent with that
   very question. So the question's id is taken at
   the key press (`Origin.question` in the editor: `core/answers` for the hub's chat, `Room.asking`
@@ -374,13 +374,16 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   through (`free`), and the session's end waits for it (`answering`). The session announces what
   waits to its hub (`announceAsked`, under a status key that an Orca from before does not read).
 - The user may approve a plan that is still to come: `approved-ahead` in the journal, with their
-  words and `until`. `aheadOf` alone says whether one stands: the last, unless `ahead-withdrawn` or
-  `plan-installed` followed. So a newer one replaces it, only an installation uses it up, and what
-  failed, was outdated or could not be built leaves it, as do feedback and the session's end. It
+  words, the id of their message and `until`. `aheadOf` alone says whether one stands: the
+  last, unless they took it back (`ahead-withdrawn`) or a plan was installed on it, by the journal
+  or, where that was cut off, by `plan.json`. So a newer one replaces it, only an installation uses
+  it up, and what failed, was outdated or could not be built leaves it, as do feedback and the
+  session's end. It
   is recorded only on `userOrder()`: by `obj_plan` or `hub_start` with `build`, and by `obj_start`
   while a planning pass runs, never by a parameter that says what the user said, and never while a
-  build runs. `obj_stop` with `approval`, and the user's stop of the planning (`pass.stop`, never
-  `stopAll`), take it back. A plan it stands for is posted without a question and then goes
+  build runs. `obj_stop` with `approval`, and the user's stop of the planning or of a start (never
+  `stopAll`), take it back (`withdrawAhead`), and record that also when nothing stood: an order from
+  before it may still be on its way. A plan it stands for is posted without a question and then goes
   through `approve` like any other (`buildAhead`), with the words that were recorded, so every
   rule of an approval holds. When that cannot be, the plan asks after all and the chat says why.
   What the review found and nothing resolved holds nothing up, and is told in the plan's row
@@ -388,10 +391,18 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   presented after the word and cut off before its approval was recorded (`cutOffAhead`), once a
   session.
 - No surface asks about a plan while a build runs: its end does.
-- An approval of a plan is the user's last word: a start they asked for before the last recorded one
-  is refused (`answeredSince`). When they asked is the time of their message, not of its turn
-  (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);
-  the hub hands it on with its start.
+- A message of the user's approves once: `voidedBy` (`objective-store.ts`) is the one rule, on every
+  path that installs a plan or starts a build. An order is their message's id (`userMessage`) and how
+  far the objective's journal went as that was sent (`position`, kept with the message as its
+  `mark`): never a time, since times tie and clocks move. It is void once they took back or stopped
+  something after that, and once another message, or this one, had a plan approved. What the same
+  message asks for again changes nothing but an `until` that comes sooner. An approval's `until` is
+  recorded with it on both routes and holds for every retry and resume by that message (`limitOf`);
+  where two messages meet, the sooner one holds until a later message lifts it. A withdrawal and a stop are
+  always taken, the hub's too and while an approval is carried out (`free`, `takeBack`), but that a
+  session writes nothing of an objective another one owns: what runs is
+  cancelled first and the journal written after, which the approval reads right before it records the
+  answer (`orderNow`).
 - Two things of a hosted session need the user (`needsOf`): what it asked and waits with, whatever
   runs meanwhile (`asked` in `objective-view.ts`, the one place for a new kind of such a question),
   and a finished reply they have not read, once nothing else of the objective runs. The host hears a
@@ -405,7 +416,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - Whatever would end a build asks `runningBuild`: a live process holds the executor lock, whether or
   not it beats. A command that would end something asks nothing: without its flag it refuses, names
   what runs and prints the line that goes ahead (`/obj close <slug> --stop`), and with the flag it
-  ends what runs when it is given. A stop the hub's model asks for names its build by identity (the
+  ends what runs when it is given, the approval in advance too, as a stop does. A stop the hub's model asks for names its build by identity (the
   lock's token), and covers that alone. What else a
   session runs beside its conversation is `beside` in `index.ts`, which a hosted one announces to its
   hub: whatever new runs there is added to it.
@@ -541,13 +552,16 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
 - The hub's model has the `hub_*` tools (`hub-tools.ts`), `hub.md` as a section of the system prompt
   and the limits of its `edit` and `write` (`editRefusal`). `registerHub`
   registers all three as a session starts, only where it is a hub: a terminal that can host sessions,
-  outside every objective's worktree. The tools read the records and, but for `hub_new` and `hub_archive`, never write
-  them: a start and a stop are asked of the session (`HubRequest`), a kind of their own that no
+  outside every objective's worktree. The tools read the records and, but for `hub_new`, `hub_archive`, a `hub_close` with `stop`
+  (which takes an approval back) and a `hub_stop` where no session runs (which ends a spike or takes
+  an approval back), all under the hub's own lease, never write
+  them: a start and a stop (`stop` for a build, `halt` for all else) are asked of the session (`HubRequest`), a kind of their own that no
   message can become; it makes every check, and says whether it plans or builds. It cannot know who
   is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
   lock's token. A gate keeps the model from acting on its own idea and never
   stands against what the user said: what is theirs to order (approving, ending, cancelling) has a
-  tool that acts while `userBehind`, whose refusal tells the model what to do once told, and never
+  tool that acts while `userBehind`, by a command's own code, for every verb that does more than move
+  the user's screen (give a new one a tool, or a parameter of one), whose refusal tells the model what to do once told, and never
   that only the user can, by a command. What cannot be done, or would destroy work, is still
   refused, with what stands in the way. `health_answer` and `git_pr_answer` pass a reply on, and act
   only for a message of theirs sent with that very question before them. What a session says reaches the model as bounded JSON fields only.
@@ -689,10 +703,21 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   while it got ready (`planSeen`, taken before any wait).
 - A planning pass runs beside the conversation (`PlanningRunner`), bound to no turn and no
   tool call. So whatever it was made for may change under it: `planObjective` compares before its
-  plan is posted. Whoever starts a build looks at its `active` first.
+  plan is posted. Whoever starts a build looks at its `active` first. Feedback, or ending the spikes
+  that hold a plan, `replaces` a pass that runs: that one is ended, whatever it came to, and the
+  next plan is made with all that was wanted since the last one was reviewed.
 - An investigation (`InvestigationRunner`) and a spike run beside the conversation too, and tell it
   what they found, as the planning does: a result that begins a turn goes through `HeldResults`, never
   Pi's queue, which the user may clear. The one research pass of a new objective does not: nothing comes before it.
+- An objective's session acts on its own objective alone: a worktree, `health_fix` and other
+  objectives are the hub's, and its model says so rather than hand anything over. Running a line of
+  one process in another's context is what made that unsafe: add no such route.
+- A `/reload` leaves the host and its sessions of the class they were made with. An order whose
+  request changes is asked only of a session that says it carries it (`takesOrders`), and refused
+  otherwise (`olderHost`): an old one drops what it does not know, such as where a build stops.
+- `orca_config` (`config-tool.ts`) is the one tool for settings, the default worktree included: it
+  reads in any turn, and writes through `saveConfig`, as `/orca config` does, only while `userBehind`
+  and only once all that is asked for can be saved.
 - An archive and its undo are `ObjActions` of `commands.ts`, which `/obj archive`, `hub_archive` and
   `obj_archive` share, so what refuses one refuses all. Both tools act only while `userBehind`.
   `obj_archive` only checks, and archives at `agent_settled`, since that ends its session: a hosted
@@ -925,9 +950,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   chat (`silent`): its answer has every id (`lookList`) and one item as `lookItem` words it,
   and a name it does not find is no failed row. `health_fix` and `health_mark` run the verb's own code (`asTool` in
   `index.ts`, which answers with what the verb said: `heard`) only while `userBehind`, without
-  asking again, and a fix in the hub only (`asHub`), where it moves the user nowhere and
-  makes no objective: for an entry that one fixes it hands the idea to the model, whose
-  `hub_new` makes it (`handsOn`). None of them answers a question: what a fix
+  asking again, and a fix from an objective's session is run by the hub. In the hub (`asHub`) it moves the user
+  nowhere and makes no objective: for an entry that one fixes it hands the idea to the model,
+  whose `hub_new` makes it (`handsOn`). None of them answers a question: what a fix
   proposes waits for the user's reply, which `health_answer` passes on. "Doctor" is a name of
   the code alone (the `doctor*.ts` files, `.orca/pi/doctor/`, the name its checks queue
   under): nothing a person or a model reads says it, the row of `/orca config` is `setup`,
@@ -1149,19 +1174,20 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   `/git worktree` is refused, the rest runs in the objective. A prompt writes
   `/git worktree add` with its slash, since without it the words are git's own command.
 - The git tools are an agent's way to `/git`, and exist only where Orca does more than git or
-  `gh` in a shell: `git_pr` (`create`, `ready`), `git_pr_answer` (the reply to a draft) and
-  `git_worktree` (`add`, `remove`). Each runs the verb's own code through `hearing`
+  `gh` in a shell: `git_pr` (`create`, `ready`, `refresh`), `git_pr_answer` (the reply to a draft) and
+  `git_worktree` (`add`, `remove`, `init`). Each runs the verb's own code through `hearing`
   (`session/worktrees`), which keeps what the command says for the model's answer while the
   chat gets it as after the user's own line, so its row draws nothing (`gitToolPresentation`).
-  `git_pr` and `git_worktree` act only while `userBehind`, without asking again, and return a
+  `git_pr` and `git_worktree` act only while `userBehind` (a `refresh` only reads), without asking again, and return a
   refusal with a text for each reader rather than throw. `git_pr` is called only when the user
   asks for a pull request, never because work is finished: its description, `conversation.md`
   and `hub.md` say so, and nothing may word it as a way to finish. Its `create` only posts the
   draft, whose answer stays the user's (`userSaw` of that very draft, which a turn that made
   it never has). `git_worktree` is the hub's (`hubTools`), since a worktree is the
-  repository's, and takes no option: `--discard`, `init`, a switch and the worktree the
-  session is in are refused with the line to type. A tool's context cannot wait for idle or
-  replace the session, so no tool runs a verb that does. No tool opens a view, switches,
+  repository's, and is there outside the layout too, for `init`. A tool's context cannot wait for
+  idle or replace the session, so no tool runs a verb that does: the removal of the worktree the
+  session is in is sent as the user's command at `agent_settled`, naming that very checkout (`--is`),
+  and a message of theirs or an abort before that takes it back. No tool opens a view, switches,
   commits, lists or merges. `git_pr_answer` was `pr_open`: that name keeps its renderer
   (`OLD_PR_TOOL`), and `words.test.ts` reads `src/` for it.
 - A paste is text, in every mode, and is never read as keys or run: `pasteOf` (`router.ts`) tells

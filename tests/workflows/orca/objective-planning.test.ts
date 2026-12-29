@@ -33,7 +33,6 @@ import {
 } from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
-  answeredSince,
   archiveObjective,
   endSpike,
   executorLock,
@@ -41,6 +40,7 @@ import {
   journal,
   journalEvents,
   judgeSpike,
+  keepForPlan,
   loadPlan,
   loadRecords,
   loadReview,
@@ -49,10 +49,12 @@ import {
   proposalNumbers,
   saveDecision,
   saveProposal,
+  spent,
   startSpike,
   stateOf,
   updateObjective,
   updatePhase,
+  withdrawAhead,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { objectivePresents } from "../../../src/workflows/orca/presents.ts";
 import type {
@@ -167,6 +169,9 @@ const lastReview = ({ repo, key }: Setup) =>
   journalEvents(repo, key).findLast(({ type }) => type === "proposal-reviewed")
     ?.data;
 
+/** What the user says now. */
+const GO = { words: "go", asked: Date.now() };
+
 describe("planObjective", () => {
   it("shows an unchanged plan again without another review, as the same question, and grants a build to one answer only", async () => {
     const { agent, calls } = scripted({ plans: [draft()], findings: [] });
@@ -211,7 +216,7 @@ describe("planObjective", () => {
     });
     expect(waitingPlan(s.repo, s.key)).toBeUndefined();
     await expect(
-      installApproved(exec, s.repo, s.key, waits?.question ?? "", "go"),
+      installApproved(exec, s.repo, s.key, waits?.question ?? "", GO),
     ).rejects.toThrow("does not wait for an approval any more");
   });
   it("approves nothing for another question than the one that waits", async () => {
@@ -224,7 +229,7 @@ describe("planObjective", () => {
     const second = waitingPlan(s.repo, s.key)?.question;
     expect(second).not.toBe(first);
     await expect(
-      installApproved(exec, s.repo, s.key, first, "go"),
+      installApproved(exec, s.repo, s.key, first, GO),
     ).rejects.toThrow("does not wait for an approval any more");
     const events = journalEvents(s.repo, s.key).map((e) => e.type);
     expect(events).not.toContain("plan-answered");
@@ -474,7 +479,7 @@ describe("planObjective", () => {
         s.repo,
         s.key,
         waits.question,
-        "go",
+        { words: "go", asked: Date.now() + 1 },
         ({ plan }, decisions) => untilRefusal(plan, decisions, until),
       );
     const answers = () =>
@@ -553,7 +558,7 @@ describe("planObjective", () => {
       plan: { proposal: 1 },
     });
     expect(planFirst(loadRecords(s.repo, s.key))).toBe(false);
-    expect(answeredSince(s.repo, s.key, 0)).toBe(true);
+    expect(spent(s.repo, s.key, 0)).toBe("answered");
     expect(journalEvents(s.repo, s.key).map((e) => e.type)).not.toContain(
       "build-approved",
     );
@@ -1066,6 +1071,57 @@ describe("spikes in planning", () => {
     expect(await approvePlan(s.gate, s.key)).toEqual({
       status: "outdated",
     });
+  });
+
+  it("plans again when the user had a spike ended for the plan since the one that waits", async () => {
+    const { agent, calls } = scripted({ plans: [draft(), draft()] });
+    const s = await setup(agent);
+    await planObjective(s.gate, s.key);
+    startSpike(s.repo, s.key, {
+      question: "Reads well?",
+      minutes: 5,
+      commit: "a".repeat(40),
+    });
+    endSpike(s.repo, s.key, "S1", {
+      state: "done",
+      verdict: "yes",
+      answer: "It does",
+      tried: [],
+      learned: [],
+      limits: [],
+      faked: [],
+    });
+    keepForPlan(s.repo, s.key, "S1");
+    expect(await planObjective(s.gate, s.key)).toMatchObject({
+      status: "presented",
+      proposal: 2,
+    });
+    expect(JSON.parse(calls("planner")[1].prompt).spikes.entries).toMatchObject(
+      [{ id: "S1", answer: "It does" }],
+    );
+  });
+
+  it("installs nothing by a word the user took back since, or that approved another plan", async () => {
+    const { agent } = scripted({ plans: [draft(), draft()] });
+    const s = await setup(agent);
+    await planObjective(s.gate, s.key);
+    const question = waitingPlan(s.repo, s.key)?.question ?? "";
+    const asked = Date.now();
+    const go = (how: object = {}) =>
+      installApproved(exec, s.repo, s.key, question, {
+        words: "go",
+        asked,
+        ...how,
+      });
+    journal(s.repo, s.key, "plan-answered", { question: "other", words: "go" });
+    await expect(go()).rejects.toThrow("approved a plan already");
+    withdrawAhead(s.repo, s.key, asked + 1);
+    await expect(go()).rejects.toThrow("took their approval back");
+    await expect(go({ ahead: true })).rejects.toThrow(
+      "took their approval back",
+    );
+    expect(waitingPlan(s.repo, s.key)?.question).toBe(question);
+    expect(loadPlan(s.repo, s.key)).toBeUndefined();
   });
 
   it("leaves a plan made without spikes as it was", async () => {

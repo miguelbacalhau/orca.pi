@@ -46,6 +46,7 @@ import {
   endSpike,
   forgetSpikeWorktree,
   judgeSpike,
+  keepForPlan,
   keepUndrained,
   loadDecisions,
   loadObjective,
@@ -65,6 +66,7 @@ import {
   undrainedReason,
   withRecords,
 } from "./objective-store.ts";
+import { advice } from "./refusals.ts";
 import { objectiveSpawns } from "./sessions.ts";
 import { writeTools } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
@@ -377,7 +379,7 @@ export function spikesOwed(ids: readonly string[], slug: string): string {
   const one = ids.length === 1;
   return [
     `${one ? "Spike" : "Spikes"} ${ids.join(", ")} ${one ? "waits" : "wait"} for your judgement, and an archive would end ${one ? "it" : "them"} without one.`,
-    `/obj open ${slug} goes to the objective. There, judge ${one ? "it" : "them"} in the chat, or end ${one ? "it" : "each"} unjudged: ${ids.map((id) => `/obj spike stop ${id}`).join(", ")}`,
+    `/obj open ${slug} goes to the objective. There, judge ${one ? "it" : "them"} in the chat, or end ${one ? "it" : "each"} unjudged: ${ids.map((id) => `/obj spike stop ${id}`).join(", ")}${advice.endOwed}`,
   ].join("\n");
 }
 
@@ -618,7 +620,7 @@ export async function sweepSpikes(
           kept.push(errorMessage(error));
         }
       }
-      if (spike.state === "running")
+      if (spike.state === "running") {
         endSpike(
           repo,
           key,
@@ -636,7 +638,13 @@ export async function sweepSpikes(
           scratch,
           code,
         );
-      else if (scratch === "removed") forgetSpikeWorktree(repo, key, spike.id);
+        // Cut off with its session: nobody saw what it left, so the planner
+        // is given it, as what the user has ended for a plan.
+        const left = loadSpikes(repo, key).find((s) => s.id === spike.id);
+        if (left?.error !== undefined && left.ref !== undefined)
+          keepForPlan(repo, key, spike.id);
+      } else if (scratch === "removed")
+        forgetSpikeWorktree(repo, key, spike.id);
     }
   } finally {
     for (const { owner } of claimed) owner.release();
@@ -897,6 +905,49 @@ async function settleScratch(
     ...(code ? { code } : {}),
     removed: problem === undefined,
     ...(problem === undefined ? {} : { problem }),
+  };
+}
+
+/**
+ * What a spike whose turn was cut off found, by its notes `held`: `ended` says
+ * how, of its `timebox` where that ran out. What the turns before found stands
+ * whole: such notes only add to it, and replace nothing.
+ */
+function noted(
+  spike: Spike,
+  held: Partial<SpikeFindings>,
+  ended: string,
+  timebox?: string,
+): SpikeFindings {
+  if (!spike.turns)
+    return {
+      verdict: held.verdict ?? "inconclusive",
+      answer:
+        held.answer ??
+        `${timebox ?? "The spike"} ${ended} before the spike had an answer`,
+      tried: held.tried ?? [],
+      learned: held.learned ?? [],
+      faked: held.faked ?? [],
+      ...(held.look ? { look: held.look } : {}),
+      limits: [
+        ...(held.limits ?? []),
+        `${timebox ?? "The spike"} ${ended}; this is what its notes held`,
+      ],
+    };
+  const before = findingsOf(spike);
+  const more = (had: string[], notes: string[] | undefined) => [
+    ...had,
+    ...(notes ?? []).filter((entry) => !had.includes(entry)),
+  ];
+  return {
+    ...before,
+    tried: more(before.tried, held.tried),
+    learned: more(before.learned, held.learned),
+    faked: more(before.faked, held.faked),
+    limits: [
+      ...more(before.limits, held.limits),
+      `${timebox ? `${timebox} of the` : "The"} turn on ${JSON.stringify(spike.feedback?.at(-1))} ${ended}: the answer is the one before it, and its code may be half changed${held.answer && held.answer !== before.answer ? `. Its notes said: ${held.answer}` : ""}`,
+    ],
   };
 }
 
@@ -1186,6 +1237,14 @@ export class SpikeRunner {
               : "kept",
           code,
         );
+        // Cut off with its session, as one that a sweep finds: nobody saw
+        // what it left, so the planner is given it.
+        if (
+          progress.resumable &&
+          ended.state === "abandoned" &&
+          ended.ref !== undefined
+        )
+          await this.retried(() => keepForPlan(repo, key, spike.id));
         try {
           this.options.onEnd?.(ctx, repo, key, ended, {
             stopped: progress.stopped !== undefined,
@@ -1521,58 +1580,56 @@ export class SpikeRunner {
         // every process of it is gone are its notes what it found.
         scope.cancel();
         await scope.drain();
-        const held = readNotes(notes);
-        if (!earlier)
-          end = {
-            state: found,
-            verdict: held.verdict ?? "inconclusive",
-            answer:
-              held.answer ??
-              "The timebox ran out before the spike had an answer",
-            tried: held.tried ?? [],
-            learned: held.learned ?? [],
-            faked: held.faked ?? [],
-            ...(held.look ? { look: held.look } : {}),
-            limits: [
-              ...(held.limits ?? []),
-              `The ${spike.minutes} min timebox ran out and the spike was stopped; this is what its notes held`,
-            ],
-          };
-        else {
-          // What the turns before found stands whole: the notes of a turn
-          // cut off only add to it, and replace nothing.
-          const before = findingsOf(spike);
-          const more = (had: string[], noted: string[] | undefined) => [
-            ...had,
-            ...(noted ?? []).filter((entry) => !had.includes(entry)),
-          ];
-          end = {
-            ...before,
-            state: found,
-            tried: more(before.tried, held.tried),
-            learned: more(before.learned, held.learned),
-            faked: more(before.faked, held.faked),
-            limits: [
-              ...more(before.limits, held.limits),
-              `The ${spike.minutes} min timebox of the turn on ${JSON.stringify(feedback)} ran out and it was stopped: the answer is the one before it, and its code may be half changed${held.answer && held.answer !== before.answer ? `. Its notes said: ${held.answer}` : ""}`,
-            ],
-          };
-        }
+        end = {
+          state: found,
+          ...noted(
+            spike,
+            readNotes(notes),
+            "ran out",
+            `The ${spike.minutes} min timebox`,
+          ),
+        };
       }
     } catch (error) {
       progress.ending = true;
       const why = progress.stopped ?? errorMessage(error);
-      end = !earlier
-        ? { state: "abandoned", error: why }
-        : {
-            // What it found before stands: for the user still, unless they
-            // or an archive ended it.
-            state:
-              progress.stopped === undefined || progress.resumable
-                ? "waiting"
-                : "done",
-            error: why,
-          };
+      let held: Partial<SpikeFindings> = {};
+      // Ended by the user, an archive of theirs or its session's end: what it had
+      // noted by then is what it found, read once nothing writes there any more.
+      if (progress.stopped !== undefined && launched)
+        try {
+          scope.cancel();
+          await scope.drain();
+          held = readNotes(spikeNotes(cwd));
+        } catch {
+          // Its cleanup says so.
+        }
+      const has = [
+        held.verdict,
+        held.look,
+        held.answer,
+        held.tried,
+        held.learned,
+        held.limits,
+        held.faked,
+      ];
+      if (has.some((one) => one?.length))
+        end = {
+          state: progress.resumable ? found : "done",
+          ...noted(spike, held, `was cut off (${why})`),
+        };
+      else
+        end = !earlier
+          ? { state: "abandoned", error: why }
+          : {
+              // What it found before stands: for the user still, unless they
+              // or an archive ended it.
+              state:
+                progress.stopped === undefined || progress.resumable
+                  ? "waiting"
+                  : "done",
+              error: why,
+            };
     } finally {
       clearTimeout(timer);
     }

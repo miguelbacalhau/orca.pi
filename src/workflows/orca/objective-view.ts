@@ -167,6 +167,8 @@ export interface ObjectiveView {
   overlaps: Overlap[];
   /** How the last build ended, unless one runs. */
   ended?: Ended;
+  /** The user's approval in advance that stands: up to which phase, and their words. */
+  ahead?: ObjectiveRecords["ahead"];
   /** What was decided for the user that still stands: how many, and a line each. */
   decided?: { count: string; lines: string[] };
   /** `verified` (with what a restored one was), or `unverified — P3 (<sha>) <why>`. */
@@ -771,6 +773,7 @@ function buildView(
           overlapsOf(repo, key, loadPlan(repo, key)),
         ),
     ...(lastBuild.ended ? { ended: lastBuild.ended } : {}),
+    ...(records.ahead ? { ahead: records.ahead } : {}),
     ...(count === undefined
       ? {}
       : {
@@ -874,6 +877,8 @@ export async function liveDigest(
   repo: Repository,
   key: string,
   stopping = false,
+  /** For a model, as `renderDigest` has it. */
+  forModel = false,
 ): Promise<string> {
   const { records, state } = await readAtTip(
     exec,
@@ -902,7 +907,7 @@ export async function liveDigest(
         ...(stopping ? ["stopping"] : []),
       ]
     : [];
-  const digest = renderDigest(records, state, marks);
+  const digest = renderDigest(records, state, marks, forModel);
   // Said once: where the digest has it beside the acceptance, the
   // deliverable's line, which the view shows alone, goes without.
   const again = intermittentAt(records.verification);

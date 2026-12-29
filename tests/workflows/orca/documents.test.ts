@@ -558,7 +558,7 @@ describe("objective documents", () => {
         .split("\n")
         .at(-1);
     expect(shown("plan it\nand build it", "P2")).toBe(
-      "Approved in advance: the next plan is built as soon as it is ready, up to P2, on your word “plan it and build it”",
+      "Approved in advance, on your word “plan it and build it”: the next plan is built as soon as it is ready, up to P2",
     );
     expect(shown("go ".repeat(100))?.length).toBeLessThan(230);
   });

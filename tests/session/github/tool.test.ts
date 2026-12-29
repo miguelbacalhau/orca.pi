@@ -112,10 +112,10 @@ describe("git_pr", () => {
   it("says in its description that only the user's request calls it", () => {
     const { description } = tools.get(PR_ACT_TOOL) as ToolDefinition;
     expect(description).toContain(
-      "Call it only when the user asks for a pull request, or for theirs to be marked ready, in the message this turn answers: it is refused in a turn that did not come from them.",
+      "Call the first two only when the user asks for a pull request, or for theirs to be marked ready, in the message this turn answers: they are refused in a turn that did not come from them.",
     );
     expect(description).toContain(
-      "Never call it, and never offer it, because work is finished or a build ended",
+      "Never call them, and never offer them, because work is finished or a build ended",
     );
     expect(description).toContain("`create` publishes nothing");
   });
@@ -134,6 +134,15 @@ describe("git_pr", () => {
     }
     expect(command.lines).toEqual([]);
     expect(notify).not.toHaveBeenCalled();
+    // To look at GitHub again changes nothing of anybody's.
+    command.run = (_pi, ctx) => ctx.ui.notify("Refreshed #12", "info");
+    expect((await call({ action: "refresh", number: 12 })).text).toBe(
+      "Refreshed #12",
+    );
+    expect(command.lines).toEqual(["#12 refresh"]);
+    expect((await call({ action: "refresh", base: "main" })).text).toContain(
+      "`refresh` takes only `number`",
+    );
   });
 
   it("runs the verb's own line, and only puts the draft in the chat", async () => {

@@ -335,7 +335,7 @@ describe("what a spawn_agent call runs on", () => {
     // As the default row resolves with a stored model that is gone: the session's.
     const model = { ...onPi, ignored: ["model" as const] };
     expect(refusal(model, {}).message).toMatch(
-      /^No agent was started: the model stored as the repository's default is not offered any more\. Name a model: pi offers openai\/gpt-5\.5, .*, or have the user choose the default again with \/orca config\.$/,
+      /^No agent was started: the model stored as the repository's default is not offered any more\. Name a model: pi offers openai\/gpt-5\.5, .*, or ask the user which the default is to be, and set it with orca_config\.$/,
     );
     expect(refusal(model, { harness: "pi", thinking: "low" }).finding).toBe(
       "No agent was started: the model stored as the repository's default is not offered any more.",
@@ -348,7 +348,7 @@ describe("what a spawn_agent call runs on", () => {
 
     const harness = { ...onPi, ignored: ["harness" as const] };
     expect(refusal(harness, {}).message).toBe(
-      "No agent was started: the harness stored as the repository's default is not offered any more. Name a harness (pi, claude) or a model, or have the user choose the default again with /orca config.",
+      "No agent was started: the harness stored as the repository's default is not offered any more. Name a harness (pi, claude) or a model, or ask the user which the default is to be, and set it with orca_config.",
     );
     expect(chosen(ctx(), harness, { harness: "pi" }).model).toBe(
       "openai/gpt-5.5",

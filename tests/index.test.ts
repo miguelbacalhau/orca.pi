@@ -197,6 +197,7 @@ describe("orca.pi extension root entry", () => {
       ["registerTool", "health_look"],
       ["registerTool", "health_fix"],
       ["registerTool", "health_mark"],
+      ["registerTool", "orca_config"],
       ["registerCommand", "orca"],
       ["registerCommand", "obj"],
       ["registerCommand", "health"],

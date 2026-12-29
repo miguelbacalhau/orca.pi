@@ -232,6 +232,20 @@ describe("objective screens", () => {
     expect(short).not.toContain("D18 · P1: Carry on");
     expect(short).toMatch(/│ … \d+ more +│\n└/);
   });
+  it("says that the next plan is approved already, and on which words", () => {
+    const over = { ahead: { words: "go on up to P2", asked: 1, until: "P2" } };
+    // Its box is beside the phases or under them: read by what is in it.
+    for (const width of [100, 160]) {
+      const box = draw({}, objectivePanel(over), width, 40)
+        .split("\n")
+        .map((row) => row.split("│").at(-2)?.trim())
+        .join(" ");
+      expect(box).toContain(
+        "Approved in advance, on your word “go on up to P2”: the next plan is built as soon as it is ready, up to P2",
+      );
+    }
+    expect(draw({}, objectivePanel())).not.toContain("Approved in advance");
+  });
   it("counts no dropped phase, dims its row and begins on another", () => {
     const [p1, , p3] = objectiveStatus().view.phases;
     const gone = {
@@ -955,6 +969,13 @@ describe("the status of the selected objective", () => {
         "D10 · P1: Carry on",
         "Phases · 1 of 4 done",
       ],
+    );
+    // What the user approved before it is there: nothing else asks about it.
+    const ahead = { words: "go on up to P2", asked: 1, until: "P2" };
+    expect(
+      drawn({ read: objectiveStatus({ ahead }) }).text.replace(/[│\s]+/g, " "),
+    ).toContain(
+      "Approved in advance, on your word “go on up to P2”: the next plan is built as soon as it is ready, up to P2",
     );
     // One with nothing but its branch has no other heading.
     const bare = drawn({

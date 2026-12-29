@@ -47,6 +47,7 @@ import {
 } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
+  aheadSays,
   OBJECTIVE,
   type ObjectiveRow,
   type ObjectiveState,
@@ -368,6 +369,7 @@ function sideRows(
   objective: ObjectivePanel,
   view: PanelView,
   theme: Theme,
+  width: number,
 ): { rows: string[]; waiting: number } {
   const shown = objective.view;
   const { symbol, color } = shown.standing;
@@ -394,6 +396,7 @@ function sideRows(
     ...(shown.executor === undefined
       ? []
       : [executorRow(shown.executor, theme)]),
+    ...aheadRows(objective, theme, width),
     ...endedRows(objective, theme),
     ...(shown.planned ? [deliverableRow(objective, theme)] : []),
     "",
@@ -446,6 +449,18 @@ const executorRow = (
   theme: Theme,
 ): string =>
   `${theme.fg("muted", "build")} ${paint(theme, running ? accent(theme) : "warning", `${running ? "running" : "interrupted"}${label === "loop" ? "" : ` · ${label}`}`)}`;
+/**
+ * The approval in advance that stands: a build comes of it that nobody orders
+ * again.
+ */
+const aheadRows = (
+  { view: { ahead } }: ObjectivePanel,
+  theme: Theme,
+  width: number,
+): string[] =>
+  ahead
+    ? wrapped(aheadSays(ahead), width).map((text) => theme.fg("warning", text))
+    : [];
 /** How the last build ended; the view has nothing of it while one runs. */
 const endedRows = (
   { view: { ended } }: ObjectivePanel,
@@ -604,7 +619,12 @@ function renderObjective(
     ? Math.min(width, Math.max(DETAIL_WIDTH, Math.floor(width * 0.6)))
     : width;
   const floor = 3;
-  const { rows: side, waiting } = sideRows(objective, view, theme);
+  const { rows: side, waiting } = sideRows(
+    objective,
+    view,
+    theme,
+    (wide ? width - left : width) - 4,
+  );
   // Heights are settled before anything is drawn.
   let phasesHeight: number;
   let agentsHeight: number;
@@ -907,7 +927,8 @@ function renderStatus(
   const says = read && !behind ? read.view.says : row.standing.detail;
   const now = (text: string | undefined): Part => {
     const rows = nowRows(row, text, view, inner, theme);
-    if (read && !behind) rows.push(...endedRows(read, theme));
+    if (read && !behind)
+      rows.push(...aheadRows(read, theme, inner), ...endedRows(read, theme));
     if (failed !== undefined) rows.push(theme.fg("error", line(failed)));
     else if (!read) rows.push(theme.fg("dim", "Reading…"));
     return { rows, least: rows.length, cut: excerpt(rows, "start", theme) };
