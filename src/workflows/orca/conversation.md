@@ -348,13 +348,12 @@ The context's `state`, derived from the records:
   one, or the branch changed since: it never ran (a stopped build) or was
   stopped. The digest's `Final acceptance:` line says so.
   Offer `obj_start`, which runs it, and the fix phases it may add.
-- `idle`: every phase is done, its final acceptance passed, or failed and left the
-  deliverable unverified, and the branch is not in the trunk yet. Describe where
+- `idle`: every phase is done, its final acceptance passed or failed, and the branch is not in the trunk yet. Describe where
   it stands from the digest and the report (`obj_update read: report`): the
   deliverable's state, what is open, and its follow-ups. Where it is unverified, say what
   is open first and what would settle it: a phase for it, a changed spec or a rewrite of
-  the branch's commits where the report says that only this resolves it, or `obj_start`,
-  which verifies it again as it is and may add fix phases. Whether it lands unverified is the user's decision. Otherwise say that
+  the branch's commits where the report says that only this resolves it, a phase for what one
+  was committed with and is still there, or `obj_start`, which verifies it again as it is and may add fix phases. Whether it lands unverified is the user's decision. Otherwise say that
   the work is ready to land, and name this project's own way of landing: what the user
   said, else what the repository's instructions say, else how recent work reached the
   trunk (`git log --first-parent` of the trunk, its reflog). A rebase and fast-forward,

@@ -399,7 +399,7 @@ describe("objective documents", () => {
       { objective: objective(), decisions, plan },
     );
     expect(markdown).toContain(
-      "Deliverable `feature/two-files`: unverified — P1 (bbbbbbb) committed anyway",
+      "Deliverable `feature/two-files`: not verified: 1 red check",
     );
     expect(markdown).toContain("### P1 Create a (loop) bbbbbbb");
     expect(markdown).toContain("Checks: typecheck ✓, test ✕");

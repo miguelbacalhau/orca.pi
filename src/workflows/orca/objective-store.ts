@@ -1223,17 +1223,18 @@ export function saveReport(
 
 /**
  * Restores the deliverable after final acceptance passed on `tip`, when
- * everything it was unverified for is what acceptance checks again
- * (`restore`); otherwise the report is left as it is.
+ * everything it was unverified for is what acceptance checks again, or was
+ * found `gone` (`restore`); otherwise the report is left as it is.
  */
 export function restoreDeliverable(
   repo: Repository,
   key: string,
   tip: string,
+  gone = false,
 ): ObjectiveReport {
   readableRecords(repo, key);
   const current = loadReport(repo, key);
-  const deliverable = restore(current.deliverable, tip);
+  const deliverable = restore(current.deliverable, tip, gone);
   if (deliverable === current.deliverable) return current;
   const record = validate(
     objectiveReportSchema,

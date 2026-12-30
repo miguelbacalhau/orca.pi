@@ -83,6 +83,7 @@ import { objectiveLines, objNotice, objNoticed, objShown } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
+  atTip,
   type BaselineEntry,
   citedSpikes,
   copyId,
@@ -102,6 +103,7 @@ import {
   keptPhases,
   nextPhaseId,
   notRunLine,
+  type OpenKind,
   type Phase,
   type ReportPhase,
   type Run,
@@ -164,6 +166,8 @@ import {
   endClosed,
   endMessage,
   endOf,
+  leftLine,
+  passedOver,
   phaseOf,
 } from "./outcome.ts";
 import {
@@ -2308,11 +2312,22 @@ interface Contract {
    */
   own?: string[];
   /**
+   * Of a final acceptance: what phases were committed with anyway, of which its
+   * inspector says whether it is gone (`passedOver`). Left out when the
+   * deliverable is not lowered for such a thing.
+   */
+  open?: OpenFinding[];
+  /**
    * Of a final acceptance after a fix phase that changed nothing: the attempt
    * whose word it takes over but for what was open there (`secondLook`).
    */
   again?: string;
 }
+const openFindingSchema = Type.Object({
+  id: Type.String(),
+  about: Type.String(),
+  what: Type.String(),
+});
 const contractSchema = Type.Object({
   generation: Type.Integer(),
   spec: Type.Optional(Type.Unknown()),
@@ -2322,6 +2337,7 @@ const contractSchema = Type.Object({
   paths: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()))),
   once: Type.Optional(Type.Literal(true)),
   own: Type.Optional(Type.Array(Type.String())),
+  open: Type.Optional(Type.Array(openFindingSchema)),
   again: Type.Optional(Type.String()),
 });
 /** The contract of an attempt on `phase`, from `records` as they stand. */
@@ -2379,11 +2395,15 @@ function finalContract(
       ? [[check.id, [...check.paths]] as [string, string[]]]
       : [],
   );
+  const { deliverable } = records.report;
   const own = records.decisions.flatMap((d) =>
     d.own && d.state === "decided" && !settlesNothing(d) ? [d.id] : [],
   );
   return {
     ...(own.length ? { own } : {}),
+    ...(deliverable.state === "unverified" && !deliverable.restorable
+      ? { open: passedOver(records) }
+      : {}),
     spec: verificationSpec(
       records.objective,
       records.decisions.filter((d) => !settlesNothing(d)),
@@ -2754,7 +2774,8 @@ const saidGone = (assessment: Assessment, id: string): boolean => {
 /**
  * `before`, with what a second look at what it left open says: its verdicts on
  * the entries of `judge`, and whether each finding of `open` is gone. What it
- * says nothing of stays as it was.
+ * says nothing of stays as it was, and so does what was said before of a finding
+ * that it was not asked about.
  */
 export function lookedAgain(
   before: Assessment,
@@ -2775,12 +2796,25 @@ export function lookedAgain(
     look.coverage.some((c) => c.briefId === id),
   );
   // As of an inspection that was asked for what another left out.
-  const { conflicts, history } = withRest(before, look, [
-    ...judge,
-    ...open.map((o) => o.about),
-  ]);
+  const asked = [...judge, ...open.map((o) => o.about)];
+  const { conflicts } = withRest(before, look, asked);
+  // Of any entry: a finding on a phase may be gone from the files and still be
+  // in the commits, and the entry that this breaks is none it was asked for.
+  const { history } = withRest(
+    before,
+    look,
+    look.history.flatMap((h) => h.ids),
+  );
+  const answers = (look.open ?? []).filter((o) =>
+    open.some(({ id }) => id === o.id),
+  );
+  const said = [
+    ...(before.open ?? []).filter((o) => !answers.some((a) => a.id === o.id)),
+    ...answers,
+  ];
   return {
     ...before,
+    ...(said.length ? { open: said } : {}),
     // Those checks ran again since, and may have failed for another reason.
     excused: look.excused ?? [],
     coverage: [
@@ -3030,29 +3064,52 @@ export function failureLine(failure: VerifyFailure): string {
     ...(unjudged.length ? [unjudgedLine(unjudged)] : []),
   ].join("; ");
 }
-/** The same for the report: every item, whole. */
-const openItems = (failure: VerifyFailure): string[] => [
-  ...byRun(failure.regressions, failure.ranAs).map(({ id, also }) =>
-    runOf({ id: `Check ${id} is red`, also }, undefined, true),
-  ),
-  ...(failure.uncompared ? [failure.uncompared] : []),
-  ...failure.excused.map(excusedLine),
-  ...failure.gaps.map(
-    (g) =>
-      `${g.why ? `${gapLine(g)}: ${g.why}` : gapLine(g)}${g.tried ? " (found by running it)" : ""}`,
-  ),
-  ...failure.conflicts.map(
-    (c) => `${conflictLine(c)} (only a changed spec resolves it)`,
-  ),
-  ...failure.history.map(
-    (h) =>
-      `${h.entries}: ${h.problem}. No new commit puts this right, since it is in what is already committed (${h.commits.join(", ")}): it takes a rewrite of the branch's history, which is yours to decide${h.checks.length ? `. Red for this alone: ${h.checks.join(", ")}` : ""}`,
-  ),
-  ...failure.unjudged.map(
-    (g) =>
-      `${gapLine(g)} was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met`,
-  ),
-];
+/** The same for the report: every item, whole, with of what kind it is. */
+const openItems = (failure: VerifyFailure): Array<[OpenKind, string]> => {
+  const all = (kind: OpenKind, lines: readonly string[]) =>
+    lines.map((line): [OpenKind, string] => [kind, line]);
+  const gapSays = (g: Gap) =>
+    `${g.why ? `${gapLine(g)}: ${g.why}` : gapLine(g)}${g.tried ? " (found by running it)" : ""}`;
+  // An entry in a contradiction that is not met, which has a `why`, is told
+  // with that. What is wrong besides is a defect, whatever entry it names.
+  const disputedBy = (g: Gap) =>
+    g.why === undefined
+      ? undefined
+      : failure.conflicts.find((c) => c.ids.includes(g.id));
+  return [
+    ...all("defect", failure.gaps.filter((g) => !disputedBy(g)).map(gapSays)),
+    ...all(
+      "check",
+      byRun(failure.regressions, failure.ranAs).map(({ id, also }) =>
+        runOf({ id: `Check ${id} is red`, also }, undefined, true),
+      ),
+    ),
+    ...all("unchecked", [
+      ...(failure.uncompared ? [failure.uncompared] : []),
+      ...failure.excused.map(excusedLine),
+      ...failure.unjudged.map(
+        (g) =>
+          `${gapLine(g)} was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met`,
+      ),
+    ]),
+    ...all(
+      "conflict",
+      failure.conflicts.map((c) =>
+        [
+          `${c.ids.join(", ")}: ${c.why} (only a changed spec resolves it)`,
+          ...failure.gaps.filter((g) => disputedBy(g) === c).map(gapSays),
+        ].join(". "),
+      ),
+    ),
+    ...all(
+      "history",
+      failure.history.map(
+        (h) =>
+          `${h.entries}: ${h.problem}. No new commit puts this right, since it is in what is already committed (${h.commits.join(", ")}): it takes a rewrite of the branch's history, which is yours to decide${h.checks.length ? `. Red for this alone: ${h.checks.join(", ")}` : ""}`,
+      ),
+    ),
+  ];
+};
 
 /** What is only told, each in a line for the report. */
 const notes = ({ noted }: VerifyFailure): string[] => [
@@ -3438,13 +3495,7 @@ const judgedSchema = Type.Object({
   red: Type.Array(Type.String()),
   /** The entries that were open, and what else was. */
   judge: Type.Array(Type.String()),
-  open: Type.Array(
-    Type.Object({
-      id: Type.String(),
-      about: Type.String(),
-      what: Type.String(),
-    }),
-  ),
+  open: Type.Array(openFindingSchema),
 });
 type Judged = Static<typeof judgedSchema> & {
   result: Static<typeof finalResultSchema>;
@@ -4314,7 +4365,10 @@ function finalWorkflow(run: FinalRun) {
               open: before.open,
               after,
             }
-          : {}),
+          : // Only when phases were committed with something open.
+            contract.open?.length
+            ? { open: contract.open }
+            : {}),
       };
       // An attempt that was cut off after the worktree was put back, and
       // before that was said: it is the checked one here, by `candidate`.
@@ -4389,12 +4443,14 @@ function finalWorkflow(run: FinalRun) {
         [...requirements, ...direction, ...constraints].map((e) => e.id),
       );
       // A second look is one: what it leaves out stays as it was.
-      if (judge.length && !before)
+      if (judge.length && !before) {
+        const { open: _, ...rest } = context;
         assessment = withRest(
           assessment,
-          await inspected(`${INSPECTION}/rest`, { ...context, judge }),
+          await inspected(`${INSPECTION}/rest`, { ...rest, judge }),
           judge,
         );
+      }
       await runtime.assertCandidate(cwd, candidate);
       if (!results.length)
         throw new Error("Final acceptance returned no evidence");
@@ -4443,6 +4499,8 @@ function finalAttempt(
   if (last === undefined) return attempt(1);
   const identity = ({ spec, intent }: Partial<Contract>) =>
     digest({ spec, intent });
+  const asked = ({ own, open }: Partial<Contract>) =>
+    JSON.stringify([own, open]);
   const file = path.join(attempt(last), "contract.json");
   const frozen = fs.existsSync(file) ? readJson(file, contractSchema) : {};
   const journal = events(attempt(last));
@@ -4477,11 +4535,10 @@ function finalAttempt(
         !(e.data as { key: string }).key.startsWith(INSPECTION)),
   ) ||
     identity(frozen as Partial<Contract>) !== identity(contract) ||
-    // One of the build's decisions is the user's by now. An older Orca's says
-    // of none whose it is, and goes on.
+    // One of the build's decisions is the user's by now, or phases were
+    // committed with something else. An older Orca's says neither, and goes on.
     ((frozen as Partial<Contract>).once &&
-      JSON.stringify((frozen as Partial<Contract>).own) !==
-        JSON.stringify(contract.own)) ||
+      asked(frozen as Partial<Contract>) !== asked(contract)) ||
     outdated()
     ? attempt(last + 1)
     : attempt(last);
@@ -4513,6 +4570,8 @@ function secondLook(
     was.intent !== contract.intent ||
     // An older Orca's has a result for each id.
     was.once !== contract.once ||
+    // What phases were committed with is asked of a whole inspection.
+    JSON.stringify(was.open) !== JSON.stringify(contract.open) ||
     // What was left out went by these.
     JSON.stringify(was.paths) !== JSON.stringify(contract.paths)
   )
@@ -4962,11 +5021,15 @@ export class LoopExecutor {
       options.adHoc !== undefined &&
       (options.until === undefined || options.until === adHocId);
     // The user may have what ended unverified accepted again as it stands: a
-    // check may have been red by chance.
+    // check may have been red by chance, and what a phase was committed with
+    // may be gone.
     const finalPending = () =>
       options.finalOnly ||
       records.verification.pending ||
-      (state === "idle" && records.verification.last?.passed === false);
+      (state === "idle" &&
+        (records.report.deliverable.state === "unverified" ||
+          // One that an older Orca restored, and was cut off before it said so.
+          records.verification.last?.passed === false));
 
     /** The phases the loop set aside whose decision is settled, each as it is retried. */
     function retryable(): Phase[] {
@@ -5683,29 +5746,26 @@ export class LoopExecutor {
         );
         const why = failureLine(failure);
         const noted = notes(failure);
+        const items = openItems(failure);
+        // What phases were committed with stays open until it is said to be gone.
+        const passed = attemptContract(directory).open;
+        const still = passed?.filter((o) => !saidGone(assessment, o.id));
+        const left = still?.map((o) => {
+          const said = assessment.open?.find(
+            ({ id, gone }) => id === o.id && !gone,
+          );
+          return `${leftLine(o)} (${said ? `still there: ${said.evidence}` : "the final inspection did not say whether it is gone"})`;
+        });
         const found: FinalFindings = {
           commit: tip,
-          open: openItems(failure),
-          checks: [
-            ...byRun(failure.regressions, failure.ranAs),
-            ...failure.excused,
-          ].map((r) => r.id),
-          entries: [
-            ...new Set([
-              ...failure.gaps.map((g) => g.id),
-              ...failure.conflicts.flatMap((c) => c.ids),
-              ...failure.history.flatMap((h) => h.ids),
-              ...failure.unjudged.map((g) => g.id),
-            ]),
-          ],
+          open: items.map(([, line]) => line),
+          kinds: items.map(([kind]) => kind),
+          ...(left ? { left } : {}),
           ...(noted.length ? { notes: noted } : {}),
           minor: minorDifferences(assessment, failure),
         };
         if (!why) {
           saveReport(repo, key, { ...loadReport(repo, key), final: found });
-          // Passing restores a deliverable lowered only by what it re-checks.
-          // Before the settlement, after which no start would come back to it.
-          const state = restoreDeliverable(repo, key, tip).deliverable.state;
           settleFinalAcceptance(
             repo,
             key,
@@ -5715,10 +5775,15 @@ export class LoopExecutor {
             notRun,
             intermittent,
           );
+          // Passing restores a deliverable lowered only by what it re-checks, or
+          // by what it found gone. Cut off before that, the next start comes
+          // back to it, since it is unverified.
+          const state = restoreDeliverable(repo, key, tip, left?.length === 0)
+            .deliverable.state;
           conclude("passed");
           return {
             settled: true,
-            reason: `Every phase is done and final acceptance passed${notRun?.length ? `. ${notRunLine(notRun)}` : ""}${intermittent?.length ? `. ${intermittentLine(intermittent)}` : ""}`,
+            reason: `Every phase is done and final acceptance passed${notRun?.length ? `. ${notRunLine(notRun)}` : ""}${intermittent?.length ? `. ${intermittentLine(intermittent)}` : ""}${state === "unverified" ? ". The deliverable stays unverified: what a phase was committed with is not shown to be gone" : ""}`,
             ...(state === "unverified" ? { level: "warning" as const } : {}),
           };
         }
@@ -5809,7 +5874,7 @@ export class LoopExecutor {
             judge: named.filter((id) =>
               [...failure.gaps, ...failure.unjudged].some((g) => g.id === id),
             ),
-            open: openFindings(assessment, named),
+            open: [...(still ?? []), ...openFindings(assessment, named)],
           } satisfies Judged);
           const added = addAdHocPhase(
             repo,
@@ -5822,7 +5887,7 @@ export class LoopExecutor {
           conclude("fix");
           return {
             added,
-            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is has not run yet. /obj start runs it, then final acceptance again`,
+            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} has not run yet. /obj start runs it, then final acceptance again`,
             level: "warning",
           };
         }
@@ -6191,7 +6256,8 @@ export class LoopExecutor {
           withRecords(repo, key, () => {
             let read: ObjectiveRecords | undefined;
             try {
-              read = loadRecords(repo, key);
+              // An acceptance of another commit says nothing of this one.
+              read = atTip(loadRecords(repo, key), tip);
             } catch {
               /* the end itself is what counts */
             }

@@ -472,7 +472,7 @@ export const verificationSchema = Type.Object(
         Type.Object({ id: identifier, gone: Type.Boolean(), evidence: text }),
         {
           description:
-            "Only when the request lists findings that are open (O*): one entry for each. `gone` when you looked and it is there no more, or was never so; `evidence` says what shows it. In doubt it is not gone.",
+            "Only when the request lists findings that are open: one entry for each, by its id there. `gone` when you looked and it is there no more, or was never so; `evidence` says what shows it. In doubt it is not gone.",
         },
       ),
     ),

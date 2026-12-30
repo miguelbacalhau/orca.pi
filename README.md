@@ -685,8 +685,8 @@ An objective's tool calls stay out of the way of the conversation:
   decision whole. What the model does to decide comes under it. A phase that is blocked keeps its
   own line, and your message begins another row.
 - A build's end is said once, by its own notice: how it ended and the title, and what is wrong
-  (`Finished, 2 checks unverified`, why it stopped and what goes on from there). Opened, it has
-  the branch, what is not verified, what was decided (the first ten, the rest in the report) and
+  (`Finished, not verified: 2 defects`, why it stopped and what goes on from there). Opened, it has
+  the branch, what is not verified, by its kind, what was decided (the first ten, the rest in the report) and
   where the report is. The model is told too, without a second row, and its next reply names the
   decisions that change behavior.
 - A row's title names a model only when the call ran an agent: the planner's, a spike's, an
@@ -1006,8 +1006,9 @@ answers with what stands in the way.
     the final acceptance runs again. Orca never concludes from a rebase or a missing commit
     that work was dropped, and a decision it made itself in a build drops none. A dropped phase
     stays dropped if you change the decision later: the work comes back as a new phase. Dropping
-    a phase takes no code out of the branch by itself. A deliverable that is unverified for good,
-    since a phase was committed with something open, stays so when that phase is dropped.
+    a phase takes no code out of the branch by itself. A deliverable that is unverified
+    since a phase was committed with something open stays so when that phase is dropped, until a final
+    acceptance finds that gone.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
 - `/obj stop` stops the running build after its current phase, and says which that is;
   `/obj stop now` stops it at its next checkpoint, and the phase stays active. During final
@@ -1222,7 +1223,7 @@ holds:
 | `ready` | a phase is pending |
 | `landed` | every phase is done and `feature/<slug>` is in the trunk |
 | `verify` | every phase is done and no final acceptance was settled since the last one, or the branch, the spec or a decision changed since: `/obj start` runs it |
-| `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed, or failed and left the deliverable unverified: `/obj start` runs that one again |
+| `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed or failed. Where the deliverable is unverified, `/obj start` runs that acceptance again |
 
 Only one build can hold an objective. Wait for it or use `/obj stop` before planning again.
 
@@ -1414,7 +1415,7 @@ objective's conversation, the model you discussed it with, decides:
 - how a phase goes on that cannot simply go on: one more repair, declining a finding, carrying on with
   a red check for this phase, accepting one that is red at the base too, committing with findings
   open, or setting the phase aside. A red check that is carried and a finding left open make the
-  deliverable unverified;
+  deliverable unverified, until a final acceptance passes and, for a finding, says that it is gone;
 - what the agent that builds asks, from the spec, the decisions and what was said. Where those do not
   say, it takes the smaller scope.
 
@@ -1429,7 +1430,7 @@ account, it leaves out, and says so.
 *Where you read it:* the chat counts each decision as it is made, in the row of the build's finished
 phases (`P1–P5 done · 4 decided`), which has each of them whole when opened (`ctrl+o`); what the agent
 that builds read into the plan by itself is among them. The last message of a build
-starts with what it came to (`Finished`, `Finished, 2 checks unverified`, `Stopped: P3 set aside`), and
+starts with what it came to (`Finished`, `Finished, not verified: 1 defect and 1 red check`, `Stopped: P3 set aside`), and
 opened it has what is not verified and what was decided for you, what changes behavior first. One more
 round of fixes is only counted. The model's reply after a build names the decisions that change
 behavior, in plain words. A decision changes behavior only where the product then does something else
@@ -1523,7 +1524,14 @@ When it fails:
 - For a red check, and for a requirement, design point or constraint that is not met, the build adds a
   fix phase, runs it and verifies again. It adds two at most, and none for what one of its fix phases was for
   already and did not resolve. When you start a build again it may add two more.
-- Then it finishes, and the deliverable is unverified. The report lists all that is open.
+- Then it finishes, and the deliverable is unverified. The report lists all that is open, and the last
+  message, `/obj status` and the `o` view say it too, each by what it is: wrong in the product, a red
+  check, what could not be checked and why, what contradicts itself, and what is wrong in the commits.
+  What holds nothing back is a note.
+- What a phase was committed with, by a decision to commit it anyway, is handed to each final
+  inspection, which says of it whether it is gone. Once all of it is, and the acceptance passes, the
+  deliverable is verified. What the inspection says nothing of stays open, and what is still there gets
+  no fix phase by itself: add a phase for it, or start the build again once you repaired it.
 - A conflict that only another spec resolves gets no fix phase, and neither does a red check of a phase
   that realizes an entry in the conflict. The rest is still repaired first.
 - A commit message that breaks one of your rules is only reported: the deliverable can be verified all the

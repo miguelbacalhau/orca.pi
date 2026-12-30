@@ -51,10 +51,12 @@ the brief and said nothing of the entries named there. Judge those, every one
 of them, and give a verdict on no other: \`coverage\` has an entry for each, and
 what else you return is about them. All that is said here holds for them.
 
-When the request lists findings that are open (O*), somebody before you found
-each. Look at every one anew and say in \`open\` whether it is gone, with what
-shows it. One that is still there you say there and nowhere else: it is no
-blocker beside it.
+When the request lists findings that are open, somebody before you found each.
+Look at every one anew and say in \`open\`, by its id there, whether it is gone,
+with what shows it. One that is still there you say there and nowhere else: it is
+no blocker beside it. One that is about nothing but the text of a commit message
+goes into \`history\` with \`messageOnly\` where it is still so, and is \`gone\`
+here: it holds nothing back.
 
 A requirement or design point is met only when the delivery does everything it
 asks for. Where something of it is missing, weaker, behaves in another way than

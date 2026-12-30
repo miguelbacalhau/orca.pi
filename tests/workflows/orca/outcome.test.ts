@@ -4,6 +4,7 @@ import {
   emptyReport,
   type InstalledPlan,
   type ObjectiveReport,
+  type OpenKind,
   type Verification,
 } from "../../../src/workflows/orca/objective.ts";
 import {
@@ -14,12 +15,15 @@ import {
   decidedLine,
   decidedLines,
   decidedNow,
+  deliveryLines,
+  deliverySays,
   type EndRecords,
   endClosed,
   endMessage,
   endOf,
   endRequest,
   lastBuildOf,
+  passedOver,
   unverified,
 } from "../../../src/workflows/orca/outcome.ts";
 import { decision, installed, phase, SHA } from "./objective-fixture.ts";
@@ -214,9 +218,19 @@ const judged = {
   deliverable: { ...lowered, restorable: true as const },
   final: {
     commit: SHA,
-    open: ["Check lint is red", "R2 unmet: no b.txt"],
-    checks: ["lint", "types"],
-    entries: ["R2"],
+    open: [
+      "R2 unmet: no b.txt",
+      "Check lint is red",
+      "Check ui is red: the machine has no display",
+      "G1 was not judged",
+      "R1, C1: both cannot be",
+      "C2: the message has no footer",
+    ],
+    kinds: [
+      ...["defect", "check", "unchecked", "unchecked", "conflict", "history"],
+    ] as OpenKind[],
+    left: ["P1, a.txt:1: It loses a line (still there: it does)"],
+    notes: ["D1 and D2 say two things"],
     minor: [],
   },
 };
@@ -240,42 +254,100 @@ const finding = (n: number, over: Partial<Line["unresolved"][number]> = {}) =>
   }) as Line["unresolved"][number];
 
 describe("how a build ended", () => {
-  it("counts nothing of a phase that was dropped as unverified", () => {
+  it("counts no red check of a phase that was dropped, and says of what else it left that it was", () => {
     const red = line({
       id: "P2",
       checks: [{ id: "lint", passed: false }],
       unresolved: [finding(1)],
     });
     const report = { deliverable: lowered, phases: [line(), red] };
-    const lines = (second: InstalledPlan["phases"][number]) =>
-      unverified(records([done(1), second], pending, report), false).lines;
-    expect(lines(done(2))).toEqual([
-      "Check lint is red in P2",
-      "P2, a.txt:1: It loses a line",
+    const groups = (second: InstalledPlan["phases"][number]) =>
+      unverified(records([done(1), second], pending, report)).groups;
+    const title = "Left open when a phase was committed";
+    expect(groups(done(2))).toEqual([
+      { title: "Red checks", lines: ["Check lint is red in P2"] },
+      { title, lines: ["P2, a.txt:1: It loses a line"] },
     ]);
-    expect(lines({ ...done(2), dropped: "D5" })).toEqual([
-      "P1 final acceptance failed: lint",
+    expect(groups({ ...done(2), dropped: "D5" })).toEqual([
+      { title, lines: ["P2, a.txt:1: It loses a line (P2 was dropped since)"] },
     ]);
+  });
+  it("goes by the last acceptance as long as nothing changed since, whatever build was stopped after it", () => {
+    const red = line({ checks: [{ id: "lint", passed: false }] });
+    const report = { ...judged, phases: [red] };
+    const count = (phases: InstalledPlan["phases"], verification = failed) =>
+      unverified(records(phases, verification, report)).says;
+    expect(count([done(1)])).toMatch(/^not verified: 1 defect, /);
+    // As it failed and added a fix phase that has not run.
+    const failure = { commit: SHA, failure: "R2 unmet", evidence: "x" };
+    const added = { pending: false, failure };
+    expect(count([done(1), phase(2)], added)).toMatch(/: 1 defect, /);
+    // Also where no phase had lowered the delivery before.
+    const clean = { ...report, deliverable: { state: "verified" as const } };
+    const waits = records([done(1), phase(2)], added, clean);
+    const until = { cause: "until", at: "P1", settled: false } as const;
+    expect(endOf(waits, until).says).toMatch(
+      /^Finished P1, as asked, not verified: 1 defect, /,
+    );
+    expect(deliverySays(waits)).toBe("failed");
+    expect(deliveryLines(waits)[0]).toBe(
+      "Wrong in the product: R2 unmet: no b.txt",
+    );
+    // It judged the spec as it is, whatever one before it had judged.
+    const changed = { ...added, changed: true as const };
+    expect(count([done(1), phase(2)], changed)).toMatch(/: 1 defect, /);
+    for (const now of [
+      count([done(1), phase(2)], { ...added, moved: true }),
+      count([done(1), phase(2)]),
+      count([done(1)], { ...failed, pending: true }),
+    ])
+      expect(now).toBe("not verified: 1 red check");
+  });
+  it("hands on what phases were committed with, by ids of its own, or else why it is unverified", () => {
+    const long = finding(1, { id: "x".repeat(101) });
+    const over = (phases: Line[], deliverable: object = lowered) =>
+      passedOver({
+        report: { ...emptyReport(), deliverable, phases } as never,
+      });
+    const red = { checks: [{ id: "lint", passed: false }] };
+    expect(over([line({ unresolved: [long, finding(2)] })])).toEqual([
+      { id: "P1-1", about: "P1", what: "a.txt:1: It loses a line" },
+      { id: "P1-2", about: "P1", what: "a.txt:2: It loses a line" },
+    ]);
+    // A check that was red runs again in whatever passes.
+    expect(over([line(red)])).toEqual([]);
+    expect(over([line()])).toEqual([
+      { id: "P1", about: "P1", what: "final acceptance failed: lint" },
+    ]);
+    const unresolved = [finding(1)];
+    expect(over([line({ unresolved })], judged.deliverable)).toEqual([]);
+    expect(over([line({ unresolved, commit: undefined })])).toHaveLength(1);
   });
   it.each<[string, EndRecords, BuildEnd["cause"], string?]>([
     ["Finished", records([done(1)], passed), "completed", "P1"],
     [
-      "Finished, 2 checks and 1 point of the spec unverified",
+      "Finished, not verified: 1 defect, 1 red check, 2 things not checked, 1 contradiction, 1 fault in the commits and 1 finding left open, 1 note",
       records([done(1)], failed, judged),
       "unverified",
       "P1",
     ],
-    // One of an earlier version has no ids.
+    // One of an earlier version does not say of what kind each is.
     [
-      "Finished, unverified",
+      "Finished, not verified: 1 thing open",
       records([done(1)], failed, {
         ...judged,
-        final: { commit: SHA, open: ["lint"], minor: [] },
+        final: {
+          commit: SHA,
+          open: ["lint"],
+          checks: ["lint"],
+          entries: [],
+          minor: [],
+        },
       }),
       "unverified",
     ],
     [
-      "Finished, 2 findings left open",
+      "Finished, not verified: 2 findings left open",
       records([done(1)], passed, {
         deliverable: lowered,
         phases: [
@@ -308,7 +380,7 @@ describe("how a build ended", () => {
       "P1",
     ],
     [
-      "Finished P1, as asked, 1 check unverified",
+      "Finished P1, as asked, not verified: 1 red check",
       records([done(1), phase(2)], pending, {
         deliverable: { ...lowered, restorable: true },
         phases: [
@@ -455,11 +527,25 @@ describe("a build's last message", () => {
       ["D1"],
     );
     expect(message(now, "unverified")).toEqual([
-      "Finished, 2 checks and 1 point of the spec unverified · Two files",
+      expect.stringMatching(
+        /^Finished, not verified: 1 defect, .+, 1 note · Two files$/,
+      ),
       "feature/two-files at bbbbbbbbbbbb · built P1 and P2",
-      "Not verified:",
-      "  Check lint is red",
+      "Wrong in the product:",
       "  R2 unmet: no b.txt",
+      "Red checks:",
+      "  Check lint is red",
+      "Could not be checked:",
+      "  Check ui is red: the machine has no display",
+      "  G1 was not judged",
+      "Contradicts itself:",
+      "  R1, C1: both cannot be",
+      "Wrong in the commits:",
+      "  C2: the message has no footer",
+      "Left open when a phase was committed:",
+      "  P1, a.txt:1: It loses a line (still there: it does)",
+      "Noted, and holds nothing back:",
+      "  D1 and D2 say two things",
       "Decided for you: 2, and 1 more round of fixes",
       "  D4 · P1 · changes behavior: Choice 4 · Reason 4",
       "  D2 · P1: Choice 2 · Reason 2",
@@ -518,7 +604,7 @@ describe("a build's last message", () => {
       ["D1"],
     );
     expect(closed(unverified, "unverified")).toEqual([
-      "Finished, 2 checks and 1 point of the spec unverified · Two files",
+      expect.stringMatching(/^Finished, not verified: 1 defect, /),
       "/obj start runs the final acceptance again",
     ]);
     const aside = records(

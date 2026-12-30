@@ -30,7 +30,6 @@ import {
   type ObjectiveState,
   type Phase,
   spikeMark,
-  verdict,
 } from "./objective.ts";
 import {
   askedOf,
@@ -66,7 +65,13 @@ import {
   slugOf,
   unreadableObjective,
 } from "./objective-store.ts";
-import { decidedCount, decidedForYou, listedLines } from "./outcome.ts";
+import {
+  decidedCount,
+  decidedForYou,
+  deliveryLines,
+  deliverySays,
+  listedLines,
+} from "./outcome.ts";
 import { loadedObjective } from "./selection.ts";
 import {
   attemptJournals,
@@ -171,8 +176,10 @@ export interface ObjectiveView {
   ahead?: ObjectiveRecords["ahead"];
   /** What was decided for the user that still stands: how many, and a line each. */
   decided?: { count: string; lines: string[] };
-  /** `verified` (with what a restored one was), or `unverified — P3 (<sha>) <why>`. */
+  /** `verified` (with what a restored one was), or `not verified: 2 defects`. */
   deliverable: string;
+  /** What is open of one that is not verified, a line each. */
+  unverified: string[];
   planned: boolean;
   phases: PhaseRow[];
   open: { id: string; question: string }[];
@@ -724,7 +731,7 @@ function buildView(
   state: ObjectiveState,
   behind?: number,
 ): ObjectiveView {
-  const { objective, plan, report, decisions, lastBuild } = records;
+  const { objective, plan, decisions, lastBuild } = records;
   const decided = decidedForYou(decisions, lastBuild.earlier);
   const count = decidedCount(decided);
   const at = objectiveDir(repo, key);
@@ -785,7 +792,7 @@ function buildView(
     // A verified one never without the checks that did not run for it, nor
     // without those that passed only when run again.
     deliverable: [
-      verdict(report, records.verification, executor?.running),
+      deliverySays(records, executor?.running),
       ...(executor?.running
         ? []
         : [
@@ -793,6 +800,7 @@ function buildView(
             intermittentAt(records.verification) ?? [],
           ].flat()),
     ].join(" · "),
+    unverified: deliveryLines(records, executor?.running),
     planned: plan !== undefined,
     phases,
     open: decisions
@@ -918,6 +926,7 @@ export async function liveDigest(
   return [
     digest,
     `Deliverable: ${deliverable}`,
+    ...shown.unverified.map((line) => `  ${line}`),
     ...(executor ? [`Executor: ${words.join(" · ")}`] : []),
     ...behindLines(records.objective, shown.behind),
     ...overlapLines(shown.overlaps).map(

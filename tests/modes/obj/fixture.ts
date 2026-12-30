@@ -60,6 +60,7 @@ export const objectiveView = (
   worktree: "/r/orca-two-files",
   overlaps: [],
   deliverable: "verified",
+  unverified: [],
   planned: true,
   phases: [
     {

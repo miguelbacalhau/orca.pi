@@ -34,6 +34,8 @@ import {
   decidedForYou,
   decidedLines,
   decidedNotes,
+  deliverySays,
+  finalGroups,
   type LastBuild,
   phaseOf,
 } from "./outcome.ts";
@@ -450,7 +452,9 @@ export function renderReport(
   const word = verdict(report, verification);
   // A saved document cannot follow the branch: it names the commit it speaks of.
   const named = judged !== undefined && ["verified", "failed"].includes(word);
-  const deliverable = named ? `${word} on ${short(judged)}` : word;
+  const deliverable = named
+    ? `${word} on ${short(judged)}`
+    : deliverySays({ plan, report, verification });
   // And wherever that verdict is still said, as while a phase added since
   // has not begun.
   const intermittent =
@@ -525,11 +529,13 @@ export function renderReport(
         ]
       : []),
     ...outputLinks(verification?.outputs),
-    ...(report.final?.open.length
+    ...(report.final && finalGroups(report.final).length
       ? [
           section(
             `Open at final acceptance on ${short(report.final.commit)}`,
-            list(report.final.open),
+            finalGroups(report.final)
+              .map(({ title, lines }) => `${title}:\n\n${list(lines)}`)
+              .join("\n\n"),
           ),
         ]
       : []),

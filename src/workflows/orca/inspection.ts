@@ -46,7 +46,7 @@ export interface InspectionContext {
 /** A finding that stays open until an inspection says that it is gone. */
 export interface OpenFinding {
   id: string;
-  /** The entry it is about, or `outcome`. */
+  /** The entry it is about, `outcome`, or the phase that was committed with it. */
   about: string;
   what: string;
 }

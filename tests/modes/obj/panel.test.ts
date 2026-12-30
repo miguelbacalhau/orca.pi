@@ -415,12 +415,13 @@ describe("objective screens", () => {
           running: false,
           agents: [agent().id],
         },
-        deliverable: "unverified — P2 (bbbbbbbbbbbb) committed anyway",
+        deliverable: "not verified: 1 red check",
+        unverified: ["Red checks: Check lint is red in P2"],
       }),
     );
     expect(interrupted).toContain("│ build interrupted");
-    expect(interrupted).toContain(
-      "deliverable unverified — P2 (bbbbbbbbbbbb) committed anyway",
+    expect(interrupted).toMatch(
+      /│ deliverable not verified: 1 red check +│\n│ {3}Red checks: Check lint is red in P2/,
     );
     // A recording that says running is stale once nobody runs the executor.
     expect(interrupted).toContain("◌ stale");

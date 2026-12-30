@@ -41,6 +41,7 @@ import {
   stateOf,
   unreadableObjective,
 } from "./objective-store.ts";
+import { deliveryLines, deliverySays } from "./outcome.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -418,7 +419,8 @@ export async function objectiveDigest(
     state,
     digest: [
       digest,
-      `Deliverable: ${word}${again && !digest.includes(again) ? ` · ${again}` : ""}`,
+      `Deliverable: ${deliverySays(records)}${again && !digest.includes(again) ? ` · ${again}` : ""}`,
+      ...deliveryLines(records).map((line) => `  ${line}`),
       ...behindLines(
         records.objective,
         await behindBase(exec, repo, records.objective, state),

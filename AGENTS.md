@@ -768,7 +768,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   phase's commit, and take the base a failure is proven against from `currentBase`, once per attempt.
 - `outcome.ts` (pure) is the one place that says how a build ended (`endOf`) and that orders, counts and
   words what it decided (`decidedForYou`, `decidedLine`). The last message, the report, the digest, the
-  `o` view and the hub's news take both from it. The end is worked out from the records, not from the
+  `o` view and the hub's news take both from it, and what is open of an unverified delivery, by its kind
+  (`unverified`, `finalGroups`, `deliverySays`, `deliveryLines`). `finalChoice`'s side says the kind of
+  each (`openItems`, `kinds` in the report): never tell one by its text. The end is worked out from the records, not from the
   reason's prose, once, as the build ends, and is in `executor-stopped` (`ended`). `own.about` says what
   a decision passes over, for the order; none of Orca's own is left out without being counted.
   `own.refused` is a commit anyway that git refused, written with the refusal. `own.commit`,
@@ -801,6 +803,15 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `messageOnly`, with the linter that is red for it alone, and a conflict whose ids are all the
   build's own decisions (`own` in the contract). `final` in the report is of the last acceptance that failed or passed, at its
   `commit`, also where a fix phase follows: only `final-acceptance` says that one is settled.
+- What a phase was committed with anyway (`passedOver`) lowers the deliverable until a final inspection
+  says that it is gone. It is worked out from the report, never stored: each finding by an id that stays
+  (`P1-1`). A contract freezes them (`open`), the inspector is handed them, and one that it says nothing
+  of, or says two things of, stays open (`left` in the report). A phase that was dropped since is asked
+  about too: its code may still be there. Only a pass with none left restores the
+  deliverable (`restoreDeliverable`'s `gone`; a fault in a commit message alone is a note and counts as
+  gone), once it is settled: cut off in between, the next start comes
+  back to it, since `/obj start` accepts anew whatever is unverified. No fix phase is for one. A red check that was passed over is
+  in none of this: it ran again in whatever passes. An attempt without `open` clears nothing.
 - A final check with `paths` is left out of an acceptance only by `unchangedChecks` (`loop.ts`), on
   equal digests of `checkInputs` (`core/provision`), which throws wherever it is not sure: whatever
   is no positive answer runs the check, and an abort is an abort. It decides once per attempt

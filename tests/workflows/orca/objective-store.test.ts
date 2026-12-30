@@ -691,7 +691,14 @@ describe("objective storage", () => {
       why: "committed anyway",
     });
     expect(read(r, "report.md")).toContain(
-      "Deliverable `feature/two-files`: unverified — P1 (bbbbbbb) committed anyway",
+      "Deliverable `feature/two-files`: not verified: 1 finding left open",
+    );
+    // It goes up by one way alone: found gone in what a phase passed over.
+    expect(restoreDeliverable(r, KEY, SHA).deliverable.state).toBe(
+      "unverified",
+    );
+    expect(restoreDeliverable(r, KEY, SHA, true).deliverable.state).toBe(
+      "verified",
     );
   });
   it("restores a deliverable lowered only by what final acceptance checks again", () => {
@@ -719,17 +726,14 @@ describe("objective storage", () => {
     expect(read(r, "report.md")).toContain(
       "Deliverable `feature/two-files`: pending",
     );
-    // A permanent reason on top of a restorable one stays for good.
+    // Another reason takes the place of a restorable one.
     saveReport(r, KEY, { ...loadReport(r, KEY), deliverable: carried });
-    saveReport(r, KEY, {
-      ...loadReport(r, KEY),
-      deliverable: {
-        state: "unverified",
-        phase: "P2",
-        why: "committed anyway",
-      },
-    });
-    const { restorable: _restorable, ...permanent } = carried;
+    const permanent = {
+      state: "unverified" as const,
+      phase: "P2",
+      why: "committed anyway",
+    };
+    saveReport(r, KEY, { ...loadReport(r, KEY), deliverable: permanent });
     expect(restoreDeliverable(r, KEY, tip).deliverable).toEqual(permanent);
   });
   it("adds baseline entries, numbered and never reused, journaled and rendered", () => {

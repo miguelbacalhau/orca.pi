@@ -1,7 +1,10 @@
+import { wordsCapped } from "../../core/layout/api.ts";
 import { blockingFinding, phaseReview } from "./contracts.ts";
 import {
   type Decision,
+  deliverableLine,
   type Ended,
+  type FinalFindings,
   type InstalledPlan,
   intermittentAt,
   intermittentOf,
@@ -10,7 +13,10 @@ import {
   notRunAt,
   notRunOf,
   type ObjectiveReport,
+  type OpenKind,
+  type ReportPhase,
   type Verification,
+  verdict,
 } from "./objective.ts";
 
 /**
@@ -222,68 +228,175 @@ const byBuild = ({ decisions, lastBuild: { earlier } }: EndRecords) =>
     decidedForYou(decisions.filter((d) => earlier.includes(d.id) === before)),
   );
 
-/** What nobody can take for verified: how much of it, and each thing in a line. */
+/** Things of one kind that are open, each in a line, under what they are. */
+export interface OpenGroup {
+  title: string;
+  lines: string[];
+}
+/** The heading of each kind, in the order they are told, and how many of it are counted. */
+const KINDS: Record<OpenKind, [title: string, count: (n: number) => string]> = {
+  defect: ["Wrong in the product", (n) => counted(n, "defect")],
+  check: ["Red checks", (n) => counted(n, "red check")],
+  unchecked: [
+    "Could not be checked",
+    (n) => `${counted(n, "thing")} not checked`,
+  ],
+  conflict: ["Contradicts itself", (n) => counted(n, "contradiction")],
+  history: [
+    "Wrong in the commits",
+    (n) => counted(n, "fault in the commits", "faults in the commits"),
+  ],
+};
+const LEFT = "Left open when a phase was committed";
+type Kinded = readonly (readonly [OpenKind, string])[];
+const ofKind = (open: Kinded) =>
+  (Object.keys(KINDS) as OpenKind[]).flatMap((kind) => {
+    const lines = open.flatMap(([k, line]) => (k === kind ? [flat(line)] : []));
+    const [title, count] = KINDS[kind];
+    return lines.length ? [{ title, lines, count: count(lines.length) }] : [];
+  });
+const group = (title: string, lines: readonly string[] = []): OpenGroup[] =>
+  lines.length ? [{ title, lines: lines.map(flat) }] : [];
+/** What the final acceptance of `final` left open, by its kind. A record of an older Orca has none. */
+export const finalGroups = (final: FinalFindings): OpenGroup[] => [
+  ...(final.kinds
+    ? ofKind(
+        final.kinds.map((kind, n) => [kind, final.open[n] ?? ""] as const),
+      ).map(({ title, lines }) => ({ title, lines }))
+    : group("Not verified", final.open)),
+  ...group(LEFT, final.left),
+];
+
+/** The phases of the delivery: what is only set aside is not in it, nor what was dropped. */
+const delivered = ({ plan, report }: Pick<EndRecords, "plan" | "report">) =>
+  report.phases.filter((p) => p.commit && !isDropped(plan, p.id));
+const isDropped = (plan: EndRecords["plan"], phase: string): boolean =>
+  plan?.phases.some((p) => p.id === phase && p.dropped) ?? false;
+const redOf = (phases: readonly ReportPhase[]) =>
+  phases.flatMap((p) =>
+    p.checks.flatMap(({ id, passed, known }) =>
+      passed || known ? [] : [{ id, phase: p.id }],
+    ),
+  );
+/**
+ * What phases were committed with anyway, which a pass does not clear by itself:
+ * each blocking finding, by an id that stays, or, where there is none and no red
+ * check either, why the deliverable was lowered. Empty where only red checks were
+ * passed over: those ran again in whatever passes. What a phase that was dropped
+ * left counts too, since its code may still be there.
+ */
+export function passedOver({
+  plan,
+  report: { deliverable, phases },
+}: Pick<EndRecords, "plan" | "report">): Array<{
+  id: string;
+  about: string;
+  what: string;
+}> {
+  if (deliverable.state !== "unverified" || deliverable.restorable) return [];
+  const committed = phases.filter((p) => p.commit);
+  const said = (phase: string, what: string) => ({
+    about: phase,
+    what: `${what}${isDropped(plan, phase) ? ` (${phase} was dropped since)` : ""}`,
+  });
+  const findings = committed.flatMap((p) =>
+    phaseReview({ findings: p.unresolved })
+      .findings.filter(blockingFinding)
+      .map((f, n) => ({
+        id: `${p.id}-${n + 1}`,
+        ...said(p.id, `${f.location}: ${f.rationale}`),
+      })),
+  );
+  if (findings.length || redOf(committed).length) return findings;
+  const { phase, why } = deliverable;
+  return [{ id: phase, ...said(phase, why) }];
+}
+/** One of those in a line. */
+export const leftLine = ({ about, what }: { about: string; what: string }) =>
+  `${about}, ${what}`;
+
+/** What nobody can take for verified: how much of it by its kind, and each thing in a line. */
 export function unverified(
   records: Pick<EndRecords, "plan" | "report" | "verification">,
-  finished: boolean,
 ): {
   says?: string;
-  lines: string[];
+  groups: OpenGroup[];
 } {
-  const { report, verification } = records;
+  const { plan, report, verification } = records;
   const { deliverable, final } = report;
-  // What is only set aside is not in the delivery, nor what was dropped.
-  const dropped = (records.plan?.phases ?? []).filter((p) => p.dropped);
-  const phases = report.phases.filter(
-    (p) => p.commit && !dropped.some(({ id }) => id === p.id),
-  );
-  if (deliverable.state !== "unverified") return { lines: [] };
-  // A final acceptance runs every check again, so the last word is its own.
-  const judged = finished && verification.last?.passed === false;
-  const red = finished
-    ? []
-    : phases.flatMap((p) =>
-        p.checks.flatMap(({ id, passed, known }) =>
-          passed || known ? [] : [{ id, phase: p.id }],
-        ),
-      );
-  const checks = judged
-    ? (final?.checks ?? [])
-    : [...new Set(red.map(({ id }) => id))];
-  const entries = judged ? (final?.entries ?? []) : [];
-  // What only the user can clear stays open whatever passes.
-  const findings = deliverable.restorable
-    ? []
-    : phases.flatMap((p) =>
-        phaseReview({ findings: p.unresolved })
-          .findings.filter(blockingFinding)
-          .map((f) => `${p.id}, ${f.location}: ${f.rationale}`),
-      );
+  const { failure, moved, pending } = verification;
+  const failed = failure !== undefined && !moved;
+  const lowered = deliverable.state === "unverified";
+  if (!lowered && !failed) return { groups: [] };
+  // A final acceptance runs every check again, so the last word is its own as
+  // long as nothing changed since, also when another was begun and stopped, or
+  // while the fix phase that it led to has not run.
+  const settled = !pending && plan?.phases.every((p) => p.state === "done");
+  const last = failed
+    ? { passed: false }
+    : settled
+      ? verification.last
+      : undefined;
+  const judged = last?.passed === false ? final : undefined;
+  const open: Kinded = judged
+    ? (judged.kinds ?? []).map((kind, n) => [kind, judged.open[n] ?? ""])
+    : last
+      ? []
+      : redOf(delivered(records)).map(({ id, phase }) => [
+          "check",
+          `Check ${id} is red in ${phase}`,
+        ]);
+  const known = ofKind(open);
+  const left =
+    (last && final?.left) ?? passedOver(records).map((one) => leftLine(one));
+  const old = judged && !judged.kinds ? judged.open.length : 0;
   const counts = [
-    ...(checks.length ? [counted(checks.length, "check")] : []),
-    ...(entries.length
-      ? [counted(entries.length, "point of the spec", "points of the spec")]
-      : []),
+    ...(old ? [`${counted(old, "thing")} open`] : []),
+    ...known.map(({ count }) => count),
+    ...(left.length ? [`${counted(left.length, "finding")} left open`] : []),
   ];
-  const parts = [
-    ...(counts.length ? [`${listed(counts)} unverified`] : []),
-    ...(findings.length
-      ? [`${counted(findings.length, "finding")} left open`]
-      : []),
+  const groups = [
+    ...(judged && !judged.kinds
+      ? group("Not verified", judged.open)
+      : known.map(({ title, lines }) => ({ title, lines }))),
+    ...group(LEFT, left),
   ];
-  const lines = [
-    ...(judged ? (final?.open ?? []) : []),
-    ...red.map(({ id, phase }) => `Check ${id} is red in ${phase}`),
-    ...findings,
-  ];
+  // Of which commit that was: the branch may have moved since.
+  const reason = lowered
+    ? [
+        `${deliverable.phase}${deliverable.commit ? ` (${deliverable.commit.slice(0, 7)})` : ""} ${deliverable.why}`,
+      ]
+    : [];
   return {
-    says: parts.join(", ") || "unverified",
-    lines: (lines.length
-      ? lines
-      : [`${deliverable.phase} ${deliverable.why}`]
-    ).map(flat),
+    says: `not verified${counts.length ? `: ${listed(counts)}` : ""}`,
+    groups: groups.length ? groups : group("Not verified", reason),
   };
 }
+type Delivery = Pick<EndRecords, "plan" | "report"> & {
+  verification?: Verification;
+};
+/** What `unverified` says where `verdict` has no other word for the delivery. */
+function asItStands(
+  { plan, report, verification = { pending: true } }: Delivery,
+  running: boolean,
+): ReturnType<typeof unverified> {
+  const word = verdict(report, verification, running);
+  const now = unverified({ plan, report, verification });
+  if (word === deliverableLine(report.deliverable)) return now;
+  return { says: word, groups: word === "failed" ? now.groups : [] };
+}
+/** The delivery for a status: as `verdict` has it, and of an unverified one what is open, by its kind. */
+export const deliverySays = (records: Delivery, running = false): string =>
+  asItStands(records, running).says ??
+  verdict(records.report, records.verification, running);
+/** Each thing that is open of an unverified one, with its kind, for a screen: the first few. */
+export const deliveryLines = (records: Delivery, running = false): string[] =>
+  some(
+    asItStands(records, running).groups.flatMap(({ title, lines }) =>
+      lines.map((line) => wordsCapped(`${title}: ${line}`, PART)),
+    ),
+    OPEN,
+  );
 
 /** How a build ended. The first words say whether it finished. */
 export function endOf(records: EndRecords, end: BuildEnd): Ended {
@@ -292,7 +405,7 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
   const state = phases.find((p) => p.id === at)?.state;
   const aside = phases.flatMap((p) => (p.state === "blocked" ? [p.id] : []));
   const finished = isFinished(end);
-  const { says } = unverified(records, finished);
+  const { says } = unverified(records);
   const where = phases.every((p) => p.state === "done")
     ? " in the final acceptance"
     : state === "active"
@@ -324,12 +437,14 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
   const intermittent = finished
     ? intermittentOf(records.verification).length
     : 0;
+  const noted = finished ? (records.report.final?.notes?.length ?? 0) : 0;
   const all = [
     ...rest,
     ...(notRun ? [`${counted(notRun, "check")} not run`] : []),
     ...(intermittent
       ? [`${counted(intermittent, "check")} passed only when run again`]
       : []),
+    ...(noted ? [counted(noted, "note")] : []),
   ];
   return {
     says: `${first}${all.length ? `${first === "Stopped" ? ": " : ", "}${all.join(", ")}` : ""}`,
@@ -343,7 +458,7 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
   };
 }
 
-/** The most that a build's last message lists of what is open, and of what was decided. */
+/** The most that a build's last message lists of each kind that is open, and of what was decided. */
 const OPEN = 5;
 const LISTED = 10;
 /** The longest part of a line there. */
@@ -372,9 +487,8 @@ export function endMessage(
   const left = (records.plan?.phases ?? []).filter((p) => p.state !== "done");
   const waiting = left.filter((p) => p.state !== "blocked").map((p) => p.id);
   const finished = isFinished(end);
-  const open = unverified(records, finished).lines.map((line) =>
-    clip(line, PART),
-  );
+  const { groups } = unverified(records);
+  const notes = finished ? records.report.final?.notes : undefined;
   const [decided, before] = byBuild(records);
   const told = decidedCount(before);
   const [one] = [decided, before].flatMap((d) => [...d.listed, ...d.routine]);
@@ -390,9 +504,15 @@ export function endMessage(
     `${ended.says} · ${title}`,
     `${branch}${tip ? ` at ${tip.slice(0, 12)}` : ""}${done.length ? ` · built ${listed(done)}` : ""}${waiting.length ? ` · still to build: ${waiting.join(", ")}` : ""}`,
     ...(explains ? [reason] : []),
-    ...(open.length
-      ? ["Not verified:", ...some(open, OPEN).map((line) => `  ${line}`)]
-      : []),
+    ...[...groups, ...group("Noted, and holds nothing back", notes)].flatMap(
+      ({ title, lines }) => [
+        `${title}:`,
+        ...some(
+          lines.map((line) => wordsCapped(line, PART)),
+          OPEN,
+        ).map((line) => `  ${line}`),
+      ],
+    ),
     ...(notRun ? [clip(notRun)] : []),
     // Whole: the first line has the count, and this is where each is named.
     ...(intermittent ? [intermittent] : []),
@@ -402,10 +522,10 @@ export function endMessage(
       ? [
           `To change one, write here what you want instead, such as "${one.id}: …". Why each was decided, and what else could be, is in ${report}`,
         ]
-      : open.length
+      : groups.length || notes?.length
         ? [`All of it is in ${report}`]
         : []),
-    ...(finished && records.verification.last?.passed === false
+    ...(finished && records.report.deliverable.state === "unverified"
       ? ["/obj start runs the final acceptance again"]
       : []),
   ].join("\n");
@@ -437,7 +557,9 @@ export function endClosed(
   const [first = ""] = message.split("\n");
   const aside = (records.plan?.phases ?? []).some((p) => p.state === "blocked");
   const count = told ? undefined : decidedCount(byBuild(records)[0]);
-  const verified = records.verification.last?.passed === true;
+  const verified =
+    records.verification.last?.passed === true &&
+    records.report.deliverable.state === "verified";
   return [
     // The model is told no more than that it finished: it has the report.
     verified && first.startsWith("Finished · ")
@@ -445,7 +567,7 @@ export function endClosed(
       : first,
     // As `endMessage` says it: where it finished what it was to, the first line says all.
     ...(first.startsWith("Stopped") || aside ? [reason] : []),
-    ...(isFinished(end) && records.verification.last?.passed === false
+    ...(isFinished(end) && records.report.deliverable.state === "unverified"
       ? ["/obj start runs the final acceptance again"]
       : []),
     ...(count ? [`Decided for you: ${count}`] : []),

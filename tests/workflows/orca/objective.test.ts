@@ -260,19 +260,19 @@ describe("report", () => {
       phase: "P3",
       why: "committed anyway",
     };
-    // The first reason stays; a permanent one after it ends restoring.
+    // The first reason stays, but where a permanent one comes after it.
     expect(degrade(carried, { ...carried, phase: "P3" })).toEqual(carried);
-    expect(degrade(carried, permanent)).toEqual({
-      state: "unverified",
-      phase: "P2",
-      why: "check lint red",
-    });
+    expect(degrade(carried, permanent)).toEqual(permanent);
     expect(degrade(permanent, carried)).toEqual(permanent);
     expect(restore(carried, tip)).toEqual({
       state: "verified",
       restored: { phase: "P2", why: "check lint red", by: tip },
     });
     expect(restore(permanent, tip)).toBe(permanent);
+    expect(restore(permanent, tip, true)).toEqual({
+      state: "verified",
+      restored: { phase: "P3", why: "committed anyway", by: tip },
+    });
     expect(deliverableLine(restore(carried, tip))).toBe(
       "verified (was unverified — P2 check lint red; restored by final acceptance on ccccccc)",
     );

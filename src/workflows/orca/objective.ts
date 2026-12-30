@@ -907,7 +907,8 @@ export const deliverableSchema = Type.Union([
       /**
        * Every reason so far is one final acceptance checks again: a check
        * accepted red for a phase, or a failed final acceptance. Absent once
-       * any reason is permanent (a commit anyway), and in older records.
+       * any reason is another (a commit anyway), which only an inspection
+       * that finds it gone clears, and in older records.
        */
       restorable: Type.Optional(Type.Literal(true)),
     },
@@ -954,13 +955,32 @@ export type FollowUp = Static<typeof followUpSchema>;
  * is open, and the entries of the spec that are met in another way than their
  * words say, with why nothing is lost.
  */
+/**
+ * Of what kind a thing is that a final acceptance left open: wrong in the
+ * product, a red check, what nobody could check, a contradiction, or a fault in
+ * the commits that are there.
+ */
+const openKindSchema = Type.Union([
+  Type.Literal("defect"),
+  Type.Literal("check"),
+  Type.Literal("unchecked"),
+  Type.Literal("conflict"),
+  Type.Literal("history"),
+]);
+export type OpenKind = Static<typeof openKindSchema>;
 export const finalFindingsSchema = Type.Object(
   {
     commit: sha,
     open: strings,
-    /** What that is about, by id: the red checks, and the entries of the spec. */
+    /** Of what kind each of `open` is, in its order. Absent in older records, which have `checks` and `entries` for it. */
+    kinds: Type.Optional(Type.Array(openKindSchema)),
     checks: Type.Optional(strings),
     entries: Type.Optional(strings),
+    /**
+     * What phases were committed with anyway and is open still, as this
+     * acceptance found it (`passedOver`). Absent when there was none to ask for.
+     */
+    left: Type.Optional(strings),
     /** What holds nothing back and is told all the same: faults in commit messages, and decisions of the build's own that contradict each other. */
     notes: Type.Optional(strings),
     minor: Type.Array(
@@ -1099,25 +1119,29 @@ export function emptyReport(): ObjectiveReport {
   };
 }
 /**
- * The deliverable state goes down and keeps its first unverification; a
- * later reason that is not restorable makes it permanent. Only `restore`
- * brings it back.
+ * The deliverable state goes down and keeps its first reason, but that one
+ * which is not restorable takes the place of one that is. Only `restore` brings
+ * it back.
  */
 export function degrade(
   deliverable: Deliverable,
   next: Deliverable,
 ): Deliverable {
   if (deliverable.state !== "unverified") return next;
-  if (next.state !== "unverified" || next.restorable) return deliverable;
-  const { restorable: _restorable, ...permanent } = deliverable;
-  return permanent;
+  if (next.state !== "unverified") return deliverable;
+  return deliverable.restorable && !next.restorable ? next : deliverable;
 }
 /**
  * The deliverable after final acceptance passed on `tip`: verified again
- * when every reason it was unverified for is one that acceptance re-checks.
+ * when every reason it was unverified for is one that acceptance re-checks, or
+ * when it found all that phases were committed with anyway `gone`.
  */
-export function restore(deliverable: Deliverable, tip: string): Deliverable {
-  if (deliverable.state !== "unverified" || !deliverable.restorable)
+export function restore(
+  deliverable: Deliverable,
+  tip: string,
+  gone = false,
+): Deliverable {
+  if (deliverable.state !== "unverified" || !(deliverable.restorable || gone))
     return deliverable;
   const { state: _state, restorable: _restorable, ...was } = deliverable;
   return { state: "verified", restored: { ...was, by: tip } };

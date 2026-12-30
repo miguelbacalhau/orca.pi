@@ -398,7 +398,7 @@ function sideRows(
       : [executorRow(shown.executor, theme)]),
     ...aheadRows(objective, theme, width),
     ...endedRows(objective, theme),
-    ...(shown.planned ? [deliverableRow(objective, theme)] : []),
+    ...(shown.planned ? deliverableRows(objective, theme) : []),
     "",
     branchCell(objective, theme),
     ...(shown.behind ? [theme.fg("warning", `${shown.behind} behind`)] : []),
@@ -442,8 +442,11 @@ function tokensRow(
   const { total, unreported } = runTotal(spent, view);
   return `${theme.fg("muted", "tokens")} ${formatUsage(total)}${unreported ? theme.fg("muted", ` · ${unreported === 1 ? "1 agent has" : `${unreported} agents have`} not said`) : ""}`;
 }
-const deliverableRow = ({ view }: ObjectivePanel, theme: Theme): string =>
-  `${theme.fg("muted", "deliverable")} ${theme.fg(view.deliverable.startsWith("verified") ? "success" : "warning", line(view.deliverable))}`;
+/** The delivery, and a row for each thing that is open of it. */
+const deliverableRows = ({ view }: ObjectivePanel, theme: Theme): string[] => [
+  `${theme.fg("muted", "deliverable")} ${theme.fg(view.deliverable.startsWith("verified") ? "success" : "warning", line(view.deliverable))}`,
+  ...view.unverified.map((text) => `  ${line(text)}`),
+];
 const executorRow = (
   { label, running }: NonNullable<ObjectivePanel["view"]["executor"]>,
   theme: Theme,
@@ -985,7 +988,7 @@ function renderStatus(
     const rows = [
       ...branchRows(read, inner, theme),
       tokensRow(read, view, theme),
-      ...(planned ? [deliverableRow(read, theme)] : []),
+      ...(planned ? deliverableRows(read, theme).slice(0, 1) : []),
     ];
     parts.push({ rows, least: rows.length, cut: around(rows, 0) });
     // It is not said twice, where the reply has the room to say all of it.
