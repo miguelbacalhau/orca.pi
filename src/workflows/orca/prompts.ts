@@ -136,6 +136,13 @@ export interface SpikeFakes {
   spike: string;
   faked: string[];
 }
+/**
+ * Whether `diff` deletes a file. git writes this line at the start of a line
+ * of its own, where a file's content always has a sign before it.
+ */
+export function hasDeleted(diff: string): boolean {
+  return /^deleted file mode /m.test(diff);
+}
 /** The context an item review is composed from; it is journaled as the step input. */
 export interface ReviewContext {
   spec: Spec;
@@ -540,6 +547,11 @@ export function phaseReviewPrompt(
       "## Subject",
       `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item)} Read surrounding code as you need; judge this diff and its tests.`,
       context.diff.trim() ? fenced(context.diff, "diff") : "The diff is empty.",
+      ...(hasDeleted(context.diff)
+        ? [
+            `A file the change deletes is named in the diff without its content. Where a judgement rests on what it held, read it in the parent commit: \`git show ${context.parent}:<file>\`.`,
+          ]
+        : []),
     ].join("\n\n"),
     ...(message
       ? [

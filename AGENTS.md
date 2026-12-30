@@ -662,6 +662,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   brief. A turn that did not complete, whatever cut it off, is asked for again, with its whole prompt
   unless its session still holds that, and to continue the partial work (`checkPartial`): no half
   change goes to checks or review. Reviews and every other stage stay one-shot.
+  A review's diff names a deleted file without its content (`--irreversible-delete`), since a
+  prompt that fills the model's window leaves no room to answer; such a review has a step name of
+  its own (`deleted-by-name`), so an attempt that asked for it in the older way goes on.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
   What a finished attempt of an earlier generation left for the user is still read: `lastAside`

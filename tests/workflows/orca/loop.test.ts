@@ -4103,6 +4103,95 @@ describe("LoopExecutor", () => {
     ).toEqual(["D\tREADME.md", "A\ta.txt"]);
   });
 
+  describe("a phase that deletes a file", () => {
+    /** Its implementer writes a.txt and deletes README.md; its reviewer may fail. */
+    const deleting = (failing = () => false) =>
+      scripted({
+        hook: (request) => {
+          if (request.stage === "code-review" && failing())
+            throw new Error("no answer");
+          if (request.stage !== "implement") return undefined;
+          const cwd = String(request.options.cwd);
+          fs.writeFileSync(path.join(cwd, "a.txt"), "P1\n");
+          fs.rmSync(path.join(cwd, "README.md"));
+          return {
+            message: "feat: Create a",
+            summary: "Wrote it",
+            status: "done",
+            questions: [],
+            declines: [],
+            readings: [],
+          };
+        },
+      });
+
+    it("shows its reviewer the file's name, never its content", async () => {
+      const { agent, calls } = deleting();
+      const s = await setup(agent);
+      const base = git(s.worktree, "rev-parse", "HEAD");
+      const held = git(s.worktree, "show", "HEAD:README.md");
+      expect(held).not.toBe("");
+      await run(s, { until: "P1" });
+      const [{ prompt }] = calls("code-review", "P1");
+      expect(prompt).toContain(
+        "diff --git a/README.md b/README.md\ndeleted file",
+      );
+      for (const line of held.split("\n").filter(Boolean))
+        expect(prompt).not.toContain(`\n-${line}`);
+      expect(prompt).toContain(`git show ${base}:<file>`);
+      // What the change writes is still there in full.
+      expect(prompt).toContain("\n+P1");
+    });
+
+    it("goes on where an older Orca asked for its review with the whole content", async () => {
+      let failing = true;
+      const { agent, calls } = deleting(() => failing);
+      const s = await setup(agent);
+      expect((await run(s, { until: "P1" })).outcome.reason).toContain(
+        "no answer",
+      );
+      // The journal as that Orca left it: another step name, another diff.
+      const attempt = latestAttempt(s.repo, s.key, "P1") ?? "";
+      const journals = fs
+        .readdirSync(path.join(attempt, "workflow"), {
+          recursive: true,
+          encoding: "utf8",
+        })
+        .filter((file) => file.endsWith(".jsonl"))
+        .map((file) => path.join(attempt, "workflow", file));
+      let asked = 0;
+      for (const file of journals) {
+        const older = fs
+          .readFileSync(file, "utf8")
+          .split("\n")
+          .map((line) =>
+            line
+              ? JSON.stringify(
+                  JSON.parse(line, (name, value) => {
+                    if (name !== "diff" || typeof value !== "string")
+                      return typeof value === "string"
+                        ? value.replace("/deleted-by-name/", "/")
+                        : value;
+                    asked++;
+                    return `${value}\n-# all that README.md held`;
+                  }),
+                )
+              : line,
+          );
+        fs.writeFileSync(file, older.join("\n"));
+      }
+      expect(asked).toBeGreaterThan(0);
+
+      failing = false;
+      const { outcome } = await run(s, { resume: true, until: "P1" });
+      expect(outcome.done).toEqual(["P1"]);
+      expect(calls("implement", "P1")).toHaveLength(1);
+      expect(calls("code-review", "P1").at(-1)?.prompt).not.toContain(
+        "all that README.md held",
+      );
+    });
+  });
+
   it("waits for a decision no longer than the build, asks anew what has none, and tells and records each once", async () => {
     const { agent, calls } = scripted({
       review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),

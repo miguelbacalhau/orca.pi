@@ -31,6 +31,7 @@ import {
   agentCheck,
   type CheckResult,
   type FindingsTurn,
+  hasDeleted,
   phaseRepairPrompt,
   phaseReviewPrompt,
   type RepairContext,
@@ -1049,9 +1050,14 @@ export async function reviewAndCommit<T extends TSchema>(
     const prior = reviews.findLast((r) => r.round === round - 1);
     const unchanged =
       prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes;
+    // A deleted file goes by its name alone: its lines say nothing of what the
+    // change makes, and enough of them leave the reviewer no room to answer.
     const diff = recorded
       ? ""
-      : await runtime.git.run(["diff", "--cached", "--no-color", parent], cwd);
+      : await runtime.git.run(
+          ["diff", "--cached", "--no-color", "--irreversible-delete", parent],
+          cwd,
+        );
     // The rulings' declines stay in the journaled context's `declines`, as
     // they always were; the prompt alone tells them apart, as settled.
     const settled = settledNow();
@@ -1125,7 +1131,12 @@ export async function reviewAndCommit<T extends TSchema>(
         what: `Round ${round} of ${key} asks for a review of the tree the round before reviewed (${snapshot.tree.slice(0, 12)}): what was done in between changed nothing`,
         where: `attempt ${runtime.manifest.id}, ${key}/review/round-${round}`,
       });
-    const reviewStep = `${key}/review/round-${round}`;
+    // A name of its own where the diff leaves out what a deleted file held:
+    // an attempt whose review was asked with all of it, and never answered,
+    // goes on, since a step replays only with its input.
+    const reviewStep = hasDeleted(diff)
+      ? `${key}/deleted-by-name/review/round-${round}`
+      : `${key}/review/round-${round}`;
     const ask = () =>
       runtime.stage(
         "code-review",
