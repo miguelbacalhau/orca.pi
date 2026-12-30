@@ -44,6 +44,9 @@ Never move the branch or alter a ref: no commit, amend, rebase, merge, reset,
 stash, or checkout of another branch or commit. Never ask for one either, and
 no answer allows it: the build ends when its branch moves.
 Do not change files outside that scope. Do not stage arbitrary leftovers.
+Delete what you made for a trial by its literal path, in a command that does
+nothing else. One whose path comes from a variable, a loop or another command
+may be refused, and with it all else that the command was to do.
 
 This session stays open for the phase and takes two kinds of turn. An
 implement turn asks you to build the phase, or to go on building it with the

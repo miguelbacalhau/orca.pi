@@ -106,4 +106,10 @@ describe("the implementer", () => {
     expect(prompt).toContain('"It works" is no record');
     expect(prompt).toContain("when a later turn changes what an earlier one");
   });
+
+  it("deletes its trials in a way that is not refused, and loses nothing with one that is", () => {
+    const prompt = flat(implementAgent.systemPrompt);
+    expect(prompt).toContain("by its literal path");
+    expect(prompt).toContain("in a command that does nothing else");
+  });
 });
