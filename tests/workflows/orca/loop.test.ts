@@ -56,6 +56,7 @@ import {
   untilRefusal,
   verifyFailure,
   waitingFor,
+  withoutUnread,
   withRest,
 } from "../../../src/workflows/orca/loop.ts";
 import {
@@ -891,6 +892,30 @@ describe("what a final acceptance found", () => {
     expect(failed(whole).gaps).toEqual([]);
     // It excuses no check that the first one did not.
     expect(failed(whole, ["A1"]).history.flatMap((h) => h.checks)).toEqual([]);
+  });
+  it("takes nothing that was said of an entry whose text was lost", () => {
+    const said = covered(all, {
+      history: [trailer(["C1"], "a1"), trailer(["C1", "R1"], "b2")],
+      blockers: [{ briefId: "C1", problem: "x", by: "reading" }],
+      differences: [difference("C1")],
+      conflicts: [{ ids: ["C1", "D1"], why: "x" }],
+    });
+    const lost = {
+      ...said,
+      coverage: said.coverage.map((c) =>
+        c.briefId === "C1" ? { ...c, met: false, unread: true } : c,
+      ),
+    };
+    const { C1: _, ...read } = all;
+    expect(withoutUnread(lost)).toEqual(
+      covered(read, { history: [trailer(["R1"], "b2")] }),
+    );
+    // A check that is red for such a fault is in no fix phase all the same.
+    const linted = { ...trailer(["C1"], "a1"), checks: ["A2"] };
+    expect(
+      choose(failed(withoutUnread({ ...lost, history: [linted] }), ["A2"])),
+    ).toMatchObject({ option: "unverified" });
+    expect(withoutUnread(said)).toEqual(said);
   });
   it("takes whatever else was judged and is not met for a gap", () => {
     const failure = failed(covered({ ...all, D2: false, D1: true }));
@@ -2499,31 +2524,18 @@ describe("LoopExecutor", () => {
     ).toHaveLength(2);
     // Final acceptance: phase and final checks, the plan's, then verify.
     expect(calls("verify")).toHaveLength(1);
-    const verify = JSON.parse(calls("verify")[0].prompt);
-    expect(verify.brief.requirements.map((r: { id: string }) => r.id)).toEqual([
-      "R1",
-      "R2",
-    ]);
-    // The design reaches the verifier under its own id, in the brief and
-    // in the spec that cites it: D1 is the decision, never a design point.
-    expect(verify.brief.direction).toEqual([
-      { id: "G7", text: "Own name: Each file names itself" },
-    ]);
-    expect(verify.context.spec.binding.direction[0]).toEqual({
-      briefIds: ["G7"],
-      text: "Own name: Each file names itself",
-    });
+    const [{ prompt: inspected }] = calls("verify");
+    expect(inspected).toContain("### R1\n\nDeliver a.txt\n\n### R2\n");
+    // The design reaches the verifier under its own id, once.
+    expect(inspected.split("Each file names itself")).toHaveLength(2);
+    expect(inspected).toContain("### G7\n\nOwn name: Each file names itself\n");
     // The verifier sees which phase was bound to which design point.
+    expect(inspected).toMatch(/^- P1 .* \(.*G7\)$/m);
+    expect(inspected).not.toMatch(/^- P2 .*G7/m);
     expect(
-      verify.context.spec.items.map((i: { design: { id: string }[] }) =>
-        i.design.map((g) => g.id),
+      contextOf(calls("verify")[0]).checks.map(
+        (c: { id: string; ok: boolean }) => [c.id, c.ok],
       ),
-    ).toEqual([["G7"], []]);
-    expect(
-      verify.context.checks.map((c: { id: string; ok: boolean }) => [
-        c.id,
-        c.ok,
-      ]),
     ).toEqual([
       ["lint", true],
       ["e2e", true],
@@ -2532,11 +2544,7 @@ describe("LoopExecutor", () => {
       ["final", true],
     ]);
     // The verifier judges against the decisions the phases were built under.
-    expect(
-      verify.context.spec.binding.direction.map(
-        (d: { briefIds: string[] }) => d.briefIds[0],
-      ),
-    ).toContain("D1");
+    expect(inspected).toContain("- D1: Which line ending? → LF");
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
     expect(
       fs.readFileSync(
@@ -2695,7 +2703,7 @@ describe("LoopExecutor", () => {
     });
   });
 
-  it("sends the verifier long check output cut, and the same prompt again when resumed", async () => {
+  it("sends the verifier the output of a check as a file, and the same prompt again when resumed", async () => {
     const { s, calls } = await interruptedVerification({
       e2e: "yes 'passed a case' | head -n 80000; echo $RANDOM$RANDOM",
     });
@@ -2705,20 +2713,21 @@ describe("LoopExecutor", () => {
     );
     const [first, second] = calls("verify").map((request) => request.prompt);
     expect(second).toBe(first);
-    expect(first.length).toBeLessThan(50_000);
-    const { context } = JSON.parse(first);
-    expect(context.outputCut).toContain("The output of e2e was too long");
-    expect(
-      context.checks.find((c: { id: string }) => c.id === "e2e"),
-    ).toMatchObject({
-      ok: true,
-      detail: expect.stringMatching(/\[… \d+ characters left out …\]/),
-    });
-    // What the stage is journaled with holds all of it.
-    const whole = contextOf(calls("verify")[1]).checks.find(
+    expect(first.length).toBeLessThan(5000);
+    // All of it is where the prompt says, outside the worktree.
+    const [, request] = /^They are in (\S+), outside the worktree\./m.exec(
+      first,
+    ) ?? ["", ""];
+    expect(path.relative(s.worktree, request)).toMatch(/^\.\./);
+    const [file] = fs
+      .readdirSync(path.join(request, "checks"))
+      .filter((name) => name.endsWith("-e2e.txt"));
+    const printed = fs.readFileSync(path.join(request, "checks", file), "utf8");
+    const { detail } = contextOf(calls("verify")[1]).checks.find(
       (c: { id: string }) => c.id === "e2e",
     );
-    expect(whole.detail.length).toBeGreaterThan(1024 * 1024);
+    expect(detail.length).toBeGreaterThan(1024 * 1024);
+    expect(printed).toContain(detail);
   });
 
   it("gives the inspector a shell and no tool that edits, and what each phase's implementer said last", async () => {
@@ -2757,7 +2766,7 @@ describe("LoopExecutor", () => {
       expect(review.options.tools).toEqual(verify.options.tools);
       expect(review.options.web).toBeUndefined();
     }
-    const { reports, base, commit, ran } = JSON.parse(verify.prompt).context;
+    const { reports, base, commit, ran } = contextOf(verify);
     // What ran is named by its line, the repository's own checks too.
     expect(ran).toContainEqual({ id: "e2e", line: "bash -c true" });
     expect(ran.map((c: { id: string }) => c.id)).toEqual(
@@ -2775,21 +2784,21 @@ describe("LoopExecutor", () => {
         { turn: "repair/round-1", reported: "Repaired" },
       ],
     });
-    // Never cut without a word: what is left out is named with where it is.
-    const [, { turns, ...second }] = reports;
-    expect(second).toEqual({ phase: "P2", title: s.state("P2")?.title });
-    const [{ turn, reported, cut }] = turns;
-    expect(turn).toBe("implement");
-    expect(reported.length).toBeLessThanOrEqual(8000);
-    expect(long.startsWith(reported.slice(0, -1))).toBe(true);
-    const [, file] =
-      /^Cut after 8000 of \d+ characters\. The whole of it is the `summary` in (.+)$/.exec(
-        cut,
-      ) ?? [];
-    expect(JSON.parse(fs.readFileSync(file, "utf8")).summary).toBe(long);
+    // None is cut: they are files, one for each phase, and not in the prompt.
+    expect(reports[1]).toEqual({
+      phase: "P2",
+      title: s.state("P2")?.title,
+      turns: [{ turn: "implement", reported: long.trim() }],
+    });
+    expect(verify.prompt).not.toContain("Ran the product.");
+    const [, request] =
+      /^They are in (\S+), outside/m.exec(verify.prompt) ?? [];
+    expect(
+      fs.readFileSync(path.join(String(request), "reports/P2.md"), "utf8"),
+    ).toContain(long.trim());
   });
 
-  it("reads a phase's reports off its last attempt that has a turn, each turn once, the long ones cut evenly", async () => {
+  it("reads a phase's reports off its last attempt that has a turn, each turn once and whole", async () => {
     const s = await setup(scripted().agent);
     const plan = s.plan() as InstalledPlan;
     const [p1] = plan.phases;
@@ -2839,51 +2848,60 @@ describe("LoopExecutor", () => {
     expect(reports[1].turns).toEqual([
       { turn: "implement", reported: "first" },
     ]);
-    const [first, second] = reports[0].turns;
-    expect(first).toEqual({ turn: "implement", reported: "short" });
-    expect(second.turn).toBe("repair/round-1");
-    expect(second.reported.length).toBeLessThanOrEqual(7995);
-    expect(second.reported.length).toBeGreaterThan(7900);
-    expect(second.cut).toMatch(/^Cut after 7995 of 19999 characters\./);
+    expect(reports[0].turns).toEqual([
+      { turn: "implement", reported: "short" },
+      { turn: "repair/round-1", reported: "word ".repeat(4000).trim() },
+    ]);
   });
 
-  it("leaves behind an acceptance that the verifier of an Orca from before the inspection had begun", async () => {
-    const { s, calls } = await interruptedVerification();
-    // As that Orca journaled it: its one verifier step, with another input,
-    // and no reports.
-    const [attempt] = fs.readdirSync(
-      path.join(loopDir(s.repo, s.key), "final"),
-    );
-    const directory = path.join(loopDir(s.repo, s.key), "final", attempt);
-    const older = (file: string) => {
-      const text = fs.readFileSync(file, "utf8");
-      if (!text.includes("final/inspection")) return [];
-      fs.writeFileSync(
-        file,
-        text
-          .split("\n")
-          .filter((line) => !line.includes('"final-reports"'))
-          .join("\n")
-          .replaceAll("final/inspection", "final/assessment")
-          .replaceAll('"reports":', '"earlier":'),
-      );
-      return [path.basename(file)];
+  describe("an acceptance that an older Orca began", () => {
+    /** The attempt of an interrupted acceptance, its verifier's step renamed as that Orca had it. */
+    const older = (s: Setup) => {
+      const final = path.join(loopDir(s.repo, s.key), "final");
+      const directory = path.join(final, fs.readdirSync(final)[0]);
+      for (const name of fs
+        .readdirSync(directory, { recursive: true })
+        .map(String)
+        .filter((name) => name.endsWith(".jsonl"))) {
+        const file = path.join(directory, name);
+        fs.writeFileSync(
+          file,
+          fs
+            .readFileSync(file, "utf8")
+            .replaceAll("final/verdict", "final/inspection")
+            .replaceAll('"builder-reports"', '"final-reports"'),
+        );
+      }
+      return directory;
     };
-    const rewritten = fs
-      .readdirSync(directory, { recursive: true })
-      .map(String)
-      .filter((name) => name.endsWith(".jsonl"))
-      .flatMap((name) => older(path.join(directory, name)));
-    expect(rewritten).toContain("checkpoints.jsonl");
-    expect(rewritten).toContain("events.jsonl");
-    const { outcome } = await run(s);
-    expect(outcome.reason).toBe(
-      "Every phase is done and final acceptance passed",
-    );
-    // Nothing of it is gone on from: its step had another input.
-    expect(fs.readdirSync(path.dirname(directory))).toHaveLength(2);
-    expect(calls("verify")).toHaveLength(2);
-    expect(contextOf(calls("verify")[1]).reports).toHaveLength(2);
+    const passed = "Every phase is done and final acceptance passed";
+
+    it("goes on with what its checks said, and asks its own inspector", async () => {
+      const { s, calls } = await interruptedVerification();
+      const directory = older(s);
+      expect((await run(s)).outcome.reason).toBe(passed);
+      expect(fs.readdirSync(path.dirname(directory))).toHaveLength(1);
+      expect(
+        events(directory).filter(
+          (e) =>
+            e.type === "final-ran" &&
+            (e.data as { result: { id: string } }).result.id === "e2e",
+        ),
+      ).toHaveLength(1);
+      expect(contextOf(calls("verify")[1]).reports).toHaveLength(2);
+    });
+
+    it("is left behind once its verifier answered", async () => {
+      const { s, calls } = await interruptedVerification();
+      const directory = older(s);
+      event(directory, "stage-completed", {
+        key: "final/inspection",
+        digest: "d",
+      });
+      expect((await run(s)).outcome.reason).toBe(passed);
+      expect(fs.readdirSync(path.dirname(directory))).toHaveLength(2);
+      expect(calls("verify")).toHaveLength(2);
+    });
   });
 
   describe("a reviewer that tried something in the worktree", () => {
@@ -3279,7 +3297,7 @@ describe("LoopExecutor", () => {
           "final",
           attempt,
           "verification",
-          "final-inspection.json",
+          "final-verdict.json",
         ),
         "utf8",
       ),
@@ -3317,16 +3335,74 @@ describe("LoopExecutor", () => {
       const s = await setup(agent);
       expect((await run(s)).outcome.reason).toBe(passed);
       expect(calls("verify")).toHaveLength(2);
-      const [first, rest] = calls("verify").map((r) => JSON.parse(r.prompt));
-      const { judge, ...same } = rest.context;
+      const [first, rest] = calls("verify");
+      const { judge, ...same } = contextOf(rest);
       expect(judge).toEqual(["R2", "G7", "C1"]);
-      expect(same).toEqual(first.context);
-      expect(rest.brief).toEqual(first.brief);
-      expect(inspections(s)).toEqual([
-        "final/inspection",
-        "final/inspection/rest",
-      ]);
+      expect(same).toEqual(contextOf(first));
+      const asked = /\n\n`judge`: .* nothing of R2, G7, C1\. .*\n/;
+      expect(rest.prompt).toMatch(asked);
+      expect(rest.prompt.replace(asked, "\n")).toBe(first.prompt);
+      expect(inspections(s)).toEqual(["final/verdict", "final/verdict/rest"]);
       expect(s.state("P3")).toBeUndefined();
+    });
+
+    it("asks again for one it could not read, whatever it says of it, and calls it not judged when nobody could", async () => {
+      const unread = (id: string) => ({
+        briefId: id,
+        met: false,
+        evidence: "the text is gone",
+        by: "reading",
+        unread: true,
+      });
+      const { agent, calls } = scripted({
+        hook: (request, context) =>
+          request.stage === "verify"
+            ? {
+                coverage: context.judge
+                  ? [
+                      unread("C1"),
+                      {
+                        ...unread("G7"),
+                        met: true,
+                        evidence: "saw it",
+                        unread: false,
+                      },
+                    ]
+                  : [
+                      ...["R1", "R2"].map((id) => ({
+                        ...unread(id),
+                        met: true,
+                        unread: false,
+                      })),
+                      unread("G7"),
+                      unread("C1"),
+                    ],
+                differences: [],
+                conflicts: [],
+                history: [],
+                blockers: context.judge
+                  ? []
+                  : [
+                      {
+                        briefId: "G7",
+                        problem: "only a summary of the request is there",
+                        by: "reading",
+                      },
+                    ],
+              }
+            : undefined,
+      });
+      const s = await setup(agent);
+      await run(s);
+      expect(calls("verify").map((r) => contextOf(r).judge)).toEqual([
+        undefined,
+        ["G7", "C1"],
+      ]);
+      // No gap, and no fix phase.
+      expect(s.state("P3")).toBeUndefined();
+      expect(loadReport(s.repo, s.key).final?.open).toEqual([
+        "C1 (Write nothing outside a.txt and b.txt) was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met",
+      ]);
     });
 
     it("counts what the second one found, in a constraint too, and drops what it says of others", async () => {
@@ -3384,8 +3460,8 @@ describe("LoopExecutor", () => {
       expect(report.final).toMatchObject({
         entries: ["R2", "G7"],
         open: [
-          "R2 (Deliver b.txt) was not judged: the verifier left it out, also when it was asked for it again, so nobody can say whether it is met",
-          "G7 Own name was not judged: the verifier left it out, also when it was asked for it again, so nobody can say whether it is met",
+          "R2 (Deliver b.txt) was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met",
+          "G7 Own name was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met",
         ],
       });
       // The next start verifies again, as after any unverified end.
@@ -3469,7 +3545,7 @@ describe("LoopExecutor", () => {
       );
       await run(s);
       const heard = calls("verify").map(
-        (r) => JSON.parse(r.prompt).provisioning,
+        (r) => /^Provisioning: .*$/m.exec(r.prompt)?.[0],
       );
       expect(heard).toHaveLength(2);
       expect(heard[0]).toMatch(/^Provisioning: FAILED \(rc 3\)/);
@@ -3530,13 +3606,13 @@ describe("LoopExecutor", () => {
       const asked = calls("verify").map((r) => contextOf(r).judge);
       expect(asked).toEqual([undefined, ["G7"], ["G7"], ["G7"]]);
       expect(inspections(s)).toEqual([
-        "final/inspection",
-        "final/inspection/rest/again",
+        "final/verdict",
+        "final/verdict/rest/again",
       ]);
       expect(
         events(attempts(s)[0]).find((e) => e.type === "inspection-restored")
           ?.data,
-      ).toMatchObject({ step: "final/inspection/rest" });
+      ).toMatchObject({ step: "final/verdict/rest" });
       expect(
         s.notices().filter((text) => text.includes("the final inspection")),
       ).toHaveLength(1);
@@ -3560,7 +3636,7 @@ describe("LoopExecutor", () => {
         /^Final acceptance stopped: manual recovery required: verify: candidate changed \(left\.txt\)/,
       );
       expect(calls("verify")).toHaveLength(3);
-      expect(inspections(s)).toEqual(["final/inspection/again"]);
+      expect(inspections(s)).toEqual(["final/verdict/again"]);
     });
 
     it("waits out an outage of the second one, and asks it again", async () => {
@@ -7564,9 +7640,7 @@ describe("LoopExecutor", () => {
     // The second acceptance runs the fix phase's commands once, as the originals.
     expect(calls("verify")).toHaveLength(2);
     expect(
-      JSON.parse(calls("verify")[1].prompt).context.checks.map(
-        (c: { id: string }) => c.id,
-      ),
+      contextOf(calls("verify")[1]).checks.map((c: { id: string }) => c.id),
     ).toEqual(["lint", "e2e", "A1", "A2", "final"]);
     expect(
       fs.readFileSync(path.join(objectiveDir(s.repo, s.key), "phases.md"), {
@@ -9494,7 +9568,7 @@ describe("final checks that say what they read", () => {
     };
   };
   const verified = (calls: (stage: string) => StageScriptRequest[]) =>
-    JSON.parse(calls("verify").at(-1)?.prompt ?? "{}").context as {
+    contextOf(calls("verify").at(-1) as StageScriptRequest) as {
       checks: { id: string }[];
       notRun?: { id: string; why: string }[];
     };

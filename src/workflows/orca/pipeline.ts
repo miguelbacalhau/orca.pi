@@ -1146,21 +1146,19 @@ export async function reviewAndCommit<T extends TSchema>(
           ...(faked.length ? { faked: [...faked] } : {}),
         } satisfies ReviewContext,
         reviewSchema,
-        {
-          compose: (context) =>
-            phaseReviewPrompt(
-              context,
-              settled,
-              [...waived.values()],
-              answersNow(),
-              [...raised.keys()],
-              {
-                text: message,
-                sameTree:
-                  unchanged && !prior.unreviewed && prior.message !== message,
-              },
-            ),
-        },
+        (context) =>
+          phaseReviewPrompt(
+            context,
+            settled,
+            [...waived.values()],
+            answersNow(),
+            [...raised.keys()],
+            {
+              text: message,
+              sameTree:
+                unchanged && !prior.unreviewed && prior.message !== message,
+            },
+          ),
       );
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.

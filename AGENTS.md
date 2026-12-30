@@ -848,27 +848,37 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   delivery, and no `edit` or `write`. That it changes nothing, in the repository or in a
   tracker, and leaves nothing running is its prompt's rule (`agents/verify.ts`). Orca ends what
   its shells left running, as every agent's, and nothing else that runs there: the worktree is
-  the objective's, where the session's own Pi and the user work. It is handed what the implementer of each done
+  the objective's, where the session's own Pi and the user work. Its request is made by `inspection.ts`, pure, from the step's journaled
+  input: the prompt has the brief first, each entry once and whole, the decisions and what each
+  check came to, and must stay short, since a harness that runs out of context summarizes away
+  the very entries that are judged (seen from about 165,000 characters on; the largest real one
+  has 73,000). So whatever grows with the phases, the reports or the output is a file in the
+  attempt's `request/`, whole, which the prompt's index names: never put such a thing into the
+  prompt, and never cut one there without the file that has all of it. `brief.md` among them is
+  for an inspector that lost the text. It is handed what the implementer of each done
   phase said (`builderReports`: the `summary` of every turn completed under `plans/` of the
-  last of the phase's attempts that has any, the phases by when their last turn ended, bounded, and never cut without `cut` naming the
-  file that has all of it), read once per attempt and journaled (`final-reports`), so a resume
-  hands it the same. Its step is `final/inspection`, never `final/assessment`, the step of an
-  Orca whose verifier only read: an attempt in which that one began is left behind
-  (`finalAttempt`), with whatever was decided on what it found. Change what the step is handed,
+  last of the phase's attempts that has any, the phases by when their last turn ended), read once
+  per attempt and journaled (`builder-reports`), so a resume
+  hands it the same. Its step is `INSPECTION`, `final/verdict`, and no name that an older Orca's
+  had: an attempt with one of those goes on, and is left behind only once that verifier had
+  answered (`finalAttempt`), with whatever was decided on what it found. Change what the step is handed,
   or `verificationSchema`, only with a new step name or a generation. The step completes only
   when the inspector left the worktree on the branch and as it was checked (`untouched` in
   `Runtime.agentStep`), so no answer of one that changed it is ever replayed. A worktree it
   left otherwise (`InspectorChanged`) is put back once per attempt (`restoreChecked`): all of
   it goes to a ref first (`saveWork`), `inspection-restored` says so, and only then are files
   moved (`moveWork`) and the chat and the report told (`tellRestored`, again as an attempt goes on
-  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/inspection/again`, with
+  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/verdict/again`, with
   its own attempts. `step` in that event says whose inspector it was, so a resume replays the
   other step under the name it had. Never when the branch or its tip moved, or what is there is more than plain
   work in files since the inspection began (`plainWork` before anything is saved, `keptWhole`
   before anything is moved: add a doubt there), and the second time the build ends as before. A resume with the worktree
   changed is refused before any of this (`worktreeStop`). It gives a verdict on every
-  requirement, design point and constraint: what `coverage` lacks (`leftOut`) is asked for once, in
-  a step of its own (`final/inspection/rest`, by the same way, `inspected`, and so under every rule
+  requirement, design point and constraint. One that it marks `unread`, since it has the text no more
+  and could not read it again, is no verdict, whatever its `met` says, and what else it says of that
+  entry does not count (`withoutUnread`): only the answer's own field says so, never its prose nor
+  the harness's word that it compacted. What `coverage` lacks (`leftOut`) is asked for once, in
+  a step of its own (`final/verdict/rest`, by the same way, `inspected`, and so under every rule
   here), with the same request and the ids in `judge`. `withRest` takes from that answer only what
   is about those. Ask no third time. `by` in the assessment says what was
   found by trying (`Gap.tried`, said in the report's open items).

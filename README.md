@@ -1490,7 +1490,7 @@ verifier inspects the result against the objective, its design points and decisi
   Orca ends what its commands left in the background, and compares the worktree afterwards.
   When the verifier changed it, Orca puts the checked version back and inspects once more: what
   a verifier said of a worktree it had changed is never taken, and the assessment that counts
-  is then `final-inspection-again.json` (`final-inspection-rest-again.json` for the entries that
+  is then `final-verdict-again.json` (`final-verdict-rest-again.json` for the entries that
   were asked for once more). What is taken out, your own
   edits of that moment included, is kept on a ref under `refs/orca/<key>/`. A line in the chat and
   the objective's report name the files and say that they may be yours, how to see them and how to
@@ -1501,13 +1501,17 @@ verifier inspects the result against the objective, its design points and decisi
   converted line ends), a `.gitignore` changed or a changed file is older than the inspection,
   something is staged, a merge or a rebase is under way, or a file is marked to be assumed
   unchanged or skipped.
-- It gives a verdict on every requirement, design point and constraint. A long inspection may lose
-  part of the spec on the way, so Orca compares: what the answer says nothing of is asked for once
+- Its request begins with the spec, each entry once and whole, then the decisions and what each check
+  came to. What is long is in files beside it, `loop/final/<attempt>/request/`: the phases with
+  their acceptance, the plan, what the implementers reported and all that the checks printed.
+- It gives a verdict on every requirement, design point and constraint. A long inspection may still lose
+  part of the spec on the way. It reads the spec again in a file then, or says that it could not, which
+  counts as no verdict and never as a failure. What it gave no verdict on is asked for once
   more, of a verifier that begins anew with the same request and judges those entries alone. What
   the first one judged stands.
 - The stored assessment says of each verdict whether it came from reading or from running the
-  product (`by` in `loop/final/<attempt>/verification/final-inspection.json`, and in
-  `final-inspection-rest.json` for what was asked for once more), and the report
+  product (`by` in `loop/final/<attempt>/verification/final-verdict.json`, and in
+  `final-verdict-rest.json` for what was asked for once more), and the report
   marks what is open and was found by running it.
 
 When it fails:
@@ -1522,7 +1526,7 @@ When it fails:
   fix phase either: no new commit changes one that is there, and Orca rewrites none. Neither does a
   check that is red for that alone, such as a commit linter. The report says
   what is wrong and in which commits. Whether to rewrite the branch's history is yours to decide.
-- An entry that both inspections left out is reported as not judged. The deliverable is then
+- An entry that both inspections gave no verdict on is reported as not judged. The deliverable is then
   unverified, and no fix phase is added for it, since there is nothing in it to repair. `/obj start`
   verifies again.
 - What is met in another way than the spec's words say, with nothing lost, or differs in wording,
@@ -1706,9 +1710,9 @@ does nothing of the kind.
   invalid answer and every failure Orca does not recognize count as attempts at once.
 
 Reopening the objective alone grants nothing. Finish interrupted attempts from an older
-contract with the build that created them before upgrading. A final acceptance in which the
-verifier of an Orca from before the inspection had begun is not gone on from: it runs again
-from the start.
+contract with the build that created them before upgrading. A final acceptance whose
+verifier an older Orca had asked in another way goes on with what its checks said, and asks
+again. Where that verifier had already answered, the acceptance runs again from the start.
 
 Records are never migrated. An objective whose records are of another record version than
 this build reads is refused by name, whatever you ask of it: start it again with

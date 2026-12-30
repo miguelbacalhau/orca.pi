@@ -179,18 +179,12 @@ const payloadSchemas: Record<string, TSchema> = {
   // What the implementer of each done phase said, turn by turn, as a final
   // acceptance hands it to its inspector: read once per attempt, before the
   // inspection.
-  "final-reports": Type.Object({
+  "builder-reports": Type.Object({
     reports: Type.Array(
       Type.Object({
         phase: string,
         title: string,
-        turns: Type.Array(
-          Type.Object({
-            turn: string,
-            reported: string,
-            cut: Type.Optional(string),
-          }),
-        ),
+        turns: Type.Array(Type.Object({ turn: string, reported: string })),
       }),
     ),
   }),

@@ -15,6 +15,12 @@ describe("the verify agent", () => {
     expect(prompt).toContain("do not run those again");
   });
 
+  it("never fails an entry whose text it lost, and has the file to read it in again", () => {
+    expect(prompt).toContain("read `brief.md` again");
+    expect(prompt).toContain("Only when that fails too is an entry `unread`");
+    expect(prompt).toContain("never return a blocker or a conflict for that");
+  });
+
   it("is told to try what the builder did not, and that nothing to run fails nothing", () => {
     expect(prompt).toContain("Then try to break the delivery");
     expect(prompt).toContain("that no report covers");

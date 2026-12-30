@@ -58,7 +58,6 @@ import {
   SERVED_MS,
 } from "./outage.ts";
 import {
-  agentContext,
   type ComparedRun,
   comparisonPrompt,
   excerpt,
@@ -138,17 +137,6 @@ export function frozenRow(manifest: Manifest, stage: Stage): StageConfig {
     );
   return row;
 }
-/**
- * How a stage's prompt is made, stated at every call. A JSON prompt is the
- * agent view of the context, with the run's brief (the objective, as
- * `objectiveBrief` frozen it) only when `brief` says so: verification
- * judges the delivery against it, and every other stage reads the spec
- * alone. A composed prompt is what `compose` writes from the context, and
- * never carries the brief. `mutating` grants the write tools.
- */
-export type StagePrompt<C> =
-  | { brief: boolean; mutating?: boolean }
-  | { compose: (context: C) => string; mutating?: boolean };
 /**
  * The worktree was as it was checked when a reviewer or the final inspector
  * got it, and is not now that it is gone: the one `ManualRecovery` that a
@@ -642,11 +630,11 @@ export class Runtime {
     };
   }
   /**
-   * Runs a stage agent as a journaled step whose input is `context`, with
-   * the prompt `prompt` describes. Only the context is journaled, so a
-   * composed prompt must be a pure function of it and of what the journal
-   * already holds for good (a loop's rulings, which a review's prompt marks
-   * as settled), and the brief is the manifest's, which never changes.
+   * Runs a stage agent that judges, and has no tool that edits, as a journaled
+   * step whose input is `context`, with the prompt `compose` writes from it.
+   * Only the context is journaled, so that must be a pure function of it and
+   * of what the attempt holds for good: its manifest, and in the journal a
+   * loop's rulings, which a review's prompt marks as settled.
    */
   async stage<T extends TSchema, C = unknown>(
     stage: Exclude<Stage, "spec">,
@@ -654,9 +642,8 @@ export class Runtime {
     cwd: string,
     context: C,
     schema: T,
-    prompt: StagePrompt<C>,
+    compose: (context: C) => string,
   ): Promise<Static<T>> {
-    const mutating = prompt.mutating ?? false;
     const row = frozenRow(this.manifest, stage);
     return this.agentStep(
       stage,
@@ -665,32 +652,19 @@ export class Runtime {
       cwd,
       context,
       schema,
-      mutating,
-      ({ provisioning, continuing }) =>
+      false,
+      ({ provisioning }) =>
         this.agent({
           stage,
           // The reviewer may note what looks wrong with the way it is run.
           schema: stage === "code-review" ? withHealthNotes(schema) : schema,
-          prompt:
-            "compose" in prompt
-              ? [
-                  prompt.compose(context),
-                  provisioning,
-                  continuing ? CONTINUE_PARTIAL : undefined,
-                ]
-                  .filter((part) => part !== undefined)
-                  .join("\n\n")
-              : JSON.stringify({
-                  ...(prompt.brief
-                    ? { brief: this.manifest.brief.content }
-                    : {}),
-                  context: agentContext(context),
-                  ...(provisioning ? { provisioning } : {}),
-                }),
+          prompt: [compose(context), provisioning]
+            .filter((part) => part !== undefined)
+            .join("\n\n"),
           context,
           options: {
             prompt: "",
-            ...this.spawnOptions(row, cwd, key.split("/")[0] ?? key, mutating),
+            ...this.spawnOptions(row, cwd, key.split("/")[0] ?? key, false),
           },
         }),
     );

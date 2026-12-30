@@ -23,7 +23,7 @@ import {
   redAtBase,
   wholeOutput,
 } from "../../../src/workflows/orca/prompts.ts";
-import { command, content, contract, options } from "./fixture.ts";
+import { command, content, contract } from "./fixture.ts";
 
 const finding: Finding = {
   id: "F1",
@@ -141,83 +141,18 @@ describe("agent view of the contract", () => {
   it("reduces JSON stage contexts to what agents need", () => {
     const spec = contract();
     const view = agentContext({
-      options: options(),
       spec,
       item: spec.items[1],
       feedback: "",
     }) as Record<string, unknown>;
     const text = JSON.stringify(view);
     expect(text).not.toContain("integrationChecks");
-    expect(text).not.toContain("environmentPolicy");
-    expect(text).not.toContain("repairRounds");
-    expect(view.options).toBeUndefined();
-    expect(view.projectChecks).toEqual([
-      { id: "project", run: "git diff --check" },
-    ]);
     expect(view.feedback).toBe("");
     // Said once, beside the contract it describes.
     expect(view.contractView).toBe(contractViewNote);
     expect(text.split(contractViewNote)).toHaveLength(2);
     expect(agentContext({ instruction: "probe" })).toEqual({
       instruction: "probe",
-    });
-  });
-  it("cuts the output of a context's checks, says whose, and leaves the context as it is", () => {
-    const long = `${"passed a case\n".repeat(60_000)}✕ saves a draft\n${"passed a case\n".repeat(60_000)}`;
-    const checks = [
-      { id: "quiet", ok: true, detail: "1 passed\n" },
-      { id: "loud", ok: true, detail: long },
-      ...["red-1", "red-2", "red-3", "red-4"].map((id) => ({
-        ...{ id, ok: false, detail: long },
-      })),
-    ];
-    const context = { checks, commit: "sha" };
-    const before = structuredClone(context);
-    const view = agentContext(context) as {
-      outputCut: string;
-      checks: typeof checks;
-    };
-    expect(context).toEqual(before);
-    // A resumed stage composes the prompt again from the same context.
-    expect(agentContext(before)).toEqual(view);
-    expect(view.checks.map(({ id, ok }) => ({ id, ok }))).toEqual(
-      checks.map(({ id, ok }) => ({ id, ok })),
-    );
-    expect(view.checks[0]).toEqual(checks[0]);
-    expect(view.checks[1].detail.length).toBeLessThanOrEqual(2000);
-    const red = view.checks.slice(2);
-    for (const check of red) {
-      expect(check.detail).toContain("\n✕ saves a draft\n");
-      expect(check.detail).toMatch(/\[… \d+ characters left out …\]/);
-    }
-    expect(
-      red.reduce((sum, { detail }) => sum + detail.length, 0),
-    ).toBeLessThanOrEqual(100_000);
-    // However many failed, or passed, they share it.
-    for (const ok of [true, false]) {
-      const one = { id: "one", ok, detail: "a case\n".repeat(1000) };
-      const many = agentContext({ checks: Array(90).fill(one) }) as {
-        checks: typeof checks;
-      };
-      expect(many.checks).toHaveLength(90);
-      expect(
-        many.checks.reduce((sum, { detail }) => sum + detail.length, 0),
-      ).toBeLessThanOrEqual(100_000);
-    }
-    // One alone gets more, though not all of it.
-    const [alone] = (
-      agentContext({ checks: [checks[2]] }) as { checks: typeof checks }
-    ).checks;
-    expect(alone.detail.length).toBeGreaterThan(red[0].detail.length);
-    expect(alone.detail.length).toBeLessThanOrEqual(40_000);
-
-    expect(view.outputCut).toContain(
-      "The output of loud, red-1, red-2, red-3, red-4 was too long",
-    );
-    expect(view.outputCut).toContain("Never read a missing part as a pass");
-    // Nothing is said where nothing is missing.
-    expect(agentContext({ checks: [checks[0]] })).toEqual({
-      checks: [checks[0]],
     });
   });
   it("shows a stage working on one item that item's design points and no other item's", () => {

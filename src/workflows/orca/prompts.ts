@@ -104,13 +104,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * The agent view of a JSON stage context: its `spec` and `item` without the
- * controller's gates, saying so, launch `options` reduced to the project
- * checks a spec names in each item's integrationChecks, and the output of its
- * `checks` cut to what a prompt can hold, saying so too.
+ * controller's gates, saying so.
  */
 export function agentContext(context: unknown): unknown {
   if (!isRecord(context)) return context;
-  const { options, ...view } = context;
+  const view = { ...context };
   let contract = false;
   if (isRecord(view.spec) && Array.isArray(view.spec.items)) {
     const spec = agentSpec(view.spec as Spec);
@@ -125,20 +123,8 @@ export function agentContext(context: unknown): unknown {
     view.item = agentItem(view.item as Item);
     contract = true;
   }
-  if (isRecord(options) && Array.isArray(options.checks))
-    view.projectChecks = (options.checks as Command[]).map(agentCheck);
-  let cut: string[] = [];
-  if (Array.isArray(view.checks)) {
-    const checks = view.checks as CheckResult[];
-    const shown = cutContextChecks(checks);
-    cut = checks.flatMap((c, i) =>
-      shown[i].detail === c.detail ? [] : [c.id],
-    );
-    view.checks = shown;
-  }
   return {
     ...(contract ? { contractView: contractViewNote } : {}),
-    ...(cut.length ? { outputCut: outputCutNote(cut) } : {}),
     ...view,
   };
 }
@@ -314,7 +300,7 @@ export function excerpt(detail: string, limit: number): string {
   return shown;
 }
 /** How cut output reads, for a prompt whose judgment rests on it. */
-const cutOutput = `it shows the start, the end and lines between them that look like failures, and a marker such as \`${omitted(1200)}\` stands for what is missing, which may hold more failures.`;
+export const cutOutput = `it shows the start, the end and lines between them that look like failures, and a marker such as \`${omitted(1200)}\` stands for what is missing, which may hold more failures.`;
 
 /**
  * `checks` with each one's output cut to `limit`, and to less when there are so
@@ -327,21 +313,6 @@ export function cutChecks(
   const each = Math.min(limit, Math.floor(100_000 / checks.length));
   return checks.map((c) => ({ ...c, detail: excerpt(c.detail, each) }));
 }
-/** The checks of a stage context: those that failed show far more. */
-function cutContextChecks(checks: readonly CheckResult[]): CheckResult[] {
-  const passed = cutChecks(
-    checks.filter((c) => c.ok),
-    2000,
-  );
-  const failed = cutChecks(
-    checks.filter((c) => !c.ok),
-    40_000,
-  );
-  return checks.map((c) => (c.ok ? passed : failed).shift() ?? c);
-}
-const outputCutNote = (ids: readonly string[]): string =>
-  `The output of ${ids.join(", ")} was too long and is cut in \`checks\`: ${cutOutput} \`ok\` is the controller's verdict on the whole run, and stands. Never read a missing part as a pass, nor the failures shown of a failed check as all it has: where a requirement or a design point depends on what is missing, establish it in another way that you have, the code first, or judge it not met and say that the output was cut.`;
-
 /** The most of each run's output a comparison shows: some 30k tokens. */
 const COMPARED = 100_000;
 /** What a line starts with that goes on with the one before it. */

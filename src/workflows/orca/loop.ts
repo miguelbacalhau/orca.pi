@@ -16,7 +16,6 @@ import {
   probeOwnership,
   shellWord,
 } from "../../core/execution/api.ts";
-import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { checkInputs } from "../../core/provision/api.ts";
 import { sumUsage } from "../../core/subagents/api.ts";
@@ -68,6 +67,12 @@ import {
   type Made,
 } from "./decisions.ts";
 import { commandLine, commandRun, droppedBy } from "./documents.ts";
+import {
+  type BuilderReport,
+  type InspectionContext,
+  inspectionFiles,
+  inspectionPrompt,
+} from "./inspection.ts";
 import { objectiveLines, objNotice, objNoticed, objShown } from "./notice.ts";
 import {
   type AdHocPhase,
@@ -193,6 +198,7 @@ import {
 import { AgentOutage, type StageRunner, stageRunner } from "./stage-runner.ts";
 import { type Build, executorIndicator, phaseActivity } from "./status.ts";
 import {
+  atomicText,
   briefDigest,
   digest,
   event,
@@ -1184,20 +1190,6 @@ function lastAside(
   return undefined;
 }
 /**
- * What the implementer of a done phase said, turn by turn, for the final
- * inspection: reported, not proven. `cut` says so where a turn's word is not
- * all of it, and where the whole is.
- */
-export interface BuilderReport {
-  phase: string;
-  title: string;
-  turns: Array<{ turn: string; reported: string; cut?: string }>;
-}
-/** What all the reports together may take of the inspector's prompt, and one phase's at most and at least. */
-const REPORTS_ROOM = 60_000;
-const REPORT_MOST = 8000;
-const REPORT_LEAST = 1500;
-/**
  * The summaries of the turns the implementer of each done phase of `plan`
  * completed, the phases in the order they were finished and the turns in
  * theirs, from the phase's attempts on disk, whoever ran them: of an ad-hoc or a fix phase, of one that changed nothing, of one
@@ -1205,10 +1197,6 @@ const REPORT_LEAST = 1500;
  * that took the phase over, need not repeat what an earlier one saw in the
  * running product. Of the last attempt that has any: an earlier one was set
  * aside. A phase whose attempts say nothing that reads has none.
- *
- * A phase's turns share its room, the short ones whole and the long ones
- * evenly. A summary is never cut without saying so: one that has to be names
- * the file that holds all of it.
  */
 export function builderReports(
   repo: Repository,
@@ -1252,8 +1240,7 @@ export function builderReports(
       }
       // An attempt that only went on, with no turn of its own, has the
       // work of the one before it.
-      if (turns.size)
-        return [...turns].map(([file, turn]) => ({ ...turn, file }));
+      if (turns.size) return [...turns.values()];
     }
     return [];
   };
@@ -1262,48 +1249,17 @@ export function builderReports(
   // shows. The attempt's own journal says it, written with the turn.
   const last = (turns: readonly { at: string }[]) =>
     Date.parse(turns.at(-1)?.at ?? "") || 0;
-  const found = keptPhases(plan)
+  return keptPhases(plan)
     .flatMap((phase) => {
       const turns = phase.state === "done" ? said(phase.id) : [];
       return turns.length ? [{ phase, turns }] : [];
     })
-    .sort((a, b) => last(a.turns) - last(b.turns));
-  const room = Math.min(
-    REPORT_MOST,
-    Math.max(REPORT_LEAST, Math.floor(REPORTS_ROOM / (found.length || 1))),
-  );
-  return found.map(({ phase, turns }) => {
-    // The shortest first: what one leaves of its share, the longer ones get.
-    const shares = new Map<string, number>();
-    let left = room;
-    const byLength = [...turns].sort(
-      (a, b) => a.summary.length - b.summary.length,
-    );
-    byLength.forEach(({ file, summary }, index) => {
-      const share = Math.min(
-        summary.length,
-        Math.floor(left / (byLength.length - index)),
-      );
-      shares.set(file, share);
-      left -= share;
-    });
-    return {
+    .sort((a, b) => last(a.turns) - last(b.turns))
+    .map(({ phase, turns }) => ({
       phase: phase.id,
       title: phase.title,
-      turns: turns.map(({ turn, summary, file }) => {
-        const share = shares.get(file) ?? 0;
-        return {
-          turn,
-          reported: wordsCapped(summary, share),
-          ...(summary.length > share
-            ? {
-                cut: `Cut after ${share} of ${summary.length} characters. The whole of it is the \`summary\` in ${file}`,
-              }
-            : {}),
-        };
-      }),
-    };
-  });
+      turns: turns.map(({ turn, summary }) => ({ turn, reported: summary })),
+    }));
 }
 /** What the blocked phases of `plan` left as they were set aside. */
 const asidesOf = (
@@ -2546,14 +2502,42 @@ export interface VerifyFailure {
     checks: string[];
   }>;
   /**
-   * The entries that nobody judged: the verifier left them out, and again as
-   * it was asked for them alone. No gap, since nothing says that anything is
+   * The entries that nobody judged: the verifier left them out or could not
+   * read them any more, and again as it was asked for them alone. No gap, since nothing says that anything is
    * missing there, and no pass. No fix phase can do anything about it.
    */
   unjudged: Gap[];
 }
 type Assessment = Static<typeof verificationSchema>;
 type Conflict = Assessment["conflicts"][number];
+/**
+ * `assessment` without what it says of an entry whose text the inspector had
+ * lost and could not read again (`unread`): that is no verdict, whatever it
+ * says of `met`, and nothing it says beside it counts. The entry is then left
+ * out as one it said nothing of, and asked for again.
+ */
+export function withoutUnread(assessment: Assessment): Assessment {
+  const lost = new Set(
+    assessment.coverage.flatMap((c) => (c.unread ? [c.briefId] : [])),
+  );
+  if (!lost.size) return assessment;
+  const read = ({ briefId }: { briefId: string }) => !lost.has(briefId);
+  return {
+    coverage: assessment.coverage.filter(read),
+    differences: assessment.differences.filter(read),
+    conflicts: assessment.conflicts.filter(
+      (c) => !c.ids.some((id) => lost.has(id)),
+    ),
+    // A fault of the commits stands for the entries it breaks that were read,
+    // and for the checks that are red for it alone, which nobody is asked again.
+    history: assessment.history.flatMap((fault) => {
+      const ids = fault.ids.filter((id) => !lost.has(id));
+      if (!ids.length && fault.checks?.length) ids.push("outcome");
+      return ids.length ? [{ ...fault, ids }] : [];
+    }),
+    blockers: assessment.blockers.filter(read),
+  };
+}
 /** Whether two lists name the same, in whatever order. */
 const sameNames = (a: readonly string[], b: readonly string[]) =>
   [...new Set(a)].sort().join() === [...new Set(b)].sort().join();
@@ -2783,7 +2767,7 @@ const openItems = (failure: VerifyFailure): string[] => [
   ),
   ...failure.unjudged.map(
     (g) =>
-      `${gapLine(g)} was not judged: the verifier left it out, also when it was asked for it again, so nobody can say whether it is met`,
+      `${gapLine(g)} was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met`,
   ),
 ];
 
@@ -3603,6 +3587,11 @@ interface FinalRun {
   checks: readonly RepoCheck[];
 }
 /**
+ * The step of the inspection. Another name than an older Orca's, whose
+ * inspector was asked in another way: a step replays only with its input.
+ */
+const INSPECTION = "final/verdict";
+/**
  * The loop's final acceptance once the last phase is done, on the objective
  * worktree's committed tip: `finalCommands`, those that were red once more,
  * then the `verify` agent against the objective and its decisions. A check
@@ -3805,17 +3794,17 @@ function finalWorkflow(run: FinalRun) {
       );
       // Read once: a resume hands the inspector what the attempt began with.
       const frozen = () =>
-        events(directory).find((e) => e.type === "final-reports")?.data as
+        events(directory).find((e) => e.type === "builder-reports")?.data as
           | { reports: BuilderReport[] }
           | undefined;
       if (!frozen())
-        event(directory, "final-reports", {
+        event(directory, "builder-reports", {
           reports: builderReports(repo, key, plan),
         });
       const reports = frozen()?.reports ?? [];
-      const context = {
+      const context: InspectionContext = {
         spec,
-        checks: results,
+        checks: results as CheckEvidence[],
         commit: manifest.baseCommit,
         // The lines that ran, a repository's own checks too: no trial is one.
         // As a shell reads them back, since the inspector has one.
@@ -3841,22 +3830,32 @@ function finalWorkflow(run: FinalRun) {
       // An attempt that was cut off after the worktree was put back, and
       // before that was said: it is the checked one here, by `candidate`.
       tellRestored(wf, repo, key, directory);
-      // Not `final/assessment`, the step of an Orca whose verifier only
-      // read: this one's input is another. The inspection after the
-      // worktree was put back is a step of its own, with its own attempts:
-      // the one of `step` that changed it never completed.
-      const inspect = (step: string, context: object) =>
-        runtime.stage(
-          "verify",
-          restoredOf(directory)?.step === step ? `${step}/again` : step,
-          cwd,
-          context,
-          verificationSchema,
-          { brief: true },
+      // The inspection after the worktree was put back is a step of its own,
+      // with its own attempts: the one of `step` that changed it never
+      // completed.
+      const brief = manifest.brief.content;
+      const request = path.join(directory, "request");
+      const inspect = async (step: string, context: InspectionContext) => {
+        // Written from the step's own input, so a resume finds the same.
+        for (const { file, text } of inspectionFiles(brief, context)) {
+          const target = path.join(request, file);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          atomicText(target, text);
+        }
+        return withoutUnread(
+          await runtime.stage(
+            "verify",
+            restoredOf(directory)?.step === step ? `${step}/again` : step,
+            cwd,
+            context,
+            verificationSchema,
+            (context) => inspectionPrompt(brief, context, request),
+          ),
         );
+      };
       const inspected = async (
         step: string,
-        context: object,
+        context: InspectionContext,
       ): Promise<Assessment> => {
         try {
           return await inspect(step, context);
@@ -3874,12 +3873,13 @@ function finalWorkflow(run: FinalRun) {
           return await inspect(step, context);
         }
       };
-      let assessment = await inspected("final/inspection", context);
+      let assessment = await inspected(INSPECTION, context);
       // An inspection that went on for long may have lost part of the spec by
-      // the time it answers. What it says nothing of is asked for once more, of
-      // an agent that begins anew, with the same request. What that one leaves
-      // out too stays so (`VerifyFailure.unjudged`).
-      const { requirements, direction, constraints } = manifest.brief.content;
+      // the time it answers. What it says nothing of, or could not read any
+      // more, is asked for once more, of an agent that begins anew, with the
+      // same request. What that one leaves out too stays so
+      // (`VerifyFailure.unjudged`).
+      const { requirements, direction, constraints } = brief;
       const judge = leftOut(
         assessment,
         [...requirements, ...direction, ...constraints].map((e) => e.id),
@@ -3887,7 +3887,7 @@ function finalWorkflow(run: FinalRun) {
       if (judge.length)
         assessment = withRest(
           assessment,
-          await inspected("final/inspection/rest", { ...context, judge }),
+          await inspected(`${INSPECTION}/rest`, { ...context, judge }),
           judge,
         );
       await runtime.assertCandidate(cwd, candidate);
@@ -3910,9 +3910,9 @@ function finalWorkflow(run: FinalRun) {
  * An interrupted attempt that froze another contract than `contract`, the
  * one an attempt created now would freeze, is left behind: its brief and
  * spec are of another intent, or of a plan whose final checks have changed
- * since, and its steps would not replay. So is one whose verifier began as
- * the step of an Orca from before the inspection (`final/assessment`), and one
- * since whose beginning something was red elsewhere: it would settle the
+ * since, and its steps would not replay. So is one whose verifier answered in
+ * a step of an older Orca (any but `INSPECTION`), and one since whose
+ * beginning something was red elsewhere: it would settle the
  * deliverable by what it left out, or ran, before that.
  */
 function finalAttempt(
@@ -3961,10 +3961,10 @@ function finalAttempt(
   return journal.some(
     (e) =>
       e.type === "final-concluded" ||
-      // Its verifier only read, and whatever was decided on what that one
-      // found is not what an inspection here finds.
-      (e.type === "stage" &&
-        (e.data as { key: string }).key === "final/assessment"),
+      // Whatever was decided on what that one found is not what an
+      // inspection here finds. One that never answered is only asked anew.
+      (e.type === "stage-completed" &&
+        !(e.data as { key: string }).key.startsWith(INSPECTION)),
   ) ||
     identity(frozen as Partial<Contract>) !== identity(contract) ||
     outdated()

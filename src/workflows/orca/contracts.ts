@@ -381,6 +381,12 @@ export const verificationSchema = Type.Object(
         met: Type.Boolean(),
         evidence: text,
         by: foundBy,
+        unread: Type.Optional(
+          Type.Boolean({
+            description:
+              "Only for a requirement, design point or constraint whose text you do not have any more, whole and word for word, and could not read again in the request's `brief.md`: true. `evidence` then says what you tried. It is no verdict, whatever `met` says, and another inspector is asked for the entry.",
+          }),
+        ),
         onlyHistory: Type.Optional(
           Type.Boolean({
             description:
