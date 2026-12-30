@@ -1468,7 +1468,11 @@ then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
 final acceptance and all completed phases, including ad hoc and fix phases, but for those a
-decision of yours dropped. A check that is red
+decision of yours dropped. A command that several of them ask for runs once, and its result counts for
+all: the same executable with the same arguments, whether as it is or as the one plain command of a
+shell's line (`make art-test` and `bash -c "make art-test"`), with the longest of their time limits.
+The report and the verifier are told one run, with everybody who asked for it. A line that a shell
+does more with (quotes, variables, `&&`) is only the same as itself. A check that is red
 there, and does not fail the way the baseline accepted it to, is run once more on the same tree
 before anything is made of it, since a display asleep or
 a port taken is no fault of the delivery. Green the second time, it passed: the report says that
@@ -1542,13 +1546,15 @@ check's `paths`. The paths are a reviewed assumption, not a proven one: a check 
 something they do not name is left out wrongly. In every doubt it runs: a path that the branch
 does not hold, git that does not answer, no sure base unless an earlier pass on the same inputs
 is there, an entry in `checks.json` that is no longer as the build read it. It also runs when a
-phase check or an acceptance command runs the same line, when it is known red at the base, and when
+phase check runs the same line, or an acceptance command one that only looks the same, when it is known red at the base, and when
 it was red before, in a final acceptance or as a phase was committed, until a later run of it is
 green on what it reads now. A deliverable that is unverified for something else, as a missed
 requirement or a commit message, makes no check run again. A check that is left out is neither
 passed nor failed. The verifier is told so, and the report, the build's last message and
 `/obj status` name it under "Not run", with the reason.
-The acceptance commands of the plan and of its phases always run.
+An acceptance command of the plan or of a phase that is the very same command as such a check goes
+with it: both are left out, for what is known of the two together, or both run, once. Every other
+acceptance command always runs.
 
 A build that you had stop
 after a phase, and an acceptance that `/git pr` started, leave a fix phase pending for `/obj start`. A

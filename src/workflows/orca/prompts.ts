@@ -27,6 +27,8 @@ export interface CheckResult {
   id: string;
   ok: boolean;
   detail: string;
+  /** The id whose run this is, where several asked for the very same command. */
+  ranAs?: string;
 }
 /**
  * `run` is the line an agent types: each word as a shell reads it back, so

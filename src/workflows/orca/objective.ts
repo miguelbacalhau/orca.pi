@@ -978,12 +978,41 @@ export type FinalFindings = Static<typeof finalFindingsSchema>;
  * when all ran, and every surface reads it beside that verdict, from there.
  */
 const notRunSchema = Type.Array(
-  Type.Object({ id: text, why: text }, { additionalProperties: false }),
+  Type.Object(
+    { id: text, also: Type.Optional(strings), why: text },
+    { additionalProperties: false },
+  ),
 );
 export type NotRun = Static<typeof notRunSchema>;
+/** A command by the id it ran under, with who else asked for the very same one. */
+export interface Run {
+  id: string;
+  also?: readonly string[];
+}
+/**
+ * `art-test (A1 asks for it too; why)`: one run, on every surface, however many
+ * asked for it; more than three are a count, but in a `whole` text.
+ */
+export function runOf(
+  { id, also = [] }: Run,
+  why?: string,
+  whole = false,
+): string {
+  const some =
+    also.length > 3 && !whole
+      ? `${also[0]} and ${also.length - 1} more`
+      : also.join(", ").replace(/, ([^,]+)$/, " and $1");
+  const said = [
+    ...(also.length
+      ? [`${some} ask${also.length > 1 ? "" : "s"} for it too`]
+      : []),
+    ...(why ? [why] : []),
+  ];
+  return said.length ? `${id} (${said.join("; ")})` : id;
+}
 /** `Not run: art-test (nothing it reads changed since the base 1a2b3c4d5e6f)`: never as passed. */
-export function notRunLine(notRun: NotRun): string {
-  return `Not run: ${notRun.map((c) => `${c.id} (${c.why})`).join(", ")}`;
+export function notRunLine(notRun: NotRun, whole = false): string {
+  return `Not run: ${notRun.map((c) => runOf(c, c.why, whole)).join(", ")}`;
 }
 /** The checks that the final acceptance `verification` speaks of did not run; none when all ran. */
 export function notRunOf(verification: Verification | undefined): NotRun {
@@ -992,9 +1021,10 @@ export function notRunOf(verification: Verification | undefined): NotRun {
 /** The same as a line, or none. */
 export function notRunAt(
   verification: Verification | undefined,
+  whole = false,
 ): string | undefined {
   const notRun = notRunOf(verification);
-  return notRun.length ? notRunLine(notRun) : undefined;
+  return notRun.length ? notRunLine(notRun, whole) : undefined;
 }
 /**
  * The checks of a final acceptance that were red, and green when they were
@@ -1005,14 +1035,17 @@ export function notRunAt(
  */
 const intermittentSchema = Type.Array(
   Type.Object(
-    { id: text, first: text, output: text },
+    { id: text, also: Type.Optional(strings), first: text, output: text },
     { additionalProperties: false },
   ),
 );
 export type Intermittent = Static<typeof intermittentSchema>;
 /** `Passed only when run again: game-up (the first run ended with exit code 3)`. */
-export function intermittentLine(intermittent: Intermittent): string {
-  return `Passed only when run again: ${intermittent.map((c) => `${c.id} (the first run ${c.first})`).join(", ")}`;
+export function intermittentLine(
+  intermittent: Intermittent,
+  whole = false,
+): string {
+  return `Passed only when run again: ${intermittent.map((c) => runOf(c, `the first run ${c.first}`, whole)).join(", ")}`;
 }
 /** The checks that the final acceptance `verification` speaks of passed on their second run only. */
 export function intermittentOf(
@@ -1023,9 +1056,12 @@ export function intermittentOf(
 /** The same as a line, or none. */
 export function intermittentAt(
   verification: Verification | undefined,
+  whole = false,
 ): string | undefined {
   const intermittent = intermittentOf(verification);
-  return intermittent.length ? intermittentLine(intermittent) : undefined;
+  return intermittent.length
+    ? intermittentLine(intermittent, whole)
+    : undefined;
 }
 /**
  * `report.json`. What is blocked is not stored: `report.md` reads it off the
@@ -1865,7 +1901,7 @@ export function verificationOf(
   // An earlier acceptance's output is no evidence of a check this one left out.
   const left = (failure ?? last)?.notRun ?? [];
   const outputs = written.filter(
-    (o) => !left.some((check) => check.id === o.check),
+    (o) => !left.some((c) => c.id === o.check || c.also?.includes(o.check)),
   );
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
   // Whatever is still to build: a pass of another intent is not a pass of

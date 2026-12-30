@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  commandIdentity,
   commandLine,
   phaseMark,
   renderDecisions,
@@ -19,6 +20,44 @@ import {
   phase,
   SHA,
 } from "./objective-fixture.ts";
+
+describe("what a command is", () => {
+  const of = (command: string, ...args: string[]) =>
+    commandIdentity({ id: "x", command, args, timeout: 1 });
+
+  it("is the same for a shell that is given one command of plain words", () => {
+    expect(of("bash", "-c", " make  art-test\t")).toBe(of("make", "art-test"));
+    expect(of("sh", "-c", "bun run test -- a/b.ts")).toBe(
+      of("bun", "run", "test", "--", "a/b.ts"),
+    );
+  });
+
+  it.each([
+    "make 'art-test'",
+    "make $T",
+    "make art-*",
+    "make a; make b",
+    "make a\nmake b",
+    "make a &",
+    "make ~/a",
+    "make {a,b}",
+    "A=1 make",
+    "test -f",
+    "time make",
+    "make a #b",
+  ])("is only itself for a line that a shell reads otherwise: %s", (line) => {
+    expect(of("bash", "-c", line)).not.toBe(of(...split(line)));
+    expect(of("bash", "-c", line)).not.toBe(of("sh", "-c", line));
+    expect(of("bash", "-c", line)).toBe(of("bash", "-c", line));
+  });
+
+  it("tells arguments apart that only look alike", () => {
+    expect(of("make", "a b")).not.toBe(of("make", "a", "b"));
+    expect(of("bash", "-c", "make a", "b")).not.toBe(of("make", "a"));
+    expect(of("bash", "-lc", "make a")).not.toBe(of("make", "a"));
+  });
+});
+const split = (line: string) => line.split(/\s+/) as [string, ...string[]];
 
 describe("objective documents", () => {
   it("renders the objective as its identity and the idea, kept as given", () => {

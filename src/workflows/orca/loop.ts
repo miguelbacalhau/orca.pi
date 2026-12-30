@@ -66,7 +66,12 @@ import {
   Decisions,
   type Made,
 } from "./decisions.ts";
-import { commandLine, commandRun, droppedBy } from "./documents.ts";
+import {
+  commandIdentity,
+  commandLine,
+  commandRun,
+  droppedBy,
+} from "./documents.ts";
 import {
   type BuilderReport,
   type InspectionContext,
@@ -99,6 +104,7 @@ import {
   type Phase,
   type ReportPhase,
   recordPhase,
+  runOf,
   type SpikeReference,
   settlesNothing,
   staleDesign,
@@ -2288,6 +2294,12 @@ interface Contract {
    * attempt from before there were paths, which so runs all of its checks.
    */
   paths?: Record<string, string[]>;
+  /**
+   * Of a final acceptance: the very same command runs once for all its ids
+   * (`sharedRuns`). Left out in an attempt from before that, which goes on
+   * with a result for each id.
+   */
+  once?: true;
 }
 const contractSchema = Type.Object({
   generation: Type.Integer(),
@@ -2296,6 +2308,7 @@ const contractSchema = Type.Object({
   intent: Type.Optional(Type.String()),
   spikes: Type.Optional(Type.Unknown()),
   paths: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()))),
+  once: Type.Optional(Type.Literal(true)),
 });
 /** The contract of an attempt on `phase`, from `records` as they stand. */
 function phaseContract(
@@ -2362,6 +2375,7 @@ function finalContract(
     item: null,
     intent: intentDigest(records.objective, records.decisions, records.plan),
     ...(paths.length ? { paths: Object.fromEntries(paths) } : {}),
+    once: true,
   };
 }
 /** What each spike's code only fakes, for the review of what was built on it. */
@@ -2397,11 +2411,20 @@ function isRuling(decision: Decision): boolean {
 }
 
 const checkResultsSchema = Type.Array(
-  Type.Object({ id: Type.String(), ok: Type.Boolean(), detail: Type.String() }),
+  Type.Object({
+    id: Type.String(),
+    ok: Type.Boolean(),
+    detail: Type.String(),
+    ranAs: Type.Optional(Type.String()),
+  }),
 );
 /** The final checks an acceptance did not run, each with why. Never among its results. */
 const notRunSchema = Type.Array(
-  Type.Object({ id: Type.String(), why: Type.String() }),
+  Type.Object({
+    id: Type.String(),
+    also: Type.Optional(Type.Array(Type.String())),
+    why: Type.String(),
+  }),
 );
 /**
  * The red checks final acceptance passes over, by check id, with why: the
@@ -2427,28 +2450,39 @@ function acceptedFinally(
  * since a later phase may have broken what an earlier one delivered. A fix
  * phase's acceptance repeats the commands it restores, so only those of its
  * commands nothing else runs are added. A final check in `notRun`
- * (`unchangedChecks`) is left out; none of those has the line of a command
- * that runs. What a dropped phase promised is asked of nothing: neither its
- * own acceptance runs, nor a fix phase's copy of it.
+ * (`unchangedChecks`) is left out, and with it each acceptance command that is
+ * the very same command. What a dropped phase promised is asked of nothing: neither its
+ * own acceptance runs, nor a fix phase's copy of it. A copy has the very line of
+ * what it copies: one that only comes to the same is the phase's own, and shares
+ * the run (`sharedRuns`).
  */
 export function finalCommands(
   options: Pick<RunOptions, "checks" | "finalChecks">,
   plan: InstalledPlan,
-  notRun: readonly { id: string }[] = [],
+  notRun: FinalInputs["notRun"] = [],
 ): Command[] {
   const ids = new Set<string>();
-  const lines = new Set<string>();
   const commands: Command[] = [];
+  const known = new Map<string, Command>();
+  const out = new Set(notRun.flatMap(({ id, also = [] }) => [id, ...also]));
+  const left = new Set(
+    options.finalChecks.filter((c) => out.has(c.id)).map(commandLine),
+  );
   const add = (command: Command, copy = false) => {
     const line = commandLine(command);
-    if (ids.has(command.id) || (copy && lines.has(line))) return;
+    if (out.has(command.id) || (copy && left.has(line))) return;
+    const same = known.get(line);
+    if (ids.has(command.id) || (copy && same)) {
+      if (same) same.timeout = Math.max(same.timeout, command.timeout);
+      return;
+    }
+    const own = { ...command };
     ids.add(command.id);
-    lines.add(line);
-    commands.push(command);
+    if (!same) known.set(line, own);
+    commands.push(own);
   };
   for (const c of options.checks) add(c);
-  for (const c of options.finalChecks)
-    if (!notRun.some((left) => left.id === c.id)) add(c);
+  for (const c of options.finalChecks) add(c);
   const done = keptPhases(plan).filter((p) => p.state === "done");
   const counted = (p: Phase) =>
     countedAcceptance(plan, p, [...options.checks, ...options.finalChecks]);
@@ -2458,6 +2492,69 @@ export function finalCommands(
   for (const p of done)
     if (p.source === "verify") for (const c of counted(p)) add(c, true);
   return commands;
+}
+
+/** A command that runs once, under the first of the ids that asked for it. */
+interface SharedRun {
+  command: Command;
+  ids: string[];
+}
+/**
+ * `commands` as they run: the very same command (`commandIdentity`) once, in
+ * the place of the first that asks for it and with the longest of their time
+ * limits. What the commands between them leave behind makes no second run:
+ * the tree is the same for all, what git ignores is there from the run a phase
+ * had of its own command in this worktree, and one that is red for the want
+ * of it is run again after all the others. Given up is one that passes on what
+ * an earlier phase left, and would fail on what a later command makes of it. Each by itself in an attempt
+ * that an older Orca began, whose results are each id's own (not `once`).
+ */
+export function sharedRuns(
+  commands: readonly Command[],
+  once = true,
+): SharedRun[] {
+  if (!once) return commands.map((command) => ({ command, ids: [command.id] }));
+  const runs = new Map<string, SharedRun>();
+  for (const command of commands) {
+    const key = commandIdentity(command);
+    const run = runs.get(key);
+    if (!run) runs.set(key, { command: { ...command }, ids: [command.id] });
+    else {
+      run.ids.push(command.id);
+      run.command.timeout = Math.max(run.command.timeout, command.timeout);
+    }
+  }
+  return [...runs.values()];
+}
+/** The result of each id of `runs`, from `results`, which are the runs'. */
+function sharedResults(
+  runs: readonly SharedRun[],
+  results: readonly CheckResult[],
+): Map<string, CheckResult> {
+  return new Map(
+    runs.flatMap(({ ids }) => {
+      const ran = results.find((r) => r.id === ids[0]);
+      return ids.flatMap((id): Array<[string, CheckResult]> => {
+        if (!ran) return [];
+        return [[id, id === ran.id ? ran : { ...ran, id, ranAs: ran.id }]];
+      });
+    }),
+  );
+}
+/** `ids` by their run, each with the others of them that share it (`ranAs`). */
+function byRun(
+  ids: readonly string[],
+  ranAs: Readonly<Record<string, string>> = {},
+): Array<{ id: string; also: string[] }> {
+  const of = (id: string) => (Object.hasOwn(ranAs, id) ? ranAs[id] : id);
+  return [...new Set(ids.map(of))].map((run) => {
+    const asked = ids.filter((id) => of(id) === run);
+    // Accepted under the run's own id, it is red under the others alone.
+    const [id, ...also] = asked.includes(run)
+      ? [run, ...asked.filter((a) => a !== run)]
+      : asked;
+    return { id, also };
+  });
 }
 
 /** Where the delivery falls short of the spec, under the id of the entry. */
@@ -2479,6 +2576,8 @@ export interface VerifyFailure {
    * the plan or the repository's checks promised.
    */
   regressions: string[];
+  /** Of those that share another's run, whose it is; absent when none does. */
+  ranAs?: Record<string, string>;
   /** Why none of them could be compared with the base, when none could. */
   uncompared?: string;
   /**
@@ -2609,9 +2708,10 @@ export function verifyFailure(
   },
   uncompared?: string,
 ): VerifyFailure {
-  const regressions = results
-    .filter((c) => !c.ok && !accepted.has(c.id))
-    .map((c) => c.id);
+  const red = results.filter((c) => !c.ok && !accepted.has(c.id));
+  const regressions = red.map((c) => c.id);
+  const shared = red.flatMap((c) => (c.ranAs ? [[c.id, c.ranAs]] : []));
+  const ranAs: Record<string, string> = Object.fromEntries(shared);
   const asking = (e: { text?: string }) =>
     e.text ? { asks: clip(e.text.replace(/\s+/g, " "), 80) } : {};
   // Broken by nothing but the commits that are there: that is in `history`,
@@ -2651,6 +2751,7 @@ export function verifyFailure(
   );
   return {
     regressions,
+    ...(shared.length ? { ranAs } : {}),
     ...(uncompared && regressions.length ? { uncompared } : {}),
     gaps: [
       ...requirements.flatMap((r) =>
@@ -2685,7 +2786,11 @@ export function verifyFailure(
       problem: problem.trim().replace(/\.$/, ""),
       commits: [...new Set(commits)],
       // One that is not red here, or that is accepted, is none of it.
-      checks: regressions.filter((id) => checks?.includes(id)),
+      // One run is one check, whichever of its ids is named.
+      checks: byRun(regressions, ranAs)
+        .map(({ id, also }) => [id, ...also])
+        .filter((ids) => ids.some((id) => checks?.includes(id)))
+        .flat(),
     })),
     unjudged: named.filter((e) => missing.has(e.id)),
   };
@@ -2739,10 +2844,10 @@ const unjudgedLine = (unjudged: readonly Gap[]): string =>
     : `not judged: ${unjudged.map((g) => g.id).join(", ")}`;
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
-  const { regressions, uncompared, gaps, conflicts, history, unjudged } =
+  const { regressions, ranAs, uncompared, gaps, conflicts, history, unjudged } =
     failure;
   return [
-    ...regressions.map((id) => `check ${id}`),
+    ...byRun(regressions, ranAs).map((run) => `check ${runOf(run)}`),
     ...(uncompared ? [uncompared] : []),
     ...gaps.map(gapLine),
     ...conflicts.map(conflictLine),
@@ -2752,7 +2857,9 @@ export function failureLine(failure: VerifyFailure): string {
 }
 /** The same for the report: every item, whole. */
 const openItems = (failure: VerifyFailure): string[] => [
-  ...failure.regressions.map((id) => `Check ${id} is red`),
+  ...byRun(failure.regressions, failure.ranAs).map(({ id, also }) =>
+    runOf({ id: `Check ${id} is red`, also }, undefined, true),
+  ),
   ...(failure.uncompared ? [failure.uncompared] : []),
   ...failure.gaps.map(
     (g) =>
@@ -2959,6 +3066,14 @@ export function fixPhase(
 ): AdHocPhase {
   const id = nextPhaseId(plan);
   const ids = failing.map((c) => c.id);
+  // A run is told once, and once to be restored.
+  const runs = byRun(
+    ids,
+    Object.fromEntries(
+      failing.flatMap((c) => (c.ranAs ? [[c.id, c.ranAs]] : [])),
+    ),
+  );
+  const told = runs.map((run) => run.id);
   const entries = [...new Set(gaps.map((g) => g.id))];
   const kept = keptPhases(plan);
   const realizing = kept.filter((p) => realizes(p, new Set(entries)));
@@ -2995,7 +3110,7 @@ export function fixPhase(
   const found = [
     ...(ids.length
       ? [
-          `Final acceptance on the tip after ${after} found regressions: ${ids.join(", ")} failed, which done phases, the plan or the repository's checks promise.`,
+          `Final acceptance on the tip after ${after} found regressions: ${runs.map((run) => runOf(run)).join(", ")} failed, which done phases, the plan or the repository's checks promise.`,
           "Restore each of them without undoing any done phase's own acceptance.",
         ]
       : []),
@@ -3013,6 +3128,7 @@ export function fixPhase(
       : []),
   ].join(" ");
   const output = failing
+    .filter((c) => told.includes(c.id))
     .map(
       (c) => `${c.id}: ${clip(flat(c.detail) || "failed without output", 300)}`,
     )
@@ -3020,7 +3136,7 @@ export function fixPhase(
   const room = 2000 - found.length - 1;
   return {
     title: clip(
-      `${entries.length ? "Fix" : "Restore"} ${[...ids, ...entries].join(", ")} after ${after}`,
+      `${entries.length ? "Fix" : "Restore"} ${[...told, ...entries].join(", ")} after ${after}`,
       120,
     ),
     goal: !output
@@ -3028,9 +3144,9 @@ export function fixPhase(
       : room > 0
         ? `${found} ${clip(output, room)}`
         : `${found} What the checks wrote is left out here: run them.`,
-    acceptance: chosen.map((c) => ({
-      ...c,
-      id: copyId(id, c.id),
+    acceptance: sharedRuns(chosen).map(({ command }) => ({
+      ...command,
+      id: copyId(id, command.id),
     })),
     requirements: cited(
       spec.requirements,
@@ -3062,6 +3178,12 @@ export function recordFinalChoice(
   { id, option, open = [], reason, behavior, by }: FinalMade,
 ): Decision {
   const fix = "Add a fix phase";
+  // A run by one of its ids, though the phase is for all of them.
+  const same = (item: string) =>
+    Object.entries(failure.ranAs ?? {}).some(
+      ([id, run]) => checkItem(id) === item && open.includes(checkItem(run)),
+    );
+  const what = open.filter((item) => !same(item)).join(", ");
   const finish = "Finish the build: the deliverable is unverified";
   return raise(repo, key, {
     question: clip(
@@ -3071,7 +3193,7 @@ export function recordFinalChoice(
     source: verifySource(after),
     options: [fix, finish],
     answer: id,
-    decision: option === "fix" ? `${fix} for ${open.join(", ")}` : finish,
+    decision: option === "fix" ? `${fix} for ${what}` : finish,
     why: clip(reason),
     own: {
       by,
@@ -3096,6 +3218,7 @@ const finalResultSchema = Type.Object({
     Type.Array(
       Type.Object({
         id: Type.String(),
+        also: Type.Optional(Type.Array(Type.String())),
         first: Type.String(),
         output: Type.String(),
       }),
@@ -3128,13 +3251,16 @@ interface FinalGreen {
 interface SeenRed {
   /** Names this one failure, the same whenever it is read. */
   key: string;
-  id: string;
+  /** The id it ran under, and those of the same command. */
+  ids: string[];
   /** What it runs (`commandRun`); absent where nobody can say, and then it may be any. */
   run?: string;
 }
 /** Whether `red` may have been `check` itself. */
 const wasRed = (red: SeenRed, check: Command): boolean =>
-  red.run === undefined || red.id === check.id || red.run === commandRun(check);
+  red.run === undefined ||
+  red.ids.includes(check.id) ||
+  red.run === commandRun(check);
 /** The commands the attempt in `directory` ran, a phase's or a final one's, as it froze them. */
 function frozenCommands(directory: string): Command[] {
   const { options } = readJson(
@@ -3164,17 +3290,19 @@ function seenRed(
 ): SeenRed[] {
   const root = loopDir(repo, key);
   const named = (directory: string, ids: readonly string[], prefix: string) => {
-    let runs = new Map<string, string>();
+    let runs: Array<[string, string]> = [];
     try {
       if (ids.length)
-        runs = new Map(
-          // The first of an id is the one that ran.
-          frozenCommands(directory)
-            .reverse()
-            .map((c) => [c.id, commandRun(c)]),
-        );
+        runs = frozenCommands(directory).map((c) => [c.id, commandRun(c)]);
     } catch {}
-    return ids.map((id) => ({ key: `${prefix}/${id}`, id, run: runs.get(id) }));
+    return ids.map((id) => {
+      // The first of an id is the one that ran.
+      const run = runs.find(([known]) => known === id)?.[1];
+      const same = runs.flatMap(([other, line]) =>
+        run !== undefined && line === run ? [other] : [],
+      );
+      return { key: `${prefix}/${id}`, ids: [id, ...same], run };
+    });
   };
   return [
     ...finalAttempts(repo, key).flatMap((attempt) => {
@@ -3198,7 +3326,7 @@ function seenRed(
           ok ? [] : named(directory, [id], `${attempt}/${suite}`),
         );
       } catch {
-        return [{ key: attempt, id: attempt }];
+        return [{ key: attempt, ids: [] as string[] }];
       }
     }),
     ...report.phases.flatMap((phase) => {
@@ -3223,11 +3351,14 @@ function finalAttempts(repo: Repository, key: string): string[] {
  * inputs at a commit where the same command line exited 0 in a final
  * acceptance of this objective. Decided once and journaled.
  *
+ * An acceptance command that is the very same command (`commandIdentity`), a
+ * fix phase's copy among them, is not run with it: all of that is asked of the
+ * two alike, and they are left out together or run together.
+ *
  * In every doubt the check runs: git that does not answer, a path the tip
- * lacks, no base. So does one whose id or line a phase check or an acceptance
- * command has too: those always run, so nothing would be saved, and a fix
- * phase's copy of the check would run in its place, under an id that
- * `fixesSoFar` does not know. So does one that the baseline names, and one
+ * lacks, no base. So does one that a phase check or a final check that runs is
+ * too, by its id or line, or an acceptance command that only looks alike:
+ * nothing would be saved. So does one that the baseline names, and one
  * that was red (`seenRed`), under its id or as what it runs, until a later
  * run of its line was green on the inputs it has now: this acceptance may
  * restore a deliverable that is unverified for it, and only a run says that it
@@ -3247,6 +3378,8 @@ export async function unchangedChecks(
   },
   base: Base,
   paths: Record<string, string[]>,
+  /** The attempt's (`Contract`): without it an acceptance command always runs. */
+  once = true,
 ): Promise<FinalInputs["notRun"]> {
   const { directory, baseCommit: tip, options } = manifest;
   const decided = events(directory).find((e) => e.type === "final-inputs")
@@ -3277,21 +3410,16 @@ export async function unchangedChecks(
     });
   });
   const red = seenRed(repo, key, report);
-  const others = [
-    ...options.checks,
+  const acceptance = [
     ...plan.finalAcceptance,
     ...keptPhases(plan).flatMap((p) =>
       countedAcceptance(plan, p, [...options.checks, ...options.finalChecks]),
     ),
   ];
-  const owed = new Set([
-    ...others.map((c) => c.id),
-    ...baseline.map((b) => b.check),
-  ]);
-  const lines = new Set(others.map(commandRun));
+  const known = new Set(baseline.map((b) => b.check));
   // Pairs, and own properties only: an id may be `constructor`.
   const inputs: Array<[string, string]> = [];
-  const notRun: FinalInputs["notRun"] = [];
+  const unchanged: FinalInputs["notRun"] = [];
   for (const check of options.finalChecks) {
     const files = Object.hasOwn(paths, check.id) ? paths[check.id] : [];
     if (!files.length) continue;
@@ -3300,8 +3428,22 @@ export async function unchangedChecks(
     // What it reads is recorded for one that has to run too: its pass
     // counts for a later acceptance. Only leaving it out is held back.
     inputs.push([check.id, now]);
-    if (owed.has(check.id) || lines.has(commandRun(check))) continue;
-    const was = red.filter((r) => wasRed(r, check));
+    const identity = commandIdentity(check);
+    const same = acceptance.filter(
+      (c) => once && commandIdentity(c) === identity,
+    );
+    const alike = [...options.checks, ...acceptance].some(
+      (c) =>
+        !same.includes(c) &&
+        (c.id === check.id || commandRun(c) === commandRun(check)),
+    );
+    const asked = [check, ...same];
+    if (alike || asked.some((c) => known.has(c.id))) continue;
+    const was = red.filter((r) => asked.some((c) => wasRed(r, c)));
+    const also = finalCommands(options, plan).flatMap((c) =>
+      c.id !== check.id && same.some(({ id }) => id === c.id) ? [c.id] : [],
+    );
+    const left = { id: check.id, ...(also.length ? { also } : {}) };
     const passed = green.find(
       (g) =>
         g.inputs === now &&
@@ -3310,16 +3452,26 @@ export async function unchangedChecks(
     );
     if (was.length && !passed) continue;
     if ("commit" in base && (await inputsAt(base.commit, files)) === now)
-      notRun.push({
-        id: check.id,
+      unchanged.push({
+        ...left,
         why: `nothing it reads changed since the base ${base.commit.slice(0, 12)}`,
       });
     else if (passed)
-      notRun.push({
-        id: check.id,
+      unchanged.push({
+        ...left,
         why: `passed at ${passed.commit.slice(0, 12)} on the same inputs`,
       });
   }
+  // Of two final checks that are one command, both are left out or neither.
+  const runs = new Set(
+    options.finalChecks
+      .filter((c) => !unchanged.some((left) => left.id === c.id))
+      .map(commandIdentity),
+  );
+  const notRun = unchanged.filter(({ id }) => {
+    const check = options.finalChecks.find((c) => c.id === id);
+    return check && !runs.has(commandIdentity(check));
+  });
   event(directory, "final-inputs", {
     inputs: Object.fromEntries(inputs),
     notRun,
@@ -3617,7 +3769,9 @@ function finalWorkflow(run: FinalRun) {
       // First: a resume compares with what this attempt began with.
       const base = await attemptBase(wf, repo, records, manifest);
       await runtime.provision("final", cwd, "reused");
-      const { spec, paths } = attemptContract(manifest.directory);
+      const contract = attemptContract(manifest.directory);
+      const { spec, paths } = contract;
+      const once = contract.once === true;
       const notRun = paths
         ? await unchangedChecks(
             wf,
@@ -3627,9 +3781,11 @@ function finalWorkflow(run: FinalRun) {
             { ...records, plan },
             base,
             paths,
+            once,
           )
         : [];
       const commands = finalCommands(manifest.options, plan, notRun);
+      const runs = sharedRuns(commands, once);
       const candidate = await runtime.candidate(
         "final/checks",
         cwd,
@@ -3642,7 +3798,9 @@ function finalWorkflow(run: FinalRun) {
       // the last of them: run from its start, a check that was red before
       // the cut could be green now, with nothing to say that it was ever
       // red, or get a third run after its second.
-      const checked = (id: string, file: string, suite: readonly Command[]) =>
+      // The steps are not `final/checks`, whose input an older Orca made
+      // of commands that ran once for each id. What it ran counts all the same.
+      const checked = (id: string, file: string, suite: SharedRun[]) =>
         runtime.retry(
           {
             id,
@@ -3665,7 +3823,11 @@ function finalWorkflow(run: FinalRun) {
                   : { action: "restart" },
             },
           },
-          { manifest: runtime.identity, cwd, commands: suite },
+          {
+            manifest: runtime.identity,
+            cwd,
+            commands: suite.map((run) => run.command),
+          },
           async () => {
             await runtime.assertCandidate(cwd, candidate);
             const had = events(manifest.directory).flatMap((e) => {
@@ -3674,7 +3836,9 @@ function finalWorkflow(run: FinalRun) {
                 ? [ran.result]
                 : [];
             });
-            const left = suite.filter((c) => !had.some((r) => r.id === c.id));
+            const left = suite
+              .map((run) => run.command)
+              .filter((c) => !had.some((r) => r.id === c.id));
             return runtime.commands(cwd, left, file, candidate, {
               had,
               ran: (result) =>
@@ -3682,7 +3846,11 @@ function finalWorkflow(run: FinalRun) {
             });
           },
         );
-      const first = await checked("final/checks", "final", commands);
+      const firstRuns = sharedResults(
+        runs,
+        await checked("final/runs", "final", runs),
+      );
+      const first = commands.flatMap((c) => firstRuns.get(c.id) ?? []);
       const accepted = acceptedFinally(records);
       const asAtBase = async (check: CheckResult): Promise<boolean> => {
         const command = commands.find((c) => c.id === check.id);
@@ -3718,24 +3886,27 @@ function finalWorkflow(run: FinalRun) {
         event(directory, "final-again", { ids: again });
       }
       // In the suite's order, and after all of it: what a check builds on is
-      // still there, since nothing but ignored files may have changed.
-      const second = again?.length
-        ? await checked(
-            "final/checks/again",
-            "final-again",
-            commands.filter((c) => again.includes(c.id)),
-          )
-        : [];
-      // The second run is the result, green or red.
-      const results = first.map(
-        (check) => second.find((c) => c.id === check.id) ?? check,
+      // still there, since nothing but ignored files may have changed. Once
+      // for all the ids of a run, whichever of them it is run again for.
+      const twice = runs.filter(({ ids }) =>
+        ids.some((id) => again?.includes(id)),
       );
+      const second = twice.length
+        ? sharedResults(
+            twice,
+            await checked("final/runs/again", "final-again", twice),
+          )
+        : new Map<string, CheckResult>();
+      // The second run is the result, green or red.
+      const results = first.map((check) => second.get(check.id) ?? check);
       const intermittent = first.flatMap((check) => {
-        if (!second.some((c) => c.id === check.id && c.ok)) return [];
+        if (check.ok || check.ranAs || !second.get(check.id)?.ok) return [];
         const { killed, code } = check as CheckEvidence;
+        const also = first.flatMap((c) => (c.ranAs === check.id ? [c.id] : []));
         return [
           {
             id: check.id,
+            ...(also.length ? { also } : {}),
             first: killed ? "ran out of time" : `ended with exit code ${code}`,
             // All that the first run printed, which no result has any more.
             output: path.relative(
@@ -3759,7 +3930,7 @@ function finalWorkflow(run: FinalRun) {
       const red = new Set(
         commands.flatMap((command) =>
           first.some((r) => r.id === command.id && !r.ok)
-            ? [commandLine(command)]
+            ? [commandRun(command)]
             : [],
         ),
       );
@@ -3771,7 +3942,7 @@ function finalWorkflow(run: FinalRun) {
           commit: manifest.baseCommit,
           checks: commands.flatMap((command) =>
             Object.hasOwn(read, command.id) &&
-            !red.has(commandLine(command)) &&
+            !red.has(commandRun(command)) &&
             first.some((r) => r.id === command.id && r.ok)
               ? [
                   {
@@ -3818,10 +3989,7 @@ function finalWorkflow(run: FinalRun) {
         // Only when a check was red, and green when it was run again.
         ...(intermittent.length
           ? {
-              intermittent: intermittent.map(({ id, first }) => ({
-                id,
-                first,
-              })),
+              intermittent: intermittent.map(({ output: _, ...told }) => told),
             }
           : {}),
         // Only when an implementer left one.
@@ -5070,7 +5238,7 @@ export class LoopExecutor {
         const found: FinalFindings = {
           commit: tip,
           open: openItems(failure),
-          checks: failure.regressions,
+          checks: byRun(failure.regressions, failure.ranAs).map((r) => r.id),
           entries: [
             ...new Set([
               ...failure.gaps.map((g) => g.id),
@@ -5130,7 +5298,17 @@ export class LoopExecutor {
               ),
               gaps: failure.gaps.filter((g) => open.includes(g.id)),
             },
-            finalCommands(manifest.options, plan, notRun),
+            // Without the checks that did not run, but with what a phase asked
+            // for and was left out with one: that still proves its work.
+            finalCommands(
+              {
+                ...manifest.options,
+                finalChecks: manifest.options.finalChecks.filter(
+                  (c) => !notRun?.some(({ id }) => id === c.id),
+                ),
+              },
+              plan,
+            ),
             judged.objective,
             disputed,
             brokenByHistory(failure),

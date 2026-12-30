@@ -726,7 +726,11 @@ describe("verificationOf", () => {
   });
   it("has what an acceptance did not run with its own verdict, and none of an earlier one", () => {
     const notRun = [
-      { id: "art", why: "nothing it reads changed since the base 0123" },
+      {
+        id: "art",
+        also: ["A1"],
+        why: "nothing it reads changed since the base 0123",
+      },
     ];
     const output = (check: string) => ({
       type: "check-output",
@@ -736,11 +740,17 @@ describe("verificationOf", () => {
       ...settled(true),
       data: { ...settled(true).data, notRun },
     };
-    const history = [output("art"), output("lint"), moved, skipping];
+    const history = [
+      output("art"),
+      output("A1"),
+      output("lint"),
+      moved,
+      skipping,
+    ];
     const passed = verificationOf(installed([done]), history, "i1");
     expect(passed.last).toEqual({ commit: SHA, passed: true, notRun });
     expect(notRunAt(passed)).toBe(
-      "Not run: art (nothing it reads changed since the base 0123)",
+      "Not run: art (A1 asks for it too; nothing it reads changed since the base 0123)",
     );
     // What an earlier acceptance's run of it wrote is no evidence of this one.
     expect(passed.outputs).toEqual([output("lint").data]);
@@ -762,7 +772,7 @@ describe("verificationOf", () => {
     );
     expect(notRunOf(failed)).toEqual([]);
     expect(notRunAt(failed)).toBeUndefined();
-    expect(failed.outputs).toHaveLength(2);
+    expect(failed.outputs).toHaveLength(3);
     // And a failure that left one out says so itself.
     const partly = verificationOf(
       installed([done]),

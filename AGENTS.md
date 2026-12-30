@@ -802,9 +802,11 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `final-green` in a final attempt's journal, bound to the command line, the digest and the commit;
   nothing else is kept. The paths are frozen in `contract.json` (`paths`, absent when no check has
   any, so an attempt without them runs all and needs no generation), and only those that
-  `checks.json` still has as the very entry the build read (`finalContract`). Never left out: a
-  check whose id or line (`commandRun`) a command that runs anyway has, which keeps a fix phase's
-  copy under the id `fixesSoFar` knows, one that the baseline names, and one that was red
+  `checks.json` still has as the very entry the build read (`finalContract`). An acceptance command
+  that is the very same one (`commandIdentity`) is left out with it or runs with it, and every
+  guard is asked of all their ids. Never left out: a
+  check whose id or line (`commandRun`) a phase check has or another acceptance command, one that
+  the baseline names, and one that was red
   (`seenRed`): in either run of any final acceptance of the objective, or as a phase was
   committed, by its id or by what it runs, until its line was green on the inputs it has now in an
   acceptance that knew of that red (`red` of `final-inputs`: never a time). That is what lets an
@@ -818,8 +820,16 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   `verificationOf` (`notRunOf`, `notRunAt`), never from another record: none calls it passed, and
   none links what an earlier run of it wrote. What a check reads beside its paths is
   `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.
+- A final acceptance runs the very same command once, however many ids ask for it (`sharedRuns`),
+  under the first of them. What is the same is said by `commandIdentity` (`documents.ts`) alone,
+  which is exact and in doubt says no; `commandRun` reads loosely, and only ever holds a check back
+  or a pass off, never shares a result. The journal knows runs. Each id has the result in memory
+  (`sharedResults`), with `ranAs` where the run is another's, since the baseline, `fixesSoFar` and
+  the disputes go by ids: `finalCommands` drops no id but a fix phase's copy, line for line. Whatever is told says a run once with who else asked (`byRun`, `runOf`,
+  `also`): never list the ids as if each had run. An attempt that an older Orca began has no `once`
+  in its contract and goes on with a run for each id: never mix the two in one attempt.
 - A final command that is red is run once more before anybody judges it, as a step of its own
-  (`final/checks/again`): in the objective's turn, on the same `candidate`, in the suite's order,
+  (`final/runs/again`): in the objective's turn, on the same `candidate`, in the suite's order,
   and only those the `final-again` event names, which is written before it and which a resume
   takes. Left out is a red check that fails as the baseline accepted it (`matchesBase` of the
   first run). The second run is the result, green or red, and a stop is no run. Each command's

@@ -62,7 +62,43 @@ export function commandLine(command: Command): string {
     /^[A-Za-z0-9_./:=@%+,-]+$/.test(arg) ? arg : JSON.stringify(arg);
   return [command.command, ...command.args].map(quote).join(" ");
 }
-/** What a command runs, the same whether a shell is given its line or not. */
+/** Words that bash or sh runs itself, or reads as syntax, where a command begins. */
+const SHELL_WORDS = new Set(
+  ". : [ alias bg bind break builtin caller case cd command compgen complete compopt continue coproc declare dirs disown do done echo elif else enable esac eval exec exit export false fc fg fi for function getopts hash help history if in jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return select set shift shopt source suspend test then time times trap true type typeset ulimit umask unalias unset until wait while".split(
+    " ",
+  ),
+);
+/**
+ * What a command is, exactly: two that have the same one start the same
+ * executable with the same arguments, and checks all run in one directory and
+ * environment. A shell given one command of plain words does no more than
+ * start that, as a repository's checks are given to it (`toCommand`), so it is
+ * read as the words. Any other line of a shell is only itself. What a start file
+ * of the user's own (`BASH_ENV`) does before the line is not looked at.
+ */
+export function commandIdentity({ command, args }: Command): string {
+  const [flag, line, ...rest] = args;
+  if (
+    ["bash", "sh"].includes(command) &&
+    flag === "-c" &&
+    line !== undefined &&
+    !rest.length
+  ) {
+    const words = line.replace(/^[ \t]+|[ \t]+$/g, "").split(/[ \t]+/);
+    if (
+      words.every((word) => /^[A-Za-z0-9_./:@%+,=-]+$/.test(word)) &&
+      !words[0].includes("=") &&
+      !SHELL_WORDS.has(words[0])
+    )
+      return JSON.stringify(words);
+  }
+  return JSON.stringify([command, ...args]);
+}
+/**
+ * What a command runs, the same whether a shell is given its line or not. It
+ * drops quotes and spaces, so two may read alike and not be the same: for
+ * holding a check back, never for sharing a result (`commandIdentity`).
+ */
 export function commandRun(command: Command): string {
   const [flag, line, ...rest] = command.args;
   const shell = ["bash", "sh"].includes(command.command) && flag === "-c";
@@ -405,7 +441,7 @@ export function renderReport(
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
   const judged = (verification?.failure ?? verification?.last)?.commit;
   // Beside the line that says how the acceptance went, and never in it.
-  const notRun = settled ? notRunAt(verification) : undefined;
+  const notRun = settled ? notRunAt(verification, true) : undefined;
   // So is a check that passed on its second run: "verified" alone would
   // call it cleanly passed. The link is to all that its first run printed.
   // Also of an acceptance that failed and whose fix phase is still to
@@ -418,7 +454,9 @@ export function renderReport(
   // And wherever that verdict is still said, as while a phase added since
   // has not begun.
   const intermittent =
-    settled || assessed || named ? intermittentAt(verification) : undefined;
+    settled || assessed || named
+      ? intermittentAt(verification, true)
+      : undefined;
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const gone = new Map(
     (plan?.phases ?? []).flatMap((p) =>

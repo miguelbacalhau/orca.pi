@@ -23,15 +23,16 @@ export interface BuilderReport {
 /** The context of an inspection, which is journaled as the step's input. */
 export interface InspectionContext {
   spec: Spec;
-  checks: readonly CheckEvidence[];
+  /** By every id that asked; of the same command there is one run (`ranAs`). */
+  checks: ReadonlyArray<CheckEvidence & { ranAs?: string }>;
   commit: string;
   /** The lines that ran, as a shell reads them back. */
   ran: ReadonlyArray<{ id: string; line: string }>;
   /** Where the whole change begins, when git said. */
   base?: string;
   accepted?: ReadonlyArray<{ check: string; why: string }>;
-  notRun?: ReadonlyArray<{ id: string; why: string }>;
-  intermittent?: ReadonlyArray<{ id: string; first: string }>;
+  notRun?: ReadonlyArray<{ id: string; also?: string[]; why: string }>;
+  intermittent?: ReadonlyArray<{ id: string; also?: string[]; first: string }>;
   reports?: readonly BuilderReport[];
   /** The entries that an inspection before this one gave no verdict on. */
   judge?: readonly string[];
@@ -172,7 +173,7 @@ export function inspectionFiles(
         ...turns.flatMap((t) => [`## ${t.turn}`, t.reported]),
       ],
     })),
-    ...checks.map((check, n) => ({
+    ...ownRuns(checks).map((check, n) => ({
       // Numbered: two ids may differ in case alone.
       file: `checks/${n + 1}-${check.id}.txt`,
       holds: `all that ${check.id} printed`,
@@ -190,6 +191,10 @@ export function inspectionFiles(
   }));
 }
 
+/** The runs there were; a result under another id is one of them. */
+const ownRuns = (checks: InspectionContext["checks"]) =>
+  checks.filter((c) => !c.ranAs);
+
 /** The prompt, with the files of `inspectionFiles` in `directory`. */
 export function inspectionPrompt(
   brief: BriefContent,
@@ -199,12 +204,15 @@ export function inspectionPrompt(
   const { spec, checks, ran, judge, base, commit } = context;
   const files = inspectionFiles(brief, context);
   const of = (kind: string) => files.filter((f) => f.file.startsWith(kind));
-  const red = checks.filter((c) => !c.ok);
+  const own = ownRuns(checks);
+  const red = own.filter((c) => !c.ok);
   const shown = Math.min(RED_SHOWN, Math.floor(RED_ROOM / (red.length || 1)));
   const result = (check: CheckEvidence): string => {
     const { id, ok } = check;
     const accepted = context.accepted?.find((a) => a.check === id);
-    const once = context.intermittent?.find((i) => i.id === id);
+    const once = context.intermittent?.find(
+      (i) => i.id === id || i.also?.includes(id),
+    );
     if (accepted) return `failed (${ended(check)}), accepted: ${accepted.why}`;
     if (once)
       return `intermittent: passed as it was run again; the first run ${once.first}`;
@@ -222,16 +230,30 @@ export function inspectionPrompt(
     ...section(
       "Checks that ran on this commit",
       list(
-        checks.map(
-          (c) =>
-            `${c.id}: ${result(c)}: ${wordsCapped(ran.find((r) => r.id === c.id)?.line ?? c.id, LINE_SHOWN)}`,
-        ),
+        own.flatMap((c) => {
+          const line = wordsCapped(
+            ran.find((r) => r.id === c.id)?.line ?? c.id,
+            LINE_SHOWN,
+          );
+          // One line for a run, but for ids that are not judged alike: a
+          // failure is accepted by the id.
+          const asked = [c, ...checks.filter((o) => o.ranAs === c.id)];
+          return [...new Set(asked.map(result))].map((said) => {
+            const ids = asked.filter((o) => result(o) === said);
+            const once = ids.includes(c) ? "" : ` (the run of ${c.id})`;
+            return `${ids.map((o) => o.id).join(", ")}: ${said}${once}: ${line}`;
+          });
+        }),
       ),
       "A command that ends in … is longer: its file has all of it.",
     ),
     ...section(
       "Checks that were not run",
-      list((context.notRun ?? []).map(({ id, why }) => `${id}: ${why}`)),
+      list(
+        (context.notRun ?? []).map(
+          ({ id, also = [], why }) => `${[id, ...also].join(", ")}: ${why}`,
+        ),
+      ),
     ),
     ...section(
       "What the failed checks printed",
@@ -243,7 +265,7 @@ export function inspectionPrompt(
           detail || "Nothing.",
           ...(cut
             ? [
-                `Cut: ${cutOutput} All of it is in checks/${checks.indexOf(c) + 1}-${c.id}.txt.`,
+                `Cut: ${cutOutput} All of it is in checks/${own.indexOf(c) + 1}-${c.id}.txt.`,
               ]
             : []),
           `The files it wrote, if any: ${c.output}`,

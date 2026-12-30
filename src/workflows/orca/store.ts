@@ -158,7 +158,14 @@ const payloadSchemas: Record<string, TSchema> = {
   // green there, on what.
   "final-inputs": Type.Object({
     inputs: Type.Record(string, string),
-    notRun: Type.Array(Type.Object({ id: string, why: string })),
+    notRun: Type.Array(
+      Type.Object({
+        id: string,
+        // The acceptance commands that are the very same command.
+        also: Type.Optional(Type.Array(string)),
+        why: string,
+      }),
+    ),
     red: Type.Optional(Type.Array(string)),
   }),
   // Each result of a final acceptance's checks as its command ended, in the

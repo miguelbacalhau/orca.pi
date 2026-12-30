@@ -50,6 +50,7 @@ import {
   rulingFallback,
   rulingOf,
   rulingOptions,
+  sharedRuns,
   staleStop,
   toldAs,
   unchangedChecks,
@@ -363,6 +364,8 @@ async function setup(
     e2e?: string;
     /** The final checks, in place of e2e. */
     final?: object[];
+    /** The plan's, in place of the two that it has. */
+    phases?: ReturnType<typeof phase>[];
   } = {},
 ) {
   const f = await fixture();
@@ -394,7 +397,7 @@ async function setup(
     const proposal = saveProposal(
       f.repo,
       key,
-      draft([phase(1, { design: ["G7"] }), phase(2)]),
+      draft(options.phases ?? [phase(1, { design: ["G7"] }), phase(2)]),
     );
     installPlan(f.repo, key, proposal.number);
   }
@@ -10109,7 +10112,9 @@ describe("final checks that say what they read", () => {
           checks: more.phase ? [command(more.phase)] : [],
           finalChecks: [
             command("docs"),
-            ...(more.other ? [command(more.other)] : []),
+            ...(more.other
+              ? [{ ...command(more.other), args: ["-c", "false"] }]
+              : []),
           ],
         },
       } as never,
@@ -10142,6 +10147,15 @@ describe("final checks that say what they read", () => {
     expect(await skipped.decided).toEqual([
       { id: "docs", why: "nothing it reads changed since the base base" },
     ]);
+    // An acceptance command that is the check itself is left out with it.
+    const same = decide(() => entry("a"), { acceptance: "A1" });
+    expect(await same.decided).toEqual([
+      {
+        id: "docs",
+        also: ["A1"],
+        why: "nothing it reads changed since the base base",
+      },
+    ]);
     // The line of a dropped phase runs for nobody, and holds none back.
     const past = decide(() => entry("a"), { copy: true, dropped: true });
     expect(await past.decided).toHaveLength(1);
@@ -10159,16 +10173,16 @@ describe("final checks that say what they read", () => {
       expect(await decided).toEqual([]);
       expect(journaled()).toHaveLength(1);
     }
-    // No base, and an id that a phase check or an acceptance command has too.
-    // A command that runs anyway has its line, as a fix phase's copy does.
-    // The baseline names it: only a run says that it is green.
+    // No base, and an id that a phase check has too. An acceptance command
+    // that only reads alike. The baseline names it, or the acceptance command
+    // that it is: only a run says that it is green.
     // What it reads at the tip is recorded all the same, for its pass.
     for (const more of [
       { base: { none: "no base" } },
       { phase: "docs" },
-      { acceptance: "docs" },
       { copy: true },
       { baseline: "docs" },
+      { acceptance: "A1", baseline: "A1" },
     ]) {
       const { decided, journaled } = decide(() => entry("a"), more);
       expect(await decided).toEqual([]);
@@ -10658,7 +10672,7 @@ describe("final checks that say what they read", () => {
     await vi.waitFor(() =>
       expect(
         of(attempt, "checks-wait").map((e) => (e as { id: string }).id),
-      ).toContain("final/checks/again"),
+      ).toContain("final/runs/again"),
     );
     git(s.worktree, "checkout", "-q", "--detach");
     release();
@@ -10669,13 +10683,211 @@ describe("final checks that say what they read", () => {
     expect(calls("verify")).toHaveLength(0);
   });
 
+  /** Two phases whose own acceptance has the command of the check `counter`. */
+  const asked = (script: string) => {
+    const count = path.join(script, "count");
+    const own = (n: number, timeout: number) => ({
+      id: `A${n}`,
+      command: "sh",
+      args: [path.join(script, "suite")],
+      timeout,
+    });
+    return {
+      suite: (body: string) =>
+        fs.writeFileSync(
+          path.join(script, "suite"),
+          `printf x >> ${count}; n=$(wc -c < ${count}); echo "run $n"; ${body}\n`,
+        ),
+      runs: () => fs.readFileSync(count, "utf8").length,
+      check: {
+        id: "suite",
+        run: `sh ${script}/suite`,
+        timeout: 5,
+        gate: "final",
+      },
+      phases: [
+        phase(1, { design: ["G7"], acceptance: [own(1, 10_000)] }),
+        phase(2, { acceptance: [own(2, 20_000)] }),
+      ],
+    };
+  };
+  const scratch = () => {
+    const directory = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "orca-suite-")),
+    );
+    cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
+    return directory;
+  };
+
+  it("runs a command once for all who ask for it, and again once when it is red", async () => {
+    const shared = asked(scratch());
+    // Two runs are the phases' own.
+    shared.suite("test $n -ne 3 || exit 3");
+    const { agent, calls } = scripted();
+    const s = await setup(agent, {
+      final: [shared.check],
+      phases: shared.phases,
+    });
+    expect((await run(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed. Passed only when run again: suite (A1 and A2 ask for it too; the first run ended with exit code 3)",
+    );
+    expect(shared.runs()).toBe(4);
+    const [attempt] = attempts(s);
+    expect(
+      of(attempt, "final-ran").map(
+        (e) => (e as { result: { id: string } }).result.id,
+      ),
+    ).toEqual(["lint", "suite", "final", "suite"]);
+    expect(of(attempt, "final-again")).toEqual([
+      { ids: ["suite", "A1", "A2"] },
+    ]);
+    // Every id has the result, and the inspector sees one run.
+    expect(verified(calls).checks.map((c) => c.id)).toEqual([
+      "lint",
+      "suite",
+      "A1",
+      "A2",
+      "final",
+    ]);
+    const { prompt } = calls("verify")[0];
+    expect(prompt.match(/^- .*suite.*: .*$/gm)).toEqual([
+      expect.stringMatching(/^- suite, A1, A2: /),
+    ]);
+  });
+
+  it("has a command that is red twice repaired once, for all who ask for it", async () => {
+    const shared = asked(scratch());
+    shared.suite("test $n -lt 3 || test $n -gt 4 || exit 3");
+    const { agent } = scripted();
+    const s = await setup(agent, {
+      final: [shared.check],
+      phases: shared.phases,
+    });
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(s.state("P3")).toMatchObject({
+      title: "Restore suite after P2",
+      acceptance: [{ id: "P3-suite" }],
+    });
+    // Two in the phases, two in the acceptance, one each in the fix phase
+    // and the acceptance after it.
+    expect(shared.runs()).toBe(6);
+  });
+
+  it("leaves out what a phase asked for with the check that it is", async () => {
+    const shared = asked(scratch());
+    shared.suite("true");
+    const { agent, calls } = scripted();
+    const s = await setup(agent, {
+      final: [{ ...shared.check, paths: ["README.md"] }],
+      phases: shared.phases,
+    });
+    expect((await run(s)).outcome.reason).toMatch(
+      /passed\. Not run: suite \(A1 and A2 ask for it too; nothing it reads changed since the base [0-9a-f]{12}\)$/,
+    );
+    expect(shared.runs()).toBe(2);
+    expect(verified(calls).checks.map((c) => c.id)).toEqual(["lint", "final"]);
+    expect(calls("verify")[0].prompt).toContain(
+      "- suite, A1, A2: nothing it reads changed since the base",
+    );
+  });
+
+  it("leaves out by the ids it says, a fix phase's copy with them, and gives a run the longest limit of them", () => {
+    const make = (id: string, timeout: number) => ({
+      id,
+      command: "make",
+      args: ["art-test"],
+      timeout,
+    });
+    const done = { state: "done" as const };
+    const plan = {
+      ...installed([
+        phase(1, { ...done, acceptance: [make("A1", 9)] }),
+        phase(2, {
+          ...done,
+          source: "verify",
+          acceptance: [make("P2-art", 30)],
+        }),
+      ]),
+      finalAcceptance: [make("art", 60)],
+    };
+    const finalChecks = [make("art", 5), make("slow", 5)];
+    const ids = (notRun?: { id: string; also?: string[]; why: string }[]) =>
+      finalCommands({ checks: [], finalChecks }, plan, notRun).map(
+        (c) => `${c.id} ${c.timeout}`,
+      );
+    expect(ids()).toEqual(["art 60", "slow 5", "A1 9"]);
+    // What proves a phase's work is still known with the check left out.
+    expect(ids([{ id: "art", why: "x" }])).toEqual(["slow 5", "A1 9"]);
+    expect(ids([{ id: "art", also: ["slow", "A1"], why: "x" }])).toEqual([]);
+    // One that only comes to the same is its phase's own: it shares the run, and
+    // what the baseline accepts of another id does not excuse it.
+    const [first, copy] = plan.phases;
+    const other = {
+      ...plan,
+      phases: [
+        first,
+        {
+          ...copy,
+          acceptance: [
+            {
+              ...copy.acceptance[0],
+              command: "bash",
+              args: ["-c", "make art-test"],
+            },
+          ],
+        },
+      ],
+    };
+    const all = finalCommands({ checks: [], finalChecks }, other);
+    expect(sharedRuns(all).map((r) => r.ids)).toEqual([
+      ["art", "slow", "A1", "P2-art"],
+    ]);
+  });
+
+  it("goes on by each id with an attempt that an older Orca began", async () => {
+    const shared = asked(scratch());
+    // Green for the check, red under the phase's id, and green again.
+    shared.suite("test $n -ne 4 || exit 3");
+    const { agent } = scripted();
+    const s = await setup(agent, {
+      final: [shared.check],
+      phases: shared.phases,
+    });
+    // What that Orca froze says nothing of a command that runs once.
+    const writeJson = store.writeJson;
+    const spy = vi
+      .spyOn(store, "writeJson")
+      .mockImplementation((file, value) =>
+        writeJson(
+          file,
+          file.endsWith("contract.json")
+            ? { ...(value as object), once: undefined }
+            : value,
+        ),
+      );
+    try {
+      expect((await run(s)).outcome.reason).toBe(passedAgain("A1"));
+    } finally {
+      spy.mockRestore();
+    }
+    // Two in the phases, one for each of three ids, and A1's second.
+    expect(shared.runs()).toBe(6);
+  });
+
   it("leaves no pass of a check that has the line of one that was red, whatever each read", async () => {
-    // One script under two ids: red on its first run, which is a's, whose
-    // inputs git does not give, since the tip lacks the path.
+    // One script under two ids, whose lines only read alike, so each runs: red
+    // on its first run, which is a's, whose inputs git does not give, since the
+    // tip lacks the path.
     const a = counting("a", "test $n -gt 1 || exit 3", ["nowhere"]);
     const { agent } = scripted();
     const s = await setup(agent, {
-      final: [a.check, { ...a.check, id: "b", paths: ["a.txt"] }],
+      final: [
+        a.check,
+        { ...a.check, run: `${a.check.run} `, id: "b", paths: ["a.txt"] },
+      ],
     });
     expect((await run(s)).outcome.reason).toBe(passedAgain("a"));
     expect(a.runs()).toBe(3);
@@ -11897,6 +12109,7 @@ describe("the rows an attempt freezes", () => {
       ),
     ).toEqual({
       generation: 9,
+      once: true,
       spec: expect.anything(),
       item: null,
       intent: expect.any(String),
