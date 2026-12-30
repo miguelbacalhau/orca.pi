@@ -1443,7 +1443,8 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   tool, setting or memory of its own, and a call waits in an in-process MCP server (`live.ts`) for
   Pi's result. The main conversation continues its one process only while Pi's history is exactly
   what that process holds (`continuation` in `stream.ts`) and is otherwise rebuilt from it
-  (`history.ts`). An abort interrupts the running turn and keeps the process, whose one difference
+  (`history.ts`). Messages that it is told at once are kept apart (`follow`), since it takes them
+  as one. An abort interrupts the running turn and keeps the process, whose one difference
   from Pi's history is then the cut answer; an interrupt that does not end the turn as
   `aborted_streaming` in time closes it. Any other request, told apart by its session id and cache
   retention, gets a process that ends with its answer. A rebuild resumes a private file that is

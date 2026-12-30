@@ -545,7 +545,7 @@ describe("the main conversation", () => {
       expect(claude.resumed).toHaveLength(2);
       expect(claude.prompts).toEqual([
         [
-          { type: "text", text: "essay" },
+          { type: "text", text: "essay\n\n" },
           { type: "text", text: "two" },
         ],
       ]);
@@ -571,7 +571,7 @@ describe("the main conversation", () => {
       const next = s.ask([...s.history, unheard, user("three")]);
       await vi.waitFor(() => expect(s.claude.prompts).toHaveLength(3));
       expect(s.claude.prompts[2]).toEqual([
-        { type: "text", text: "two" },
+        { type: "text", text: "two\n\n" },
         { type: "text", text: "three" },
       ]);
       s.claude.text("3");

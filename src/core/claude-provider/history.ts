@@ -140,6 +140,18 @@ export function shown(messages: readonly Message[]): Shown[] {
   );
 }
 
+/**
+ * `content`, and after it the `next` message's: Claude Code takes several
+ * messages as one, whose texts would else run together, and a line of an
+ * extension's with the user's words.
+ */
+function follow(content: readonly Block[], next: readonly Block[]): Block[] {
+  const last = content.at(-1);
+  return last?.type === "text" && next[0]?.type === "text"
+    ? [...content.slice(0, -1), { ...last, text: `${last.text}\n\n` }, ...next]
+    : [...content, ...next];
+}
+
 /** What identifies a message: a session continues only what it has seen. */
 export function identity(message: Shown): string {
   if (message.role === "user")
@@ -169,7 +181,7 @@ export function turns(messages: readonly Shown[], model: string): Turn[] {
   const user = (content: Block[]): void => {
     if (content.length === 0) return;
     const last = out.at(-1);
-    if (last?.role === "user") last.content.push(...content);
+    if (last?.role === "user") last.content = follow(last.content, content);
     else out.push({ role: "user", content });
   };
   const settle = (): void => {
@@ -241,10 +253,10 @@ export function userContent(
   results: readonly ToolResultMessage[],
   users: readonly UserMessage[],
 ): Block[] {
-  return [
-    ...results.flatMap((result) => contentBlocks(splitResult(result).after)),
-    ...users.flatMap((message) => contentBlocks(message.content)),
-  ];
+  return users.reduce<Block[]>(
+    (content, message) => follow(content, contentBlocks(message.content)),
+    results.flatMap((result) => contentBlocks(splitResult(result).after)),
+  );
 }
 
 /**

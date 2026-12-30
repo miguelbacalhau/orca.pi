@@ -6,6 +6,7 @@ import {
   toolAlias,
   transcript,
   turns,
+  userContent,
 } from "../../../src/core/claude-provider/history.ts";
 import { assistant, toolResult, user } from "./fixture.ts";
 
@@ -72,11 +73,23 @@ describe("a conversation as Claude Code's", () => {
       {
         role: "user",
         content: [
-          { type: "text", text: "one" },
+          { type: "text", text: "one\n\n" },
           { type: "text", text: "two" },
         ],
       },
     ]);
+  });
+
+  it("keeps the messages it is told at once apart, and each as it was", () => {
+    const [line, yes] = [user("[Orca] Plan 2 waits."), user("yes")];
+    const apart = [
+      { type: "text", text: "[Orca] Plan 2 waits.\n\n" },
+      { type: "text", text: "yes" },
+    ];
+    expect(userContent([], [line, yes])).toEqual(apart);
+    expect(rebuilt([line, yes], MODEL).prompt).toEqual(apart);
+    expect(userContent([], [yes])).toEqual([{ type: "text", text: "yes" }]);
+    expect(yes.content).toBe("yes");
   });
 
   it("keeps the thinking of the same model alone, with its signature", () => {
