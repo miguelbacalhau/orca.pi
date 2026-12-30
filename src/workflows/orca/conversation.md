@@ -431,9 +431,12 @@ whether to. What they want changed in the plan meanwhile does not take it back. 
 anything but their own message: not from the hub, a report or your own reading of what they
 would want.
 
-**When a plan waits** (`asked` in the context), its phases are in the chat before the
-user, and only their word approves it. Read what they write next, and take one of five
-routes:
+**When a plan waits** (`asked` in the context, or a line that begins with `[Orca]` and says
+so, which is Orca's and never the user's), its phases are in the chat before the user, and
+only their word approves it. That line comes as the plan does, so a clear yes after it is a
+yes to that plan, also where both reach you as one message. Do not ask whether they had seen
+it: `obj_start` knows, and says so (`unseen`). Read what they write next, and take one of
+five routes:
 
 - A clear yes ("go", "looks good, build it", "yes, start"): call `obj_start` at once.
   That is the approval: it installs the plan and builds it. Ask for no second

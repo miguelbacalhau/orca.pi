@@ -225,6 +225,8 @@ describe("orca.pi extension root entry", () => {
       ["on", "turn_start"],
       ["registerTool", "obj_stop"],
       ["registerTool", "obj_archive"],
+      ["on", "message_start"],
+      ["on", "before_agent_start"],
       ["on", "session_start"],
       ["on", "session_before_switch"],
       ["on", "session_before_fork"],

@@ -701,6 +701,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   run on the frozen rows, never on the settings as they are since.
 - Settings are written through `core/menu` only, which holds the file's lock from the read to the
   write (`changeSettings`): decide on what is stored inside it.
+- What the chat shows by an entry the model does not hear of, so `note` (`index.ts`) tells it, as a
+  line that begins with `[Orca]`, at once and by no turn. Never hold one for the user's next
+  message (`nextTurn`): Pi puts that after their words, which then read as if they came first. The
+  one of a plan (`waitsSays`) stands alone, is told again after `/tree`, and says nothing of which
+  message was sent before it: no timing tells that, and `obj_start` knows (`unseen`). The context a
+  session begins with is made as its first run begins (`startsWith`), not queued as it starts.
 - A planning pass ends, and lets go of its lock, once its plan is posted: `plan-presented` in the
   journal binds that to the proposal's digest and to the tip, checks, requirements, decisions and
   installed plan it was made for, and `waitingPlan` reads what waits from there alone. The approval

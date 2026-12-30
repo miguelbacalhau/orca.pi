@@ -392,7 +392,6 @@ export default function orcaExtension(
             ? {}
             : { level: outcome.ended.level }),
         },
-        "followUp",
         // The build's last notice said it to the user, right before: only
         // where the chat did not take that one is this the line that does.
         !outcome.noticed,
@@ -820,7 +819,6 @@ export default function orcaExtension(
     request: string,
     triggerTurn: boolean | Ran,
     said?: string | ContextDetails,
-    deliverAs: "followUp" | "nextTurn" = "followUp",
     display = true,
   ) => {
     const key = loadedObjective(repo);
@@ -830,7 +828,7 @@ export default function orcaExtension(
         typeof triggerTurn === "object"
           ? fromUser(message, triggerTurn)
           : message,
-        { triggerTurn: triggerTurn !== false, deliverAs },
+        { triggerTurn: triggerTurn !== false, deliverAs: "followUp" },
       );
     }
   };
@@ -1302,15 +1300,27 @@ export default function orcaExtension(
     return { proposal, loop };
   };
   /**
-   * Tells the model what the chat shows the user already: with their next
-   * message, and never by a turn.
+   * Tells the model what the chat shows the user already, never by a turn, and
+   * at once: held for their next message (`nextTurn`) it would come after that,
+   * and read as if what they answer had not been there as they wrote.
    */
   const note = (content: string) =>
     pi.sendMessage(
       // Without the instructions, which the conversation has.
-      { customType: "orca:context", content, display: false },
-      { triggerTurn: false, deliverAs: "nextTurn" },
+      {
+        customType: "orca:context",
+        content: `[Orca] ${content}`,
+        display: false,
+      },
+      { triggerTurn: false },
     );
+  /**
+   * What the model hears of plan `proposal`, which the chat shows the user. It
+   * stands alone, since a compaction may have taken the instructions, and says
+   * nothing of when a message was sent: `obj_start` knows that (`unseen`).
+   */
+  const waitsSays = (proposal: number): string =>
+    `Plan ${proposal} is in the chat now and waits for the user's approval (see When a plan waits). A message of theirs that clearly says to build it is that approval: call obj_start.`;
   /** How a planning pass is made. */
   interface PassOptions {
     /** Hears that nothing refused it. */
@@ -1396,7 +1406,7 @@ export default function orcaExtension(
   ): string => {
     switch (outcome.status) {
       case "presented":
-        return `Plan ${outcome.proposal} is in the chat and waits for the user's approval. When a message of theirs clearly says to build it, call obj_start, with \`until\` when they name a phase to stop after: that approves it, installs it and builds, and needs no second confirmation. A question about it or a condition approves nothing: answer, and it goes on waiting. When they want it changed, call obj_plan with what as feedback.`;
+        return waitsSays(outcome.proposal);
       case "outdated":
         return `The objective, its decisions, a spike they rest on, its branch or the repository's checks changed while plan ${outcome.proposal} was made, or a spike began that is the user's to judge, so it was not put to the user. It is kept as a proposal. Say in a line what changed, and ${ahead ? `${STANDS}: call obj_plan again now, without asking, unless a spike is theirs to judge first` : "ask whether to plan again, once no spike is theirs to judge any more"}.`;
       case "answered":
@@ -1409,9 +1419,9 @@ export default function orcaExtension(
     }
   };
   /**
-   * The gate, and then the conversation told what came of it, after `why`:
-   * with the next message, or in a turn of its own when the model asked for
-   * the plan (`asked`), there is none, and it would otherwise never speak of it.
+   * The gate, and then the conversation told what came of it, after `why`: by
+   * a note, or in a turn of its own when the model asked for the plan
+   * (`asked`), there is none, and it would otherwise never speak of it.
    * The user is told by a line where neither the plan nor a turn tells them.
    */
   const planAndTell = async (
@@ -3248,6 +3258,40 @@ export default function orcaExtension(
         ...(says ? { says } : {}),
       });
   };
+  /** The objective the session began with, until its context is in the conversation. */
+  let startsWith: { key: string; title: string } | undefined;
+  pi.on("message_start", ({ message }) => {
+    if (
+      startsWith &&
+      message.role === "custom" &&
+      message.customType === "orca:context" &&
+      (message.details as ContextDetails | undefined)?.summary ===
+        `Loaded · ${startsWith.title}`
+    )
+      startsWith = undefined;
+  });
+  // Made as the run begins, and not as the session does: what a note told of
+  // the objective meanwhile is in it, and nothing older comes after that.
+  pi.on("before_agent_start", async (_event, ctx) => {
+    if (!startsWith || !currentRepo) return;
+    const { key, title } = startsWith;
+    if (ended || loadedObjective(currentRepo) !== key) {
+      startsWith = undefined;
+      return;
+    }
+    try {
+      return {
+        message: await contextMessage(
+          ctx,
+          currentRepo,
+          "This session is in the objective's worktree, so the objective is loaded. Continue where it stands; loading does not authorize planning or execution.",
+          `Loaded · ${title}`,
+        ),
+      };
+    } catch (error) {
+      tell(ctx, `Orca context unavailable: ${errorMessage(error)}`, "warning");
+    }
+  });
   pi.on("session_start", async (event, ctx) => {
     const hosted = hostedObjective(pi);
     if (hosted !== undefined) surviveClosedOutput();
@@ -3409,15 +3453,7 @@ export default function orcaExtension(
                 // Once the turn has begun, which the hub hears of first.
                 sayBesideSoon(ctx);
               });
-        } else
-          await loadContext(
-            ctx,
-            repo,
-            "This session is in the objective's worktree, so the objective is loaded. Continue where it stands; loading does not authorize planning or execution.",
-            false,
-            `Loaded · ${title}`,
-            "nextTurn",
-          );
+        } else startsWith = { key, title };
         if (hosted !== undefined) {
           const { owner: lease } = probeOwnership(sessionLock(repo, key));
           announce(ctx, { state: "owned", token: lease?.token ?? "" });
@@ -3585,6 +3621,16 @@ export default function orcaExtension(
         return;
       }
       reask(ctx, currentRepo);
+      // The line that told the model of it may be gone as its entry was. Not
+      // after a compaction, which may come in a run that answers the question.
+      if (event !== "session_tree") return;
+      const waits = questions.of(key) && waitingPlan(currentRepo, key);
+      if (waits) note(waitsSays(waits.proposal));
+      // One of a plan that is being replaced may be back.
+      else if (passes.active.has(key))
+        note(
+          "A plan is being made now, and none waits for the user's approval.",
+        );
     });
   pi.on("session_shutdown", async (event, ctx) => {
     if (visits) objectiveHost().left = ctx.sessionManager.getLeafId();

@@ -277,7 +277,9 @@ async function harness(agent: StageScript | StageRunner = research) {
       expect(sendMessage.mock.calls.length).toBeGreaterThan(before),
     );
     const [message, delivery] = sendMessage.mock.calls.at(-1) ?? [];
-    expect(message.content).toMatch(/^The planning is over\. Plan \d+ is in/);
+    expect(message.content).toMatch(
+      /^\[Orca\] The planning is over\. Plan \d+ is in the chat now/,
+    );
     return { message, delivery };
   };
   /** What a client over RPC sends arrives: queued, it reaches no model yet. */
@@ -2204,9 +2206,10 @@ describe("Orca objectives", () => {
       await h.obj("start");
       // The plan says it all: no notice, and no turn of the model's.
       const [told, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
-      expect(delivery).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
+      // At once: held for the next message it would come after their answer.
+      expect(delivery).toEqual({ triggerTurn: false });
       expect(told.content).toMatch(
-        /^The user ran \/obj start\. Plan 1 is in the chat and waits/,
+        /^\[Orca\] The user ran \/obj start\. Plan 1 is in the chat now and waits/,
       );
       expect(h.posted()).toEqual([
         expect.objectContaining({
@@ -2249,7 +2252,7 @@ describe("Orca objectives", () => {
       const messages = h.sendMessage.mock.calls.length;
       expect((await h.plan(key)).shown).toMatchObject({
         status: "shown again",
-        next: expect.stringMatching(/^Plan 1 is in the chat and waits/),
+        next: expect.stringMatching(/^Plan 1 is in the chat now and waits/),
       });
       expect(h.sendMessage.mock.calls).toHaveLength(messages);
       expect(h.posted()).toHaveLength(2);
@@ -4704,7 +4707,7 @@ describe("Orca objectives", () => {
       await command;
       expect(h.notices().at(-1)).toMatch(/^Building plan 2 · /);
       expect(h.told().slice(before)).toEqual([
-        "The user approved plan 2 with /obj start: it is installed, and its build runs.",
+        "[Orca] The user approved plan 2 with /obj start: it is installed, and its build runs.",
       ]);
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         "Build started · P1",
@@ -5418,6 +5421,11 @@ describe("Orca objectives", () => {
   it("loads the objective whose worktree the session starts in, with its context for the next turn", async () => {
     const h = await harness(discussion);
     try {
+      // Taken now: the hub has one of its own, which these hooks keep in its place.
+      const begins = h.hooks.get("before_agent_start") as (
+        event: never,
+        ctx: ExtensionContext,
+      ) => Promise<unknown>;
       const key = await h.begin("Switch target");
       const calls = h.sendMessage.mock.calls.length;
       await h.start();
@@ -5426,10 +5434,22 @@ describe("Orca objectives", () => {
       h.ctx.cwd = path.join(h.repo.root, "orca-switch-target");
       await h.start("resume");
       expect(loadedObjective(h.repo)).toBe(key);
-      const [message, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
+      // Made as the first run begins, by what is so then, and once.
+      expect(h.sendMessage.mock.calls.length).toBe(calls);
+      await h.call("obj_update", {
+        objective: key,
+        write: { outcome: "Settled since" },
+      });
+      const { message } = (await begins({} as never, h.ctx)) as {
+        message: { content: string; details: { summary: string } };
+      };
       expect(message.details.summary).toBe("Loaded · Switch target");
-      expect(delivery).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
       expect(contextJson(message).objective.key).toBe(key);
+      expect(message.content).toContain("Settled since");
+      // Until it is in the conversation: a run may fail before that.
+      expect(await begins({} as never, h.ctx)).toBeDefined();
+      h.reaches({ role: "custom", customType: "orca:context", ...message });
+      expect(await begins({} as never, h.ctx)).toBeUndefined();
     } finally {
       await h.stop();
     }

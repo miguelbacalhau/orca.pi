@@ -55,6 +55,8 @@ let key: string;
 let cleanup: () => void;
 /** Ends the spike that runs. */
 let endSpike: () => void;
+/** Holds the planner back until it resolves. */
+let planned: PromiseWithResolvers<void> | undefined;
 const start = vi.fn();
 
 const say = (text = "ok") => fauxAssistantMessage(text);
@@ -86,6 +88,7 @@ beforeEach(async () => {
   cleanup = f.bare.cleanup;
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(f.bare.root, "agent"));
   vi.mocked(inspectArchive).mockClear();
+  planned = undefined;
   start.mockReset().mockResolvedValue({ phases: ["P1"] });
   vi.spyOn(LoopExecutor.prototype, "start").mockImplementation(start);
   pi = await startPi({
@@ -94,6 +97,11 @@ beforeEach(async () => {
       wireOrigin(api);
       wireOrca(api, {
         agent: scriptRunner((async (request: AgentRequest) => {
+          if (request.stage === "planner") {
+            await planned?.promise;
+            return draft();
+          }
+          if (request.stage === "plan-review") return { findings: [] };
           if (request.stage !== "spike") throw new Error("not scripted");
           await new Promise<void>((resolve) => {
             endSpike = resolve;
@@ -140,6 +148,61 @@ describe("starting a build with obj_start", () => {
     expect(refusals()).toHaveLength(1);
     expect(pi.ui.select).not.toHaveBeenCalled();
     expect(pi.ui.confirm).not.toHaveBeenCalled();
+  });
+
+  it("tells the model of the plan that waits before the words that answer it", async () => {
+    const { outcome, requirements, constraints, design } = objective();
+    updateObjective(repo, key, { outcome, requirements, constraints, design });
+    saveDecision(repo, key, { ...decision(), id: undefined });
+    pi.script(call("obj_plan"), say("It plans."));
+    await pi.say("plan it");
+    const line = "[Orca] The planning is over. Plan 1 is in the chat now";
+    const place = (text: string) =>
+      pi.session.messages.findIndex((message) =>
+        JSON.stringify(message).includes(text),
+      );
+    // There as the plan is, with no turn and no word of the user's.
+    await vi.waitFor(() => expect(place(line)).toBeGreaterThan(0));
+    const before = pi.requests.length;
+    pi.script(build(), say());
+    await pi.say("yes, go");
+    expect(place(line)).toBeLessThan(place("yes, go"));
+    const request = pi.requests[before];
+    expect(request.indexOf(line)).toBeGreaterThan(0);
+    expect(request.indexOf(line)).toBeLessThan(request.indexOf("yes, go"));
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("tells the model again of a plan that waits where /tree left the line behind", async () => {
+    const { outcome, requirements, constraints, design } = objective();
+    updateObjective(repo, key, { outcome, requirements, constraints, design });
+    saveDecision(repo, key, { ...decision(), id: undefined });
+    const lines = () =>
+      pi.session.messages.filter((message) =>
+        JSON.stringify(message).includes("Plan 1 is in the chat now"),
+      );
+    const leaf = pi.session.sessionManager.getLeafId();
+    pi.script(call("obj_plan"), say("It plans."));
+    await pi.say("plan it");
+    await vi.waitFor(() => expect(lines()).toHaveLength(1));
+    await pi.session.navigateTree(leaf as string, {});
+    expect(lines()).toHaveLength(1);
+    expect(pi.session.messages.at(-1)).toBe(lines()[0]);
+    // Back to where it waited, while another is made in its place.
+    const waited = pi.session.sessionManager.getLeafId();
+    planned = Promise.withResolvers<void>();
+    pi.script(call("obj_plan", { feedback: "Other names" }), say("Again."));
+    await pi.say("change the names");
+    await pi.session.navigateTree(waited as string, {});
+    expect(JSON.stringify(pi.session.messages.at(-1))).toContain(
+      "[Orca] A plan is being made now, and none waits",
+    );
+    planned.resolve();
+    await vi.waitFor(() =>
+      expect(JSON.stringify(pi.session.messages.at(-1))).toContain(
+        "Plan 2 is in the chat now",
+      ),
+    );
   });
 
   it("starts when the user steered into another's turn", async () => {
