@@ -804,10 +804,17 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   any, so an attempt without them runs all and needs no generation), and only those that
   `checks.json` still has as the very entry the build read (`finalContract`). Never left out: a
   check whose id or line (`commandRun`) a command that runs anyway has, which keeps a fix phase's
-  copy under the id `fixesSoFar` knows, one that the baseline names, and any while the deliverable
-  is unverified, which covers every check a phase went on with red, under whatever id. A check
-  that did not run is in `notRun`, never among the results. It is journaled with the verdict it
-  stands beside (`final-assessment`, `final-acceptance`), and every surface reads it from
+  copy under the id `fixesSoFar` knows, one that the baseline names, and one that was red
+  (`seenRed`): in either run of any final acceptance of the objective, or as a phase was
+  committed, by its id or by what it runs, until its line was green on the inputs it has now in an
+  acceptance that knew of that red (`red` of `final-inputs`: never a time). That is what lets an
+  acceptance with `notRun` restore a deliverable: a check it was unverified for ran green since. An
+  attempt since whose beginning something was red elsewhere is not resumed (`finalAttempt`); one
+  without `red`, from before an update, is, since it cannot say. What was red is
+  read from the journals and the report's phase lines, never from the deliverable's state, which a
+  gap or a message lowers too. A record that does not say what was red counts against every check.
+  A check that did not run is in `notRun`, never among the results. It is journaled with the
+  verdict it stands beside (`final-assessment`, `final-acceptance`), and every surface reads it from
   `verificationOf` (`notRunOf`, `notRunAt`), never from another record: none calls it passed, and
   none links what an earlier run of it wrote. What a check reads beside its paths is
   `CHECK_PROBES` (`core/provision`), not `SETUP_PROBES`, which is the plugin's too.

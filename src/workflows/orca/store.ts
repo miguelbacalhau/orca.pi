@@ -154,10 +154,12 @@ const string = Type.String();
 const payloadSchemas: Record<string, TSchema> = {
   "check-output": Type.Object({ check: string, directory: string }),
   // What a final acceptance's checks with paths read at its tip, and which
-  // of them it does not run; then which were green there, on what.
+  // of them it does not run, with what had been red until then; then which were
+  // green there, on what.
   "final-inputs": Type.Object({
     inputs: Type.Record(string, string),
     notRun: Type.Array(Type.Object({ id: string, why: string })),
+    red: Type.Optional(Type.Array(string)),
   }),
   // Each result of a final acceptance's checks as its command ended, in the
   // first run (`final`) or the second (`final-again`): the first record that

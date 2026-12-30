@@ -12,10 +12,11 @@ import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { Awake } from "../../../src/workflows/orca/awake.ts";
 import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
-import type {
-  Command,
-  Finding,
-  verificationSchema,
+import {
+  type Command,
+  type Finding,
+  VERSION,
+  type verificationSchema,
 } from "../../../src/workflows/orca/contracts.ts";
 import {
   renderDigest,
@@ -9475,6 +9476,7 @@ describe("final checks that say what they read", () => {
           docs: expect.stringMatching(/^[0-9a-f]{64}$/),
         },
         notRun,
+        red: [],
       },
     ]);
     expect(of(attempt, "final-green")).toEqual([
@@ -9730,44 +9732,138 @@ describe("final checks that say what they read", () => {
     expect(ran().filter((id) => id === "art").length).toBeGreaterThanOrEqual(2);
   });
 
-  it("goes by a pass of the acceptance that restored the deliverable", async () => {
+  const restored = (s: Setup) => loadReport(s.repo, s.key).deliverable;
+
+  it("runs a check that was red until a later run is green on what it reads, and no other for it", async () => {
     const { log, ran } = logFile();
-    const { agent } = scripted();
-    const s = await setup(agent, {
+    const script: Script = {
+      hook: (request, context) => {
+        if (
+          request.stage === "implement" &&
+          (context.item as { id: string }).id === "P2"
+        )
+          fs.writeFileSync(
+            path.join(request.options.cwd as string, "README.md"),
+            "good\n",
+          );
+        return undefined;
+      },
+    };
+    const art = logged(log, "art", ["README.md"], "; ! grep bad README.md");
+    const docs = logged(log, "docs", ["README.md"]);
+    const s = await setup(scripted(script).agent, { final: [art, docs] });
+    await run(s);
+    const green = git(s.worktree, "rev-parse", "HEAD").slice(0, 12);
+    expect(ran()).toEqual(["art", "docs"]);
+
+    commit(s, "README.md", "bad\n");
+    script.history = [
+      { ids: ["outcome"], problem: "p", commits: [SHA], checks: ["art"] },
+    ];
+    expect((await again(s)).outcome.reason).toContain("check art");
+    expect(ran()).toEqual(["art", "docs", "art"]);
+    expect(restored(s)).toMatchObject({
+      state: "unverified",
+      restorable: true,
+    });
+
+    // What both read is what both were green on, but art was red since: it
+    // runs, under whatever id, before the deliverable is verified again.
+    script.history = [];
+    rewrite(s, [{ ...art, id: "pics" }, docs]);
+    const tip = commit(s, "README.md", "good\n");
+    const passed = (id: string, at: string) =>
+      `${id} (passed at ${at.slice(0, 12)} on the same inputs)`;
+    expect((await again(s)).outcome.reason).toBe(
+      `Every phase is done and final acceptance passed. Not run: ${passed("docs", green)}`,
+    );
+    expect(ran()).toEqual(["art"]);
+    expect(restored(s)).toMatchObject({
+      state: "verified",
+      restored: { by: tip },
+    });
+
+    // Green since, on the same inputs.
+    commit(s, "notes.txt", "later\n");
+    expect((await again(s)).outcome.reason).toContain("Not run: pics (");
+    expect(ran()).toEqual([]);
+
+    // Green since on other inputs only: these are the base's.
+    commit(s, "README.md", "# fixture\n");
+    expect(git(s.worktree, "diff", "main", "--", "README.md")).toBe("");
+    expect((await again(s)).outcome.reason).toMatch(
+      /passed\. Not run: docs \(nothing it reads changed since the base [0-9a-f]{12}\)$/,
+    );
+    expect(ran()).toEqual(["art"]);
+  });
+
+  it("runs no check again for a deliverable that is unverified over something else", async () => {
+    const { log, ran } = logFile();
+    const script: Script = {
+      ...{ unmet: ["C1"], onlyHistory: ["C1"] },
+      history: [{ ids: ["C1"], problem: "p", commits: [SHA], checks: [] }],
+    };
+    const s = await setup(scripted(script).agent, {
       final: [
         logged(log, "e2e", ["a.txt"]),
         logged(log, "docs", ["README.md"]),
       ],
     });
     await run(s);
-    ran();
-    // A phase went on with something red, which an acceptance may restore.
-    objectiveStore.saveReport(s.repo, s.key, {
-      ...loadReport(s.repo, s.key),
-      deliverable: {
-        state: "unverified",
-        phase: "P1",
-        why: "committed with check lint red, accepted for the phase",
-        restorable: true,
-      },
+    expect(ran()).toEqual(["e2e"]);
+    expect(restored(s)).toMatchObject({
+      state: "unverified",
+      restorable: true,
     });
-    const tip = commit(s, "a.txt", "P1\nrepaired\n");
-    // Every check runs, docs too, which reads what the base has.
-    expect((await again(s)).outcome.reason).toBe(
-      "Every phase is done and final acceptance passed",
+    Object.assign(script, { unmet: [], onlyHistory: [], history: [] });
+    const tip = commit(s, "notes.txt", "reworded\n");
+    expect((await again(s)).outcome.reason).toMatch(
+      /passed\. Not run: e2e \(passed at [0-9a-f]{12} on the same inputs\), docs \(nothing it reads/,
     );
-    expect(ran()).toEqual(["e2e", "docs"]);
-    expect(loadReport(s.repo, s.key).deliverable).toMatchObject({
+    expect(ran()).toEqual([]);
+    expect(restored(s)).toMatchObject({
       state: "verified",
       restored: { by: tip },
     });
-    commit(s, "notes.txt", "later\n");
-    expect((await again(s)).outcome.reason).toMatch(
-      new RegExp(
-        `Not run: e2e \\(passed at ${tip.slice(0, 12)} on the same inputs\\), docs \\(nothing it reads changed since the base [0-9a-f]{12}\\)$`,
-      ),
+  });
+
+  it("runs the check a phase went on with red under another id, and none for a commit anyway over a finding", async () => {
+    const { log, ran } = logFile();
+    const { agent } = scripted({
+      review: (key) => (key === "P2" ? [high()] : []),
+    });
+    const line = `echo ran >> '${log}'; test -f b.txt`;
+    const s = await setup(agent, { lint: line });
+    s.judge.choose = answer((title) =>
+      title.startsWith("P1") ? "carry" : "commit",
     );
-    expect(ran()).toEqual([]);
+    s.judge.why = "it is broken upstream";
+    await run(s, { until: "P1" });
+    expect(loadReport(s.repo, s.key).phases[0].checks).toContainEqual({
+      id: "lint",
+      passed: false,
+      accepted: true,
+    });
+    // It is a final check by now, and reads what the base has.
+    fs.writeFileSync(
+      checksFile(s.repo.root),
+      JSON.stringify({
+        ...CHECKS,
+        checks: [
+          { id: "types", run: "true", timeout: 60, gate: "phase" },
+          { ...logged(log, "whole", ["README.md"]), run: line },
+          logged(log, "docs", ["README.md"]),
+        ],
+      }),
+    );
+    ran();
+    expect((await run(s)).outcome.reason).toMatch(
+      /passed\. Not run: docs \(nothing it reads/,
+    );
+    expect(ran()).toEqual(["ran"]);
+    // For good, over P2's finding.
+    expect(restored(s)).toMatchObject({ state: "unverified", phase: "P1" });
+    expect(restored(s)).not.toHaveProperty("restorable");
   });
 
   /** `unchangedChecks` over a git that `answer` plays, for one final check `docs`. */
@@ -9781,14 +9877,23 @@ describe("final checks that say what they read", () => {
       copy?: boolean;
       /** The phase that has that command was dropped. */
       dropped?: boolean;
-      unverified?: boolean;
       baseline?: string;
       /** A final check without paths, beside docs. */
       other?: string;
+      /** The journals of earlier final attempts, and the files beside them. */
+      earlier?: Record<string, string>[];
     } = {},
   ) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-skip-"));
     cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const key = "20261225-000000-skip";
+    const repo = { root: directory, storage: directory } as never;
+    for (const [n, files] of (more.earlier ?? []).entries())
+      for (const [name, text] of Object.entries(files)) {
+        const file = path.join(loopDir(repo, key), "final", `a-${n}`, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+      }
     const controller = new AbortController();
     const command = (id: string) => ({
       id,
@@ -9811,8 +9916,8 @@ describe("final checks that say what they read", () => {
     };
     const decided = unchangedChecks(
       wf as never,
-      { root: directory, storage: directory } as never,
-      "20261225-000000-skip",
+      repo,
+      key,
       {
         directory,
         baseCommit: "tip",
@@ -9836,11 +9941,7 @@ describe("final checks that say what they read", () => {
               ]
             : [],
         },
-        report: {
-          deliverable: more.unverified
-            ? { state: "unverified", phase: "P1", why: "w", restorable: true }
-            : { state: "verified" },
-        },
+        report: { phases: [] },
         baseline: more.baseline ? [{ check: more.baseline }] : [],
       } as never,
       (more.base ?? { commit: "base" }) as never,
@@ -9876,22 +9977,19 @@ describe("final checks that say what they read", () => {
     }
     // No base, and an id that a phase check or an acceptance command has too.
     // A command that runs anyway has its line, as a fix phase's copy does.
-    // The deliverable is unverified, as after a phase that carried a check
-    // red, under whatever id, or the baseline names it: only a run says
-    // that it is green.
+    // The baseline names it: only a run says that it is green.
     // What it reads at the tip is recorded all the same, for its pass.
     for (const more of [
       { base: { none: "no base" } },
       { phase: "docs" },
       { acceptance: "docs" },
       { copy: true },
-      { unverified: true },
       { baseline: "docs" },
     ]) {
       const { decided, journaled } = decide(() => entry("a"), more);
       expect(await decided).toEqual([]);
       expect(journaled()).toEqual([
-        { inputs: { docs: expect.any(String) }, notRun: [] },
+        { inputs: { docs: expect.any(String) }, notRun: [], red: [] },
       ]);
     }
     // What is known of another check holds none back, and a check
@@ -9907,7 +10005,11 @@ describe("final checks that say what they read", () => {
     expect((await mixed.decided).map((c) => c.id)).toEqual(["docs"]);
     expect(asked).toEqual(["tip", "base"]);
     expect(mixed.journaled()).toEqual([
-      { inputs: { docs: expect.any(String) }, notRun: [expect.anything()] },
+      {
+        inputs: { docs: expect.any(String) },
+        notRun: [expect.anything()],
+        red: [],
+      },
     ]);
     // An abort is no answer, and nothing is decided.
     const stopped = new Error("stopped");
@@ -9918,6 +10020,169 @@ describe("final checks that say what they read", () => {
       await expect(decided).rejects.toBe(stopped);
       expect(journaled()).toEqual([]);
     }
+  });
+
+  it("runs a check for a red that no record places, until it is green in an acceptance that knew of it", async () => {
+    const first = decide(() => entry("a"));
+    await first.decided;
+    const { inputs } = first.journaled()[0] as {
+      inputs: Record<string, string>;
+    };
+    const lines = (...entries: [string, unknown][]) => ({
+      "events.jsonl": entries
+        .map(
+          ([type, data]) =>
+            `${JSON.stringify({ version: VERSION, at: "2026-12-25T00:00:00.000Z", type, data })}\n`,
+        )
+        .join(""),
+    });
+    const ran = (id: string, ok: boolean): [string, unknown] => [
+      "final-ran",
+      { suite: "final", result: { id, ok, detail: "" } },
+    ];
+    /** An acceptance in which docs was green, after what it says was red. */
+    const green = (...red: string[]) =>
+      lines(["final-inputs", { inputs, notRun: [], red }], ran("docs", true), [
+        "final-green",
+        {
+          commit: "c",
+          checks: [{ id: "docs", line: "bash -c true", inputs: inputs.docs }],
+        },
+      ]);
+    const older = (ok: boolean) => ({
+      ...lines(["final-concluded", { outcome: "passed" }]),
+      "verification/final.json": JSON.stringify([
+        { id: "docs", ok, detail: "" },
+      ]),
+    });
+    for (const [left, red, ...earlier] of [
+      [1, [], green()],
+      // Green after it was red, and before.
+      [
+        1,
+        ["a-0/final/docs"],
+        lines(ran("docs", false)),
+        green("a-0/final/docs"),
+      ],
+      [0, ["a-0/final/docs"], lines(ran("docs", false)), green()],
+      // An id whose command nothing says may be of any.
+      [0, ["a-0/final/other"], lines(ran("other", false))],
+      // An attempt from before the journal had its results.
+      [1, [], older(true)],
+      [0, ["a-0/final/docs"], older(false)],
+      [0, ["a-0"], { ...older(true), "verification/final.json": "{" }],
+      // One that ran nothing, and one that does not read.
+      [1, [], lines()],
+      [0, ["a-0"], { "events.jsonl": "{\n" }],
+      [1, ["a-0"], { "events.jsonl": "{\n" }, green("a-0")],
+    ] as [number, string[], ...Record<string, string>[]][]) {
+      const { decided, journaled } = decide(() => entry("a"), { earlier });
+      expect(await decided, JSON.stringify(earlier)).toHaveLength(left);
+      expect((journaled()[0] as { red: string[] }).red).toEqual(red);
+    }
+    // The pass it names is the one that came after the failure.
+    const before = lines(
+      ["final-inputs", { inputs, notRun: [], red: [] }],
+      [
+        "final-green",
+        {
+          commit: "early",
+          checks: [{ id: "docs", line: "bash -c true", inputs: inputs.docs }],
+        },
+      ],
+    );
+    const { decided } = decide(() => entry("a"), {
+      base: { none: "no base" },
+      earlier: [before, lines(ran("docs", false)), green("a-1/final/docs")],
+    });
+    expect(await decided).toEqual([
+      { id: "docs", why: "passed at c on the same inputs" },
+    ]);
+  });
+
+  it.each([
+    [
+      "goes on with no acceptance that left out a check which was red since",
+      { paths: ["README.md"], attempts: 3 },
+    ],
+    [
+      "goes on with no acceptance in which a check was green that was red since",
+      { paths: undefined, attempts: 3 },
+    ],
+    // Whether anything was red since cannot be told of one from before an update.
+    [
+      "goes on with an acceptance that does not say what had been red",
+      { paths: ["README.md"], attempts: 2 },
+    ],
+  ])("%s", async (_what, { paths, attempts: count }) => {
+    const { log, ran } = logFile();
+    const script: Script = {};
+    let stop: (() => void) | undefined;
+    script.hook = (request) => {
+      if (request.stage !== "verify" || !stop) return undefined;
+      stop();
+      stop = undefined;
+      throw new Error("killed");
+    };
+    const s = await setup(scripted(script).agent, {
+      final: [
+        logged(log, "art", paths, "; ! grep bad README.md"),
+        logged(log, "docs", ["README.md"]),
+      ],
+    });
+    // It leaves out what has paths, and is stopped as it is judged.
+    stop = () => s.executor.active.get(s.key)?.stop("now");
+    await run(s);
+    expect(stop).toBeUndefined();
+    const tip = git(s.worktree, "rev-parse", "HEAD");
+    expect(attempts(s)).toHaveLength(1);
+    expect(ran()).toEqual(paths ? [] : ["art"]);
+    if (count === 2) {
+      const journal = path.join(attempts(s)[0], "events.jsonl");
+      const text = fs.readFileSync(journal, "utf8");
+      expect(text).toContain(',"red":[]');
+      fs.writeFileSync(journal, text.replace(',"red":[]', ""));
+    }
+
+    // On another tip art is red.
+    commit(s, "README.md", "bad\n");
+    script.history = [
+      { ids: ["outcome"], problem: "p", commits: [SHA], checks: ["art"] },
+    ];
+    await again(s);
+    expect(ran()).toEqual(["art", "docs", "art"]);
+
+    // Back at the first, the one that was stopped would verify it unseen.
+    git(s.worktree, "reset", "-q", "--hard", tip);
+    script.history = [];
+    expect((await again(s)).outcome.reason).toMatch(
+      count === 3
+        ? /passed\. Not run: docs \(nothing it reads/
+        : /passed\. Not run: art /,
+    );
+    expect(ran()).toEqual(count === 3 ? ["art"] : []);
+    expect(attempts(s)).toHaveLength(count);
+    expect(restored(s)).toMatchObject({
+      state: "verified",
+      restored: { by: tip },
+    });
+  });
+
+  it("goes on with an acceptance whose own red command has the line of a check it left out", async () => {
+    const { log, ran } = logFile();
+    const both = logged(log, "both", undefined, "; false");
+    const { s, calls } = await interrupted([
+      { ...both, id: "art", paths: ["README.md"] },
+      both,
+    ]);
+    expect(ran()).toEqual(["both", "both"]);
+    await again(s);
+    // Its red stands, and nothing runs for a third time.
+    expect(attempts(s)).toHaveLength(1);
+    expect(ran()).toEqual([]);
+    expect(verified(calls).checks).toContainEqual(
+      expect.objectContaining({ id: "both", ok: false }),
+    );
   });
 
   /**
@@ -10232,7 +10497,7 @@ describe("final checks that say what they read", () => {
     expect(a.runs()).toBe(3);
     const [attempt] = attempts(s);
     expect(of(attempt, "final-inputs")).toEqual([
-      { inputs: { b: expect.any(String) }, notRun: [] },
+      { inputs: { b: expect.any(String) }, notRun: [], red: [] },
     ]);
     expect(of(attempt, "final-green")).toEqual([
       { commit: git(s.worktree, "rev-parse", "HEAD"), checks: [] },

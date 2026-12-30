@@ -1527,10 +1527,13 @@ in `src/core/provision/setup.ts`). A dependency file that is not on that list be
 check's `paths`. The paths are a reviewed assumption, not a proven one: a check that reads
 something they do not name is left out wrongly. In every doubt it runs: a path that the branch
 does not hold, git that does not answer, no sure base unless an earlier pass on the same inputs
-is there, an entry in `checks.json` that is no longer as the build read it. It also runs when a phase check or an acceptance command
-runs the same line, when it is known red at the base, and, like every check, while the deliverable
-is unverified. A check that is left out is neither passed nor failed. The verifier is told so, and
-the report, the build's last message and `/obj status` name it under "Not run", with the reason.
+is there, an entry in `checks.json` that is no longer as the build read it. It also runs when a
+phase check or an acceptance command runs the same line, when it is known red at the base, and when
+it was red before, in a final acceptance or as a phase was committed, until a later run of it is
+green on what it reads now. A deliverable that is unverified for something else, as a missed
+requirement or a commit message, makes no check run again. A check that is left out is neither
+passed nor failed. The verifier is told so, and the report, the build's last message and
+`/obj status` name it under "Not run", with the reason.
 The acceptance commands of the plan and of its phases always run.
 
 A build that you had stop

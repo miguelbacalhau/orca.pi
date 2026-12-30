@@ -3128,11 +3128,109 @@ const finalResultSchema = Type.Object({
 interface FinalInputs {
   inputs: Record<string, string>;
   notRun: Static<typeof notRunSchema>;
+  /**
+   * The failures there had been by then (`SeenRed.key`): what is green in this
+   * attempt was so after them. No time says that, since clocks move. Absent in
+   * an attempt from before this was kept, which cannot say.
+   */
+  red?: string[];
 }
 /** `final-green`: the checks with paths that exited 0 at `commit`, each with its line and what it read. */
 interface FinalGreen {
   commit: string;
   checks: Array<{ id: string; line: string; inputs: string }>;
+}
+/** A command that was red where the delivery was judged (`seenRed`). */
+interface SeenRed {
+  /** Names this one failure, the same whenever it is read. */
+  key: string;
+  id: string;
+  /** What it runs (`commandRun`); absent where nobody can say, and then it may be any. */
+  run?: string;
+}
+/** Whether `red` may have been `check` itself. */
+const wasRed = (red: SeenRed, check: Command): boolean =>
+  red.run === undefined || red.id === check.id || red.run === commandRun(check);
+/** The commands the attempt in `directory` ran, a phase's or a final one's, as it froze them. */
+function frozenCommands(directory: string): Command[] {
+  const { options } = readJson(
+    path.join(directory, "manifest.json"),
+    endedManifestSchema,
+  );
+  const { item, spec } = attemptContract(directory);
+  return item
+    ? // As a review round takes them (`reviewChecks`): of one id, the item's ran.
+      [...item.acceptance, ...options.checks]
+    : [
+        ...options.checks,
+        ...options.finalChecks,
+        ...spec.items.flatMap((i) => i.acceptance),
+        ...spec.finalAcceptance,
+      ];
+}
+/**
+ * What was red in a final acceptance of this objective, in either run, and what
+ * a phase was committed with red, by whatever ruling. A record that does not
+ * read, or an id whose command is nowhere, may mean any command.
+ */
+function seenRed(
+  repo: Repository,
+  key: string,
+  report: ObjectiveRecords["report"],
+): SeenRed[] {
+  const root = loopDir(repo, key);
+  const named = (directory: string, ids: readonly string[], prefix: string) => {
+    let runs = new Map<string, string>();
+    try {
+      if (ids.length)
+        runs = new Map(
+          // The first of an id is the one that ran.
+          frozenCommands(directory)
+            .reverse()
+            .map((c) => [c.id, commandRun(c)]),
+        );
+    } catch {}
+    return ids.map((id) => ({ key: `${prefix}/${id}`, id, run: runs.get(id) }));
+  };
+  return [
+    ...finalAttempts(repo, key).flatMap((attempt) => {
+      const directory = path.join(root, "final", attempt);
+      try {
+        const ran = events(directory).flatMap((e) =>
+          e.type === "final-ran"
+            ? [e.data as { suite: string; result: CheckResult }]
+            : [],
+        );
+        // An attempt from before `final-ran` has its results in this file alone.
+        const file = path.join(directory, "verification", "final.json");
+        if (!ran.length && fs.existsSync(file))
+          for (const result of validate(
+            checkResultsSchema,
+            JSON.parse(fs.readFileSync(file, "utf8")),
+            file,
+          ))
+            ran.push({ suite: "final", result });
+        return ran.flatMap(({ suite, result: { id, ok } }) =>
+          ok ? [] : named(directory, [id], `${attempt}/${suite}`),
+        );
+      } catch {
+        return [{ key: attempt, id: attempt }];
+      }
+    }),
+    ...report.phases.flatMap((phase) => {
+      // One without a commit was set aside, and went on with nothing.
+      const red = phase.commit
+        ? phase.checks.flatMap((c) => (c.passed ? [] : [c.id]))
+        : [];
+      const last = attemptsOf(repo, key, phase.id).at(-1);
+      return named(path.join(root, phase.id, String(last)), red, phase.id);
+    }),
+  ];
+}
+/** The final acceptance attempts of an objective, by the name of their directory. */
+function finalAttempts(repo: Repository, key: string): string[] {
+  const root = path.join(loopDir(repo, key), "final");
+  return fs.existsSync(root) ? fs.readdirSync(root) : [];
 }
 /**
  * The final checks an acceptance of `manifest` does not run, with why:
@@ -3145,10 +3243,11 @@ interface FinalGreen {
  * lacks, no base. So does one whose id or line a phase check or an acceptance
  * command has too: those always run, so nothing would be saved, and a fix
  * phase's copy of the check would run in its place, under an id that
- * `fixesSoFar` does not know. So does every check while the deliverable is
- * unverified, as after a phase that went on with a check red, under whatever
- * id: this acceptance may restore it, and only a run says that all is green.
- * And so does one that the baseline names.
+ * `fixesSoFar` does not know. So does one that the baseline names, and one
+ * that was red (`seenRed`), under its id or as what it runs, until a later
+ * run of its line was green on the inputs it has now: this acceptance may
+ * restore a deliverable that is unverified for it, and only a run says that it
+ * is green. What else a deliverable is unverified for holds no check back.
  */
 export async function unchangedChecks(
   wf: WorkflowContext<OrcaHost>,
@@ -3178,21 +3277,22 @@ export async function unchangedChecks(
     wf.signal.throwIfAborted();
     return digest;
   };
-  const final = path.join(loopDir(repo, key), "final");
-  const green = (fs.existsSync(final) ? fs.readdirSync(final) : []).flatMap(
-    (attempt) => {
-      // A journal that does not read, as of another version, has no pass.
-      let history: ReturnType<typeof events> = [];
-      try {
-        history = events(path.join(final, attempt));
-      } catch {}
-      return history.flatMap((e) => {
-        if (e.type !== "final-green") return [];
-        const { commit, checks } = e.data as FinalGreen;
-        return checks.map((check) => ({ ...check, commit }));
-      });
-    },
-  );
+  const green = finalAttempts(repo, key).flatMap((attempt) => {
+    // A journal that does not read, as of another version, has no pass.
+    let history: ReturnType<typeof events> = [];
+    try {
+      history = events(path.join(loopDir(repo, key), "final", attempt));
+    } catch {}
+    const began = history.find((e) => e.type === "final-inputs")?.data as
+      | FinalInputs
+      | undefined;
+    return history.flatMap((e) => {
+      if (e.type !== "final-green") return [];
+      const { commit, checks } = e.data as FinalGreen;
+      return checks.map((c) => ({ ...c, commit, after: began?.red ?? [] }));
+    });
+  });
+  const red = seenRed(repo, key, report);
   const others = [
     ...options.checks,
     ...plan.finalAcceptance,
@@ -3208,7 +3308,6 @@ export async function unchangedChecks(
   // Pairs, and own properties only: an id may be `constructor`.
   const inputs: Array<[string, string]> = [];
   const notRun: FinalInputs["notRun"] = [];
-  const all = report.deliverable.state === "unverified";
   for (const check of options.finalChecks) {
     const files = Object.hasOwn(paths, check.id) ? paths[check.id] : [];
     if (!files.length) continue;
@@ -3217,10 +3316,15 @@ export async function unchangedChecks(
     // What it reads is recorded for one that has to run too: its pass
     // counts for a later acceptance. Only leaving it out is held back.
     inputs.push([check.id, now]);
-    if (all || owed.has(check.id) || lines.has(commandRun(check))) continue;
+    if (owed.has(check.id) || lines.has(commandRun(check))) continue;
+    const was = red.filter((r) => wasRed(r, check));
     const passed = green.find(
-      (g) => g.inputs === now && g.line === commandLine(check),
+      (g) =>
+        g.inputs === now &&
+        g.line === commandLine(check) &&
+        was.every((r) => g.after.includes(r.key)),
     );
+    if (was.length && !passed) continue;
     if ("commit" in base && (await inputsAt(base.commit, files)) === now)
       notRun.push({
         id: check.id,
@@ -3235,6 +3339,7 @@ export async function unchangedChecks(
   event(directory, "final-inputs", {
     inputs: Object.fromEntries(inputs),
     notRun,
+    red: red.map((r) => r.key),
   });
   return notRun;
 }
@@ -3806,18 +3911,21 @@ function finalWorkflow(run: FinalRun) {
  * one an attempt created now would freeze, is left behind: its brief and
  * spec are of another intent, or of a plan whose final checks have changed
  * since, and its steps would not replay. So is one whose verifier began as
- * the step of an Orca from before the inspection (`final/assessment`).
+ * the step of an Orca from before the inspection (`final/assessment`), and one
+ * since whose beginning something was red elsewhere: it would settle the
+ * deliverable by what it left out, or ran, before that.
  */
 function finalAttempt(
   repo: Repository,
   key: string,
   tip: string,
   contract: Contract,
+  report: ObjectiveRecords["report"],
 ): string {
   const root = path.join(loopDir(repo, key), "final");
   const prefix = `${tip.slice(0, 12)}-`;
   const attempt = (n: number) => path.join(root, `${prefix}${n}`);
-  const last = (fs.existsSync(root) ? fs.readdirSync(root) : [])
+  const last = finalAttempts(repo, key)
     .filter(
       (name) =>
         name.startsWith(prefix) &&
@@ -3832,6 +3940,24 @@ function finalAttempt(
   const file = path.join(attempt(last), "contract.json");
   const frozen = fs.existsSync(file) ? readJson(file, contractSchema) : {};
   const journal = events(attempt(last));
+  /**
+   * Whether something was red since it began, in another acceptance or as a phase
+   * was committed. One that does not say what it knew goes on, as before.
+   */
+  const outdated = () => {
+    const known = (
+      journal.find((e) => e.type === "final-inputs")?.data as
+        | FinalInputs
+        | undefined
+    )?.red;
+    return (
+      known !== undefined &&
+      seenRed(repo, key, report).some(
+        ({ key: red }) =>
+          !known.includes(red) && !red.startsWith(`${prefix}${last}/`),
+      )
+    );
+  };
   return journal.some(
     (e) =>
       e.type === "final-concluded" ||
@@ -3839,7 +3965,9 @@ function finalAttempt(
       // found is not what an inspection here finds.
       (e.type === "stage" &&
         (e.data as { key: string }).key === "final/assessment"),
-  ) || identity(frozen as Partial<Contract>) !== identity(contract)
+  ) ||
+    identity(frozen as Partial<Contract>) !== identity(contract) ||
+    outdated()
     ? attempt(last + 1)
     : attempt(last);
 }
@@ -4576,6 +4704,7 @@ export class LoopExecutor {
               key,
               tip,
               finalContract(records, checks, readChecks(repo.root)),
+              records.report,
             )
           : undefined;
       // An attempt to resume runs on the rows it saved, whatever the
@@ -4801,7 +4930,13 @@ export class LoopExecutor {
           )
             return { stop: APPROVAL_CHANGED };
           const contract = finalContract(latest, checks, readChecks(repo.root));
-          const directory = finalAttempt(repo, key, tip, contract);
+          const directory = finalAttempt(
+            repo,
+            key,
+            tip,
+            contract,
+            latest.report,
+          );
           const manifest =
             readManifest(directory, FINAL_ROWS) ??
             (fresh &&
