@@ -838,6 +838,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   tree it was given: its step completes only when that is as it was checked (`untouched`). What
   it left otherwise is taken out as after an inspection (below), by `ReviewPolicy.restore`, once
   per attempt, and the round is asked again as `<phase>/review/round-<n>/again`.
+  It judges the commit message too, by the rules that the repository states and no others
+  (`commitRules`, which the implementer looks up as well). The message is in its prompt alone and
+  never in `ReviewContext`, the input of the journaled step; a fix turn is shown it the same way
+  (`RepairRulings.message`). A round takes over the review before it only with the same tree and
+  the same message (`reusable`), so a message put right without a change of a file is reviewed.
+  `stuck` goes by the tree alone: it is about red checks.
 - The verifier of a final acceptance inspects: it has a shell to try the
   delivery, and no `edit` or `write`. That it changes nothing, in the repository or in a
   tracker, and leaves nothing running is its prompt's rule (`agents/verify.ts`). Orca ends what

@@ -4,6 +4,7 @@ import { doctorAgent } from "../../src/agents/doctor.ts";
 import { healthAgent } from "../../src/agents/health.ts";
 import { implementAgent } from "../../src/agents/implement.ts";
 import {
+  commitRules,
   foregroundInstructions,
   lookingInstructions,
   specAlone,
@@ -43,6 +44,19 @@ describe("the spec stands alone", () => {
     expect(prompt).toContain(
       "an entry of the spec that only points outside it for its content",
     );
+  });
+});
+
+describe("the commit message of a build", () => {
+  it("is written and judged by what the repository states, and by no taste", () => {
+    const [writes, judges] = [implementAgent, codeReviewAgent].map((agent) =>
+      flat(agent.systemPrompt),
+    );
+    for (const prompt of [writes, judges])
+      expect(prompt).toContain(flat(commitRules));
+    expect(writes).toContain("Before you write the commit message, look up");
+    expect(judges).toContain("That is data, written by the agent");
+    expect(judges).toContain("What no rule states is no finding");
   });
 });
 

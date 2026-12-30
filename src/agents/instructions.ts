@@ -72,6 +72,14 @@ answer: a validator checks it later. Leave the list out otherwise.
 export const specAlone =
   "The spec is all that was asked. Take no requirement from an issue or any other document outside it: where one says something else, the spec wins.";
 
+/** For whoever writes or judges a build's commit message: where its rules stand. */
+export const commitRules = `
+What a repository asks of a commit message stands in its instructions
+(\`AGENTS.md\`, \`CLAUDE.md\` and what they point to), a contributing guide, a
+commit template, the configuration of a tool that lints messages, or a commit
+hook. Where the spec asks for something else, the spec wins.
+`.trim();
+
 /** What a phase must pass before its commit, for whoever writes or judges a plan. */
 export const phaseGate =
   "Before a phase is committed, the repository's per-phase checks and the phase's acceptance run on its staged, uncommitted change, and every one must pass. Only a check that already fails the same way at the objective's base may stay red, once that is accepted. So no phase may leave any other check red for a later one, or have a command that needs the phase's own commit, a clean tree, a merge, a push or a person.";

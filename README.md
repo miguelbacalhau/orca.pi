@@ -1381,7 +1381,10 @@ commands. Orca stages the candidate before checking it. Each phase gets the repo
 phase checks, its own acceptance commands and independent review. One implementer session
 stays open for the whole phase: each round's findings, failed checks, what was decided on them, the
 answers to its questions, and a commit hook's refusal go to it as a further turn, while every review
-is a fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
+is a fresh agent. The implementer writes the commit message too, after looking up what your repository
+asks of one, and the reviewer holds it to those rules while it can still be changed: one that breaks a
+rule blocks the phase as wrong code does, and what no rule says is no finding. No review
+follows the one pass over findings that block nothing, for the message as for the code. One recording holds all of the session's turns. After a crash, a reload or a
 failed turn a new session takes over from a brief of the phase, its open findings and the
 work in the tree. An implementation that was cut off, by whatever, is finished that way before
 anything is checked or reviewed.
@@ -1446,8 +1449,9 @@ what was checked and reviewed, nothing is decided: put it back, and resume.
 
 An attempt has at most five review rounds. After the last one the phase is committed, unverified when
 something that blocks is open, or set aside: also when a hook refuses or rewrites that commit. A round whose tree is the one just reviewed runs the
-checks again, but no second review unless there is something new to weigh. When a check fails again
-after a repair, that is decided, and after a repair that changed nothing, with the same checks still
+checks again, but no second review unless there is something new to weigh, as another commit message
+is. When a check fails again
+after a repair, that is decided, and after a repair that changed no file, with the same checks still
 red, no further one is offered. A decision that was made holds over a crash or a stop, and one that
 was not is asked anew as the build resumes.
 A phase that changes nothing is done if an earlier phase is and its checks and acceptance all pass.

@@ -1,6 +1,7 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import {
   autonomousInstructions,
+  commitRules,
   foregroundInstructions,
   healthInstructions,
   smallerScope,
@@ -66,6 +67,12 @@ a status, and a blocker where it has only blockers. The conversation that wrote
 the spec answers it soon, not the user. Otherwise take the narrower reading.
 Work that cannot be built as planned is the status \`infeasible\`, or a blocker
 likewise.
+
+Before you write the commit message, look up this repository's rules for one,
+and keep to each of them, a footer it has to end with included. ${commitRules}
+Where none is stated, write it as the commits before it are written. Orca commits
+the change with the message you return, and from then on only a rewrite of the
+branch's history could put it right.
 
 ${foregroundInstructions}
 

@@ -328,7 +328,7 @@ export interface StopPoint {
   /** A `stall` stop's: the rule that fired. */
   why?: "reappeared" | "grew" | "cap";
   /**
-   * The last repair changed nothing, and every check that gates now was
+   * The last repair changed no file, and every check that gates now was
    * handed to it: one more would only repeat it.
    */
   stuck?: true;
@@ -780,6 +780,7 @@ export async function reviewAndCommit<T extends TSchema>(
           asks: policy?.settle !== undefined,
           answered: answersNow(),
           last,
+          message,
           ...(followUp ? { followUp } : {}),
         },
         turn,
@@ -788,7 +789,7 @@ export async function reviewAndCommit<T extends TSchema>(
    * Sends the implementer a repair turn as step `step`, and under a policy
    * that settles answers sends another for as long as it asks:
    * each later turn is a step of its own (`<step>/answer-<turn>`) that is
-   * given the answers.
+   * given the answers. `message` is that of the last turn from then on.
    */
   const repairStage = async (
     step: string,
@@ -807,6 +808,8 @@ export async function reviewAndCommit<T extends TSchema>(
         schema,
         compose,
       )) as RepairOutput;
+      // Also of one that asks: its next turn is shown the message it gave.
+      message = output.message;
       policy?.repaired?.(output, round);
       return output;
     };
@@ -870,7 +873,7 @@ export async function reviewAndCommit<T extends TSchema>(
   };
   /**
    * Whether the review `last`, of the round before, stands for a round that
-   * has its very tree: a reviewer is behind it, it blocks on nothing, and
+   * has its very tree: it read the message too, a reviewer is behind it, it blocks on nothing, and
    * nothing came since that a review weighs: a decline it was not told of, or
    * an answer to a question. Any other ruling over a finding is over one that
    * blocks. Read off the journal, so that a resumed round decides the same.
@@ -881,6 +884,7 @@ export async function reviewAndCommit<T extends TSchema>(
       e.type === type && (e.data as { key?: string }).key === key;
     return (
       !last.unreviewed &&
+      last.message === message &&
       !reviewBlocks(judge(last, last.round)) &&
       declines.every((d) =>
         last.declines?.some(
@@ -936,7 +940,7 @@ export async function reviewAndCommit<T extends TSchema>(
         error: `Commit of ${key} refused${again}: ${what}`,
       });
     if (!hook) return;
-    const repair = await repairStage(
+    await repairStage(
       `${key}/repair/commit-${count}`,
       `hook-repair-${count}`,
       round,
@@ -957,7 +961,6 @@ export async function reviewAndCommit<T extends TSchema>(
       },
       phaseRepair(),
     );
-    message = repair.message;
   };
   const saved = reviews.at(-1);
   if (saved) {
@@ -1104,14 +1107,15 @@ export async function reviewAndCommit<T extends TSchema>(
     const skipped = unreviewed && !empty;
     const reused =
       !recorded && !empty && !skipped && unchanged && reusable(prior);
-    // A review of the very content the last one read: nothing came of what
-    // lay between them.
+    // A review of the very content and message the last one read: nothing came
+    // of what lay between them.
     if (
       !recorded &&
       !empty &&
       !skipped &&
       unchanged &&
       !reused &&
+      prior.message === message &&
       // A round nobody reviewed read nothing.
       !prior.unreviewed
     )
@@ -1150,6 +1154,11 @@ export async function reviewAndCommit<T extends TSchema>(
               [...waived.values()],
               answersNow(),
               [...raised.keys()],
+              {
+                text: message,
+                sameTree:
+                  unchanged && !prior.unreviewed && prior.message !== message,
+              },
             ),
         },
       );
@@ -1356,7 +1365,6 @@ export async function reviewAndCommit<T extends TSchema>(
       handed,
       phaseRepair(acceptedRed, last),
     );
-    message = repair.message;
     // The repair's declines of blocking findings are disputes, ruled
     // on before the next review. Not one a ruling already sent
     // back, which no repair declines again, and not the controller's own
@@ -1390,7 +1398,7 @@ export async function reviewAndCommit<T extends TSchema>(
     // A dispute the ruling rejected is fixed before the review that follows,
     // by a repair that is told why.
     if (rejected.length) {
-      const fix = await repairStage(
+      await repairStage(
         `${key}/repair/round-${round + 1}-fix`,
         `repair-${round + 1}-fix`,
         round + 1,
@@ -1405,7 +1413,6 @@ export async function reviewAndCommit<T extends TSchema>(
           ),
         }),
       );
-      message = fix.message;
     }
     // What the next review weighs is the repair's own to decline: nothing
     // a ruling sent back, and what one declined for the ruling's reason.

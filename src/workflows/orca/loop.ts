@@ -695,7 +695,7 @@ const KINDS: Record<StopPoint["kind"], string> = {
  * What can be ruled at `stop`: only what can be carried out from there. No
  * option passes over a commit hook, and a phase that changed nothing has
  * nothing to accept or commit. At the last round nothing is offered that leaves
- * something to repair, and where a repair changed nothing about the same red
+ * something to repair, and where a repair changed no file over the same red
  * checks, nothing that sends one of them to repair again. Where only a check fails, carrying on commits the same
  * tree as committing anyway would, restorably. Where the repair declined a
  * critical or high finding, the options are that dispute's alone.
@@ -1951,7 +1951,7 @@ function phaseWorkflow(run: PhaseRun) {
                     why ? `${stop.reason}; ${why}` : stop.reason,
                     ...(stop.stuck
                       ? [
-                          "The last repair changed nothing and the same checks are still red, so another repair round is not offered.",
+                          "The last repair changed no file and the same checks are still red, so another repair round is not offered.",
                         ]
                       : []),
                   ].join("\n"),

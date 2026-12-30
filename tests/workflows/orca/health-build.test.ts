@@ -293,4 +293,36 @@ describe("health in a build", () => {
     expect(s.state()).toBe("done");
     expect(s.signals()).toEqual([]);
   });
+
+  it("files nothing for a review of the same tree under a commit message put right", async () => {
+    const s = await build((request, round) => {
+      if (request.stage === "code-review" && round === 0)
+        return {
+          findings: [
+            {
+              id: "M1",
+              severity: "high",
+              location: "commit message",
+              rationale: "AGENTS.md asks for a Refs footer",
+              disposition: "open",
+              evidence: "AGENTS.md, Commits",
+              fixLocation: "local-code",
+            },
+          ],
+        };
+      return request.stage === "repair"
+        ? {
+            message: "feat: create a\n\nRefs: #7",
+            summary: "Added the footer",
+            declines: [],
+            status: "done",
+            questions: [],
+            readings: [],
+          }
+        : undefined;
+    });
+    expect(s.state()).toBe("done");
+    expect(s.requests.map((r) => r.stage)).toContain("repair");
+    expect(s.signals()).toEqual([]);
+  });
 });

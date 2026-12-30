@@ -4928,18 +4928,22 @@ describe("LoopExecutor", () => {
     );
   });
 
-  /** A repair that changes nothing and answers with `summary`. */
-  const idleRepair = (summary: string) => (request: StageScriptRequest) =>
-    request.stage === "repair"
-      ? {
-          message: "feat: unchanged",
-          summary,
-          status: "done",
-          questions: [],
-          declines: [],
-          readings: [],
-        }
-      : undefined;
+  /**
+   * A repair that changes no file, answers with `summary` and leaves the message
+   * as it is, or gives `message`.
+   */
+  const idleRepair =
+    (summary: string, message?: string) => (request: StageScriptRequest) =>
+      request.stage === "repair"
+        ? {
+            message: message ?? `feat: ${contextOf(request).item.title}`,
+            summary,
+            status: "done",
+            questions: [],
+            declines: [],
+            readings: [],
+          }
+        : undefined;
   const AT_BASE =
     "Nothing to repair.\nRed at base: lint — exits 1 on every tree, this one's parent included";
 
@@ -5217,7 +5221,7 @@ describe("LoopExecutor", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]).toEqual(waits.mock.calls[0].slice(0, 2));
     expect(asked[0][0]).toContain(
-      "The last repair changed nothing and the same checks are still red, so another repair round is not offered.",
+      "The last repair changed no file and the same checks are still red, so another repair round is not offered.",
     );
     expect(asked[0][1]).toEqual(["carry", "aside"]);
     expect(calls("code-review", "P1")).toHaveLength(1);
@@ -5230,6 +5234,110 @@ describe("LoopExecutor", () => {
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry).toMatchObject({ rounds: 1, repairs: 2 });
     expect(entry.unresolved.map((f) => f.id)).toEqual(["F3"]);
+  });
+
+  const unruled: Finding = {
+    ...high("M1"),
+    location: "commit message",
+    rationale: "AGENTS.md asks for a Refs footer, and there is none",
+    evidence: "AGENTS.md, Commits",
+  };
+  const RULED = "feat: Create a\n\nRefs: #7";
+
+  it("hands the reviewer the commit message, and has one that breaks a rule put right without a change of a file", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [unruled] : []),
+      hook: idleRepair("Added the footer", RULED),
+    });
+    const s = await setup(agent);
+    s.judge.choose = vi.fn(async () => undefined);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(s.judge.choose).not.toHaveBeenCalled();
+    expect(rounds(s)).toEqual([
+      ["M1", "reviewed"],
+      ["", "reviewed"],
+    ]);
+    const [first, second] = calls("code-review", "P1");
+    expect(first.prompt).toContain("```text\nfeat: Create a\n```");
+    expect(first.prompt).not.toContain("with another message");
+    expect(second.prompt).toContain(`\`\`\`text\n${RULED}\n\`\`\``);
+    expect(second.prompt).toContain("with another message");
+    // In the prompt alone: a review that an older Orca began still replays.
+    expect(contextOf(first)).not.toHaveProperty("message");
+    const [repair] = calls("repair", "P1");
+    expect(repair.prompt).toContain("```text\nfeat: Create a\n```");
+    expect(contextOf(repair)).not.toHaveProperty("message");
+    expect(
+      git(s.worktree, "log", "-1", "--format=%B", s.state("P1")?.commit ?? ""),
+    ).toBe(RULED);
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("shows a repair that asked something the commit message it had given by then", async () => {
+    let turns = 0;
+    const { agent, calls } = scripted({
+      review: (_key, round) => (round === 0 ? [unruled] : []),
+      hook: (request) => {
+        const answer = idleRepair("Added the footer", RULED)(request);
+        return answer && turns++ === 0
+          ? { ...answer, status: "needs_input", questions: ["Which issue?"] }
+          : answer;
+      },
+    });
+    const s = await setup(agent);
+    s.judge.choose = async () => "#7";
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    const [asked, answered] = calls("repair", "P1");
+    expect(asked.prompt).toContain("```text\nfeat: Create a\n```");
+    expect(answered.prompt).toContain(`\`\`\`text\n${RULED}\n\`\`\``);
+  });
+
+  it("asks what to do when a commit message is given back as it was", async () => {
+    const { agent, calls } = scripted({
+      review: () => [unruled],
+      hook: idleRepair("It is fine"),
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.judge.choose = answer((title, ids) => {
+      asked.push(title);
+      return ids.find((id) => id === "aside");
+    });
+    await run(s, { until: "P1" });
+    expect(asked).toEqual([
+      expect.stringContaining(
+        "P1 Create a · round 1: the review rounds stalled",
+      ),
+    ]);
+    const reviews = calls("code-review", "P1");
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1].prompt).toContain("```text\nfeat: Create a\n```");
+    expect(reviews[1].prompt).not.toContain("with another message");
+  });
+
+  it("reviews the message given in place of one that a commit hook refused, and commits it", async () => {
+    const { agent, calls } = scripted({
+      hook: idleRepair("Added the footer", RULED),
+    });
+    const s = await setup(agent);
+    installHook(
+      s,
+      "commit-msg",
+      'grep -q "^Refs:" "$1" || { echo "no Refs"; exit 1; }',
+    );
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(refusals(s)).toEqual([
+      expect.objectContaining({ site: "round-0", kind: "hook" }),
+    ]);
+    expect(rounds(s)).toEqual([
+      ["", "reviewed"],
+      ["", "reviewed"],
+    ]);
+    expect(calls("code-review", "P1")[1].prompt).toContain(RULED);
+    expect(git(s.worktree, "log", "-1", "--format=%B")).toBe(RULED);
   });
 
   it("runs the checks again over an unchanged tree, and commits it on its review once they pass", async () => {
@@ -5653,8 +5761,8 @@ describe("LoopExecutor", () => {
     });
   });
 
-  /** Installs `script` as the repository's pre-commit hook. */
-  const preCommit = (s: Setup, script: string) => {
+  /** Installs `script` as the repository's hook `name`. */
+  const installHook = (s: Setup, name: string, script: string) => {
     const hooks = path.join(
       git(
         s.worktree,
@@ -5665,10 +5773,12 @@ describe("LoopExecutor", () => {
       "hooks",
     );
     fs.mkdirSync(hooks, { recursive: true });
-    fs.writeFileSync(path.join(hooks, "pre-commit"), `#!/bin/sh\n${script}\n`, {
+    fs.writeFileSync(path.join(hooks, name), `#!/bin/sh\n${script}\n`, {
       mode: 0o755,
     });
   };
+  const preCommit = (s: Setup, script: string) =>
+    installHook(s, "pre-commit", script);
   const refusals = (s: Setup) =>
     events(latestAttempt(s.repo, s.key, "P1") ?? "")
       .filter((e) => e.type === "commit-refused")
