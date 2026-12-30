@@ -28,7 +28,7 @@ export function worktreeDirectories(cwd: string): string[] {
 /** `dir` as the filesystem resolves it, or as given when it cannot. */
 function canonical(dir: string): string {
   try {
-    return fs.realpathSync(dir);
+    return fs.realpathSync.native(dir);
   } catch {
     return dir;
   }
@@ -41,7 +41,8 @@ function canonical(dir: string): string {
  * own configuration, say) would put text that is not the project's in front
  * of the model, and one that is no regular file (a FIFO) would block this
  * process for good. Both throw; a link to another file of the worktree is
- * that file.
+ * that file. The system resolves it (`native`), to the one name it has on
+ * disk, where case makes no difference too.
  */
 export function projectFile(file: string, top: string): string | undefined {
   try {
@@ -54,7 +55,7 @@ export function projectFile(file: string, top: string): string | undefined {
   let real: string;
   let regular: boolean;
   try {
-    real = fs.realpathSync(file);
+    real = fs.realpathSync.native(file);
     regular = fs.statSync(real).isFile();
   } catch (error) {
     throw new Error(`${file} could not be read: ${errorText(error)}`);
@@ -74,41 +75,102 @@ function errorText(error: unknown): string {
 }
 
 /**
+ * Where a part begins that Claude Code reads no import in: a fence, with what
+ * is before it in its line, a whole HTML comment, or a whole code span, which
+ * ends with its paragraph or list item.
+ */
+const NO_IMPORTS =
+  /^((?:[ >]|[-*+] |\d+[.)] )*)(`{3,}(?=[^`\n]*$)|~{3,})|<!--[\s\S]*?-->|(?<![\\`])(`+)(?!`)(?:(?!\n[ >]*(?:\r?\n|```|~~~|[-*+] |\d+[.)] ))[\s\S])*?(?<!`)\3(?!`)/gm;
+
+/** `text`, which has no tab, with a backtick for each such part, whichever begins first. */
+function withoutCode(text: string): string {
+  let rest = "";
+  let at = 0;
+  for (;;) {
+    NO_IMPORTS.lastIndex = at;
+    const found = NO_IMPORTS.exec(text);
+    if (!found) return rest + text.slice(at);
+    rest += `${text.slice(at, found.index)}\``;
+    at = NO_IMPORTS.lastIndex;
+    const [, before, fence] = found;
+    if (!fence) continue;
+    // The fence that ends the block is as deep in quotations, and at most three
+    // columns in, or as far as the first one, or three more than the list item
+    // that begins with that. One further in is part of an example.
+    const quotes = before.split(">");
+    const inside = quotes.at(-1) ?? "";
+    const most = inside.trim() ? inside.length + 3 : Math.max(3, inside.length);
+    const end = new RegExp(
+      `^(?: *>){${quotes.length - 1}} {0,${most}}${fence}[\`~]* *$`,
+      "gm",
+    );
+    end.lastIndex = at;
+    at = end.test(text) ? end.lastIndex : text.length;
+  }
+}
+
+/** The paths a text imports with `@path`, a space in one written `\ `, but the home's. */
+function imports(text: string): string[] {
+  // A tab is as wide as four columns where Markdown counts them.
+  const plain = withoutCode(text.replaceAll("\t", "    "));
+  return [...plain.matchAll(/(?<!\S)@(?!~\/)((?:\\ |\S)+)/g)].map((match) =>
+    match[1].replaceAll("\\ ", " "),
+  );
+}
+
+/** How many imports deep Claude Code follows one. */
+const IMPORT_HOPS = 4;
+
+/**
  * The project instructions of a launch in `cwd`: each directory's
  * `CLAUDE.md` from the worktree's top level down, or its `AGENTS.md` where
  * it has no `CLAUDE.md`, once per real path. A `CLAUDE.md` that is a link to
  * the `AGENTS.md` beside it is one file. Throws for a file that is there
  * and cannot be read as the project's own (`projectFile`).
+ *
+ * After each file come those it imports with `@path`, as Claude Code gives
+ * them: beside the text that names them, which stays as it is, from the
+ * directory of the file that names them, `IMPORT_HOPS` deep. One that is not
+ * there or not the project's own is not read, and its `@path` is only text.
  */
 export function readProjectInstructions(cwd: string): ProjectInstructions {
-  const files: string[] = [];
+  const read = new Map<string, { text: string; hops: number }>();
   const parts: string[] = [];
   const directories = worktreeDirectories(cwd);
   const top = directories[0] ?? cwd;
-  for (const dir of directories) {
-    for (const name of ["CLAUDE.md", "AGENTS.md"]) {
-      const file = path.join(dir, name);
-      let real: string | undefined;
-      let text = "";
+  /** Takes in `file`, met after `hops` imports; false where there is none. */
+  const take = (file: string, hops: number): boolean => {
+    const real = projectFile(file, top);
+    if (real === undefined) return false;
+    let known = read.get(real);
+    if (known === undefined) {
+      const text = fs.readFileSync(real, "utf8");
+      // An image, say, that a text only mentions.
+      if (hops > 0 && text.includes("\0")) return false;
+      known = { text, hops };
+      read.set(real, known);
+      if (text.trim() !== "")
+        parts.push(`Contents of ${file} (project instructions):\n\n${text}`);
+    } else if (hops >= known.hops) return true;
+    // A shorter way to a file than before reaches further from it.
+    known.hops = hops;
+    if (hops < IMPORT_HOPS)
+      for (const name of imports(known.text))
+        try {
+          take(path.resolve(path.dirname(real), name), hops + 1);
+        } catch {}
+    return true;
+  };
+  for (const dir of directories)
+    for (const name of ["CLAUDE.md", "AGENTS.md"])
       try {
-        real = projectFile(file, top);
-        if (real !== undefined && !files.includes(real))
-          text = fs.readFileSync(real, "utf8");
+        // A directory with a CLAUDE.md never adds its AGENTS.md.
+        if (take(path.join(dir, name), 0)) break;
       } catch (error) {
         throw new Error(`project instructions ${errorText(error)}`);
       }
-      if (real === undefined) continue;
-      if (!files.includes(real)) {
-        files.push(real);
-        if (text.trim() !== "")
-          parts.push(`Contents of ${file} (project instructions):\n\n${text}`);
-      }
-      // A directory with a CLAUDE.md never adds its AGENTS.md.
-      break;
-    }
-  }
   return {
-    files,
+    files: [...read.keys()],
     text:
       parts.length === 0
         ? ""

@@ -1137,7 +1137,10 @@ What a Claude Code stage sees:
   servers, synced claude.ai skills or auto memory.
 - **Project instructions, always.** Orca hands the stage each `CLAUDE.md` from the worktree's
   top level down to its directory, or the `AGENTS.md` where a directory has no `CLAUDE.md`,
-  and keeps Claude Code from loading its own copy. A stage reads the same instructions
+  with the files they import by `@path`, and keeps Claude Code from loading its own copy. Imports
+  work as Claude Code documents them: from the directory of the file that has them, four deep,
+  and not in code spans or fenced blocks. One that leads out of the worktree, as `@~/…` does, or to no file is not read
+  and stays the text it is. A stage reads the same instructions
   whether or not you ever trusted the workspace in Claude Code, and reads them once. Orca
   never reads or writes that trust. In a workspace you have not trusted, Claude Code ignores
   the project's `permissions.allow` and says so in the transcript; the project's hooks still
@@ -1181,7 +1184,10 @@ outside. The implementer's fix turns continue its one Claude Code session.
 
 A stage whose `CLAUDE.md`, `AGENTS.md` or `.mcp.json` is not a regular file inside its
 worktree, such as a link that leads out of it, is not read: the instructions fail the launch,
-and the servers are left out with a notice.
+and the servers are left out with a notice. A file that is only imported fails no launch.
+
+On the `pi` harness Pi loads the instructions by itself, the `AGENTS.md` before the `CLAUDE.md` of
+a directory. It knows no imports: an `@path` in them is only text there.
 
 ### Claude Code as the session's model
 

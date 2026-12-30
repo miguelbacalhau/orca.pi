@@ -1369,8 +1369,11 @@ breach, and `tests/prompts.test.ts` on a question that takes the input.
   repository's Claude setup and none of the user's, pass MCP servers only to stages with a shell or a
   tool that edits (`WRITING`), and get
   their project instructions from Orca (`readProjectInstructions`), which the runner reads once per
-  launch and records on the first `session.input`. A project file is read only through
-  `projectFile`: a regular file that resolves inside the worktree. A launch without Read takes
+  launch and records on the first `session.input`. What a file imports with `@path` is given after
+  it, by Claude Code's documented rules (`imports`), since its own loading is off; the text that names
+  it stays as it is. A project file is read only through
+  `projectFile`: a regular file that resolves inside the worktree. One that is only imported and is
+  refused there is left out, and fails no launch. A launch without Read takes
   its prompts verbatim (`verbatimPrompts`), since an `@path` in one attaches that file whatever the
   grants are. Claude Code asks before any change under `.claude`, which no allow rule and no hook
   answers, so a launch with Edit or Write runs in the `default` mode with
