@@ -431,6 +431,12 @@ export const verificationSchema = Type.Object(
               "The ids of the failed checks in the request that fail for this fault alone, as a commit linter does. Every one of them, and none that a new commit could make pass. Left out when there is none.",
           }),
         ),
+        messageOnly: Type.Optional(
+          Type.Boolean({
+            description:
+              "True when all of the problem is in the text of commit messages (a missing footer, a wrong type or line). Left out for anything else, such as content that a commit brought in, and for a message that has something in it that may be public nowhere.",
+          }),
+        ),
       }),
       {
         description:
@@ -443,6 +449,32 @@ export const verificationSchema = Type.Object(
         description:
           "What else stands in the way of the delivery, a violated decision for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them). Never what an entry's own verdict in `coverage` says.",
       },
+    ),
+    excused: Type.Optional(
+      Type.Array(
+        Type.Object({
+          check: identifier,
+          cause: Type.Union([
+            Type.Literal("machine"),
+            Type.Literal("obsolete"),
+          ]),
+          decision: Type.Optional(identifier),
+          evidence: text,
+        }),
+        {
+          description:
+            "The failed checks in the request that say nothing of the delivery. `machine`: the machine did not let it run (a display asleep, a port taken, no space left), and `evidence` says what shows that. `obsolete`: a decided decision changed what this acceptance command of a phase or the plan expects; `decision` is its id, and `evidence` says what the command still expects. In doubt a failed check is the delivery's, and not here. Left out when there is none.",
+        },
+      ),
+    ),
+    open: Type.Optional(
+      Type.Array(
+        Type.Object({ id: identifier, gone: Type.Boolean(), evidence: text }),
+        {
+          description:
+            "Only when the request lists findings that are open (O*): one entry for each. `gone` when you looked and it is there no more, or was never so; `evidence` says what shows it. In doubt it is not gone.",
+        },
+      ),
     ),
   },
   { additionalProperties: false },

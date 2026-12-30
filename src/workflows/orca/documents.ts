@@ -533,6 +533,14 @@ export function renderReport(
           ),
         ]
       : []),
+    ...(report.final?.notes?.length
+      ? [
+          section(
+            `Noted at final acceptance on ${short(report.final.commit)}`,
+            list(report.final.notes),
+          ),
+        ]
+      : []),
     ...(report.takenOut?.length
       ? [section("Taken out of the worktree", list(report.takenOut))]
       : []),

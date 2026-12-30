@@ -34,8 +34,21 @@ export interface InspectionContext {
   notRun?: ReadonlyArray<{ id: string; also?: string[]; why: string }>;
   intermittent?: ReadonlyArray<{ id: string; also?: string[]; first: string }>;
   reports?: readonly BuilderReport[];
-  /** The entries that an inspection before this one gave no verdict on. */
+  /** The entries that alone are judged: those an inspection before this one gave no verdict on, or found open (`after`). */
   judge?: readonly string[];
+  /** The decisions that the build made by itself. */
+  own?: readonly string[];
+  /** What was found before and is open: the inspector says of each whether it is gone. */
+  open?: readonly OpenFinding[];
+  /** The fix phase that was for all that is open, and changed no file. */
+  after?: string;
+}
+/** A finding that stays open until an inspection says that it is gone. */
+export interface OpenFinding {
+  id: string;
+  /** The entry it is about, or `outcome`. */
+  about: string;
+  what: string;
 }
 type BriefContent = Brief["content"];
 interface Entry {
@@ -201,11 +214,12 @@ export function inspectionPrompt(
   context: InspectionContext,
   directory: string,
 ): string {
-  const { spec, checks, ran, judge, base, commit } = context;
+  const { spec, checks, ran, judge, base, commit, after } = context;
+  const { own = [], open = [] } = context;
   const files = inspectionFiles(brief, context);
   const of = (kind: string) => files.filter((f) => f.file.startsWith(kind));
-  const own = ownRuns(checks);
-  const red = own.filter((c) => !c.ok);
+  const runs = ownRuns(checks);
+  const red = runs.filter((c) => !c.ok);
   const shown = Math.min(RED_SHOWN, Math.floor(RED_ROOM / (red.length || 1)));
   const result = (check: CheckEvidence): string => {
     const { id, ok } = check;
@@ -221,16 +235,27 @@ export function inspectionPrompt(
   return [
     `# Final inspection of: ${brief.title}`,
     `The delivery is commit ${commit}.${base ? ` The whole change is \`git diff ${base} ${commit}\`.` : ""}`,
-    ...(judge
+    ...(after
+      ? [
+          `An inspection of this very commit found the delivery short. Fix phase ${after} was to repair that and changed no file: what it looked at and why is in reports/${after}.md, reported and not proven.${judge?.length ? ` \`judge\`: ${judge.join(", ")}. Judge ${judge.length === 1 ? "that entry" : "those"} anew, and no other.` : " `judge` is empty: judge no entry."} Everything else was judged and stays as it is. The failed checks ran once more: say anew in \`excused\` which of them say nothing of the delivery.`,
+        ]
+      : []),
+    ...(judge && !after
       ? [
           `\`judge\`: an inspection before yours said nothing of ${judge.join(", ")}. Judge ${judge.length === 1 ? "that entry" : "those"} and no other.`,
         ]
       : []),
+    ...section(
+      "Findings that are open",
+      list(open.map((o) => `${o.id}, under ${o.about}: ${o.what}`)),
+      "Say in `open` of each whether it is gone.",
+    ).slice(0, open.length ? undefined : 0),
     ...judged(brief, spec),
+    ...section("Decisions that the build made by itself", own.join(", ")),
     ...section(
       "Checks that ran on this commit",
       list(
-        own.flatMap((c) => {
+        runs.flatMap((c) => {
           const line = wordsCapped(
             ran.find((r) => r.id === c.id)?.line ?? c.id,
             LINE_SHOWN,
@@ -265,7 +290,7 @@ export function inspectionPrompt(
           detail || "Nothing.",
           ...(cut
             ? [
-                `Cut: ${cutOutput} All of it is in checks/${own.indexOf(c) + 1}-${c.id}.txt.`,
+                `Cut: ${cutOutput} All of it is in checks/${runs.indexOf(c) + 1}-${c.id}.txt.`,
               ]
             : []),
           `The files it wrote, if any: ${c.output}`,

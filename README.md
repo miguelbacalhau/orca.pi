@@ -1526,10 +1526,21 @@ When it fails:
 - Then it finishes, and the deliverable is unverified. The report lists all that is open.
 - A conflict that only another spec resolves gets no fix phase, and neither does a red check of a phase
   that realizes an entry in the conflict. The rest is still repaired first.
-- A fault in the commits themselves, such as a commit message that breaks one of your rules, gets no
-  fix phase either: no new commit changes one that is there, and Orca rewrites none. Neither does a
-  check that is red for that alone, such as a commit linter. The report says
-  what is wrong and in which commits. Whether to rewrite the branch's history is yours to decide.
+- A commit message that breaks one of your rules is only reported: the deliverable can be verified all the
+  same, also when a commit linter is red for that alone. So are two decisions that the build made by
+  itself and that contradict each other: the later one holds, unless your own words say what the
+  earlier one does.
+- Anything else that is wrong in the commits themselves, such as a secret in an earlier one, leaves the
+  deliverable unverified, and gets no fix phase: no new commit changes one that is there, and Orca
+  rewrites none. The report says what is wrong and in which commits. Whether to rewrite the
+  branch's history is yours to decide.
+- A red check that says nothing of the delivery gets no fix phase either: one that the machine did not
+  let run, when something shows that, and an acceptance command of a phase or the plan that a later
+  decision made obsolete. The deliverable is not called verified for them, and the report says which it is.
+  In doubt a red check counts against the delivery, and a check of your repository is never obsolete.
+- When a fix phase finds nothing to change, the checks do not run again: the verifier looks once more at
+  what was open, with what the phase reported, and a red command runs once more. What it says nothing
+  of stays open.
 - An entry that both inspections gave no verdict on is reported as not judged. The deliverable is then
   unverified, and no fix phase is added for it, since there is nothing in it to repair. `/obj start`
   verifies again.

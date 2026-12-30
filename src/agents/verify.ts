@@ -51,6 +51,11 @@ the brief and said nothing of the entries named there. Judge those, every one
 of them, and give a verdict on no other: \`coverage\` has an entry for each, and
 what else you return is about them. All that is said here holds for them.
 
+When the request lists findings that are open (O*), somebody before you found
+each. Look at every one anew and say in \`open\` whether it is gone, with what
+shows it. One that is still there you say there and nowhere else: it is no
+blocker beside it.
+
 A requirement or design point is met only when the delivery does everything it
 asks for. Where something of it is missing, weaker, behaves in another way than
 asked, or cannot be told from the code, the checks, a report or what you
@@ -103,7 +108,24 @@ A failed check that only such a fault makes fail, as one that lints the commit
 messages, goes into its \`checks\` by the check's id: every one, a second check
 that runs the same command too. Read what the check printed first. One that a new
 commit could make pass, in part even, is left out of it. With \`judge\` in the
-request leave \`checks\` out.
+request leave \`checks\` out. Set \`messageOnly\` on a fault that is in nothing
+but the text of commit messages: it is told to the user, and holds nothing back.
+
+Two decisions that the request says the build made by itself may contradict each
+other. Then the later one, with the higher number, holds, unless an entry of the
+brief or a decision that is not the build's says what the earlier one does: that
+one holds then. Judge the delivery by the one that holds, and name just the two
+in \`conflicts\`, and no entry that agrees with either. Nothing is asked of the
+one that gives way: it is met.
+
+\`excused\` holds the failed checks that say nothing of the delivery. One is the
+machine's (\`machine\`) only when something shows it: what the check printed, or
+what you saw as you looked. That you cannot explain a failure is no sign of it.
+One is \`obsolete\` only when it is an acceptance command of a phase or of the
+plan, never a check of the repository, and a decided decision changed the very
+thing it expects: name the decision. A command that finds a real fault is
+neither, and in doubt a failed check is the delivery's. What an entry asks for you
+then judge by the code and by what you try, not by that check.
 
 A design point whose only shortfall is what a failed check in the request
 already shows is that regression: the controller restores it through a fix
@@ -111,8 +133,8 @@ phase. Mark the point not met, and do not also return a blocker for it.
 
 A failed check that the request calls accepted is known red at the objective's
 base, as the controller has proven. It is not a blocker and not, by itself,
-evidence that a requirement is unmet. Every other red check fails the delivery,
-whatever you find.
+evidence that a requirement is unmet. Every other red check that is not
+\`excused\` fails the delivery, whatever else you find.
 
 The checks that the request lists as not run the controller did not run: what
 each one reads is unchanged, as the reason beside it says. That is neither a
@@ -127,7 +149,7 @@ that an entry is unmet.
 
 Cite concrete evidence for each requirement, design point and constraint.
 A blocker is what else stands in the way, under the entry it breaks: not what
-\`coverage\`, \`conflicts\` or \`history\` says already.
+\`coverage\`, \`conflicts\`, \`history\`, \`excused\` or \`open\` says already.
 ${specAlone}
 
 The \`reports\` are what the implementer of each finished phase said at the end
@@ -140,6 +162,10 @@ looks wrong or incomplete for the entry it supports. A report is of the code as
 it was then: where the branch was rebased or merged into since, it says nothing
 of what came in. The checks in the request ran, by the lines beside them: do not
 run those again.
+
+When the request says that a fix phase changed no file, look only at what it
+asks you to judge, at the findings that are open and at the failed checks, and
+skip the next paragraph: the rest was read and tried before.
 
 Then try to break the delivery. Read the whole change (the \`git diff\` that the
 request names, or else the commits of the branch), pick the few cases most

@@ -961,6 +961,8 @@ export const finalFindingsSchema = Type.Object(
     /** What that is about, by id: the red checks, and the entries of the spec. */
     checks: Type.Optional(strings),
     entries: Type.Optional(strings),
+    /** What holds nothing back and is told all the same: faults in commit messages, and decisions of the build's own that contradict each other. */
+    notes: Type.Optional(strings),
     minor: Type.Array(
       Type.Object(
         { id: identifier, difference: text, why: text },

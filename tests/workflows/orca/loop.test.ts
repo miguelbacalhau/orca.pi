@@ -25,7 +25,7 @@ import {
 import {
   type ActiveLoop,
   adHocRefusal,
-  brokenByHistory,
+  beyondCommits,
   builderReports,
   buildOf,
   copyStop,
@@ -40,6 +40,7 @@ import {
   LoopExecutor,
   latestAttempt,
   leftOut,
+  lookedAgain,
   loopDir,
   minorDifferences,
   NeedsPlan,
@@ -599,8 +600,222 @@ describe("what a final acceptance found", () => {
       conflicts: [],
       history: [],
       unjudged: [],
+      excused: [],
+      noted: { history: [], conflicts: [] },
     });
     expect(failureLine(failure)).toBe("");
+  });
+  it("passes with faults that are in commit messages alone, and with the build's own decisions at odds", () => {
+    const only = covered(all, {
+      history: [
+        {
+          ids: ["C1"],
+          problem: "no Refs footer.",
+          commits: [SHA],
+          checks: ["commits"],
+          messageOnly: true,
+        },
+      ],
+      conflicts: [{ ids: ["D3", "D4"], why: "D4 has another colour." }],
+    });
+    only.coverage[4] = { ...only.coverage[4], met: false, onlyHistory: true };
+    const judge = (assessment: Assessment, own: string[]) =>
+      verifyFailure(
+        [{ id: "commits", ok: false, detail: "" }],
+        assessment,
+        new Map(),
+        spec,
+        undefined,
+        { own },
+      );
+    const passed = judge(only, ["D3", "D4"]);
+    expect(failureLine(passed)).toBe("");
+    expect(passed.noted).toMatchObject({
+      history: [{ ids: ["C1"], checks: ["commits"] }],
+      conflicts: [{ ids: ["D3", "D4"] }],
+    });
+    // One that is not met is open all the same: the one that gives way is met.
+    const D3 = { briefId: "D3", met: false, evidence: "x", by: "reading" };
+    const against = { ...only, coverage: [...only.coverage, D3 as never] };
+    expect(judge(against, ["D3", "D4"]).gaps.map((g) => g.id)).toEqual(["D3"]);
+    // Every id of that run is told with the message, one accepted as red too.
+    expect(
+      verifyFailure(
+        [
+          { id: "commits", ok: false, detail: "" },
+          { id: "A1", ok: false, detail: "", ranAs: "commits" },
+        ],
+        only,
+        new Map([["A1", "proven"]]),
+        spec,
+        undefined,
+        { own: ["D3", "D4"] },
+      ).noted.history[0].checks,
+    ).toEqual(["commits", "A1"]);
+    // One that cannot be met at all is no two of them.
+    const alone = { ...only, conflicts: [{ ids: ["D3"], why: "it cannot" }] };
+    expect(judge(alone, ["D3", "D4"]).conflicts).toHaveLength(1);
+    // One of them is the user's: only they resolve it.
+    expect(judge(only, ["D3"]).conflicts).toHaveLength(1);
+    // Anything else in the commits is open, and so is its check.
+    const secret = {
+      ...only,
+      history: only.history.map(({ messageOnly: _, ...h }) => h),
+    };
+    expect(judge(secret, ["D3", "D4"])).toMatchObject({
+      regressions: ["commits"],
+      history: [{ ids: ["C1"] }],
+      noted: { history: [] },
+    });
+    // A gap beside it is repaired, and not proven with the linter.
+    const gap = covered({ ...all, R1: false }, { history: only.history });
+    expect([...beyondCommits(judge(gap, []))]).toEqual(["C1", "check commits"]);
+  });
+  it("has no fix phase for a red check that says nothing of the delivery, and does not pass with it", () => {
+    const said = (more: object) =>
+      covered(all, {
+        excused: [
+          {
+            check: "A1",
+            cause: "obsolete",
+            decision: "D7",
+            evidence: "it expects the old name.",
+            ...more,
+          } as NonNullable<Assessment["excused"]>[number],
+        ],
+      });
+    const judge = (more: object, project: string[] = []) =>
+      verifyFailure(
+        [
+          { id: "A1", ok: false, detail: "" },
+          { id: "A2", ok: false, detail: "", ranAs: "A1" },
+        ],
+        said(more),
+        new Map(),
+        spec,
+        undefined,
+        { decided: ["D7"], project },
+      );
+    const obsolete = judge({});
+    expect(obsolete).toMatchObject({
+      regressions: [],
+      excused: [
+        {
+          id: "A1",
+          also: ["A2"],
+          cause: "obsolete",
+          why: "D7: it expects the old name",
+        },
+      ],
+    });
+    expect(failureLine(obsolete)).toBe(
+      "check A1 (A2 asks for it too) is out of date since D7: it expects the old name",
+    );
+    const none = { added: 0, tried: [] };
+    expect(finalChoice(obsolete, new Set(), none, () => undefined)).toEqual({
+      option: "unverified",
+      reason: "only a changed plan replaces a command that a decision outdated",
+    });
+    // Never a check of the repository's, nor by a decision that nobody made.
+    expect(judge({}, ["A2"]).regressions).toEqual(["A1", "A2"]);
+    expect(judge({ decision: "D8" }).regressions).toEqual(["A1", "A2"]);
+    expect(judge({ decision: undefined }).regressions).toEqual(["A1", "A2"]);
+    // Also where that one is accepted as red.
+    expect(
+      verifyFailure(
+        [
+          { id: "make", ok: false, detail: "" },
+          { id: "A1", ok: false, detail: "", ranAs: "make" },
+        ],
+        said({}),
+        new Map([["make", "proven"]]),
+        spec,
+        undefined,
+        { decided: ["D7"], project: ["make"] },
+      ),
+    ).toMatchObject({ regressions: ["A1"], excused: [] });
+    // What the machine did not let run may be any check.
+    const machine = judge({ cause: "machine", evidence: "no display" }, ["A1"]);
+    expect(failureLine(machine)).toBe(
+      "check A1 (A2 asks for it too) could not run on this machine: no display",
+    );
+    expect(
+      finalChoice(machine, new Set(), none, () => undefined),
+    ).toMatchObject({ option: "unverified" });
+  });
+  it("takes from a second look only what it says of what was open", () => {
+    const before = covered(
+      { ...all, R1: false, R2: false },
+      {
+        blockers: [
+          { briefId: "outcome", problem: "no footer", by: "reading" },
+          { briefId: "outcome", problem: "crashes", by: "trying" },
+        ],
+        differences: [
+          { briefId: "D1", difference: "keeps both", nothingLost: "none" },
+        ],
+      },
+    );
+    const open = [
+      { id: "O3", about: "D1", what: "keeps both" },
+      { id: "O1", about: "outcome", what: "no footer" },
+      { id: "O2", about: "outcome", what: "crashes" },
+    ];
+    const look = covered(
+      { R1: true, G1: false },
+      {
+        open: [
+          { id: "O1", gone: true, evidence: "it has one" },
+          { id: "O3", gone: true, evidence: "D1 asks for both" },
+          { id: "O2", gone: false, evidence: "still" },
+        ],
+      },
+    );
+    const after = lookedAgain(before, look, ["R1", "R2"], open);
+    // Of R2 it said nothing, and of G1 it was not asked.
+    expect(failed(after).gaps.map((g) => g.text)).toEqual([
+      "R2 unmet",
+      "outcome: crashes",
+    ]);
+    // A check of the machine's ran again, and is excused by the new word alone.
+    const display = {
+      check: "A1",
+      cause: "machine" as const,
+      evidence: "no display",
+    };
+    const asleep = { ...before, excused: [display] };
+    expect(lookedAgain(asleep, look, [], []).excused).toEqual([]);
+    expect(
+      lookedAgain(before, { ...look, excused: [display] }, [], []).excused,
+    ).toEqual([display]);
+    // Of two that read alike the one that is said to be gone goes.
+    const twin = { ...before.blockers[0], by: "trying" as const };
+    const alike = lookedAgain(
+      { ...before, blockers: [before.blockers[0], twin] },
+      { ...look, open: [{ id: "O1", gone: true, evidence: "it has one" }] },
+      [],
+      [open[1], { ...open[1], id: "O2" }],
+    );
+    expect(alike.blockers).toHaveLength(1);
+    // Said both ways, it is not gone.
+    const both = [
+      ...(look.open ?? []),
+      { id: "O1", gone: false, evidence: "not everywhere" },
+    ];
+    expect(
+      failed(lookedAgain(before, { ...look, open: both }, [], open)).gaps.map(
+        (g) => g.text,
+      ),
+    ).toContain("outcome: no footer");
+    // It may have found the same in the commits.
+    const secret = { ids: ["outcome"], problem: "a key", commits: [SHA] };
+    expect(
+      lookedAgain(before, { ...look, history: [secret] }, [], open).history,
+    ).toEqual([secret]);
+    // An answer that says nothing clears nothing.
+    expect(failed(lookedAgain(before, covered({}), ["R1"], open))).toEqual(
+      failed(before),
+    );
   });
   it("is every red check, and what is not met, beside what nobody judged and the rest", () => {
     const failure = failed(
@@ -629,6 +844,8 @@ describe("what a final acceptance found", () => {
       conflicts: [{ ids: ["G2", "D3"], why: "the code follows D3" }],
       history: [],
       unjudged: [{ id: "G2", text: "G2 Endings" }],
+      excused: [],
+      noted: { history: [], conflicts: [] },
     });
     expect(failureLine(failure)).toBe(
       "check A1; R2 unmet; spec: G1 Own name; C1 unmet (Write no other file); D1: writes CRLF; conflict: G2, D3 — the code follows D3; not judged: G2",
@@ -779,7 +996,7 @@ describe("what a final acceptance found", () => {
       option: "fix",
       open: ["R2", "C1"],
     });
-    expect([...brokenByHistory(both)]).toEqual(["R1"]);
+    expect([...beyondCommits(both)]).toEqual(["R1"]);
     // The mark alone excuses nothing: the fault has to be named.
     const unnamed = failed(only(["C1"], covered(all)));
     expect(unnamed.gaps.map((g) => g.id)).toEqual(["C1"]);
@@ -858,7 +1075,7 @@ describe("what a final acceptance found", () => {
       commands,
       { requirements, design },
       disputedItems(failure, { ...plan, phases }, []),
-      brokenByHistory(failure),
+      beyondCommits(failure),
     );
     expect(fix).toMatchObject({
       title: "Fix R2 after P2",
@@ -1023,8 +1240,21 @@ describe("what a final acceptance found", () => {
     const torn = failed(
       covered(all, { conflicts: [{ ids: ["R2"], why: "x" }] }),
     );
-    expect([...disputedItems(torn, with2(), [])]).toEqual(["R2", "check A2"]);
+    expect([...disputedItems(torn, with2(), [])]).toEqual([
+      "R2",
+      "check A2",
+      "check P3-A2",
+    ]);
     expect([...disputedItems(torn, with2("D2"), [])]).toEqual(["R2"]);
+    // By every id of the very same command: a check, and a fix phase's copy.
+    const [a2] = p2.acceptance;
+    const check = { ...a2, id: "b" };
+    expect([...disputedItems(torn, with2(), [check])]).toEqual([
+      "R2",
+      "check b",
+      "check A2",
+      "check P3-A2",
+    ]);
     // G2 was P2's alone: what proves it now are the plan's final commands.
     const gone = with2("D2");
     const fix = fixPhase(
@@ -1037,6 +1267,16 @@ describe("what a final acceptance found", () => {
     );
     expect(fix.acceptance.map((c) => c.id)).toEqual(["P4-final"]);
     expect(fix.requirements).toEqual([]);
+    // Nor by one that a conflict disputes, while another can prove it.
+    const beside = fixPhase(
+      with2(),
+      "P3",
+      { failing: [], gaps: [{ id: "outcome", text: "outcome: crashes" }] },
+      finalCommands({ checks: [], finalChecks: [] }, with2()),
+      { requirements, design },
+      new Set(["R2", "check A2", "check final"]),
+    );
+    expect(beside.acceptance.map((c) => c.id)).toEqual(["P4-A1", "P4-P3-new"]);
   });
   it("tells a fix phase's copy by the id it was given, through copies of copies, from a check of its own", () => {
     const file = (id: string, name: string) => ({
@@ -2905,6 +3145,19 @@ describe("LoopExecutor", () => {
       expect(fs.readdirSync(path.dirname(directory))).toHaveLength(2);
       expect(calls("verify")).toHaveLength(2);
     });
+  });
+
+  it("leaves an interrupted acceptance behind that took a decision of the user's for the build's own", async () => {
+    const { s, calls } = await interruptedVerification();
+    const final = path.join(loopDir(s.repo, s.key), "final");
+    const file = path.join(final, fs.readdirSync(final)[0], "contract.json");
+    const contract = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.writeFileSync(file, JSON.stringify({ ...contract, own: ["D1"] }));
+    expect((await run(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(fs.readdirSync(final)).toHaveLength(2);
+    expect(contextOf(calls("verify")[1])).not.toHaveProperty("own");
   });
 
   describe("a reviewer that tried something in the worktree", () => {
@@ -7111,6 +7364,259 @@ describe("LoopExecutor", () => {
     fs.readFileSync(path.join(objectiveDir(s.repo, s.key), "report.md"), {
       encoding: "utf8",
     });
+
+  describe("a fix phase that changed nothing", () => {
+    /** The first inspection finds R2 and the outcome short; P3 only answers. */
+    const answers = (look: Partial<Assessment>, met = false) => {
+      let looks = 0;
+      const script: Script = met
+        ? {}
+        : {
+            unmet: ["R2"],
+            blockers: [
+              { briefId: "outcome", problem: "crashes", by: "reading" },
+            ],
+          };
+      script.hook = (request, { item }) => {
+        if (request.stage === "verify" && looks++ === 1)
+          return {
+            coverage: [],
+            differences: [],
+            conflicts: [],
+            history: [],
+            blockers: [],
+            ...look,
+          };
+        if (request.stage !== "implement") return undefined;
+        if ((item as { id: string }).id !== "P3") return undefined;
+        return {
+          message: "fix: nothing",
+          summary: "b.txt was there all along",
+          declines: [],
+          status: "done",
+          questions: [],
+          readings: [],
+        };
+      };
+      return scripted(script);
+    };
+    const runs = () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-look-"));
+      cleanups.push(() =>
+        fs.rmSync(directory, { recursive: true, force: true }),
+      );
+      const log = path.join(directory, "ran");
+      const ran = () =>
+        fs.existsSync(log) ? fs.readFileSync(log, "utf8").length : 0;
+      return { log, ran };
+    };
+    const count = (log: string, more = "") => [
+      {
+        id: "slow",
+        run: `printf x >> '${log}'${more}`,
+        timeout: 60,
+        gate: "final",
+      },
+    ];
+    const met = {
+      coverage: [
+        { briefId: "R2", met: true, evidence: "it is", by: "reading" as const },
+      ],
+      open: [{ id: "O1", gone: true, evidence: "it runs" }],
+    };
+
+    it("has only what was open judged again, with what it reported, and no check run", async () => {
+      const { log, ran } = runs();
+      const { agent, calls } = answers(met);
+      const s = await setup(agent, { final: count(log) });
+      expect((await run(s)).outcome).toMatchObject({
+        done: ["P1", "P2", "P3"],
+        reason: "Every phase is done and final acceptance passed",
+      });
+      expect(s.state("P3")?.commit).toBe(s.state("P2")?.commit);
+      expect(ran()).toBe(1);
+      expect(calls("verify")).toHaveLength(2);
+      const second = calls("verify")[1];
+      expect(contextOf(second)).toMatchObject({
+        judge: ["R2"],
+        open: [{ id: "O1", about: "outcome", what: "crashes" }],
+        after: "P3",
+      });
+      expect(second.prompt).toContain("Fix phase P3 was to repair that");
+      expect(second.prompt).toContain("- O1, under outcome: crashes");
+      expect(JSON.stringify(contextOf(second).reports)).toContain(
+        "b.txt was there all along",
+      );
+    });
+
+    it("ends the build with what the second look leaves open", async () => {
+      const { log, ran } = runs();
+      const { agent, calls } = answers({ coverage: met.coverage });
+      const s = await setup(agent, { final: count(log) });
+      expect((await run(s)).outcome.reason).toContain(
+        "Final acceptance failed: outcome: crashes. No further fix phase: a fix phase of this build was for outcome already",
+      );
+      expect([ran(), calls("verify").length]).toEqual([1, 2]);
+      // The user's next start judges all of it.
+      const verdicts = calls("verify").length;
+      await run(s, { finalOnly: true, resume: true });
+      expect(ran()).toBe(2);
+      expect(contextOf(calls("verify")[verdicts])).not.toHaveProperty("after");
+    });
+
+    it("runs a red command once more, and says of one that is green now that it was red", async () => {
+      const { log, ran } = runs();
+      const { agent } = answers(met);
+      // Red in both runs of the acceptance, green in the fix phase and after.
+      const s = await setup(agent, {
+        final: count(log, `; test $(wc -c < '${log}') -gt 2 || exit 3`),
+      });
+      expect((await run(s)).outcome.reason).toBe(
+        "Every phase is done and final acceptance passed. Passed only when run again: slow (the first run ended with exit code 3)",
+      );
+      // Two there, one in the fix phase, and one now.
+      expect(ran()).toBe(4);
+    });
+
+    it("judges all of it again once a decision asks for something else, in the same words", async () => {
+      const { agent, calls } = answers({});
+      const s = await setup(agent);
+      const decision = (question: string, id?: string) =>
+        saveDecision(s.repo, s.key, {
+          ...(id ? { id } : {}),
+          question,
+          state: "decided",
+          options: [],
+          decision: "30 seconds",
+          source: "discussion",
+        } as Parameters<typeof saveDecision>[2]);
+      const { id } = decision("How long may an upload take?");
+      await run(s, { until: "P2" });
+      decision("How long may an upload or a download take?", id);
+      await run(s);
+      expect(contextOf(calls("verify")[1])).not.toHaveProperty("after");
+    });
+
+    it("runs all of it once something was red on another commit since", async () => {
+      const { log, ran } = runs();
+      const { agent, calls } = answers({});
+      const s = await setup(agent, { final: count(log) });
+      await run(s, { until: "P2" });
+      const other = path.join(
+        objectiveDir(s.repo, s.key),
+        "loop/final/0123456789ab-1/verification/final.json",
+      );
+      fs.mkdirSync(path.dirname(other), { recursive: true });
+      const red = { id: "slow", ok: false, detail: "" };
+      fs.writeFileSync(other, JSON.stringify([red]));
+      await run(s);
+      expect(contextOf(calls("verify")[1])).not.toHaveProperty("after");
+      expect(ran()).toBe(2);
+    });
+
+    it("leaves a second look behind that was cut off as it began, once something was red since", async () => {
+      const { log, ran } = runs();
+      const { agent, calls } = answers({});
+      let loop: ActiveLoop | undefined;
+      let seen = 0;
+      const s = await setup(
+        (request) => {
+          if (request.stage === "verify" && ++seen === 2) {
+            loop?.stop("now");
+            throw new Error("killed");
+          }
+          return agent(request);
+        },
+        { final: count(log) },
+      );
+      loop = await s.executor.start(s.ctx, s.repo, s.key);
+      await loop.done;
+      const root = path.join(loopDir(s.repo, s.key), "final");
+      const second = fs.readdirSync(root).find((name) => name.endsWith("-2"));
+      const contract = path.join(root, String(second), "contract.json");
+      expect(fs.readFileSync(contract, "utf8")).toContain('"again"');
+      // As it is before it wrote anything else.
+      for (const name of fs.readdirSync(path.dirname(contract)))
+        if (!["contract.json", "manifest.json"].includes(name))
+          fs.rmSync(path.join(root, String(second), name), { recursive: true });
+      const other = path.join(root, "0123456789ab-1/verification/final.json");
+      fs.mkdirSync(path.dirname(other), { recursive: true });
+      fs.writeFileSync(
+        other,
+        JSON.stringify([{ id: "slow", ok: false, detail: "" }]),
+      );
+      await run(s);
+      expect(fs.readdirSync(root).some((name) => name.endsWith("-3"))).toBe(
+        true,
+      );
+      expect(contextOf(calls("verify")[1])).not.toHaveProperty("after");
+      expect(ran()).toBeGreaterThan(1);
+    });
+
+    it("runs all of it once the base is another", async () => {
+      const { log, ran } = runs();
+      const { agent, calls } = answers(met);
+      const s = await setup(agent, {
+        final: [{ ...count(log)[0], paths: ["README.md"] }],
+      });
+      await run(s, { until: "P2" });
+      expect(ran()).toBe(0);
+      const built = String(s.state("P1")?.commit);
+      git(s.bare.commonDir, "update-ref", "refs/heads/main", built);
+      await run(s);
+      // By what the new one has, the check is left out all the same.
+      const second = contextOf(calls("verify")[1]);
+      expect(second).not.toHaveProperty("after");
+      expect(JSON.stringify(second.notRun)).toContain(
+        `since the base ${built.slice(0, 12)}`,
+      );
+      expect(ran()).toBe(0);
+    });
+
+    it("asks nobody when a red command was all, and is green now", async () => {
+      const { log, ran } = runs();
+      const { agent, calls } = answers({}, true);
+      const s = await setup(agent, {
+        final: count(log, `; test $(wc -c < '${log}') -gt 2 || exit 3`),
+      });
+      expect((await run(s)).outcome.reason).toContain(
+        "final acceptance passed. Passed only when run again: slow",
+      );
+      expect([ran(), calls("verify").length]).toEqual([4, 1]);
+    });
+
+    it.each([
+      // The other check has its paths and what it read there: left out by that.
+      ["a command", "test -d .", "test -d . && true", 1],
+      ["what a check reads", '"paths":["a.txt"]', '"paths":["b.txt"]', 2],
+      [
+        "a time limit",
+        '"timeout":60,"gate":"final"',
+        '"timeout":50,"gate":"final"',
+        1,
+      ],
+    ])(
+      "has all of it judged again when %s changed",
+      async (_, from, to, times) => {
+        const { log, ran } = runs();
+        const { agent, calls } = answers({});
+        const s = await setup(agent, {
+          final: [{ ...count(log)[0], paths: ["a.txt"] }],
+        });
+        // It ends with the fix phase to be built.
+        await run(s, { until: "P2" });
+        expect([ran(), s.state("P3")?.state]).toEqual([1, "pending"]);
+        const file = path.join(s.repo.root, ".orca", "checks.json");
+        const text = fs.readFileSync(file, "utf8");
+        const changed = JSON.stringify(JSON.parse(text)).replace(from, to);
+        expect(changed).toContain(to);
+        fs.writeFileSync(file, changed);
+        await run(s);
+        expect(contextOf(calls("verify")[1])).not.toHaveProperty("after");
+        expect(ran()).toBe(times);
+      },
+    );
+  });
 
   it("adds a fix phase for a gap, builds it, and verifies again", async () => {
     const script: Script = { unmet: ["R2"] };

@@ -781,19 +781,25 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   phase, or an unverified end with all that is open in the report (`final`). It counts from the
   objective's journal, since the build's `executor-started` (`fixesSoFar`), and knows what a fix phase
   was for by the ids in `phase-added` (`open`), never by prose. No fix phase cites, or has to pass, what a
-  conflict disputes (`disputedItems`). Its choice is a `decision-made` of the
+  conflict disputes (`disputedItems`: a check by what it runs, under any id). Its choice is a `decision-made` of the
   attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the
   user has it say something else. What the verifier calls a mere difference counts only for an entry
   that is met and in no conflict (`minorDifferences`); a red check never is one. What only a rewrite
   of the branch's commits puts right is in `history`, with the commits. An entry is broken by that
   alone, and so no gap and in no fix phase, only where its verdict says so (`onlyHistory`) and
   `history` names it; one that also falls short otherwise is a gap as any other. A fix phase for
-  something else does not cite it either (`brokenByHistory`). A fault's `checks` are the red
+  something else does not cite it either (`beyondCommits`). A fault's `checks` are the red
   checks that fail for it alone: they stay red and in the report, and are in no fix phase. Only the
   first inspection names any (`withRest`). An entry that
   nobody judged is in `unjudged`, never among the gaps: it fails the acceptance, and no fix phase
   is for it. One may still cite it as what the repaired phase was built to, which asks for no
-  repair. `final` in the report is of the last acceptance that failed or passed, at its
+  repair. A red check that says nothing of the delivery is in `excused` (the machine's, or an
+  acceptance command that a decision made obsolete): open, and in no fix phase (`beyondCommits`).
+  `verifyFailure` takes the verifier's word for it only where what Orca knows allows it: never
+  "obsolete" of a run that a repository's check shares, nor by a decision that is not decided.
+  `noted` holds nothing back and is only told (`notes` in the report): a fault that is
+  `messageOnly`, with the linter that is red for it alone, and a conflict whose ids are all the
+  build's own decisions (`own` in the contract). `final` in the report is of the last acceptance that failed or passed, at its
   `commit`, also where a fix phase follows: only `final-acceptance` says that one is settled.
 - A final check with `paths` is left out of an acceptance only by `unchangedChecks` (`loop.ts`), on
   equal digests of `checkInputs` (`core/provision`), which throws wherever it is not sure: whatever
@@ -824,8 +830,8 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   under the first of them. What is the same is said by `commandIdentity` (`documents.ts`) alone,
   which is exact and in doubt says no; `commandRun` reads loosely, and only ever holds a check back
   or a pass off, never shares a result. The journal knows runs. Each id has the result in memory
-  (`sharedResults`), with `ranAs` where the run is another's, since the baseline, `fixesSoFar` and
-  the disputes go by ids: `finalCommands` drops no id but a fix phase's copy, line for line. Whatever is told says a run once with who else asked (`byRun`, `runOf`,
+  (`sharedResults`), with `ranAs` where the run is another's, since the baseline and `fixesSoFar` go
+  by ids: `finalCommands` drops no id but a fix phase's copy, line for line. Whatever is told says a run once with who else asked (`byRun`, `runOf`,
   `also`): never list the ids as if each had run. An attempt that an older Orca began has no `once`
   in its contract and goes on with a run for each id: never mix the two in one attempt.
 - A final command that is red is run once more before anybody judges it, as a step of its own
@@ -890,7 +896,14 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   the harness's word that it compacted. What `coverage` lacks (`leftOut`) is asked for once, in
   a step of its own (`final/verdict/rest`, by the same way, `inspected`, and so under every rule
   here), with the same request and the ids in `judge`. `withRest` takes from that answer only what
-  is about those. Ask no third time. `by` in the assessment says what was
+  is about those. Ask no third time. After a fix phase that changed nothing (`already-satisfied`)
+  the next attempt on that tip is a second look (`secondLook`, `again` in its contract): it takes
+  over what the one before it left in `judged.json`, runs only what was red there, once, but for
+  what the commits alone fail, and
+  asks the inspector for the entries that were open and, by an id each, for what else was
+  (`open`), and nobody when the runs settled all. An excuse by the machine is not taken over,
+  since the command ran again. `lookedAgain` takes from the answer only what is about those, and what it says
+  nothing of stays open. In every doubt whether nothing else changed all of it runs. `by` in the assessment says what was
   found by trying (`Gap.tried`, said in the report's open items).
 - The spec stands alone (`specAlone` in `agents/instructions.ts`, `conversation.md`): whoever
   plans, builds or judges reads it and no issue. The implementer records in its `summary` what

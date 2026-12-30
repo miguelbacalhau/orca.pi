@@ -77,6 +77,7 @@ import {
   type InspectionContext,
   inspectionFiles,
   inspectionPrompt,
+  type OpenFinding,
 } from "./inspection.ts";
 import { objectiveLines, objNotice, objNoticed, objShown } from "./notice.ts";
 import {
@@ -103,6 +104,7 @@ import {
   notRunLine,
   type Phase,
   type ReportPhase,
+  type Run,
   recordPhase,
   runOf,
   type SpikeReference,
@@ -2300,6 +2302,16 @@ interface Contract {
    * with a result for each id.
    */
   once?: true;
+  /**
+   * Of a final acceptance: the decisions that the build made by itself, which
+   * give way to each other. Left out when there is none.
+   */
+  own?: string[];
+  /**
+   * Of a final acceptance after a fix phase that changed nothing: the attempt
+   * whose word it takes over but for what was open there (`secondLook`).
+   */
+  again?: string;
 }
 const contractSchema = Type.Object({
   generation: Type.Integer(),
@@ -2309,6 +2321,8 @@ const contractSchema = Type.Object({
   spikes: Type.Optional(Type.Unknown()),
   paths: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()))),
   once: Type.Optional(Type.Literal(true)),
+  own: Type.Optional(Type.Array(Type.String())),
+  again: Type.Optional(Type.String()),
 });
 /** The contract of an attempt on `phase`, from `records` as they stand. */
 function phaseContract(
@@ -2365,7 +2379,11 @@ function finalContract(
       ? [[check.id, [...check.paths]] as [string, string[]]]
       : [],
   );
+  const own = records.decisions.flatMap((d) =>
+    d.own && d.state === "decided" && !settlesNothing(d) ? [d.id] : [],
+  );
   return {
+    ...(own.length ? { own } : {}),
     spec: verificationSpec(
       records.objective,
       records.decisions.filter((d) => !settlesNothing(d)),
@@ -2606,6 +2624,19 @@ export interface VerifyFailure {
    * missing there, and no pass. No fix phase can do anything about it.
    */
   unjudged: Gap[];
+  /**
+   * The red checks that say nothing of the delivery, by their run: what the
+   * machine did not let anybody check, and an acceptance command that a later
+   * decision made obsolete. Open, and nothing that a fix phase could do.
+   */
+  excused: Array<
+    Required<Run> & { cause: "machine" | "obsolete"; why: string }
+  >;
+  /**
+   * What holds nothing back and is only told: faults in commit messages alone,
+   * and decisions of the build's own that contradict each other.
+   */
+  noted: Pick<VerifyFailure, "history" | "conflicts">;
 }
 type Assessment = Static<typeof verificationSchema>;
 type Conflict = Assessment["conflicts"][number];
@@ -2635,6 +2666,8 @@ export function withoutUnread(assessment: Assessment): Assessment {
       return ids.length ? [{ ...fault, ids }] : [];
     }),
     blockers: assessment.blockers.filter(read),
+    ...(assessment.excused ? { excused: assessment.excused } : {}),
+    ...(assessment.open ? { open: assessment.open } : {}),
   };
 }
 /** Whether two lists name the same, in whatever order. */
@@ -2691,7 +2724,92 @@ export function withRest(
       }),
     ],
     blockers: [...first.blockers, ...rest.blockers.filter(about)],
+    ...(first.excused ? { excused: first.excused } : {}),
+    ...(first.open ? { open: first.open } : {}),
   };
+}
+/**
+ * What `assessment` left open that is no entry's own verdict, each under an id
+ * by which the next inspection says whether it is gone.
+ */
+function openFindings(
+  assessment: Assessment,
+  entries: readonly string[],
+): OpenFinding[] {
+  return [
+    ...assessment.blockers.map((b) => ({ about: b.briefId, what: b.problem })),
+    ...assessment.coverage
+      .filter((c) => !c.met && !entries.includes(c.briefId))
+      .map((c) => ({ about: c.briefId, what: c.evidence })),
+    ...assessment.differences
+      .filter((d) => !entries.includes(d.briefId))
+      .map((d) => ({ about: d.briefId, what: d.difference })),
+  ].map((finding, n) => ({ id: `O${n + 1}`, ...finding }));
+}
+/** Whether `assessment` says that open finding `id` is gone, and nowhere that it is not. */
+const saidGone = (assessment: Assessment, id: string): boolean => {
+  const said = (assessment.open ?? []).filter((o) => o.id === id);
+  return said.length > 0 && said.every((o) => o.gone);
+};
+/**
+ * `before`, with what a second look at what it left open says: its verdicts on
+ * the entries of `judge`, and whether each finding of `open` is gone. What it
+ * says nothing of stays as it was.
+ */
+export function lookedAgain(
+  before: Assessment,
+  look: Assessment,
+  judge: readonly string[],
+  open: readonly OpenFinding[],
+): Assessment {
+  const gone = open.filter((o) => saidGone(look, o.id));
+  // Each takes away one: two may read alike.
+  const isGone = (about: string, what: string) => {
+    const at = gone.findIndex((o) => o.about === about && o.what === what);
+    if (at >= 0) gone.splice(at, 1);
+    return at >= 0;
+  };
+  const about = ({ briefId }: { briefId: string }) =>
+    judge.includes(briefId) || open.some((o) => o.about === briefId);
+  const anew = judge.filter((id) =>
+    look.coverage.some((c) => c.briefId === id),
+  );
+  // As of an inspection that was asked for what another left out.
+  const { conflicts, history } = withRest(before, look, [
+    ...judge,
+    ...open.map((o) => o.about),
+  ]);
+  return {
+    ...before,
+    // Those checks ran again since, and may have failed for another reason.
+    excused: look.excused ?? [],
+    coverage: [
+      ...before.coverage.filter(
+        (c) => !anew.includes(c.briefId) && !isGone(c.briefId, c.evidence),
+      ),
+      ...look.coverage.filter((c) => judge.includes(c.briefId)),
+    ],
+    differences: [
+      ...before.differences.filter(
+        (d) => !anew.includes(d.briefId) && !isGone(d.briefId, d.difference),
+      ),
+      ...look.differences.filter((d) => judge.includes(d.briefId)),
+    ],
+    conflicts,
+    history,
+    blockers: [
+      ...before.blockers.filter((b) => !isGone(b.briefId, b.problem)),
+      ...look.blockers.filter(about),
+    ],
+  };
+}
+/** What else Orca knows of what an inspection may excuse. */
+interface Excusing {
+  /** The decided decisions, and those of them that the build made by itself. */
+  decided?: readonly string[];
+  own?: readonly string[];
+  /** The ids of the repository's own checks. */
+  project?: readonly string[];
 }
 export function verifyFailure(
   results: readonly CheckResult[],
@@ -2707,8 +2825,51 @@ export function verifyFailure(
     constraints: readonly { id: string; text?: string }[];
   },
   uncompared?: string,
+  { decided = [], own = [], project = [] }: Excusing = {},
 ): VerifyFailure {
-  const red = results.filter((c) => !c.ok && !accepted.has(c.id));
+  const failing = results.filter((c) => !c.ok && !accepted.has(c.id));
+  const runOfId = (id: string) => results.find((c) => c.id === id)?.ranAs ?? id;
+  // Each red run with all its ids, an accepted one too: one run is one check.
+  const all = [...new Set(failing.map((c) => runOfId(c.id)))].map((run) => {
+    const ids = results.map((c) => c.id).filter((id) => runOfId(id) === run);
+    const id = failing.find((c) => runOfId(c.id) === run)?.id ?? run;
+    return { id, also: ids.filter((other) => other !== id) };
+  });
+  /** Those of `checks` that are red here, with all that share their run. */
+  const redOf = (checks: readonly string[] = []) =>
+    all
+      .map(({ id, also }) => [id, ...also])
+      .filter((ids) => ids.some((id) => checks.includes(id)))
+      .flat();
+  const excused = all.flatMap(({ id, also }) => {
+    const ids = [id, ...also];
+    const said = assessment.excused?.find(
+      (e) =>
+        ids.includes(e.check) &&
+        (e.cause === "machine" ||
+          (e.decision !== undefined &&
+            decided.includes(e.decision) &&
+            !ids.some((i) => project.includes(i)))),
+    );
+    if (!said) return [];
+    const why = said.evidence.trim().replace(/\.$/, "");
+    return [
+      {
+        id,
+        also,
+        cause: said.cause,
+        why: said.cause === "obsolete" ? `${said.decision}: ${why}` : why,
+      },
+    ];
+  });
+  // Red for a message alone, it is told with the message.
+  const passed = new Set([
+    ...excused.flatMap((e) => [e.id, ...e.also]),
+    ...assessment.history.flatMap((h) =>
+      h.messageOnly ? redOf(h.checks) : [],
+    ),
+  ]);
+  const red = failing.filter((c) => !passed.has(c.id));
   const regressions = red.map((c) => c.id);
   const shared = red.flatMap((c) => (c.ranAs ? [[c.id, c.ranAs]] : []));
   const ranAs: Record<string, string> = Object.fromEntries(shared);
@@ -2749,6 +2910,24 @@ export function verifyFailure(
       .filter((c) => !c.met && !entries.includes(c.briefId))
       .map((c) => c.briefId),
   );
+  const faults = assessment.history.map(
+    ({ ids, problem, commits, checks }) => ({
+      ids,
+      entries: ids
+        .map((id) => named.find((e) => e.id === id) ?? { id, text: id })
+        .map(gapLine)
+        .join(", "),
+      // Put into a sentence of ours.
+      problem: problem.trim().replace(/\.$/, ""),
+      commits: [...new Set(commits)],
+      // One that is not red here, or that is accepted, is none of it.
+      checks: redOf(checks),
+    }),
+  );
+  const messages = (n: number) => assessment.history[n].messageOnly === true;
+  // One that cannot be met at all contradicts no other, and is open.
+  const settled = (c: Conflict) =>
+    new Set(c.ids).size > 1 && c.ids.every((id) => own.includes(id));
   return {
     regressions,
     ...(shared.length ? { ranAs } : {}),
@@ -2775,24 +2954,14 @@ export function verifyFailure(
           text: `${d.briefId}: ${d.difference}`,
         })),
     ],
-    conflicts: assessment.conflicts,
-    history: assessment.history.map(({ ids, problem, commits, checks }) => ({
-      ids,
-      entries: ids
-        .map((id) => named.find((e) => e.id === id) ?? { id, text: id })
-        .map(gapLine)
-        .join(", "),
-      // Put into a sentence of ours.
-      problem: problem.trim().replace(/\.$/, ""),
-      commits: [...new Set(commits)],
-      // One that is not red here, or that is accepted, is none of it.
-      // One run is one check, whichever of its ids is named.
-      checks: byRun(regressions, ranAs)
-        .map(({ id, also }) => [id, ...also])
-        .filter((ids) => ids.some((id) => checks?.includes(id)))
-        .flat(),
-    })),
+    conflicts: assessment.conflicts.filter((c) => !settled(c)),
+    history: faults.filter((_, n) => !messages(n)),
     unjudged: named.filter((e) => missing.has(e.id)),
+    excused,
+    noted: {
+      history: faults.filter((_, n) => messages(n)),
+      conflicts: assessment.conflicts.filter(settled),
+    },
   };
 }
 /**
@@ -2802,11 +2971,11 @@ export function verifyFailure(
  */
 export function minorDifferences(
   assessment: Assessment,
-  { gaps, conflicts, history, unjudged }: VerifyFailure,
+  { gaps, conflicts, history, unjudged, noted }: VerifyFailure,
 ): FinalFindings["minor"] {
   const open = new Set([
     ...[...gaps, ...unjudged].map((g) => g.id),
-    ...[...conflicts, ...history].flatMap((c) => c.ids),
+    ...[...conflicts, ...history, ...noted.history].flatMap((c) => c.ids),
   ]);
   return assessment.differences
     .filter((d) => !open.has(d.briefId))
@@ -2842,13 +3011,19 @@ const unjudgedLine = (unjudged: readonly Gap[]): string =>
   unjudged.length > 3
     ? `not judged: ${unjudged[0].id} and ${unjudged.length - 1} more`
     : `not judged: ${unjudged.map((g) => g.id).join(", ")}`;
+const excusedLine = (check: VerifyFailure["excused"][number]): string =>
+  check.cause === "machine"
+    ? `check ${runOf(check)} could not run on this machine: ${check.why}`
+    : `check ${runOf(check)} is out of date since ${check.why}`;
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
   const { regressions, ranAs, uncompared, gaps, conflicts, history, unjudged } =
     failure;
+  const { excused } = failure;
   return [
     ...byRun(regressions, ranAs).map((run) => `check ${runOf(run)}`),
     ...(uncompared ? [uncompared] : []),
+    ...excused.map(excusedLine),
     ...gaps.map(gapLine),
     ...conflicts.map(conflictLine),
     ...history.map(historyLine),
@@ -2861,6 +3036,7 @@ const openItems = (failure: VerifyFailure): string[] => [
     runOf({ id: `Check ${id} is red`, also }, undefined, true),
   ),
   ...(failure.uncompared ? [failure.uncompared] : []),
+  ...failure.excused.map(excusedLine),
   ...failure.gaps.map(
     (g) =>
       `${g.why ? `${gapLine(g)}: ${g.why}` : gapLine(g)}${g.tried ? " (found by running it)" : ""}`,
@@ -2875,6 +3051,18 @@ const openItems = (failure: VerifyFailure): string[] => [
   ...failure.unjudged.map(
     (g) =>
       `${gapLine(g)} was not judged: the verifier gave no verdict on it, also when it was asked for it again, so nobody can say whether it is met`,
+  ),
+];
+
+/** What is only told, each in a line for the report. */
+const notes = ({ noted }: VerifyFailure): string[] => [
+  ...noted.history.map(
+    (h) =>
+      `${h.entries}: ${h.problem} (in the message of ${h.commits.map(shownCommit).join(", ")}). Only a rewrite of the branch's history changes a message${h.checks.length ? `. Red for this alone: ${h.checks.join(", ")}` : ""}`,
+  ),
+  ...noted.conflicts.map(
+    (c) =>
+      `${c.ids.join(", ")}: ${c.why} The build decided each by itself: the later one holds, unless your own words say what the earlier one does`,
   ),
 ];
 
@@ -2914,7 +3102,8 @@ export function fixesSoFar(
 /**
  * What the conflicts of a failure put in dispute, as `finalChoice` names what
  * is open: the entries they name, and every check of a phase that realizes one,
- * which nobody could make pass without perhaps picking a side.
+ * which nobody could make pass without perhaps picking a side, by every id that
+ * asks for the very same command.
  */
 export function disputedItems(
   { conflicts }: VerifyFailure,
@@ -2922,26 +3111,40 @@ export function disputedItems(
   checks: readonly Command[],
 ): ReadonlySet<string> {
   const entries = new Set(conflicts.flatMap((c) => c.ids));
+  const kept = keptPhases(plan);
+  const counted = (p: Phase) => countedAcceptance(plan, p, checks);
+  const torn = new Set(
+    kept
+      .filter((p) => realizes(p, entries))
+      .flatMap(counted)
+      .map(commandIdentity),
+  );
+  const all = [...checks, ...plan.finalAcceptance, ...kept.flatMap(counted)];
   return new Set([
     ...entries,
-    ...keptPhases(plan)
-      .filter((p) => realizes(p, entries))
-      .flatMap((p) => countedAcceptance(plan, p, checks))
+    ...all
+      .filter((c) => torn.has(commandIdentity(c)))
       .map((c) => checkItem(c.id)),
   ]);
 }
 /**
- * What nothing breaks but the commits that are there, as `finalChoice` names
- * what is open: entries, and the checks that are red for that alone.
+ * What no new commit repairs, as `finalChoice` names what is open: entries that
+ * nothing breaks but the commits that are there, the checks that are red for
+ * that alone, and those that say nothing of the delivery.
  */
-export function brokenByHistory({
+export function beyondCommits({
   gaps,
   history,
+  excused,
+  noted,
 }: VerifyFailure): ReadonlySet<string> {
   const short = new Set(gaps.map((g) => g.id));
   return new Set([
-    ...history.flatMap((h) => h.ids).filter((id) => !short.has(id)),
-    ...history.flatMap((h) => h.checks.map(checkItem)),
+    ...[...history, ...noted.history]
+      .flatMap((h) => h.ids)
+      .filter((id) => !short.has(id)),
+    ...[...history, ...noted.history].flatMap((h) => h.checks.map(checkItem)),
+    ...excused.flatMap((e) => [e.id, ...e.also].map(checkItem)),
   ]);
 }
 const realizes = (phase: Phase, entries: ReadonlySet<string>) =>
@@ -2949,7 +3152,12 @@ const realizes = (phase: Phase, entries: ReadonlySet<string>) =>
     entries.has(e),
   );
 /** Why no fix phase can do anything about a failure of which nothing is repairable. */
-function beyondRepair({ conflicts, history, unjudged }: VerifyFailure): string {
+function beyondRepair({
+  conflicts,
+  history,
+  unjudged,
+  excused,
+}: VerifyFailure): string {
   const why = [
     ...(history.length
       ? [
@@ -2958,6 +3166,12 @@ function beyondRepair({ conflicts, history, unjudged }: VerifyFailure): string {
       : []),
     ...(unjudged.length
       ? ["no fix phase can judge what the verifier left out"]
+      : []),
+    ...(excused.some((e) => e.cause === "machine")
+      ? ["nothing in the code changes what this machine does not let run"]
+      : []),
+    ...(excused.some((e) => e.cause === "obsolete")
+      ? ["only a changed plan replaces a command that a decision outdated"]
       : []),
   ];
   if (!why.length) return "only a changed spec resolves what is open";
@@ -2981,7 +3195,9 @@ export type FinalChoice = { reason: string } & (
  * - only another spec resolves: a fix phase would have to pick a side, so
  *   nothing in dispute (`disputedItems`) goes into one, and the rest does;
  * - only a rewrite of the branch's commits puts right: no phase may do that,
- *   so what is wrong with nothing else goes into none (`brokenByHistory`);
+ *   so what is wrong with nothing else goes into none (`beyondCommits`);
+ * - says nothing of the delivery (`excused`): a machine that did not let a check
+ *   run, and a command that a later decision made obsolete;
  * - nobody judged: there is nothing in it to repair, only to look at again;
  * - was handed to a fix phase that this build built, and is open still. That
  *   goes by the ids of the checks, requirements and design points, never by
@@ -2995,7 +3211,7 @@ export function finalChoice(
   { added, tried }: ReturnType<typeof fixesSoFar>,
   refusal: (open: string[]) => string | undefined,
 ): FinalChoice {
-  const committed = brokenByHistory(failure);
+  const committed = beyondCommits(failure);
   const repairable = [
     ...new Set([
       ...failure.regressions.map(checkItem),
@@ -3086,15 +3302,16 @@ export function fixPhase(
     ...realizing.flatMap(counted).map((c) => c.id),
   ]);
   const last = plan.finalAcceptance.map((c) => c.id);
-  const passable = commands.filter((c) => !committed.has(checkItem(c.id)));
+  // None in dispute: nobody could make it pass without picking a side.
+  const passable = commands.filter(
+    ({ id }) => ![committed, disputed].some((s) => s.has(checkItem(id))),
+  );
   // For want of a better one, whatever can pass: a phase has some check.
   const chosen =
     [
-      passable.filter(
-        (c) => proving.has(c.id) && !disputed.has(checkItem(c.id)),
-      ),
+      passable.filter((c) => proving.has(c.id)),
       passable.filter((c) => last.includes(c.id)),
-      passable.filter((c) => !disputed.has(checkItem(c.id))),
+      passable,
     ].find((some) => some.length) ?? [];
   const torn = [...disputed].filter((item) => !item.startsWith(checkItem("")));
   const flat = (value: string) => value.trim().replace(/\s+/g, " ");
@@ -3199,7 +3416,8 @@ export function recordFinalChoice(
       by,
       behavior,
       instead: [option === "fix" ? finish : fix],
-      ...(option !== "fix" && failure.regressions.length
+      ...(option !== "fix" &&
+      failure.regressions.length + failure.excused.length
         ? { about: "check" as const }
         : {}),
     },
@@ -3207,6 +3425,44 @@ export function recordFinalChoice(
 }
 /** What was made of a failed final acceptance, as its attempt journals it. */
 type FinalMade = Made & { open?: string[] };
+
+/**
+ * `judged.json` of a final attempt that led to a fix phase: what it came to, for
+ * a second look at what was open there should the phase change nothing.
+ */
+const judgedSchema = Type.Object({
+  result: Type.Unknown(),
+  /** What it ran or left out (`commandsOf`). */
+  commands: Type.Array(Type.String()),
+  /** All that had been red by then (`SeenRed.key`), its own included. */
+  red: Type.Array(Type.String()),
+  /** The entries that were open, and what else was. */
+  judge: Type.Array(Type.String()),
+  open: Type.Array(
+    Type.Object({
+      id: Type.String(),
+      about: Type.String(),
+      what: Type.String(),
+    }),
+  ),
+});
+type Judged = Static<typeof judgedSchema> & {
+  result: Static<typeof finalResultSchema>;
+};
+const judgedOf = (directory: string): Judged => {
+  const file = path.join(directory, "judged.json");
+  const judged = readJson(file, judgedSchema);
+  validate(finalResultSchema, judged.result, file);
+  return judged as Judged;
+};
+/** What an acceptance judges by commands, left out or not: each run with its ids and its time limit. */
+const commandsOf = (
+  options: Pick<RunOptions, "checks" | "finalChecks">,
+  plan: InstalledPlan,
+): Judged["commands"] =>
+  sharedRuns(finalCommands(options, plan)).map(({ command, ids }) =>
+    JSON.stringify([ids, commandIdentity(command), command.timeout]),
+  );
 
 const finalResultSchema = Type.Object({
   waived: Type.Array(Type.String()),
@@ -3772,20 +4028,59 @@ function finalWorkflow(run: FinalRun) {
       const contract = attemptContract(manifest.directory);
       const { spec, paths } = contract;
       const once = contract.once === true;
-      const notRun = paths
-        ? await unchangedChecks(
-            wf,
-            repo,
-            key,
-            manifest,
-            { ...records, plan },
-            base,
-            paths,
-            once,
-          )
+      // What this one takes over, but for what was open there.
+      const earlier =
+        contract.again === undefined
+          ? undefined
+          : path.join(path.dirname(manifest.directory), contract.again);
+      // Nothing where the base moved: what was left out, and what is accepted as
+      // red, went by it, so all of it runs.
+      const before =
+        earlier && digest(frozenBase(earlier)) === digest(base)
+          ? judgedOf(earlier)
+          : undefined;
+      // The phase that changed nothing: the one that `earlier` did not have.
+      const judgedThen = before
+        ? attemptContract(earlier as string).spec.items.map((i) => i.id)
         : [];
+      const after = spec.items.find((i) => !judgedThen.includes(i.id))?.id;
+      // What was red by now, for a resume (`finalAttempt`).
+      if (
+        before &&
+        !events(manifest.directory).some((e) => e.type === "final-inputs")
+      )
+        event(manifest.directory, "final-inputs", {
+          inputs: {},
+          notRun: before.result.notRun ?? [],
+          red: seenRed(repo, key, records.report).map((r) => r.key),
+        } satisfies FinalInputs);
+      const notRun = before
+        ? (before.result.notRun ?? [])
+        : paths
+          ? await unchangedChecks(
+              wf,
+              repo,
+              key,
+              manifest,
+              { ...records, plan },
+              base,
+              paths,
+              once,
+            )
+          : [];
       const commands = finalCommands(manifest.options, plan, notRun);
-      const runs = sharedRuns(commands, once);
+      /** Its result there, which stands where it was green or proven red at the base. */
+      const known = (id: string): CheckResult | undefined =>
+        before?.result.checks.find((c) => c.id === id);
+      const waivedBefore = (id: string) => before?.result.waived.includes(id);
+      // Nor is one run again that only the commits fail: they are the same.
+      const committed = (id: string) =>
+        before?.result.assessment.history.some((h) => h.checks?.includes(id));
+      const runs = sharedRuns(commands, once).filter(
+        ({ ids }) =>
+          !ids.some(committed) &&
+          !ids.every((id) => known(id)?.ok || waivedBefore(id)),
+      );
       const candidate = await runtime.candidate(
         "final/checks",
         cwd,
@@ -3848,9 +4143,11 @@ function finalWorkflow(run: FinalRun) {
         );
       const firstRuns = sharedResults(
         runs,
-        await checked("final/runs", "final", runs),
+        runs.length ? await checked("final/runs", "final", runs) : [],
       );
-      const first = commands.flatMap((c) => firstRuns.get(c.id) ?? []);
+      const first = commands.flatMap(
+        (c) => firstRuns.get(c.id) ?? known(c.id) ?? [],
+      );
       const accepted = acceptedFinally(records);
       const asAtBase = async (check: CheckResult): Promise<boolean> => {
         const command = commands.find((c) => c.id === check.id);
@@ -3878,7 +4175,8 @@ function finalWorkflow(run: FinalRun) {
           | { ids: string[] }
           | undefined
       )?.ids;
-      if (!again && first.some((c) => !c.ok)) {
+      // None in a second look: what is red there was run twice before.
+      if (!again && !before && first.some((c) => !c.ok)) {
         again = [];
         for (const check of first)
           if (!check.ok && !(accepted.has(check.id) && (await asAtBase(check))))
@@ -3897,11 +4195,22 @@ function finalWorkflow(run: FinalRun) {
             await checked("final/runs/again", "final-again", twice),
           )
         : new Map<string, CheckResult>();
+      // Where the red run is that a green one took the place of: in a second
+      // look the last one of the attempt before it.
+      const ran = path.join((before && earlier) ?? directory, "verification");
+      const ranAgain = path.join(ran, "final-again.json");
+      const firstOutput =
+        before && fs.existsSync(ranAgain)
+          ? ranAgain
+          : path.join(ran, "final.json");
       // The second run is the result, green or red.
       const results = first.map((check) => second.get(check.id) ?? check);
-      const intermittent = first.flatMap((check) => {
-        if (check.ok || check.ranAs || !second.get(check.id)?.ok) return [];
-        const { killed, code } = check as CheckEvidence;
+      const green = first.flatMap((check) => {
+        // What was red: here, or before the fix phase that changed nothing.
+        const was = before ? known(check.id) : check;
+        const now = before ? check : second.get(check.id);
+        if (!was || was.ok || check.ranAs || !now?.ok) return [];
+        const { killed, code } = was as CheckEvidence;
         const also = first.flatMap((c) => (c.ranAs === check.id ? [c.id] : []));
         return [
           {
@@ -3909,13 +4218,11 @@ function finalWorkflow(run: FinalRun) {
             ...(also.length ? { also } : {}),
             first: killed ? "ran out of time" : `ended with exit code ${code}`,
             // All that the first run printed, which no result has any more.
-            output: path.relative(
-              objectiveDir(repo, key),
-              path.join(directory, "verification", "final.json"),
-            ),
+            output: path.relative(objectiveDir(repo, key), firstOutput),
           },
         ];
       });
+      const intermittent = [...(before?.result.intermittent ?? []), ...green];
       // What was green on which inputs, for a later acceptance to go by. An
       // attempt cut off before this writes it as it resumes, from the same
       // results; one that is never resumed leaves none, and the check runs.
@@ -3956,7 +4263,12 @@ function finalWorkflow(run: FinalRun) {
         } satisfies FinalGreen);
       // Asked once for each result: one that was not run again is known.
       for (const check of results)
-        if (!check.ok && accepted.has(check.id) && !(await asAtBase(check)))
+        if (
+          !check.ok &&
+          accepted.has(check.id) &&
+          !(waivedBefore(check.id) && !firstRuns.has(check.id)) &&
+          !(await asAtBase(check))
+        )
           accepted.delete(check.id);
       const waived = results.flatMap((c) =>
         !c.ok && accepted.has(c.id)
@@ -3994,6 +4306,15 @@ function finalWorkflow(run: FinalRun) {
           : {}),
         // Only when an implementer left one.
         ...(reports.length ? { reports } : {}),
+        ...(contract.own ? { own: contract.own } : {}),
+        // Only in a second look: what was open, and the phase that was for it.
+        ...(before
+          ? {
+              judge: before.judge,
+              open: before.open,
+              after,
+            }
+          : {}),
       };
       // An attempt that was cut off after the worktree was put back, and
       // before that was said: it is the checked one here, by `candidate`.
@@ -4041,7 +4362,22 @@ function finalWorkflow(run: FinalRun) {
           return await inspect(step, context);
         }
       };
-      let assessment = await inspected(INSPECTION, context);
+      // Nothing is left to look at once every command that was red is green.
+      const settledByRuns =
+        before &&
+        !before.judge.length &&
+        !before.open.length &&
+        [...firstRuns.values()].every((c) => c.ok);
+      let assessment = settledByRuns
+        ? before.result.assessment
+        : await inspected(INSPECTION, context);
+      if (before && !settledByRuns)
+        assessment = lookedAgain(
+          before.result.assessment,
+          assessment,
+          before.judge,
+          before.open,
+        );
       // An inspection that went on for long may have lost part of the spec by
       // the time it answers. What it says nothing of, or could not read any
       // more, is asked for once more, of an agent that begins anew, with the
@@ -4052,7 +4388,8 @@ function finalWorkflow(run: FinalRun) {
         assessment,
         [...requirements, ...direction, ...constraints].map((e) => e.id),
       );
-      if (judge.length)
+      // A second look is one: what it leaves out stays as it was.
+      if (judge.length && !before)
         assessment = withRest(
           assessment,
           await inspected(`${INSPECTION}/rest`, { ...context, judge }),
@@ -4079,9 +4416,10 @@ function finalWorkflow(run: FinalRun) {
  * one an attempt created now would freeze, is left behind: its brief and
  * spec are of another intent, or of a plan whose final checks have changed
  * since, and its steps would not replay. So is one whose verifier answered in
- * a step of an older Orca (any but `INSPECTION`), and one since whose
- * beginning something was red elsewhere: it would settle the
- * deliverable by what it left out, or ran, before that.
+ * a step of an older Orca (any but `INSPECTION`), one that took another set of
+ * decisions for the build's own, and one since whose beginning something was
+ * red elsewhere: it would settle the deliverable by what it left out, or ran,
+ * before that.
  */
 function finalAttempt(
   repo: Repository,
@@ -4110,14 +4448,18 @@ function finalAttempt(
   const journal = events(attempt(last));
   /**
    * Whether something was red since it began, in another acceptance or as a phase
-   * was committed. One that does not say what it knew goes on, as before.
+   * was committed. One that does not say what it knew goes on, as before, but
+   * for a second look: what that takes over was known by the first.
    */
   const outdated = () => {
-    const known = (
-      journal.find((e) => e.type === "final-inputs")?.data as
-        | FinalInputs
-        | undefined
-    )?.red;
+    const { again } = frozen as Partial<Contract>;
+    const known =
+      (
+        journal.find((e) => e.type === "final-inputs")?.data as
+          | FinalInputs
+          | undefined
+      )?.red ??
+      (again && judgedOf(path.join(root, again)).red);
     return (
       known !== undefined &&
       seenRed(repo, key, report).some(
@@ -4135,9 +4477,75 @@ function finalAttempt(
         !(e.data as { key: string }).key.startsWith(INSPECTION)),
   ) ||
     identity(frozen as Partial<Contract>) !== identity(contract) ||
+    // One of the build's decisions is the user's by now. An older Orca's says
+    // of none whose it is, and goes on.
+    ((frozen as Partial<Contract>).once &&
+      JSON.stringify((frozen as Partial<Contract>).own) !==
+        JSON.stringify(contract.own)) ||
     outdated()
     ? attempt(last + 1)
     : attempt(last);
+}
+
+/**
+ * The attempt whose word a new final attempt in `directory` takes over but for
+ * what was open there, by its name: the one right before it on this tip, when
+ * the fix phase that it led to changed nothing, and nothing else did either.
+ * The checks would say the same and the inspector would judge the same tree
+ * from the start. In every doubt none, and all of it runs.
+ */
+function secondLook(
+  repo: Repository,
+  key: string,
+  tip: string,
+  directory: string,
+  contract: Contract,
+  plan: InstalledPlan,
+  options: RunOptions,
+  report: ObjectiveRecords["report"],
+): string | undefined {
+  const [, prefix, n] = /^(.*-)([0-9]+)$/.exec(path.basename(directory)) ?? [];
+  const name = `${prefix}${Number(n) - 1}`;
+  const before = path.join(path.dirname(directory), name);
+  if (!fs.existsSync(path.join(before, "judged.json"))) return undefined;
+  const was = attemptContract(before);
+  if (
+    was.intent !== contract.intent ||
+    // An older Orca's has a result for each id.
+    was.once !== contract.once ||
+    // What was left out went by these.
+    JSON.stringify(was.paths) !== JSON.stringify(contract.paths)
+  )
+    return undefined;
+  const judged = judgedOf(before);
+  const known = new Set(was.spec.items.map((i) => i.id));
+  const added = contract.spec.items.filter((i) => !known.has(i.id));
+  // But for the added phase, and that its checks prove a requirement too.
+  const told = ({ items, requirements, ...spec }: Spec) =>
+    digest({
+      ...spec,
+      items: items.filter((i) => known.has(i.id)),
+      requirements: requirements.map(({ id, text }) => ({ id, text })),
+    });
+  if (
+    added.length !== 1 ||
+    // Whatever the inspector was told is as it was, to the word.
+    told(contract.spec) !== told(was.spec) ||
+    seenRed(repo, key, report).some((r) => !judged.red.includes(r.key)) ||
+    JSON.stringify(judged.commands) !==
+      JSON.stringify(commandsOf(options, plan))
+  )
+    return undefined;
+  const [{ id }] = added;
+  if (plan.phases.find((p) => p.id === id)?.source !== "verify")
+    return undefined;
+  const last = attemptsOf(repo, key, id).at(-1);
+  const nothing = events(path.join(loopDir(repo, key), id, String(last))).some(
+    (e) =>
+      e.type === "already-satisfied" &&
+      (e.data as { commit: string }).commit === tip,
+  );
+  return nothing ? name : undefined;
 }
 
 /**
@@ -5085,6 +5493,24 @@ export class LoopExecutor {
             directory: string;
             manifest: Manifest | undefined;
           };
+      const again = (
+        fresh: RunOptions,
+        directory: string,
+        { plan, report }: ObjectiveRecords,
+        contract: Contract,
+      ): Contract => {
+        const before = secondLook(
+          repo,
+          key,
+          tip,
+          directory,
+          contract,
+          plan as InstalledPlan,
+          fresh,
+          report,
+        );
+        return before ? { ...contract, again: before } : contract;
+      };
       const choose = (fresh?: RunOptions) =>
         withRecords(repo, key, (): Chosen => {
           const latest = loadRecords(repo, key);
@@ -5108,7 +5534,14 @@ export class LoopExecutor {
           const manifest =
             readManifest(directory, FINAL_ROWS) ??
             (fresh &&
-              createAttempt(latest, repo, directory, fresh, tip, contract));
+              createAttempt(
+                latest,
+                repo,
+                directory,
+                fresh,
+                tip,
+                again(fresh, directory, latest, contract),
+              ));
           // Used once an attempt runs under it: what the loop adds to the
           // plan after that (a fix phase) is its own.
           if (manifest) approvalUsed = true;
@@ -5214,6 +5647,10 @@ export class LoopExecutor {
           notRun,
           intermittent,
         } = result.value;
+        const frozen = [
+          ...manifest.options.checks,
+          ...manifest.options.finalChecks,
+        ];
         const written = journalEvents(repo, key);
         for (const output of checkOutputs(directory, objectiveDir(repo, key))) {
           // By the journal itself: `verification.outputs` is what is shown.
@@ -5233,12 +5670,26 @@ export class LoopExecutor {
           new Map(result.value.waived.map((id) => [id, "proven"])),
           judged.objective,
           uncompared(frozenBase(directory)),
+          {
+            // One that the user took over meanwhile is theirs.
+            own: attemptContract(directory).own?.filter((id) =>
+              judged.decisions.some((d) => d.id === id && d.own),
+            ),
+            decided: judged.decisions.flatMap((d) =>
+              d.state === "decided" && !settlesNothing(d) ? [d.id] : [],
+            ),
+            project: frozen.map((c) => c.id),
+          },
         );
         const why = failureLine(failure);
+        const noted = notes(failure);
         const found: FinalFindings = {
           commit: tip,
           open: openItems(failure),
-          checks: byRun(failure.regressions, failure.ranAs).map((r) => r.id),
+          checks: [
+            ...byRun(failure.regressions, failure.ranAs),
+            ...failure.excused,
+          ].map((r) => r.id),
           entries: [
             ...new Set([
               ...failure.gaps.map((g) => g.id),
@@ -5247,6 +5698,7 @@ export class LoopExecutor {
               ...failure.unjudged.map((g) => g.id),
             ]),
           ],
+          ...(noted.length ? { notes: noted } : {}),
           minor: minorDifferences(assessment, failure),
         };
         if (!why) {
@@ -5281,10 +5733,6 @@ export class LoopExecutor {
           notRun,
           intermittent,
         );
-        const frozen = [
-          ...manifest.options.checks,
-          ...manifest.options.finalChecks,
-        ];
         const disputed = disputedItems(failure, plan, frozen);
         const phaseFor = (open: readonly string[]) =>
           fixPhase(
@@ -5311,7 +5759,7 @@ export class LoopExecutor {
             ),
             judged.objective,
             disputed,
-            brokenByHistory(failure),
+            beyondCommits(failure),
           );
         const refusal = (open: readonly string[]) => {
           const phase = phaseFor(open);
@@ -5348,6 +5796,21 @@ export class LoopExecutor {
           // build may end here, and what is open is whole nowhere else. It
           // says of which commit it is, and settles nothing.
           saveReport(repo, key, { ...loadReport(repo, key), final: found });
+          // For a second look, should the phase change nothing.
+          const named = [
+            ...judged.objective.requirements,
+            ...judged.objective.design,
+            ...judged.objective.constraints,
+          ].map((e) => e.id);
+          writeJson(path.join(directory, "judged.json"), {
+            result: result.value,
+            commands: commandsOf(manifest.options, plan),
+            red: seenRed(repo, key, loadReport(repo, key)).map((r) => r.key),
+            judge: named.filter((id) =>
+              [...failure.gaps, ...failure.unjudged].some((g) => g.id === id),
+            ),
+            open: openFindings(assessment, named),
+          } satisfies Judged);
           const added = addAdHocPhase(
             repo,
             key,
