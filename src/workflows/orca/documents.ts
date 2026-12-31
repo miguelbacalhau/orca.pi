@@ -7,6 +7,7 @@ import {
   type Decision,
   type Executor,
   type InstalledPlan,
+  inForce,
   intermittentAt,
   intermittentOf,
   keptPhases,
@@ -247,6 +248,7 @@ function renderDecision(d: Decision): string {
           `${d.state === "open" ? "Set aside" : "Decided"} by Orca, ${DECIDED_BY[d.own.by]}${d.own.behavior ? "; it changes behavior" : ""}.`,
         ]
       : []),
+    ...(d.own?.replaced ? [`Replaced by ${d.own.replaced}.`] : []),
     ...(d.why ? [`Why: ${d.why}`] : []),
     ...(d.evidence?.length ? [`Evidence: ${d.evidence.join(", ")}`] : []),
   ].join("\n\n");
@@ -659,7 +661,7 @@ export function renderDigest(
     ),
     `Outcome: ${objective.outcome || "not written yet"}`,
     `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.design.length, "design point")}${ids(objective.design)}`,
-    `Decisions: ${open.length} open, ${decisions.filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,
+    `Decisions: ${open.length} open, ${inForce(decisions).filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,
     ...open.map((d) => `  ${d.id}: ${d.question}`),
     ...(spikes.length ? [`Spikes: ${spikes.map(spikeMark).join(", ")}`] : []),
     plan

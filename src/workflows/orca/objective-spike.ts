@@ -33,6 +33,7 @@ import { validate } from "./contracts.ts";
 import { noteSetupFailure } from "./health-provision.ts";
 import { namedChoice } from "./named-choice.ts";
 import {
+  inForce,
   type NamedChoice,
   RESAVE,
   type Spike,
@@ -1504,7 +1505,10 @@ export class SpikeRunner {
               findings: findingsOf(spike),
             }
           : {}),
-        context: { objective, decisions: loadDecisions(repo, key) },
+        context: {
+          objective,
+          decisions: inForce(loadDecisions(repo, key)),
+        },
         ...(made.provisioning ? { provisioning: made.provisioning } : {}),
       });
       if (!turn.fresh) {

@@ -80,7 +80,12 @@ interface RunData extends NoticeData {
  * The one notice of a run: how many phases are done and how much was decided,
  * and what each said as its detail.
  */
-function runNotice(parts: readonly NoticeData[]): RunData {
+function runNotice(all: readonly NoticeData[]): RunData {
+  const replaced = all.map((part) => (part as ObjectiveNotice).replaces);
+  const parts = all.filter((part) => {
+    const { decision } = part as ObjectiveNotice;
+    return decision === undefined || !replaced.includes(decision);
+  });
   const ids = parts.flatMap((part) =>
     decided(part) ? [] : (phaseDone(part) ?? []),
   );

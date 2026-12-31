@@ -7,7 +7,7 @@ import type {
   PullRequestContextProvider,
 } from "../../session/github/api.ts";
 import { renderReport } from "./documents.ts";
-import { atTip, type Objective, verdict } from "./objective.ts";
+import { atTip, inForce, type Objective, verdict } from "./objective.ts";
 import {
   loadObjective,
   type ObjectiveRecords,
@@ -143,7 +143,7 @@ export function objectiveDocument(records: ObjectiveRecords): string {
   const { objective, decisions, report } = records;
   const list = (entries: readonly string[]) =>
     entries.length ? entries.map((e) => `- ${e}`).join("\n") : "None.";
-  const decided = decisions
+  const decided = inForce(decisions)
     .filter((d) => d.state === "decided")
     .map(
       (d) =>
@@ -161,7 +161,7 @@ export function objectiveDocument(records: ObjectiveRecords): string {
       // What was decided is listed above, and its reader changes none of it here.
       {
         ...records,
-        decisions: decisions.map(({ own: _, ...d }) => d),
+        decisions: inForce(decisions).map(({ own: _, ...d }) => d),
         lastBuild: undefined,
       },
     ).replace(/^# /, "## "),

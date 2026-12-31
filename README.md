@@ -686,7 +686,7 @@ An objective's tool calls stay out of the way of the conversation:
   own line, and your message begins another row.
 - A build's end is said once, by its own notice: how it ended and the title, and what is wrong
   (`Finished, not verified: 2 defects`, why it stopped and what goes on from there). Opened, it has
-  the branch, what is not verified, by its kind, what was decided (the first ten, the rest in the report) and
+  the branch, what is not verified, by its kind, what was decided (the first five, the rest in the report) and
   where the report is. The model is told too, without a second row, and its next reply names the
   decisions that change behavior.
 - A row's title names a model only when the call ran an agent: the planner's, a spike's, an
@@ -947,7 +947,11 @@ answers with what stands in the way.
     commands, and the requirements, decisions and design points it realizes. A design point binds
     only the phases that cite it, and the whole plan lists those that none does.
   - A plan that fails validation goes back to the planner once. The plan review checks it against the
-    objective, its decisions and the code; critical or high findings get one revision, which is final.
+    objective, its decisions and the code; critical or high findings get one revision, which is final
+    and which no review sees. The plan's title says what came of it: `the review found 4 problems in the
+    first draft; the plan was changed for them`. A `!` stands there only when the plan was not changed
+    for a serious one, or the planner does not say so. The whole plan has each finding with the planner's answer, and you can ask the
+    conversation about them.
   - **Your approval.** The plan is posted in the objective's chat as its phases, a line each; `ctrl+o`
     and [the panel](#the-plan-and-the-spec-beside-the-chat) show it whole, with its review and the
     design points that no phase cites. It waits
@@ -978,9 +982,9 @@ answers with what stands in the way.
   - **Your approval in advance.** You need not wait for the plan. Say "plan it and build it", or
     while it is made "when it is ready, go on, up to P2", and the next plan is built as soon as
     it is there. It is still posted, for you to read, and the chat says what it was built on:
-    `Building plan 2 · 4 phases · as you said before it was ready: “…”`. What its review found and
-    the revision did not resolve, or did not touch, holds nothing up: the plan's row says what it
-    is before it is opened, here and wherever a plan is posted, and so does this one.
+    `Building plan 2 · 4 phases · as you said before it was ready: “…”`. A serious finding of its
+    review that the plan was not changed for holds nothing up: the plan's row says what it
+    is before it is opened, here and wherever a plan is posted, and this one says that there is one.
     - It is kept with the objective, over a reload and a restart. The digest, `/obj status` and
       the `o` view say that it stands, with your words. It
       holds for one plan: the one that is installed uses it up. A planning that fails, a plan
@@ -1356,7 +1360,8 @@ its agent has answered, if its objective is still loaded in that session. They a
   next spike or an archive saves the code and removes it.
 - A decision or a design point can name the spikes it rests on (`evidence: ["S1"]`). Evidence is
   shown in `spec.md` and `decisions.md`. It binds nothing, and changing it neither forces a
-  replan nor a new final acceptance.
+  replan nor a new final acceptance. Only what the agent that builds decided by itself becomes yours
+  with the first thing you change of it, and is judged again as that.
 - What a cited spike found reaches the build, as reference. The planner and the plan's reviewer
   read the spikes the design and the decisions cite: the findings, your feedback and
   judgement, what the code fakes, and the ref of the code. A spike sets no requirement and no
@@ -1436,15 +1441,18 @@ change your spec, or publish. What needs something only you have, a secret or an
 account, it leaves out, and says so.
 
 *Where you read it:* the chat counts each decision as it is made, in the row of the build's finished
-phases (`P1–P5 done · 4 decided`), which has each of them whole when opened (`ctrl+o`); what the agent
-that builds read into the plan by itself is among them. The last message of a build
-starts with what it came to (`Finished`, `Finished, not verified: 1 defect and 1 red check`, `Stopped: P3 set aside`), and
-opened it has what is not verified and what was decided for you, what changes behavior first. One more
-round of fixes is only counted. The model's reply after a build names the decisions that change
-behavior, in plain words. A decision changes behavior only where the product then does something else
-than the spec or the plan you approved say; leaving something as it was is none. The report opens with the same list under **Decided for you**, with
-why, what was not chosen and the commit it went into. `/obj status` and the `o` view have it too, and
-mark what an earlier build decided.
+phases (`P1–P5 done · 4 decided`), which has each of them whole when opened (`ctrl+o`); what the
+agent that builds read into the plan by itself is among them. That agent is shown what it decided in
+the phase already, so that it need not list it again, and what it decides otherwise later takes the place of
+the earlier one: only the later one is told and judged by, and `decisions.md` keeps both. The last
+message of a build starts with what it came to (`Finished`, `Finished, not verified: 1 defect and 1
+red check`, `Stopped: P3 set aside`), and opened it has what is not verified and what was decided
+for you, what changes behavior first. One more round of fixes is only counted. The model's reply
+after a build names the few decisions that you would notice first in the product, in plain words,
+and counts the others. A decision changes behavior only where the product then does something else
+than the spec or the plan you approved say; leaving something as it was is none. The report opens
+with the same list under **Decided for you**, with why, what was not chosen and the commit it went
+into. `/obj status` and the `o` view have it too, and mark what an earlier build decided.
 
 *How you change it:* write in the objective's conversation what you want instead, such as "D7: keep
 the old name". That is recorded at once, and the decision is yours. A phase in progress goes on as it

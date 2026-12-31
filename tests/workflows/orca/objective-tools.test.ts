@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
+import { intentDigest } from "../../../src/workflows/orca/objective.ts";
 import {
   archiveObjective,
   createObjective,
@@ -316,6 +317,7 @@ describe("readSection", () => {
     expect(readSection(repo, KEY, "phases")).toEqual({
       plan: null,
       proposal: null,
+      review: null,
     });
     expect(readSection(repo, KEY, "report")).toMatchObject({
       deliverable: { state: "verified" },
@@ -488,6 +490,37 @@ describe("decide", () => {
     expect(decide(repo, KEY, { id, state: "deferred" })).not.toHaveProperty(
       "own",
     );
+  });
+  it("takes over how an agent read the spec with any word that the user changes of it", () => {
+    const repo = created();
+    const own = { by: "agent" as const, behavior: true, instead: [] };
+    const read = (question: string) =>
+      saveDecision(repo, KEY, {
+        question,
+        state: "decided",
+        source: "P1 (smaller scope)",
+        options: [],
+        decision: "No",
+        why: "The spec names none",
+        own,
+      });
+    const { id } = read("Allow exports?");
+    const now = { id, state: "decided" as const };
+    expect(decide(repo, KEY, now)).toMatchObject({ own });
+    // An empty list is none, as it was.
+    expect(decide(repo, KEY, { ...now, evidence: [] })).toMatchObject({ own });
+    const theirs = decide(repo, KEY, { ...now, question: "For guests too?" });
+    expect(theirs).not.toHaveProperty("own");
+    expect(theirs).toMatchObject({ why: "The spec names none" });
+    // What was accepted while an agent could settle it is accepted no more.
+    const o = loadObjective(repo, KEY);
+    const { taken, ...before } = theirs;
+    expect(taken).toBe(true);
+    expect(intentDigest(o, [theirs])).not.toBe(intentDigest(o, [before]));
+    const other = { id: read("Import too?").id, state: "decided" as const };
+    expect(
+      decide(repo, KEY, { ...other, options: ["No", "Yes"] }),
+    ).not.toHaveProperty("own");
   });
   it("keeps a decision's evidence until it is replaced or cleared, and refuses an unknown spike", () => {
     const repo = created();

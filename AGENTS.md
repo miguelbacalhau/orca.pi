@@ -727,7 +727,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   installed plan it was made for, and `waitingPlan` reads what waits from there alone. The approval
   (`installApproved`) checks all of it again under the records lock, then installs the plan and
   grants its one build. One that waits and still holds is shown again without a pass. A review is
-  reused only for the very proposal it read, and never after feedback. Loading or reporting never grants
+  reused only for the very proposal it read, and never after feedback. A revision answers each finding
+  (`answers`, taken off before the plan is validated, kept in `proposal-reviewed`). Those are the
+  planner's word: say what the plan was changed for, never that a finding is solved. Loading or reporting never grants
   execution.
 - `LoopExecutor.start` begins nothing once a plan or proposal is another, or a planning pass ended,
   while it got ready (`planSeen`, taken before any wait).
@@ -783,7 +785,13 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   names it (`answer` of a decision and of a baseline entry) and is found by that, whatever became of it
   since, so a ruling that was cut off completes. What was decided is a decision marked `own`, told in
   the chat once, by its id in the notice (`objNoticed`). What the building agent decides alone (a
-  narrower reading, a phase that cannot be built) is marked `own` too. What checks and agents wrote goes to the
+  narrower reading, a phase that cannot be built) is marked `own` too. An implementer is shown its readings
+  of the phase in the text of each turn (`decidedSection`), never in a step's input, and replaces one by
+  giving its id as the `question` (`recordReadings`). The old one stays as a record with `own.replaced`,
+  which `settlesNothing` leaves out for whoever judges or plans, and `decidedForYou` for whoever is told.
+  Never replace one that the user made or changed, nor another phase's, nor one that the plan or the
+  phase's own spec rests on (`bound`). One they changed in anything is theirs: `decide` takes `own`
+  off and marks it `taken`, which the intent counts. A list that is read or told goes by `inForce`. What checks and agents wrote goes to the
   conversation as JSON, called data.
 - A branch may be rebased or merged into between phases. So decide nothing by the id of a finished
   phase's commit, and take the base a failure is proven against from `currentBase`, once per attempt.

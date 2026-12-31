@@ -24,6 +24,7 @@ import {
   type Ended,
   type Executor,
   type InstalledPlan,
+  inForce,
   intermittentAt,
   notRunAt,
   type Objective,
@@ -1269,7 +1270,7 @@ export async function phaseDetails(
         ]
       : []),
     ...(stage ? [`Agent step · ${stage.key}`] : []),
-    ...records.decisions
+    ...inForce(records.decisions)
       .filter(
         (d) =>
           phase.decisions.includes(d.id) ||

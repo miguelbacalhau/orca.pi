@@ -6,6 +6,7 @@ import {
   type Ended,
   type FinalFindings,
   type InstalledPlan,
+  inForce,
   intermittentAt,
   intermittentOf,
   type JournalEvent,
@@ -97,13 +98,13 @@ const rank = ({ own: { behavior, about, refused } }: Own): number =>
         : 3;
 /**
  * The decisions of Orca's own that still stand; one that the user changed is
- * theirs. Those that are `earlier` come after the others, and say so in a line.
+ * theirs, and one that a later one replaced is told no more. Those that are `earlier` come after the others, and say so in a line.
  */
 export function decidedForYou(
   decisions: readonly Decision[],
   earlier: readonly string[] = [],
 ): Decided {
-  const own = decisions.filter((d): d is Own => d.own !== undefined);
+  const own = inForce(decisions).filter((d): d is Own => d.own !== undefined);
   const routine = own.filter((d) => d.own.about === "round" && !d.own.behavior);
   const order = (d: Own) => (earlier.includes(d.id) ? 10 : 0) + rank(d);
   return {
@@ -466,7 +467,7 @@ export const outdatedLine = (ids: readonly string[]): string | undefined =>
 
 /** The most that a build's last message lists of each kind that is open, and of what was decided. */
 const OPEN = 5;
-const LISTED = 10;
+const LISTED = 5;
 /** The longest part of a line there. */
 const PART = 200;
 /**

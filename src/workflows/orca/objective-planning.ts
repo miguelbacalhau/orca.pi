@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { type Static, Type } from "typebox";
 import {
   acquireOwnership,
@@ -20,6 +21,7 @@ import {
   type JournalPayload,
   nextPhaseId,
   type Objective,
+  type PlanDraft,
   type Proposal,
   planDraftSchema,
   SPIKES_NOTE,
@@ -211,15 +213,38 @@ export interface PlanningGate extends SnapshotAgent {
   begun?(): void;
 }
 type Findings = Static<typeof planFindingsSchema>["findings"];
+/** What the planner's revision says of each finding of the review. */
+const answersSchema = Type.Array(
+  Type.Object(
+    {
+      finding: identifier,
+      changed: Type.Boolean({
+        description: "Whether the plan was changed for the finding.",
+      }),
+      answer: Type.String({
+        minLength: 1,
+        description:
+          "In a sentence or two of plain words, for the user: what was changed for it, or why the plan stands.",
+      }),
+    },
+    { additionalProperties: false },
+  ),
+  { description: "One entry for each finding in `review`, by its id." },
+);
+const revisedDraftSchema = Type.Object(
+  { ...planDraftSchema.properties, answers: answersSchema },
+  { additionalProperties: false },
+);
+type Answers = Static<typeof answersSchema>;
 /** How the review's critical/high findings were answered. */
 export type Revision =
   | { status: "none" }
-  /** Revised into the proposal shown; final, not reviewed again. */
-  | { status: "revised"; from: number }
+  /** Revised into the proposal shown; final, not reviewed again. An older Orca asked for no answers. */
+  | { status: "revised"; from: number; answers?: Answers }
   /** The revision failed validation twice: the reviewed proposal is shown. */
-  | { status: "refused"; refusals: PlanRefusal[] }
+  | { status: "refused"; refusals: PlanRefusal[]; answers?: Answers }
   /** The revision was the same plan again, which answers nothing: it is shown. */
-  | { status: "unchanged" };
+  | { status: "unchanged"; answers?: Answers };
 export type PlanningOutcome =
   /** It waits for the user's answer (`waitingPlan`). */
   | { status: "presented"; proposal: number }
@@ -240,7 +265,7 @@ const DECLINED =
 const REFUSED =
   "Validation refused `previousPlan` for the reasons in `refusals`. Fix every one and write the whole plan again. This is the last attempt.";
 const REVISE =
-  "The plan review found critical or high problems in `previousPlan`. Address or rebut each finding (a rebuttal is a risks entry naming the finding and why it stands); weigh the medium and low ones. Write the whole plan again. This revision is final: it is not reviewed again.";
+  "The plan review found critical or high problems in `reviewedPlan`. Change that plan for each finding that is right, and weigh the medium and low ones. Say of every finding in `answers` whether the plan you answer with was changed for it from `reviewedPlan`, and what was changed or why it stands: the user reads that beside the finding, and nobody checks it again, so claim no more than you did. Write the whole plan again. This revision is final: it is not reviewed again.";
 const REVIEW =
   "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged, but for a done one that a decision of the user's drops now (`dropped`). One that has `dropped` in `installed` already is history, whatever its decision says now. `spikes`, when given, is reference data as its `note` says: a spike sets no requirement and no design, and a plan is held to the spec for those, but what a spike found about how to measure is evidence that acceptance goes by. A plan that would pass off what a spike only faked as the real thing, where the spec asks for the real thing, is a finding. Report findings; none when the plan holds.";
 
@@ -418,10 +443,8 @@ export function presentedPlan(
       name: string;
       summary: string;
       details: string;
-      /** The serious findings of its review, a line each: none of them is known to be answered. */
+      /** The serious findings of its review that stand open, a line each: it was not changed for them, or the planner does not say so. */
       serious: string[];
-      /** Whether the plan was revised after them, which no review has seen. */
-      revised: boolean;
     }
   | undefined {
   const objective = loadObjective(repo, key);
@@ -439,12 +462,11 @@ export function presentedPlan(
     loadDecisions(repo, key),
     loadPlan(repo, key),
   );
-  // Nothing here can tell whether a revision answered what the review found, and
-  // nobody checked it again: the title says so and the closed row what it was,
-  // since the phases alone look ready to build. One that was refused, or changed
-  // nothing, answers none of it.
-  const serious = revision.status === "none" ? [] : findings.filter(blocking);
-  const revised = revision.status === "revised";
+  // What a plan was changed for is no alarm, and nobody is told that it is
+  // solved: no review has seen the change. What the planner did not accept is
+  // the user's to know before they approve, so the closed row has it.
+  const found = answeredFindings(findings, revision);
+  const serious = leftOpen(found, revision);
   // The review is to judge what a plan ends, and never saw what came after it.
   const ends = ({ plan }: Proposal) =>
     plan.phases.flatMap((p) =>
@@ -461,12 +483,10 @@ export function presentedPlan(
   const unseen = ends(proposal)
     .filter(({ what }) => !seen.some((one) => one.what === what))
     .map(({ check }) => check);
-  const many = `${serious.length} ${revised ? "" : "unresolved "}serious finding${serious.length === 1 ? "" : "s"}`;
-  const found = serious.length
-    ? ` · ! ${many}${revised ? ", revised but not checked again" : ""}`
-    : "";
+  const says = reviewSays(found, revision);
+  const review = says ? ` · ${serious.length ? "! " : ""}${says}` : "";
   const { total, dropped } = phaseCounts(proposal.plan.phases);
-  const name = `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${found}`;
+  const name = `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${review}`;
   const unjudged = (most: number) =>
     unseen.length
       ? [
@@ -474,20 +494,114 @@ export function presentedPlan(
         ]
       : [];
   return {
-    title: `Plan for ${objective.title}${found}`,
+    title: `Plan for ${objective.title}${review}`,
     name,
     summary: [
-      ...serious.map(
-        (f) =>
-          `! ${f.id} (${f.severity}) ${plainText(wordsCapped(f.rationale, FOUND_CHARS))}`,
-      ),
+      ...serious.flatMap((f) => [
+        `! ${f.id} (${f.severity}) ${plainText(wordsCapped(f.rationale, FOUND_CHARS))}`,
+        // What it says of a plan that was thrown away is in the whole document.
+        ...(revision.status === "refused"
+          ? []
+          : f.answer
+            ? [
+                `  The planner: ${plainText(wordsCapped(f.answer, FOUND_CHARS))}`,
+              ]
+            : "answers" in revision
+              ? ["  The planner says nothing of it"]
+              : []),
+      ]),
       ...unjudged(3),
       approvalSummary(proposal),
     ].join("\n"),
     // Whoever reads the whole document sees no row, and it ends with the review.
     details: [details, ...unjudged(unseen.length)].join("\n"),
     serious: serious.map((f) => findingLine(f).slice("- ".length)),
-    revised,
+  };
+}
+/** A finding and what the planner says of it. */
+interface Answered extends Finding {
+  /** Whether the plan was changed for it; absent where the planner does not say. */
+  changed?: boolean;
+  answer?: string;
+}
+function answeredFindings(
+  findings: readonly Finding[],
+  revision: Revision,
+): Answered[] {
+  const answers = "answers" in revision ? (revision.answers ?? []) : [];
+  return findings.map((finding) => {
+    const said = answers.filter((a) => a.finding === finding.id);
+    if (!said.length) return { ...finding };
+    const [{ changed }] = said;
+    return {
+      ...finding,
+      // A plan that stayed as it was is changed for none, whatever it says, and
+      // two answers that differ say nothing certain.
+      ...(revision.status === "revised" &&
+      said.every((a) => a.changed === changed)
+        ? { changed }
+        : {}),
+      answer: said.map((a) => a.answer).join(" "),
+    };
+  });
+}
+/** The serious ones that a revision leaves open; none where an older Orca asked for no answers. */
+const leftOpen = (
+  found: readonly Answered[],
+  revision: Revision,
+): Answered[] =>
+  revision.status === "none" ||
+  (revision.status === "revised" && !revision.answers)
+    ? []
+    : found.filter((f) => blocking(f) && f.changed !== true);
+/** What the plan's title says of its review; nothing where it asked for no revision. */
+function reviewSays(found: readonly Answered[], revision: Revision): string {
+  if (revision.status === "none") return "";
+  const [all, these] = [found.length, found.length === 1 ? "it" : "them"];
+  const review = `the review found ${all} problem${all === 1 ? "" : "s"}`;
+  if (revision.status !== "revised")
+    return `${review}, and the plan was not changed for ${these}`;
+  const changed = found.filter((f) => f.changed).length;
+  const open = leftOpen(found, revision);
+  const serious = `${open.length} serious one${open.length === 1 ? "" : "s"}`;
+  return `${review} in the first draft; ${
+    !revision.answers
+      ? `the plan was revised after ${these}`
+      : open.some((f) => f.changed === undefined)
+        ? `the planner does not say that it changed the plan for ${serious}`
+        : open.length
+          ? `the plan was not changed for ${found.every((f) => f.changed === false) ? these : serious}`
+          : `the plan was changed for ${changed === all ? these : `${changed} of them`}`
+  }`;
+}
+/**
+ * What the review found in the plan that waits, or else in the installed one,
+ * or before there is any in the last that was made, and what the planner says of
+ * each, for the conversation.
+ */
+export function planReviewed(
+  repo: Repository,
+  key: string,
+  { plan, proposal }: Pick<ObjectiveRecords, "plan" | "proposal">,
+) {
+  const number = waitingPlan(repo, key)?.proposal ?? plan?.proposal ?? proposal;
+  const review = number === undefined ? undefined : reviewed(repo, key, number);
+  if (!review) return undefined;
+  return {
+    proposal: number,
+    revision: review.revision.status,
+    note: "`revision` says what came of the planner's one revision: with `refused` and `unchanged` the plan is as it was reviewed, and with `refused` an `answer` is about the plan that was thrown away. No review has seen a `revised` one. `changed` and `answer` are the planner's word.",
+    findings: answeredFindings(review.findings, review.revision).map(
+      ({ id, severity, location, rationale, evidence, changed, answer }) => ({
+        id,
+        severity,
+        location,
+        rationale,
+        evidence,
+        changed,
+        answer,
+      }),
+    ),
   };
 }
 
@@ -882,42 +996,47 @@ async function draftAndReview(
       : {}),
     ...(snapshot.provisioning ? { provisioning: snapshot.provisioning } : {}),
   };
-  const draft = (feedback: Record<string, unknown>) =>
-    snapshot.ask(
-      "planner",
-      "spec",
-      JSON.stringify({
-        ...feedback,
-        // With a first plan and a revision alike.
-        ...(context.spikes?.length && typeof feedback.instructions === "string"
-          ? { instructions: `${feedback.instructions} ${SPIKES}` }
-          : {}),
-        ...subject,
-        nextPhase: nextPhaseId(previous),
-        ...(declined
-          ? { declined: { number: declined.number, plan: declined.plan } }
-          : {}),
-      }),
-      planDraftSchema,
-    );
+  const draft = async (
+    feedback: Record<string, unknown>,
+  ): Promise<{ plan: PlanDraft; answers: Answers }> => {
+    const { answers = [], ...plan }: PlanDraft & { answers?: Answers } =
+      await snapshot.ask(
+        "planner",
+        "spec",
+        JSON.stringify({
+          ...feedback,
+          // With a first plan and a revision alike.
+          ...(context.spikes?.length &&
+          typeof feedback.instructions === "string"
+            ? { instructions: `${feedback.instructions} ${SPIKES}` }
+            : {}),
+          ...subject,
+          nextPhase: nextPhaseId(previous),
+          ...(declined
+            ? { declined: { number: declined.number, plan: declined.plan } }
+            : {}),
+        }),
+        feedback.review ? revisedDraftSchema : planDraftSchema,
+      );
+    return { plan, answers };
+  };
   /** One plan, and once more with the refusals when validation refuses it. */
   const attempt = async (
     feedback: Record<string, unknown>,
     moot = async () => false,
   ) => {
     const first = await draft(feedback);
-    const verdict = validatePlan(first, context);
+    const verdict = validatePlan(first.plan, context);
     // Its refusals do as they are when nobody works on it any more.
-    if (verdict.ok || (await moot())) return verdict;
-    return validatePlan(
-      await draft({
-        ...feedback,
-        instructions: `${REFUSED}\n\n${feedback.instructions}`,
-        refusals: describeRefusals(verdict.refusals),
-        previousPlan: first,
-      }),
-      context,
-    );
+    if (verdict.ok || (await moot()))
+      return { ...verdict, answers: first.answers };
+    const second = await draft({
+      ...feedback,
+      instructions: `${REFUSED}\n\n${feedback.instructions}`,
+      refusals: describeRefusals(verdict.refusals),
+      previousPlan: first.plan,
+    });
+    return { ...validatePlan(second.plan, context), answers: second.answers };
   };
   const instructions = [
     PLAN,
@@ -952,7 +1071,7 @@ async function draftAndReview(
   const revised = await attempt(
     {
       instructions: REVISE,
-      previousPlan: reviewed.plan,
+      reviewedPlan: reviewed.plan,
       review: findings,
     },
     moot,
@@ -962,18 +1081,34 @@ async function draftAndReview(
     return {
       proposal: reviewed,
       findings,
-      revision: { status: "refused", refusals: revised.refusals },
+      revision: {
+        status: "refused",
+        refusals: revised.refusals,
+        answers: revised.answers,
+      },
     };
-  if (digest(revised.plan) === digest(reviewed.plan))
-    return { proposal: reviewed, findings, revision: { status: "unchanged" } };
+  const { answers } = revised;
+  // By what it says, in whatever order its fields come.
+  if (isDeepStrictEqual(revised.plan, reviewed.plan))
+    return {
+      proposal: reviewed,
+      findings,
+      revision: { status: "unchanged", answers },
+    };
   return {
     proposal: saveProposal(repo, key, revised.plan),
     findings,
-    revision: { status: "revised", from: reviewed.number },
+    revision: { status: "revised", from: reviewed.number, answers },
   };
 }
 function recorded(findings: Findings): Finding[] {
-  return findings.map((f) => ({ ...f, disposition: "open" as const }));
+  // The planner answers each by its id, so no two may share one.
+  const own = new Set(findings.map((f) => f.id)).size === findings.length;
+  return findings.map((f, n) => ({
+    ...f,
+    id: own ? f.id : `F${n + 1}`,
+    disposition: "open" as const,
+  }));
 }
 
 function findingLine(finding: Finding): string {
@@ -994,14 +1129,27 @@ export function approvalDocument(
   /** The installed plan: what it has dropped already is history. */
   installed?: Pick<InstalledPlan, "phases">,
 ): string {
-  const lines = findings.map(findingLine).join("\n");
+  const lines = answeredFindings(findings, revision)
+    .map((f) =>
+      [
+        findingLine(f),
+        ...(f.answer
+          ? [
+              `  - ${revision.status === "refused" ? "The planner, of the plan that was thrown away" : f.changed === undefined ? "The planner" : f.changed ? "Changed" : "Not changed"}: ${f.answer}`,
+            ]
+          : "answers" in revision
+            ? ["  - The planner says nothing of it"]
+            : []),
+      ].join("\n"),
+    )
+    .join("\n");
   const review =
     revision.status === "revised"
-      ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision, which was to answer them (a rebuttal is a risk entry) and is final: it was not reviewed again, so whether it does is not known. The findings on proposal ${revision.from}:\n\n${lines}`
+      ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision. No review has seen it, so nobody checked that it solves them. The findings on proposal ${revision.from}${revision.answers ? ", and what the planner says of each" : ""}:\n\n${lines}`
       : revision.status === "refused"
         ? `The review found serious problems (critical or high), and the planner's revision broke the rules of a plan twice, so it was thrown away. This is the plan as it was reviewed, with those problems unresolved:\n\n${lines}\n\nWhy the revision was refused:\n\n${sayRefusals(revision.refusals)}`
         : revision.status === "unchanged"
-          ? `The review found serious problems (critical or high), and the planner answered with the same plan and no word on them. This is that plan, with those problems unresolved:\n\n${lines}`
+          ? `The review found serious problems (critical or high), and the planner answered with the same plan. This is that plan, with those problems unresolved:\n\n${lines}`
           : findings.length
             ? `No critical or high findings. Remaining findings:\n\n${lines}`
             : "The review found nothing.";

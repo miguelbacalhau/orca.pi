@@ -44,6 +44,24 @@ const open = decision({
   why: undefined,
 });
 
+it("cites no decision that another took the place of", () => {
+  const own = { by: "agent" as const, behavior: true, instead: [] };
+  const decisions = [
+    decision({ id: "D1" }),
+    decision({ id: "D2", own: { ...own, replaced: "D3" } }),
+    decision({ id: "D3", own }),
+  ];
+  const citing = (id: string) =>
+    refusals(
+      draft([phase(1, { decisions: [id] }), phase(2)]),
+      context({ decisions }),
+    ).map((r) => r.message);
+  expect(citing("D3")).toEqual([]);
+  expect(citing("D2")).toEqual([
+    "P1 cites D2, which holds no more: D3 took its place",
+  ]);
+});
+
 describe("a phase that retires checks", () => {
   const make = (id: string, target: string) => ({
     id,

@@ -96,7 +96,9 @@ import {
   type EndedCheck,
   type Executor,
   type FinalFindings,
+  holdsNow,
   type InstalledPlan,
+  inForce,
   intentDigest,
   intermittentLine,
   isEnded,
@@ -188,6 +190,7 @@ import { sayRefusals, validatePlan } from "./plan-validation.ts";
 import {
   agentCheck,
   type CheckResult,
+  decidedSection,
   phaseImplementPrompt,
   redAtBase,
   type SpikeFakes,
@@ -1111,34 +1114,94 @@ function saidAtBase(
   }
 }
 
+/** How a turn names a decision of its own in place of a question: `D28`, `same as D28`, `replaces D28`. */
+const NAMED = /^(same as |replaces )?(D[1-9][0-9]*)[.:]?$/i;
+/** Whether `decision` is how the implementer of `phase` read the spec, and nobody changed it since. */
+const readBy = (phase: string, { source, state, own }: Decision): boolean =>
+  own?.by === "agent" &&
+  own.replaced === undefined &&
+  state === "decided" &&
+  source === readingSource(phase);
+/**
+ * What `plan` cites. A decision among it binds other phases too, so the turn
+ * that read the spec that way may not replace it.
+ */
+const citedBy = ({
+  direction,
+  constraints,
+  phases,
+}: InstalledPlan): string[] => [
+  ...[...direction, ...constraints].flatMap((e) => e.cites),
+  ...phases.flatMap((p) => p.decisions),
+];
 /**
  * Records behavior-changing readings as decided decisions, each once, and
- * returns the decision of each: one that was recorded before is as it is now.
+ * returns the one that holds for each. A reading that names an earlier one of
+ * the phase as its question takes the place of that, unless the user made it
+ * theirs meanwhile, or the plan or the phase's own spec rests on it
+ * (`bound`): then both are there, and both told. A step that is
+ * replayed finds what it made by the decision it named (`own.replaced`).
  */
 export function recordReadings(
   repo: Repository,
   key: string,
   phase: string,
   readings: readonly Reading[],
-): Decision[] {
+  bound: readonly string[] = [],
+): { decision: Decision; replaces?: string }[] {
   const source = readingSource(phase);
-  return readings.map((reading) => {
-    const question = clip(reading.question);
-    return (
-      loadDecisions(repo, key).find(
-        (d) => d.source === source && d.question === question,
-      ) ??
+  const record = (reading: Reading) => {
+    const decisions = loadDecisions(repo, key);
+    const told = (made: Decision, was?: Decision) => {
+      const decision = holdsNow(decisions, made);
+      const old = was ?? (decision === made ? undefined : made);
+      return [{ decision, ...(old ? { replaces: old.id } : {}) }];
+    };
+    const asked = clip(reading.question);
+    const decision = clip(reading.reading);
+    const known = decisions.find(
+      (d) => d.source === source && d.question === asked,
+    );
+    if (known) return told(known);
+    const [, how, id] = NAMED.exec(reading.question.trim()) ?? [];
+    let old = decisions.find((d) => d.id === id?.toUpperCase());
+    if (old && (/same/i.test(how ?? "") || old.decision === decision))
+      return [];
+    while (old?.own?.replaced) {
+      const next = decisions.find((d) => d.id === old?.own?.replaced);
+      if (!next) break;
+      if (!next.own || next.decision === decision) return told(next, old);
+      old = next;
+    }
+    const question = old?.question ?? asked;
+    const beside =
+      old &&
+      decisions
+        .slice(decisions.indexOf(old) + 1)
+        .find(
+          (d) =>
+            d.source === source &&
+            d.question === question &&
+            d.decision === decision,
+        );
+    const made =
+      beside ??
       saveDecision(repo, key, {
         question,
         state: "decided",
         source,
         options: [],
-        decision: clip(reading.reading),
+        decision,
         ...(reading.why ? { why: clip(reading.why) } : {}),
         own: { by: "agent", behavior: true, instead: [] },
-      })
-    );
-  });
+      });
+    if (!old?.own || !readBy(phase, old) || bound.includes(old.id))
+      return told(made);
+    // A crash before this leaves both, and the step that is replayed ends it.
+    saveDecision(repo, key, { ...old, own: { ...old.own, replaced: made.id } });
+    return [{ decision: made, replaces: old.id }];
+  };
+  return withRecords(repo, key, () => readings.flatMap(record));
 }
 /**
  * The id of the notice that tells `decision`: that of what was made in the
@@ -1157,12 +1220,14 @@ function tellDecision(
   key: string,
   decision: Decision,
   level: NoticeLevel = "info",
+  replaces?: string,
 ): void {
   const id = toldAs(key, decision);
   // One that the user changed since is theirs, and no news of the build's.
   if (!decision.own || objNoticed(ctx, id)) return;
   objNotice(pi, decidedLine(decision, Number.POSITIVE_INFINITY), level, id, {
     decision: decision.id,
+    ...(replaces ? { replaces } : {}),
   });
 }
 
@@ -1847,6 +1912,28 @@ function phaseWorkflow(run: PhaseRun) {
       if (!runtime.stageFinished(`${id}/implement`))
         await runtime.provision(id, cwd, "reused");
       const tell = (decision: Decision) => tellDecision(wf.host, key, decision);
+      // What a plan made since cites, or an attempt that an older Orca began was
+      // given, binds others too: it is not the turn's to replace.
+      const bound = [
+        ...[...spec.direction, ...spec.constraints].flatMap((e) => e.briefIds),
+        ...citedBy(plan),
+      ];
+      const read = (readings: readonly Reading[]) => {
+        for (const { decision, replaces } of recordReadings(
+          repo,
+          key,
+          id,
+          readings,
+          bound,
+        ))
+          tellDecision(wf.host, key, decision, "info", replaces);
+      };
+      const decided = () =>
+        decidedSection(
+          loadDecisions(repo, key)
+            .filter((d) => readBy(id, d) && !bound.includes(d.id))
+            .map((d) => `${d.id}: ${d.question} → ${d.decision}`),
+        );
       const rule = async (
         stop: StopPoint,
         failing: readonly CheckResult[] = [],
@@ -2123,12 +2210,8 @@ function phaseWorkflow(run: PhaseRun) {
           );
         },
         repaired: (output) =>
-          recordReadings(
-            repo,
-            key,
-            id,
-            (output as { readings?: Reading[] }).readings ?? [],
-          ).forEach(tell),
+          read((output as { readings?: Reading[] }).readings ?? []),
+        decided,
         // One that chose to commit anyway stands no more, whatever comes next.
         refused: (site) => {
           const all = (type: string) =>
@@ -2186,9 +2269,12 @@ function phaseWorkflow(run: PhaseRun) {
             cwd,
             { ...context, ...asked },
             loopRepairSchema,
-            phaseImplementPrompt,
+            (context) =>
+              [phaseImplementPrompt(context), decided()]
+                .filter((part) => part !== undefined)
+                .join("\n\n"),
           );
-          recordReadings(repo, key, id, output.readings).forEach(tell);
+          read(output.readings);
           return output;
         };
         // Each turn that stops to ask runs again with the answers, over
@@ -2363,13 +2449,20 @@ function phaseContract(
     ],
     records.spikes,
   );
+  const plan = records.plan as InstalledPlan;
+  const bound = citedBy(plan);
   return {
     spec: objectiveSpec(
       records.objective,
-      records.decisions.filter(
-        (d) => d.id === phase.retryDecision || !isRuling(d),
+      // How this phase's implementer read the spec in an attempt before binds
+      // it no more than in the first: it is told apart, and may replace it.
+      // What the plan rests on binds it as any other.
+      inForce(records.decisions).filter(
+        (d) =>
+          d.id === phase.retryDecision ||
+          !(isRuling(d) || (readBy(phase.id, d) && !bound.includes(d.id))),
       ),
-      records.plan as InstalledPlan,
+      plan,
       checks,
     ),
     item: phaseItem(phase, checks, records.objective.design),
@@ -4745,7 +4838,7 @@ export function phaseReport(
   const outputs = checkOutputs(directory, path.resolve(directory, "../../.."));
   const last = reviews.at(-1);
   const prefix = `${phase.id} `;
-  const own = decisions
+  const own = inForce(decisions)
     .filter((d) => d.source.startsWith(prefix))
     .map((d) => d.id);
   // No usage line unless some agent reported its tokens: an attempt whose
@@ -5375,7 +5468,7 @@ export class LoopExecutor {
         );
         const directions = objectiveSpec(
           records.objective,
-          records.decisions,
+          records.decisions.filter((d) => !d.own?.replaced),
           records.plan,
           asked,
         ).direction;

@@ -150,8 +150,9 @@ itself says, and name the entry and what it leaves out as a risks entry.
 
 ${smallerScope}
 Feedback in the request (validation refusals, review findings) is about your
-previous plan: fix every refusal; address or rebut each review finding, a
-rebuttal being a risks entry that names the finding and why it stands.
+plan before: fix every refusal; change the plan for each review finding that
+is right, and say of every one in \`answers\` whether you did and why. That is
+for the user: no risks entry repeats it.
 Do not modify files and do not run the plan's commands.
 
 ${lookingInstructions}

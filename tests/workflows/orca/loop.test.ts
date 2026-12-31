@@ -48,6 +48,7 @@ import {
   nextPhase,
   parseLoop,
   phaseReport,
+  recordReadings,
   loopRefusal as refusalOf,
   rulingFallback,
   rulingOf,
@@ -68,6 +69,7 @@ import {
   type InstalledPlan,
   ranOf,
   recordPhase,
+  settlesNothing,
   verdict,
 } from "../../../src/workflows/orca/objective.ts";
 import {
@@ -9414,6 +9416,220 @@ describe("LoopExecutor", () => {
         .findLast(({ text }) => text.includes(" · Two files\n"))
         ?.closed?.split("\n"),
     ).toContain("Decided for you: 1");
+  });
+
+  it("has a reading take the place of the one it names, and never of the user's", async () => {
+    const s = await setup(scripted().agent);
+    const read = (question: string, reading: string) =>
+      recordReadings(s.repo, s.key, "P1", [{ question, reading }]).map(
+        ({ decision, replaces }): [string, string?] => [decision.id, replaces],
+      );
+    const of = (id: string) => {
+      const found = loadDecisions(s.repo, s.key).find((d) => d.id === id);
+      if (!found) throw new Error(`No ${id}`);
+      return found;
+    };
+    const [[first]] = read("Newline at the end?", "None");
+    // The same again, by its id or its question, is nothing new.
+    expect(read(first, "None")).toEqual([]);
+    expect(read(`same as ${first}`, "No newline")).toEqual([]);
+    const [[second, was]] = read(first, "One");
+    expect(was).toBe(first);
+    expect(of(second)).toMatchObject({
+      question: "Newline at the end?",
+      decision: "One",
+    });
+    expect(of(first)).toMatchObject({
+      decision: "None",
+      own: { replaced: second },
+    });
+    expect(settlesNothing(of(first))).toBe(true);
+    // A crash between the two records leaves both, until the step is replayed.
+    const { own: link, ...half } = of(first);
+    saveDecision(s.repo, s.key, {
+      ...half,
+      own: { by: "agent", behavior: true, instead: [] },
+    });
+    read(first, "One");
+    expect(of(first).own).toEqual(link);
+    const [[third]] = read(`replaces ${second}`, "Two");
+    // A step that is replayed records nothing twice.
+    const before = loadDecisions(s.repo, s.key);
+    read("Newline at the end?", "None");
+    read(first, "One");
+    read(`replaces ${second}`, "Two");
+    expect(loadDecisions(s.repo, s.key)).toEqual(before);
+    // The user's word stays, and the reading is there beside it.
+    const { own: _own, ...theirs } = of(third);
+    saveDecision(s.repo, s.key, {
+      ...theirs,
+      question: "What ends the file?",
+      source: "discussion",
+      decision: "Three",
+    });
+    // Neither does a replay bring back what they changed.
+    const changed = loadDecisions(s.repo, s.key);
+    expect(read(`replaces ${second}`, "Two")).toEqual([[third, second]]);
+    expect(read("Newline at the end?", "None")).toEqual([[third, first]]);
+    expect(loadDecisions(s.repo, s.key)).toEqual(changed);
+    const [[fourth, none]] = read(third, "One");
+    expect(none).toBeUndefined();
+    expect(of(fourth)).toMatchObject({ decision: "One" });
+    expect(of(third)).toMatchObject({ decision: "Three" });
+    expect(of(third).own).toBeUndefined();
+    read(third, "One");
+    expect(loadDecisions(s.repo, s.key)).toHaveLength(changed.length + 1);
+  });
+  it.each([false, true])(
+    "holds a retried phase to what its implementer read before only once the plan cites it (%s)",
+    async (cited) => {
+      const seen: { prompt: string; direction: string }[] = [];
+      let reviewer = "";
+      const { agent } = scripted({
+        review: (_key, n) => (n < 2 ? [high()] : []),
+        hook: (request, context) => {
+          const { direction } = context.spec as { direction: object[] };
+          if (request.stage === "code-review") reviewer = request.prompt;
+          if (request.stage !== "implement") return;
+          seen.push({
+            prompt: request.prompt,
+            direction: JSON.stringify(direction),
+          });
+          writeA(request, `P1 ${seen.length}\n`);
+          return stageAnswer({
+            readings:
+              seen.length === 1
+                ? [{ question: "Newline?", reading: "None" }]
+                : [],
+          });
+        },
+      });
+      const s = await setup(agent);
+      s.judge.choose = answer((_title, ids) =>
+        ids.find((id) => id === "aside"),
+      );
+      await run(s, { until: "P1" });
+      const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+      if (!open) throw new Error("missing block");
+      saveDecision(s.repo, s.key, {
+        ...open,
+        state: "decided",
+        decision: "Keep the token",
+      });
+      if (cited) {
+        const of = loadDecisions(s.repo, s.key).find(
+          (d) => d.question === "Newline?",
+        );
+        const file = path.join(objectiveDir(s.repo, s.key), "plan.json");
+        const plan = JSON.parse(fs.readFileSync(file, "utf8"));
+        plan.phases[0].decisions.push(of?.id);
+        fs.writeFileSync(file, JSON.stringify(plan));
+      }
+      expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+      expect(seen).toHaveLength(2);
+      if (cited) {
+        // It binds the reviewer as well, and is not the turn's to replace.
+        expect(seen[1].direction).toContain("Newline?");
+        expect(reviewer).toContain("Newline?");
+        expect(seen[1].prompt).not.toMatch(/D[0-9]+: Newline\? → None/);
+        return;
+      }
+      // It is in the text of the turn, where it may be replaced, and binds no reviewer.
+      expect(seen[1].prompt).toMatch(/D[0-9]+: Newline\? → None/);
+      expect(seen[1].direction).toContain("Keep the token");
+      expect(seen[1].direction).not.toContain("Newline?");
+      expect(reviewer).toContain("Keep the token");
+      expect(reviewer).not.toContain("Newline?");
+    },
+  );
+  it("starts no blocked phase on work that was built to a reading which another took the place of", async () => {
+    const { agent } = scripted({ review: () => [high()] });
+    const s = await setup(agent);
+    const read = (question: string, reading: string) =>
+      recordReadings(s.repo, s.key, "P2", [{ question, reading }]);
+    const [{ decision }] = read("Newline?", "None");
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
+    await run(s, { until: "P1" });
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    if (!open) throw new Error("missing block");
+    saveDecision(s.repo, s.key, {
+      ...open,
+      state: "decided",
+      decision: "Keep the token",
+    });
+    read(`replaces ${decision.id}`, "One");
+    await expect(run(s, { until: "P1" })).rejects.toBeInstanceOf(NeedsPlan);
+  });
+  it("replaces no reading of another phase, and knows what an older Orca recorded under an id", async () => {
+    const s = await setup(scripted().agent);
+    const read = (phase: string, question: string, reading: string) =>
+      recordReadings(s.repo, s.key, phase, [{ question, reading }]);
+    const [{ decision: first }] = read("P1", "Newline?", "None");
+    // One that the phase's own spec rests on is as little its to replace.
+    recordReadings(
+      s.repo,
+      s.key,
+      "P1",
+      [{ question: first.id, reading: "Two" }],
+      [first.id],
+    );
+    const [beside] = read("P2", first.id, "One");
+    expect(beside).toEqual({
+      decision: expect.objectContaining({ question: "Newline?" }),
+    });
+    expect(loadDecisions(s.repo, s.key).filter((d) => d.own?.replaced)).toEqual(
+      [],
+    );
+    // It took the id for the question.
+    const old = saveDecision(s.repo, s.key, {
+      question: "D1",
+      state: "decided",
+      source: "P2 (smaller scope)",
+      options: [],
+      decision: "LF",
+      own: { by: "agent", behavior: true, instead: [] },
+    });
+    const before = loadDecisions(s.repo, s.key);
+    expect(read("P2", "D1", "LF")).toEqual([{ decision: old }]);
+    expect(loadDecisions(s.repo, s.key)).toEqual(before);
+  });
+  it("tells an implementer what it decided, in the text of its turn alone", async () => {
+    let turns = 0;
+    const prompts: string[] = [];
+    const { agent } = scripted({
+      review: (_key, n) => (n === 0 ? [high()] : []),
+      hook: (request, context) => {
+        if (request.stage !== "implement" && request.stage !== "repair") return;
+        prompts.push(request.prompt);
+        expect(JSON.stringify(context)).not.toContain("Newline at the end?");
+        const cwd = request.options.cwd as string;
+        fs.writeFileSync(path.join(cwd, "a.txt"), `P1 ${++turns}\n`);
+        const [id] = loadDecisions(s.repo, s.key).flatMap((d) =>
+          d.own ? [d.id] : [],
+        );
+        return stageAnswer({
+          status: "done",
+          questions: [],
+          readings: [
+            turns === 1
+              ? { question: "Newline at the end?", reading: "None" }
+              : { question: id, reading: "One" },
+          ],
+        });
+      },
+    });
+    const s = await setup(agent);
+    await run(s, { until: "P1" });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).not.toContain("What you decided in this phase so far");
+    const own = loadDecisions(s.repo, s.key).filter((d) => d.own);
+    expect(own).toHaveLength(2);
+    expect(prompts[1]).toContain(`${own[0].id}: Newline at the end? → None`);
+    // The one in force alone is told, and is in the phase's report.
+    expect(lastWords(s)).toContain("Decided for you: 1");
+    const { decisions } = loadReport(s.repo, s.key).phases[0];
+    expect(decisions).toContain(own[1].id);
+    expect(decisions).not.toContain(own[0].id);
   });
 
   it("records the commit a decision went into once, also when Orca crashed right after the commit", async () => {

@@ -386,6 +386,8 @@ export interface ReviewPolicy {
   refused?(site: string): void;
   /** Sees each fix turn's output once it is journaled (replays included). */
   repaired?(output: RepairOutput, round: number): void;
+  /** What the implementer is told of its own decisions so far. */
+  decided?(): string | undefined;
   /**
    * Settles a stage's answer whose status is not `done`: the answers to its
    * questions, which the stage's next turn is given, or undefined when it is
@@ -782,6 +784,7 @@ export async function reviewAndCommit<T extends TSchema>(
           answered: answersNow(),
           last,
           message,
+          decided: policy?.decided?.(),
           ...(followUp ? { followUp } : {}),
         },
         turn,

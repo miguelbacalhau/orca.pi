@@ -40,10 +40,11 @@ import {
 } from "./contracts.ts";
 import { noteSetupFailure } from "./health-provision.ts";
 import { namedChoice, names } from "./named-choice.ts";
-import type {
-  NamedChoice,
-  ObjectiveInvestigation,
-  Research,
+import {
+  inForce,
+  type NamedChoice,
+  type ObjectiveInvestigation,
+  type Research,
 } from "./objective.ts";
 import {
   executorLock,
@@ -663,7 +664,7 @@ export async function investigateObjective(
   const proposed = pendingProposal(repo, key, plan);
   const context = {
     objective,
-    decisions: loadDecisions(repo, key),
+    decisions: inForce(loadDecisions(repo, key)),
     plan:
       proposed !== undefined
         ? { proposed: proposed, ...loadProposal(repo, key, proposed).plan }

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Check } from "typebox/value";
 import { afterEach, describe, expect, vi } from "vitest";
 import {
   acquireOwnership,
@@ -27,6 +28,7 @@ import {
   planningSummary,
   planObjective,
   planResidue,
+  planReviewed,
   presentedPlan,
   StillWaits,
   waitingPlan,
@@ -107,10 +109,22 @@ interface Script {
 function scripted(script: Script) {
   let planned = 0;
   const agent = vi.fn<StageRunner>(async (request: AgentRequest) => {
-    if (request.stage === "planner")
-      return structuredClone(
-        script.plans[Math.min(planned++, script.plans.length - 1)],
-      ) as never;
+    if (request.stage === "planner") {
+      const plan = script.plans[Math.min(planned++, script.plans.length - 1)];
+      const { review = [] } = JSON.parse(request.prompt) as {
+        review?: Finding[];
+      };
+      const answers = review.map(({ id }) => ({
+        finding: id,
+        changed: false,
+        answer: "It stands.",
+      }));
+      const answer = { ...(review.length ? { answers } : {}), ...plan };
+      // Another never gets as far as the planning.
+      if (!Check(request.schema, answer))
+        throw new Error("No answer the planner could give");
+      return structuredClone(answer) as never;
+    }
     if (request.stage === "plan-review")
       return { findings: script.findings ?? [] } as never;
     throw new Error(`Unexpected stage ${request.stage}`);
@@ -851,8 +865,14 @@ describe("planObjective", () => {
     expect(s.snapshots()).toEqual([]);
   });
   it("revises once for a high finding and shows the revision, not reviewed again", async () => {
-    const revised = draft();
-    revised.risks = ["F1 stands: P1 is small enough"];
+    const revised = {
+      ...draft(),
+      risks: ["b.txt may be large"],
+      answers: [
+        { finding: "F1", changed: true, answer: "P1 writes one file now." },
+        { finding: "F2", changed: false, answer: "P1 is small enough." },
+      ],
+    };
     const { agent, calls } = scripted({
       plans: [draft(), revised],
       findings: [finding("high"), finding("medium", "F2")],
@@ -873,27 +893,108 @@ describe("planObjective", () => {
     const revision = JSON.parse(calls("planner")[1].prompt);
     expect(revision.instructions).toMatch(/This revision is final/);
     expect(revision.review.map((f: Finding) => f.id)).toEqual(["F1", "F2"]);
-    expect(revision.previousPlan.risks).toEqual([]);
+    expect(revision.reviewedPlan.risks).toEqual([]);
     expect(loadPlan(s.repo, s.key)).toMatchObject({
       proposal: 2,
-      risks: ["F1 stands: P1 is small enough"],
+      risks: ["b.txt may be large"],
     });
+    // What it says of the findings is no part of the plan.
+    expect(loadPlan(s.repo, s.key)).not.toHaveProperty("answers");
     expect(loadReview(s.repo, s.key, 2)).toBeUndefined();
     expect(document).toMatch(/^# Proposed plan 2\n/);
     expect(document).toContain(
-      "This is its one revision, which was to answer them (a rebuttal is a risk entry) and is final: it was not reviewed again",
+      "This is its one revision. No review has seen it, so nobody checked that it solves them.",
     );
-    // Nobody knows whether it answers them: the closed row and what is said of
-    // a build of it name each that was serious.
+    // Changed for the serious one, it is no alarm, and nothing says it is solved.
     expect(shown?.title).toBe(
-      "Plan for Two files · ! 1 serious finding, revised but not checked again",
+      "Plan for Two files · the review found 2 problems in the first draft; the plan was changed for 1 of them",
     );
-    expect(shown?.summary).toContain("! F1 (high) A high problem\nP1 Create a");
-    expect(shown).toMatchObject({
-      revised: true,
-      serious: [expect.stringContaining("F1 (high)")],
+    expect(shown?.summary).not.toContain("F1");
+    expect(shown?.serious).toEqual([]);
+    expect(document).toContain(
+      "A high problem\n  - Changed: P1 writes one file now.",
+    );
+    expect(document).toContain(
+      "- F2 (medium) P1: A medium problem\n  - Not changed: P1 is small enough.",
+    );
+    // The conversation has the same to answer from, also once another pass
+    // was stopped before anyone had reviewed its draft.
+    saveProposal(s.repo, s.key, draft());
+    expect(
+      planReviewed(s.repo, s.key, loadRecords(s.repo, s.key)),
+    ).toMatchObject({
+      proposal: 2,
+      revision: "revised",
+      findings: [
+        { id: "F1", changed: true, answer: "P1 writes one file now." },
+        { id: "F2", changed: false, answer: "P1 is small enough." },
+      ],
     });
-    expect(document).toContain("- F2 (medium) P1: A medium problem");
+  });
+  it("keeps the ! for a serious finding that the planner did not accept", async () => {
+    const answered = async (
+      answers: object[],
+      findings: Script["findings"],
+    ) => {
+      const revised = { ...draft(), risks: ["Another"], answers };
+      const { agent } = scripted({ plans: [draft(), revised], findings });
+      const s = await setup(agent);
+      await planObjective(s.gate, s.key);
+      return s;
+    };
+    const said = (finding: string, changed: boolean) => ({
+      finding,
+      changed,
+      answer: `About ${finding}`,
+    });
+    const both = [finding("high"), finding("critical", "F2")];
+    const all = await answered([said("F1", true), said("F2", true)], both);
+    expect(all.shown()?.name).toBe(
+      "Plan 2 · 2 phases · the review found 2 problems in the first draft; the plan was changed for them",
+    );
+    // One that was not, and one that nothing is said of.
+    for (const answers of [
+      [said("F1", true), said("F2", false)],
+      [said("F1", true)],
+    ]) {
+      const s = await answered(answers, both);
+      const shown = s.shown();
+      expect(shown?.name).toBe(
+        `Plan 2 · 2 phases · ! the review found 2 problems in the first draft; ${answers.length === 2 ? "the plan was not changed" : "the planner does not say that it changed the plan"} for 1 serious one`,
+      );
+      expect(shown?.serious).toEqual([
+        expect.stringContaining("F2 (critical)"),
+      ]);
+      expect(shown?.summary).not.toContain("F1");
+      expect(shown?.summary).toContain(
+        answers.length === 2
+          ? "The planner: About F2"
+          : "The planner says nothing of it",
+      );
+    }
+    // Only what it said is said: of F2 it said nothing.
+    const minor = [finding("high"), finding("medium", "F2")];
+    expect((await answered([said("F1", false)], minor)).shown()?.name).toMatch(
+      /the plan was not changed for 1 serious one$/,
+    );
+    // Two findings under one id, and two answers to one, are no reason to be calm.
+    const twins = [finding("high"), finding("critical")];
+    const mixed = [said("F1", true), said("F1", false), said("F2", true)];
+    const unsure = (await answered(mixed, twins)).shown();
+    expect(unsure?.serious).toEqual([expect.stringContaining("F1 (high)")]);
+    expect(unsure?.name).toMatch(
+      /the planner does not say that it changed the plan for 1 serious one$/,
+    );
+    // A plan that waits since an older Orca made it has no answers.
+    const file = path.join(objectiveDir(all.repo, all.key), "journal.jsonl");
+    fs.writeFileSync(
+      file,
+      fs.readFileSync(file, "utf8").replace(/,"answers":\[[^\]]*\]/, ""),
+    );
+    expect(all.shown()).toMatchObject({
+      name: "Plan 2 · 2 phases · the review found 2 problems in the first draft; the plan was revised after them",
+      serious: [],
+    });
   });
   it("says which checks a revision ends that the review did not see", async () => {
     const ending = draft([phase(1), phase(2, { retires: [endsA1] })]);
@@ -994,14 +1095,34 @@ describe("planObjective", () => {
     );
     // No name of a rule, which is the planner's to go by.
     expect(s.shown()?.details).not.toMatch(/^- \[/m);
+    // What the planner said of the one that was thrown away is told as that.
+    const [one] = planReviewed(s.repo, s.key, loadRecords(s.repo, s.key))
+      ?.findings ?? [undefined];
+    expect(one).toMatchObject({
+      id: "F1",
+      evidence: "a.txt:1",
+      changed: undefined,
+      answer: "It stands.",
+    });
+    expect(s.shown()?.summary).not.toContain("It stands.");
+    expect(s.shown()?.details).toContain(
+      "- The planner, of the plan that was thrown away: It stands.",
+    );
+    // It still has the plan that was reviewed, to say what is another by now.
+    expect(retry.reviewedPlan).toMatchObject({ phases: [{}, {}] });
+    expect(retry.previousPlan.phases).toHaveLength(1);
     // The phases alone would look ready to build: the title says they are not.
     expect(s.shown()?.title).toBe(
-      "Plan for Two files · ! 1 unresolved serious finding",
+      "Plan for Two files · ! the review found 1 problem, and the plan was not changed for it",
     );
   });
   it("shows the findings that stand when the revision is the same plan again, in the closed row too", async () => {
     const { agent } = scripted({
-      plans: [draft(), draft()],
+      // The same, with its fields in another order.
+      plans: [
+        draft(),
+        Object.fromEntries(Object.entries(draft()).reverse()) as PlanDraft,
+      ],
       findings: [finding("critical"), finding("medium", "F2")],
     });
     const s = await setup(agent);
@@ -1012,12 +1133,13 @@ describe("planObjective", () => {
     expect(lastReview(s)).toMatchObject({ revision: { status: "unchanged" } });
     const shown = s.shown();
     expect(shown?.title).toBe(
-      "Plan for Two files · ! 1 unresolved serious finding",
+      "Plan for Two files · ! the review found 2 problems, and the plan was not changed for them",
     );
     expect(shown?.serious).toHaveLength(1);
     expect(shown?.details).toContain("answered with the same plan");
     expect(shown?.summary.split("\n")).toEqual([
       "! F1 (critical) A critical problem",
+      "  The planner: It stands.",
       "P1 Create a",
       "P2 Create b",
     ]);

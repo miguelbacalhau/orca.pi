@@ -7,6 +7,7 @@ import {
   type Decision,
   type DesignPoint,
   droppedOrigin,
+  holdsNow,
   type InstalledPlan,
   idNumber,
   isEnded,
@@ -497,6 +498,12 @@ export function validatePlan(
       refuse(
         "unknown-reference",
         `${where} cites ${id}, a ruling on a failed final acceptance: it is no direction`,
+        { phase, ref: id },
+      );
+    else if (decision.own?.replaced)
+      refuse(
+        "unknown-reference",
+        `${where} cites ${id}, which holds no more: ${holdsNow(decisions, decision).id} took its place`,
         { phase, ref: id },
       );
     else if (decision.state !== "decided")

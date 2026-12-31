@@ -154,6 +154,8 @@ export const decisionSchema = Type.Object(
     evidence,
     /** The decision of a build that it records, by the id that has in the attempt. */
     answer: Type.Optional(text),
+    /** The user changed something of what an agent had decided, so it is theirs (no `own`). */
+    taken: Type.Optional(Type.Literal(true)),
     /** Orca decided it in a build, which the user may change. */
     own: Type.Optional(
       Type.Object(
@@ -186,6 +188,8 @@ export const decisionSchema = Type.Object(
           ref: Type.Optional(text),
           /** A commit anyway that was refused: nothing came of it. */
           refused: Type.Optional(Type.Literal(true)),
+          /** The later decision of the same agent that took its place: it stays as a record alone. */
+          replaced: Type.Optional(decisionId),
         },
         { additionalProperties: false },
       ),
@@ -516,9 +520,22 @@ export function isVerifyRuling(decision: Decision): boolean {
 /** Whether a decision is the ruling on a stop of a phase, `P3 round 2 (stall)`. */
 export const isPhaseRuling = ({ source }: Decision): boolean =>
   /^P[0-9]+ round [0-9]+ \(/.test(source);
-/** Whether nobody is to go by a decision: a ruling on a final acceptance, or one that came to nothing. */
+/** Whether nobody is to go by a decision: a ruling on a final acceptance, or one that came to nothing or was replaced. */
 export const settlesNothing = (decision: Decision): boolean =>
-  isVerifyRuling(decision) || decision.own?.refused === true;
+  isVerifyRuling(decision) ||
+  decision.own?.refused === true ||
+  decision.own?.replaced !== undefined;
+/** Without those that a later one took the place of, which stay in the record alone. */
+export const inForce = (decisions: readonly Decision[]): Decision[] =>
+  decisions.filter((d) => d.own?.replaced === undefined);
+/** The one that holds in the place of `decision`: itself, while nothing replaced it. */
+export function holdsNow(
+  decisions: readonly Decision[],
+  decision: Decision,
+): Decision {
+  const next = decisions.find((d) => d.id === decision.own?.replaced);
+  return next ? holdsNow(decisions, next) : decision;
+}
 export const decisionsSchema = Type.Object(
   { version: Type.Literal(VERSION), decisions: Type.Array(decisionSchema) },
   { additionalProperties: false },
@@ -1274,7 +1291,7 @@ export function takenFollowUps(
   const taken = new Map<string, string>();
   for (const followUp of followUps) {
     const cites = new RegExp(`(^|[^A-Za-z0-9_-])${followUp.id}(?![0-9])`);
-    const by = decisions.find(
+    const by = inForce(decisions).find(
       (d) =>
         d.state !== "deferred" &&
         !isPhaseRuling(d) &&
@@ -1912,6 +1929,9 @@ export function objectiveState(facts: StateFacts): ObjectiveState {
  * question, options and why, which explain it; and the rulings on a failed
  * final acceptance, which are how one was settled, not what it judges.
  *
+ * That the user took a decision over from an agent is part of it: what
+ * contradicts it was Orca's to settle before, and is not any more.
+ *
  * The phases of `plan` that a decision dropped are part of it: they are no
  * part of the delivery, so what was accepted with them is another one. A plan
  * without any adds nothing.
@@ -1932,7 +1952,7 @@ export function intentDigest(
     objective.design.map((g) => [g.id, g.title, g.text]),
     decisions
       .filter((d) => d.state === "decided" && !settlesNothing(d))
-      .map((d) => [d.id, d.decision]),
+      .map((d) => [d.id, d.decision, ...(d.taken ? [d.taken] : [])]),
     ...(dropped.length ? [dropped] : []),
   ]);
 }

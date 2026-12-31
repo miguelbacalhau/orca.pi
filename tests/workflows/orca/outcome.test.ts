@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   type Decision,
   emptyReport,
+  holdsNow,
   type InstalledPlan,
+  inForce,
   type ObjectiveReport,
   type OpenKind,
   type Verification,
@@ -68,6 +70,14 @@ describe("what was decided for the user", () => {
     const decided = decidedForYou(decisions);
     expect(ids(decided.listed)).toEqual(["D6", "D8", "D4", "D5", "D3", "D1"]);
     expect(ids(decided.routine)).toEqual(["D2"]);
+    // One that a later one replaced is told no more.
+    const old = own(1, undefined, { behavior: true });
+    Object.assign(old.own as Own, { replaced: "D5" });
+    expect(ids(decidedForYou([old, own(5, "check")]).listed)).toEqual(["D5"]);
+    const chain = [old, own(5, "check"), own(6, "check")];
+    Object.assign(chain[1].own as Own, { replaced: "D6" });
+    expect(ids(inForce(chain))).toEqual(["D6"]);
+    expect(holdsNow(chain, old).id).toBe("D6");
     // One of which nothing came is no change of behavior any more.
     const refused = own(9, "finding", { behavior: true });
     Object.assign(refused.own as Own, { refused: true });
@@ -661,6 +671,6 @@ describe("a build's last message", () => {
     const many = Array.from({ length: 13 }, (_, n) => own(n + 1));
     const lines = message(records([done(1)], passed, {}, many), "completed");
     expect(lines).toContain("Decided for you: 13");
-    expect(lines).toContain("  … 3 more in the report");
+    expect(lines).toContain("  … 8 more in the report");
   });
 });

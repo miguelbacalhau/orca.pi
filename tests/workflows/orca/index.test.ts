@@ -3209,6 +3209,10 @@ describe("Orca objectives", () => {
       },
       told: () =>
         h.sendMessage.mock.calls.map(([message]) => String(message.content)),
+      closed: (begins: string) =>
+        h.appendEntry.mock.calls
+          .map(([, value]) => value as { text?: string; closed?: string })
+          .find(({ text }) => text?.startsWith(begins))?.closed,
       documents: () =>
         h.appendEntry.mock.calls
           .filter(([type]) => type === "orca:document")
@@ -3235,7 +3239,8 @@ describe("Orca objectives", () => {
     });
     // A revision that breaks the rules, twice, leaves the finding as it is.
     let made = 0;
-    h.plans(() => (++made === 1 ? draft() : draft([])));
+    const refused = { ...draft([phase(1), phase(1)]), answers: [] };
+    h.plans(() => (++made === 1 ? draft() : refused));
     const start = starts();
     try {
       // Nobody's turn, or one of a mode that only discusses, approves nothing.
@@ -3262,7 +3267,9 @@ describe("Orca objectives", () => {
       // The plan is there to read, and asks nothing.
       expect(h.documents()).toEqual([
         expect.objectContaining({
-          title: expect.stringMatching(/^Plan 1 · 2 phases · ! 1 unresolved/),
+          title: expect.stringMatching(
+            /^Plan 1 · 2 phases · ! the review found 1 problem/,
+          ),
         }),
       ]);
       expect(h.posted()).toEqual([]);
@@ -3271,7 +3278,7 @@ describe("Orca objectives", () => {
       expect(said.split("\n")[0]).toBe(
         "Building plan 1 · 2 phases · as you said before it was ready: “plan it and build it up to P1”",
       );
-      expect(said).toContain("1 serious finding of its review is not resolved");
+      expect(said).toContain("1 serious finding of its review stands open");
       expect(said).toContain("P2 has no rollback");
       expect(
         h.events().find(({ type }) => type === "plan-answered")?.data,
@@ -3281,8 +3288,16 @@ describe("Orca objectives", () => {
       await vi.waitFor(() =>
         expect(h.told().at(-1)).toContain("on the approval the user gave"),
       );
+      expect(h.closed("Building plan 1")).toContain(
+        "\n! 1 serious finding of its review stands open",
+      );
+      // What it was is still there to ask for once the plan is installed.
+      expect(
+        data(await h.call("obj_context", {})).objective.review,
+      ).toMatchObject({ proposal: 1, findings: [{ severity: "high" }] });
       await h.send("one phase is enough");
-      h.plans(() => draft());
+      let again = 0;
+      h.plans(() => (again++ === 0 ? draft() : { ...draft(), answers: [] }));
       await h.plan({ feedback: "one phase" });
       await h.drafted();
       await h.drafted();

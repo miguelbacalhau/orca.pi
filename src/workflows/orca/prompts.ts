@@ -657,6 +657,8 @@ export interface RepairRulings {
   last?: boolean;
   /** The message the phase's change has so far. */
   message?: string;
+  /** What the phase's implementer decided so far (`decidedSection`). */
+  decided?: string;
   /**
    * The turn follows a fix turn of the same round, whose decline was
    * rejected: it is handed what that turn was, and that turn's declines
@@ -830,8 +832,23 @@ export function phaseRepairPrompt(
         ]
       : []),
     ...(rulings.asks ? [`## Asking\n\n${stageStatus}`] : []),
+    ...(rulings.decided ? [rulings.decided] : []),
   ].join("\n\n");
 }
+
+/**
+ * What a phase's implementer decided so far by how it read the spec, a line
+ * each, so that it says only what is new. It is in the text of a turn and
+ * never in a step's input: a phase in progress goes on whatever it says.
+ */
+export const decidedSection = (lines: readonly string[]): string | undefined =>
+  lines.length
+    ? [
+        "## What you decided in this phase so far",
+        "These readings are recorded, and the user is told each. Leave out of `readings` whatever says the same as one of them, also in other words: what you leave out stands. Where you now read one otherwise, give its id alone as the `question`, such as `D28`, with the new `reading`: that replaces it. List anything else only when it is new.",
+        list(lines),
+      ].join("\n\n")
+    : undefined;
 
 /**
  * An objective phase's implement request: the phase's scope, then the agent

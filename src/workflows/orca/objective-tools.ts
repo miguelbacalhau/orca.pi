@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Type } from "typebox";
 import { wordsCapped } from "../../core/layout/api.ts";
 import {
@@ -6,12 +7,14 @@ import {
   type DesignPoint,
   decisionId,
   designId,
+  holdsNow,
   idNumber,
   type Objective,
   objectiveKeySchema,
   requirementId,
   spikeId,
 } from "./objective.ts";
+import { planReviewed } from "./objective-planning.ts";
 import {
   type DecisionInput,
   loadDecisions,
@@ -357,6 +360,7 @@ export function readSection(
       return {
         plan: records.plan ?? null,
         proposal: records.proposal ?? null,
+        review: planReviewed(repo, key, records) ?? null,
       };
     }
     case "report":
@@ -414,12 +418,14 @@ export function decide(
   return withRecords(repo, key, () => {
     if (loadObjective(repo, key).archive)
       throw new Error(`Objective ${key} is archived`);
-    const prior =
-      input.id === undefined
-        ? undefined
-        : loadDecisions(repo, key).find((d) => d.id === input.id);
+    const decisions = loadDecisions(repo, key);
+    const prior = decisions.find((d) => d.id === input.id);
     if (input.id !== undefined && !prior)
       throw new Error(`Unknown decision ${input.id}`);
+    if (prior?.own?.replaced)
+      throw new Error(
+        `${prior.id} holds no more: ${holdsNow(decisions, prior).id} took its place. Change that one`,
+      );
     const question = input.question ?? prior?.question;
     if (!question) throw new Error("A new decision needs its question");
     const decision =
@@ -428,11 +434,9 @@ export function decide(
     if (input.state === "decided" && !decision)
       throw new Error("A decided decision needs its decision");
     // Once it says something else it is not Orca's own any more, nor is why.
-    const own =
-      prior?.decision === decision && prior?.state === input.state
-        ? prior.own
-        : undefined;
-    const why = input.why ?? (prior?.own && !own ? undefined : prior?.why);
+    const stays = prior?.decision === decision && prior?.state === input.state;
+    const why = input.why ?? (prior?.own && !stays ? undefined : prior?.why);
+    const evidence = input.evidence ?? prior?.evidence;
     const next: DecisionInput = {
       ...(input.id !== undefined ? { id: input.id } : {}),
       question,
@@ -441,12 +445,18 @@ export function decide(
       options: input.options ?? prior?.options ?? [],
       ...(decision !== undefined ? { decision } : {}),
       ...(why !== undefined ? { why } : {}),
-      ...((input.evidence ?? prior?.evidence)?.length
-        ? { evidence: input.evidence ?? prior?.evidence }
-        : {}),
+      ...(evidence?.length ? { evidence } : {}),
       ...(prior?.answer !== undefined ? { answer: prior.answer } : {}),
-      ...(own ? { own } : {}),
+      ...(prior?.taken ? { taken: prior.taken } : {}),
     };
+    if (prior?.own) {
+      const { own, ...said } = prior;
+      // Nor is what an agent decided once they changed anything of it: that
+      // agent may replace what is still its own.
+      if (own.by === "agent" ? isDeepStrictEqual(next, said) : stays)
+        next.own = own;
+      else if (own.by === "agent") next.taken = true;
+    }
     return saveDecision(repo, key, next);
   });
 }

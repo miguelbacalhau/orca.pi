@@ -75,19 +75,21 @@ export interface ObjectiveNotice extends NoticeData {
    * finished phases around it, it is one row (`phase-rows.ts`).
    */
   decision?: string;
+  /** The one whose place it took: a row that has both says this one alone. */
+  replaces?: string;
 }
 
 /**
  * Records a lasting outcome of an objective in the transcript. `more` is what
- * its row goes by: `closed`, the less it says until it is opened, and
- * `decision`.
+ * its row goes by: `closed`, the less it says until it is opened, `decision`
+ * and `replaces`.
  */
 export function objNotice(
   pi: ExtensionAPI,
   text: string,
   level: NoticeLevel = "info",
   id?: string,
-  more: Pick<ObjectiveNotice, "closed" | "decision"> = {},
+  more: Pick<ObjectiveNotice, "closed" | "decision" | "replaces"> = {},
 ): void {
   announce(pi, OBJ_NOTICE, text, level, id, more);
 }
@@ -145,8 +147,8 @@ export const objectiveLines = {
     title: string,
     proposal: number,
     phases: readonly { id: string; title: string }[],
-    /** The approval they gave before there was a plan, and what its review holds against it. */
-    ahead?: { words: string; serious: readonly string[]; revised?: boolean },
+    /** The approval they gave before there was a plan, and the serious findings of its review that stand open. */
+    ahead?: { words: string; serious: readonly string[] },
   ) =>
     [
       `Building plan ${proposal} · ${phases.length} phase${phases.length === 1 ? "" : "s"}${
@@ -156,7 +158,7 @@ export const objectiveLines = {
       }`,
       ...(ahead?.serious.length
         ? [
-            `! ${ahead.serious.length} serious finding${ahead.serious.length === 1 ? "" : "s"} of its review ${ahead.serious.length === 1 ? "is" : "are"} not ${ahead.revised ? "checked again after the revision" : "resolved"}. /obj stop now ends the build.`,
+            `! ${ahead.serious.length} serious finding${ahead.serious.length === 1 ? " of its review stands" : "s of its review stand"} open. /obj stop now ends the build.`,
             ...ahead.serious.map((one) => `- ${one}`),
           ]
         : []),

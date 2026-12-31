@@ -107,6 +107,7 @@ import { namedChoice, namedParameters, names } from "./named-choice.ts";
 import { type ContextDetails, objectiveLines, objNotice } from "./notice.ts";
 import {
   adHocSchema,
+  inForce,
   keptPhases,
   type Objective,
   objectiveKeySchema,
@@ -160,6 +161,7 @@ import {
   planFirst,
   planningSummary,
   planObjective,
+  planReviewed,
   presentedPlan,
   StillWaits,
   waitingPlan,
@@ -734,6 +736,9 @@ export default function orcaExtension(
           // What waits in the chat for the user's answer.
           asked: questions.of(key) ?? null,
           proposal: records.proposal ?? null,
+          // What the review found in the plan that waits, or else in the
+          // installed one, and what the planner says of it.
+          review: planReviewed(repo, key, records) ?? null,
           research: loadResearch(repo, key) ?? null,
           investigations: loadInvestigations(repo, key).length,
           // What runs beside the conversation, and reports to it by itself.
@@ -791,7 +796,7 @@ export default function orcaExtension(
                 id: loaded.toDecide.id,
                 title: loaded.toDecide.title,
               },
-              decisions: loaded.decisions
+              decisions: inForce(loaded.decisions)
                 .filter((d) => d.state !== "deferred")
                 .slice(-10)
                 .map((d) => ({
@@ -1181,7 +1186,7 @@ export default function orcaExtension(
     }: BuildOrder & {
       question: string;
       /** Given before there was a plan: what the review still holds against it is said. */
-      ahead?: { serious: string[]; revised: boolean };
+      ahead?: { serious: string[] };
       /** What a stop holds for already, by whoever forgets it. */
       build?: BuildRequest;
     },
@@ -1239,14 +1244,20 @@ export default function orcaExtension(
             asked: build ?? own,
             // "Building" is said once the build has started, and not before.
             begun: () => {
+              const text = objectiveLines.planBuilding(
+                title,
+                plan.proposal,
+                keptPhases(plan),
+                ahead && { words, ...ahead },
+              );
+              // What stands open is said before the row is opened.
+              const closed = text.split("\n", 2).join("\n");
               objNotice(
                 pi,
-                objectiveLines.planBuilding(
-                  title,
-                  plan.proposal,
-                  keptPhases(plan),
-                  ahead && { words, ...ahead },
-                ),
+                text,
+                "info",
+                undefined,
+                ahead?.serious.length ? { closed } : {},
               );
             },
           });
@@ -1280,7 +1291,7 @@ export default function orcaExtension(
     if (!word || !waits || !plan) return undefined;
     const { proposal, question } = waits;
     onWord.add(question);
-    const { name, summary, details, serious, revised } = plan;
+    const { name, summary, details, serious } = plan;
     const posted: DocumentData = { title: name, summary, details };
     if (shownAt(ctx, posted) === undefined) postDocument(pi, posted);
     let loop: ActiveLoop;
@@ -1288,14 +1299,14 @@ export default function orcaExtension(
       loop = await approve(ctx, repo, key, {
         question,
         ...word,
-        ahead: { serious, revised },
+        ahead: { serious },
       });
     } catch (error) {
       throw new NotBuilt(proposal, word.words, errorMessage(error));
     }
     if (ended) return { proposal, loop };
     note(
-      `Plan ${proposal} is installed and its build runs, on the approval the user gave in advance: ${JSON.stringify(word.words)}. The chat shows them the plan and says so.${serious.length ? ` The review's serious findings did not hold it, and are told there${revised ? "; the plan was revised after them, and not checked again" : ""}: ${JSON.stringify(serious)}` : ""}`,
+      `Plan ${proposal} is installed and its build runs, on the approval the user gave in advance: ${JSON.stringify(word.words)}. The chat shows them the plan and says so.${serious.length ? ` These serious findings of its review stand open, did not hold it and are told there: ${JSON.stringify(serious)}` : ""}`,
     );
     return { proposal, loop };
   };

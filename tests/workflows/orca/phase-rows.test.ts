@@ -217,6 +217,22 @@ describe("a build's decisions in Pi's chat", () => {
     expect(c.again()).toEqual(c.drawn());
   });
 
+  it("counts and says a decision once that another took the place of", () => {
+    const c = chat();
+    c.decided("D4");
+    c.decided("D5");
+    c.notice("D6 · P1: Another way", "info", OBJ_NOTICE, {
+      decision: "D6",
+      replaces: "D4",
+    });
+    expect(c.drawn(true)).toEqual([
+      "",
+      " Obj      2 decided",
+      "          D5 · P1: Repair once more · A round is left",
+      "          D6 · P1: Another way",
+    ]);
+  });
+
   it("are a row of their own before the first finished phase, which then joins it", () => {
     const c = chat();
     c.decided("D4");
