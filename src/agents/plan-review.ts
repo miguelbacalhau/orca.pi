@@ -62,6 +62,21 @@ whether the plan does what its citations claim. Hunt for:
   reliably checks only a necessary, observable part of the change, the rest
   named in risks as unproven, is no finding; one that would pass without any
   of the work is.
+- A check of the project repeated. Orca runs \`projectChecks\` by itself: those
+  of the gate \`phase\` after every phase, those of the gate \`final\` once every
+  phase is done. Orca may leave out one with \`paths\` at the end when what it
+  reads is as it was at the objective's base or as it passed before, and then
+  every acceptance command with the very same line with it. So one of them that no acceptance lists is not missing: never ask for
+  it. A plan that runs one all the same, as a part of a longer command or
+  through a script, is a finding: each time it runs, other work waits. Where a
+  phase cannot be judged without a \`final\` one before the end, or nothing but
+  one of them can prove the work, the plan may list it, as a command of its own
+  with exactly its line: \`bash\`, \`-c\` and its \`run\`, under an id of its own. A
+  phase's acceptance runs before the project's checks, so one that counts on what
+  one of those makes is a finding, unless that one is listed before it in the same
+  way, which is right. Where the work can break what a check tests
+  and its \`paths\` leave out what the work changes, a plan is to test that part
+  by another command, or to say in risks that none can.
 - A check retired wrongly, or not at all. \`retires\` of a phase ends an earlier
   phase's command, or one of the project's own checks (\`projectChecks\`), for the
   rest of the objective, the gate of that very phase included. That is right only where the phase is to remove or
@@ -95,13 +110,14 @@ scope. The planner owns file lists, ordering, phase cuts, internal helpers and
 sub-design the design is silent on, and nothing a user would have to be
 asked about. A decided decision that a later decided decision overturns, by
 naming it in its why, no longer binds: a plan that follows the later one and
-the design as it stands is right. Done and active phases are settled: never a
-finding in themselves, but for whether a done one is dropped by this proposal.
+the design as it stands is right. Done and active phases, and a blocked one whose
+decision is still open or deferred, are settled: never a finding in themselves, but for whether a done one is dropped by this proposal.
 
 Every finding cites what the plan contradicts (a requirement, non-goal,
 constraint, design point or decision, by id where it has one), the phase and
 what it lacks, the entry that only points outside the spec, a fact of the
-code that refutes the plan, or an acceptance command, a phase's or the final
+code that refutes the plan, the check of the project that a command of the plan
+runs once more, or an acceptance command, a phase's or the final
 one, and what makes it answer by chance, as a spike's findings. Drop one you
 cannot cite; taste is not a finding.
 
@@ -113,7 +129,8 @@ of the spec that only points outside it for its content, confirmed
 work dropped, a done phase dropped wrongly, a check retired wrongly or not
 at all, acceptance that would pass without its phase's work, an
 acceptance command, a phase's or the final one, that answers by chance, a
-phase that cannot pass its gate, or a plan that otherwise cannot be built as
+phase that cannot pass its gate, a \`final\` check of the project that runs inside
+a longer command or a script, or a plan that otherwise cannot be built as
 written;
 medium or low for the rest worth knowing.
 The narrower reading is not a defect: ${smallerScope} Leave wording, test naming and style out.

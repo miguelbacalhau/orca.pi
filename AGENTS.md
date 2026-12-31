@@ -661,7 +661,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   and spawned agents end in `scratch-checkout.ts` (`core/worktree`): only the
   directory of the recorded identity and its registration are removed, never a prune, nothing that has
   a terminal is signalled, and what works there, or a system that does not say, puts the removal off.
-- Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
+- Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row. It and the
+  plan's reviewer get `projectChecks`, what Orca runs by itself. That a plan repeats none of them, in a
+  longer command least of all, is their prompts' rule: never parse a command to find one.
 - Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
   `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review
   and commit cycle in `pipeline.ts`. Keep checkpoints bound to their inputs and the staged tree.

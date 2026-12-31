@@ -217,6 +217,36 @@ describe("agent instructions", () => {
     ).toContain("a done phase dropped wrongly");
   });
 
+  it("has no plan repeat what the project checks by itself, and no review ask for it", () => {
+    for (const said of [
+      "Orca runs them by itself: those of the gate `phase` after every phase, those of the gate `final` once every phase is done",
+      "not as a part of a longer command, and not through a script that runs it",
+      "command `bash`, args `-c` and the `run` that `projectChecks` has, under a new id",
+      "it cannot count on what one of those makes: list the one that makes it first",
+      "as it was at the objective's base or as it passed before, and then every acceptance command with the very same line with it",
+      // Every phase and the final acceptance have at least one command.
+      "or nothing but one of them can prove the work, list that one",
+    ])
+      expect(planner).toContain(said);
+    for (const said of [
+      "one of them that no acceptance lists is not missing: never ask for it",
+      "as a part of a longer command or through a script, is a finding",
+      "as a command of its own with exactly its line: `bash`, `-c` and its `run`",
+      "`bash`, `-c` and its `run`, under an id of its own",
+      "one that counts on what one of those makes is a finding, unless that one is listed before it",
+      "as it was at the objective's base or as it passed before, and then every acceptance command with the very same line with it",
+      // Else it would drop the finding as one that cites nothing.
+      "the check of the project that a command of the plan runs once more, or an acceptance command",
+    ])
+      expect(review).toContain(said);
+    // Serious enough for the plan to be revised.
+    expect(
+      review.split("critical or high only for")[1]?.split("medium or low")[0],
+    ).toContain(
+      "a `final` check of the project that runs inside a longer command or a script",
+    );
+  });
+
   it("distinguishes an audit from a validated plan and asks for evidence of gaps", () => {
     expect(review).toContain(
       "In a plan review, validation has already checked",

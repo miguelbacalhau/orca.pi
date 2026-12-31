@@ -76,6 +76,20 @@ describe("a phase that retires checks", () => {
     ).map((r) => `${r.rule}: ${r.message}`);
   };
 
+  it("lists a check of the project as its own acceptance, in a phase and at the end", () => {
+    const own = (first: string, last: string) =>
+      refusals(
+        {
+          ...draft([
+            phase(1, { acceptance: [project(first, "types")] }),
+            phase(2),
+          ]),
+          finalAcceptance: [project(last, "types")],
+        },
+        context({ checks: [project("types", "types")] }),
+      );
+    expect(own("A1", "whole")).toEqual([]);
+  });
   it("names those of earlier phases and of the project", () => {
     expect(said(["A1"])).toEqual([]);
     const checks = [project("art", "art")];

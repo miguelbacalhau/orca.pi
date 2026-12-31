@@ -63,7 +63,19 @@ Phases, in file order; every dependency points at an earlier phase:
   unproven. A risks entry never excuses an unreliable command.
 - \`projectChecks\` are the project's own checks. Orca runs them by itself: those
   of the gate \`phase\` after every phase, those of the gate \`final\` once every
-  phase is done.
+  phase is done. Orca may leave out one with \`paths\` at the end when what it
+  reads is as it was at the objective's base or as it passed before, and then
+  every acceptance command with the very same line with it. So repeat none, in a phase's acceptance or in finalAcceptance: not
+  alone, not as a part of a longer command, and not through a script that runs
+  it. A \`final\` one is often slow, and other work waits while it runs. There is
+  one exception: where a phase cannot be judged without a \`final\` one before the
+  end, or nothing but one of them can prove the work, list that one, as a
+  command of its own that runs exactly its line and nothing else: command
+  \`bash\`, args \`-c\` and the \`run\` that \`projectChecks\` has, under a new id.
+  A phase's acceptance runs before the project's checks, so it cannot count on
+  what one of those makes: list the one that makes it first, in the same way. Where the work can break what a check
+  tests and its \`paths\` leave out what the work changes, prove that part by
+  another command, one that tests it and no more; where none can, say so in risks.
 - A phase that removes or replaces what an earlier check runs, so that it can
   never pass again, names that check in \`retires\`: its id, of an earlier
   phase's acceptance or of \`projectChecks\`, in \`ran\` the command that id runs now, and in a line why that
@@ -100,7 +112,8 @@ Replanning, when an installed plan is given, writes the whole plan again:
   A fix phase (source "verify") still to be done may have a copy of one of its
   acceptance commands, \`P4-A2\` for \`A2\`: rewrite that phase without it, or
   leave the phase out when nothing else is left for it and it has no executor.
-- A blocked phase whose decision is still open or deferred: copy it exactly.
+- A blocked phase whose decision is still open or deferred: copy it exactly,
+  whatever else is asked of a plan here.
   One whose decision is now decided: rewrite it as pending under its id.
 - \`changedDesign\`, when given, names pending phases planned for design
   points that have changed or been removed since (\`G2 changed under P3\`).

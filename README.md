@@ -2021,7 +2021,10 @@ sources the checks came from fingerprinted under `provenance`.
   report says what it based them on. You can approve both files, or either one on its own. Where
   the script was kept, it shows the checks alone.
 
-A phase still carries its own acceptance commands.
+A phase still carries its own acceptance commands. The planner and the plan's review know these
+checks, so a plan does not repeat them: a slow final check hidden in a longer command would run
+again and again while other objectives wait. A phase that nothing but one of them can judge lists
+it by itself, and it then runs no second time in the final acceptance.
 
 ## Theme
 
