@@ -390,7 +390,18 @@ export function checksReadiness(status: ChecksStatus): string {
   }
 }
 
-export function projectCommands(root: string): Command[] {
-  const current = readChecks(root);
+/** The project's checks as a planner reads them: what runs, and when. */
+export function projectChecks(current: ReturnType<typeof readChecks>) {
+  if (current.state !== "valid") return [];
+  return current.file.checks.map(({ id, run, gate, paths }) => ({
+    id,
+    run,
+    gate,
+    ...(paths ? { paths } : {}),
+  }));
+}
+export function projectCommands(
+  current: ReturnType<typeof readChecks>,
+): Command[] {
   return current.state === "valid" ? current.file.checks.map(toCommand) : [];
 }

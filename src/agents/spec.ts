@@ -61,6 +61,20 @@ Phases, in file order; every dependency points at an earlier phase:
   goal, at the least a necessary, observable part of the change and never
   what would pass without any of the work, and a risks entry says what stays
   unproven. A risks entry never excuses an unreliable command.
+- \`projectChecks\` are the project's own checks. Orca runs them by itself: those
+  of the gate \`phase\` after every phase, those of the gate \`final\` once every
+  phase is done.
+- A phase that removes or replaces what an earlier check runs, so that it can
+  never pass again, names that check in \`retires\`: its id, of an earlier
+  phase's acceptance or of \`projectChecks\`, in \`ran\` the command that id runs now, and in a line why that
+  very command ends. In a plan made from another, an entry holds only while its id still runs what \`ran\`
+  says. The phase itself is committed without that
+  check, and nothing in this objective runs it any more. Where several ids run
+  the very same command, name each. Neither the phase itself nor finalAcceptance
+  runs it still. Only what the plan itself is to end is retired, as the spec or a
+  decision asks: never a check because it fails, is slow or is in the way. When a
+  done phase ended one and does not name it, a phase still to be done may. Leave
+  \`retires\` out where there is none.
 - A new phase is state "pending", source "plan", with no commit, blockedOn or
   executor; new ids continue from the request's nextPhase, consecutively.
 - Every requirement is realized by at least one phase.

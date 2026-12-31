@@ -8,7 +8,7 @@ import {
   withLock,
 } from "../../core/execution/api.ts";
 import { scratchName } from "../../core/worktree/api.ts";
-import { projectCommands } from "./checks.ts";
+import { projectCommands, readChecks } from "./checks.ts";
 import { VERSION, validate } from "./contracts.ts";
 import {
   renderDecisions,
@@ -1055,7 +1055,7 @@ export function installPlan(
       );
     const objective = loadObjective(repo, key);
     const verdict = validatePlan(proposal.plan, {
-      checks: projectCommands(repo.root),
+      checks: projectCommands(readChecks(repo.root)),
       objective,
       decisions: loadDecisions(repo, key),
       previous,
@@ -1257,6 +1257,8 @@ export function recordFinalFailure(
   notRun?: NotRun,
   /** Those that passed only when run again. */
   intermittent?: Intermittent,
+  /** Those that are red because they are out of date. */
+  obsolete: { check: string; ran: string[] }[] = [],
 ): void {
   readableRecords(repo, key);
   const prior = journalEvents(repo, key).findLast(
@@ -1273,6 +1275,7 @@ export function recordFinalFailure(
     evidence,
     ...(notRun?.length ? { notRun } : {}),
     ...(intermittent?.length ? { intermittent } : {}),
+    ...(obsolete.length ? { obsolete } : {}),
   });
   renderDocuments(repo, key);
 }

@@ -1009,6 +1009,14 @@ answers with what stands in the way.
     a phase takes no code out of the branch by itself. A deliverable that is unverified
     since a phase was committed with something open stays so when that phase is dropped, until a final
     acceptance finds that gone.
+  - A phase that removes or replaces what an earlier check runs ends that check: the plan names it, as
+    `P5 Remove the exporter · ends the checks export-test`, and says why when you open it. Once the
+    phase is done, nothing in the objective runs that check any more: no later phase, no final
+    acceptance and no fix phase. It may be a check of your repository too. That one is left out for
+    this objective alone, and the build's end says that `.orca/checks.json` still has it: run
+    `/health setup` once the work is on the main branch. Only a plan ends a check, and its review judges
+    whether it is right: never because the check fails. Where the one revision after that review ends
+    another, the plan says that nobody judged that.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
 - `/obj stop` stops the running build after its current phase, and says which that is;
   `/obj stop now` stops it at its next checkpoint, and the phase stays active. During final
@@ -1478,7 +1486,8 @@ there, and does not fail the way the baseline accepted it to, is run once more o
 before anything is made of it, since a display asleep or
 a port taken is no fault of the delivery. Green the second time, it passed: the report says that
 it passed only when run again and links what its first run printed, and a later acceptance never
-leaves it out for that pass. Only a check that is red both times fails the acceptance. Then the
+leaves it out for that pass. Only a check that is red both times fails the acceptance, but for one that
+an earlier acceptance found to be out of date, which is not run again. Then the
 verifier inspects the result against the objective, its design points and decisions:
 
 - An implementer records in its summary what it ran in the running product and what the
@@ -1495,7 +1504,7 @@ verifier inspects the result against the objective, its design points and decisi
   Orca ends what its commands left in the background, and compares the worktree afterwards.
   When the verifier changed it, Orca puts the checked version back and inspects once more: what
   a verifier said of a worktree it had changed is never taken, and the assessment that counts
-  is then `final-verdict-again.json` (`final-verdict-rest-again.json` for the entries that
+  is then `final-judgement-again.json` (`final-judgement-rest-again.json` for the entries that
   were asked for once more). What is taken out, your own
   edits of that moment included, is kept on a ref under `refs/orca/<key>/`. A line in the chat and
   the objective's report name the files and say that they may be yours, how to see them and how to
@@ -1515,8 +1524,8 @@ verifier inspects the result against the objective, its design points and decisi
   more, of a verifier that begins anew with the same request and judges those entries alone. What
   the first one judged stands.
 - The stored assessment says of each verdict whether it came from reading or from running the
-  product (`by` in `loop/final/<attempt>/verification/final-verdict.json`, and in
-  `final-verdict-rest.json` for what was asked for once more), and the report
+  product (`by` in `loop/final/<attempt>/verification/final-judgement.json`, and in
+  `final-judgement-rest.json` for what was asked for once more), and the report
   marks what is open and was found by running it.
 
 When it fails:
@@ -1543,9 +1552,10 @@ When it fails:
   rewrites none. The report says what is wrong and in which commits. Whether to rewrite the
   branch's history is yours to decide.
 - A red check that says nothing of the delivery gets no fix phase either: one that the machine did not
-  let run, when something shows that, and an acceptance command of a phase or the plan that a later
-  decision made obsolete. The deliverable is not called verified for them, and the report says which it is.
-  In doubt a red check counts against the delivery, and a check of your repository is never obsolete.
+  let run, when something shows that, an acceptance command of a phase or the plan that a later
+  decision made obsolete, and any check, your repository's too, that tests what a finished phase of the
+  plan was to remove. The deliverable is not called verified for them, and the report says which it is.
+  In doubt a red check counts against the delivery.
 - When a fix phase finds nothing to change, the checks do not run again: the verifier looks once more at
   what was open, with what the phase reported, and a red command runs once more. What it says nothing
   of stays open.

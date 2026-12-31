@@ -1,12 +1,15 @@
 import { Check, Errors } from "typebox/value";
 import { type Command, safeFile } from "./contracts.ts";
+import { commandIdentity } from "./documents.ts";
 import {
+  copyId,
   countedAcceptance,
   type Decision,
   type DesignPoint,
   droppedOrigin,
   type InstalledPlan,
   idNumber,
+  isEnded,
   isVerifyRuling,
   keptPhases,
   type Objective,
@@ -15,6 +18,7 @@ import {
   phaseSequence,
   phaseStateProblems,
   planDraftSchema,
+  ranOf,
   type SpikeReference,
 } from "./objective.ts";
 
@@ -49,6 +53,8 @@ export type PlanRule =
   | "dropped-dependency"
   /** A fix phase still to be done has a copy of a command that only a dropped phase asked for. */
   | "dropped-copy"
+  /** A phase retires what is no check of the project or an earlier phase, one of several ids of a command, or what it or the plan's end still runs. */
+  | "retired-check"
   /** Every phase is dropped. */
   | "nothing-left"
   /** An active phase is not copied unchanged. */
@@ -192,6 +198,7 @@ export function validatePlan(
       ["requirement", phase.requirements],
       ["decision", phase.decisions],
       ["design point", phase.design],
+      ["retired check", (phase.retires ?? []).map((r) => r.check)],
     ] as const)
       for (const id of repeats(list))
         refuse("duplicate", `${phase.id} lists ${label} ${id} twice`, {
@@ -390,6 +397,85 @@ export function validatePlan(
         );
     }
   }
+  // What a phase retires ran before it, and nothing asks for it as it ends.
+  const ends = new Map<string, string[]>();
+  for (const [at, phase] of plan.phases.entries()) {
+    if (phase.dropped) continue;
+    // Of one that is carried over only the plan's end may be new. One added in
+    // a build is not the planner's, who wrote the others for what was there.
+    const fresh = !context.adHoc && written.has(phase.id);
+    const before = [
+      ...(context.checks ?? []),
+      // One that is done ran before it, wherever this plan puts it.
+      ...kept
+        .filter((p) => p.state === "done" || plan.phases.indexOf(p) < at)
+        .flatMap((p) => countedAcceptance(plan, p, context.checks ?? [])),
+    ];
+    const retired = (phase.retires ?? []).map((r) => r.check);
+    for (const { check: id, ran } of phase.retires ?? []) {
+      const [head = "", ...args] = ran;
+      const named = before.filter((c) => c.id === id);
+      const command = fresh
+        ? named.find(
+            (c) =>
+              commandIdentity(c) ===
+                commandIdentity({ ...c, command: head, args }) ||
+              // A check of the project is one line, and may be named by that.
+              (context.checks?.includes(c) &&
+                !args.length &&
+                c.args.at(-1) === head),
+          )
+        : { id, command: head, args, timeout: 0 };
+      const wrong = (why: string) =>
+        refuse("retired-check", `${phase.id} retires ${id}, ${why}`, {
+          phase: phase.id,
+          ref: id,
+        });
+      if (!command) {
+        wrong(
+          named.length
+            ? `which runs ${named.map((c) => JSON.stringify(ranOf(c))).join(" and ")} and not ${JSON.stringify(ran)}, the \`ran\` of that entry: name it only where what it runs now is what ends, and leave it out otherwise`
+            : "which no phase before it and no check of the project has",
+        );
+        continue;
+      }
+      ends.set(`${phase.id} ${id}`, ranOf(command));
+      const alike = (c: Command) =>
+        commandIdentity(c) === commandIdentity(command);
+      const still = [
+        ...(fresh ? phase.acceptance : []),
+        ...plan.finalAcceptance,
+      ].find(alike);
+      if (still && !context.adHoc)
+        wrong(
+          `and ${still.id} of ${plan.finalAcceptance.includes(still) ? "the final acceptance" : "the same phase"} still runs it`,
+        );
+      // Asked for after that it would be left out at the end without a word.
+      for (const later of kept)
+        if (
+          (context.adHoc
+            ? later.id === context.adHoc
+            : written.has(later.id)) &&
+          (phase.state === "done" || plan.phases.indexOf(later) > at)
+        )
+          for (const c of later.acceptance)
+            if (
+              isEnded([{ check: id, ran: ranOf(command) }], { ...c, id }) &&
+              (c.id === id ||
+                (later.source === "verify" && c.id === copyId(later.id, id)))
+            )
+              refuse(
+                "retired-check",
+                `${later.id} asks for ${c.id}, which ${phase.id} ended${c.id === id ? ": leave it out, or give it another id where that is there again" : ": leave it out"}`,
+                { phase: later.id, ref: c.id },
+              );
+      const others = before.filter((c) => alike(c) && !retired.includes(c.id));
+      if (fresh && others.length)
+        wrong(
+          `and ${[...new Set(others.map((c) => c.id))].join(", ")} runs the very same command: name every id of it`,
+        );
+    }
+  }
   if (plan.phases.length && !kept.length)
     refuse(
       "nothing-left",
@@ -509,7 +595,20 @@ export function validatePlan(
         ref: d.id,
       });
 
-  return refusals.length ? { ok: false, refusals } : { ok: true, plan };
+  if (refusals.length) return { ok: false, refusals };
+  const phases = plan.phases.map((phase) =>
+    phase.retires && written.has(phase.id)
+      ? {
+          ...phase,
+          // Word for word as the command has it, however the planner wrote it.
+          retires: phase.retires.map((r) => ({
+            ...r,
+            ran: ends.get(`${phase.id} ${r.check}`) ?? r.ran,
+          })),
+        }
+      : phase,
+  );
+  return { ok: true, plan: { ...plan, phases } };
 }
 
 /**

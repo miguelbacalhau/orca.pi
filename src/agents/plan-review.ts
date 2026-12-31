@@ -62,6 +62,15 @@ whether the plan does what its citations claim. Hunt for:
   reliably checks only a necessary, observable part of the change, the rest
   named in risks as unproven, is no finding; one that would pass without any
   of the work is.
+- A check retired wrongly, or not at all. \`retires\` of a phase ends an earlier
+  phase's command, or one of the project's own checks (\`projectChecks\`), for the
+  rest of the objective, the gate of that very phase included. That is right only where the phase is to remove or
+  replace the very thing the check runs, as the spec or a decision asks, so that
+  it can never pass again; or where a done phase of \`installed\` did that and
+  names no such check, which a phase still to be done may then name. One retired because it fails, takes long or is in the
+  way is a finding, and so is one that still tests something the delivery keeps, or whose \`why\` is not of
+  the command in its \`ran\`.
+  So is a phase that ends what an earlier check runs and does not name it.
 - Size: a phase too large for one implementer to build and take through its
   review rounds as one reviewable commit.
 - A pointer in place of content: a requirement, constraint or design point
@@ -101,7 +110,8 @@ weakened requirement, constraint, design point or decision, a phase that
 cites a design point it does not realize, work a non-goal excludes, a
 question only the user can settle that the plan settles silently, an entry
 of the spec that only points outside it for its content, confirmed
-work dropped, a done phase dropped wrongly, acceptance that would pass without its phase's work, an
+work dropped, a done phase dropped wrongly, a check retired wrongly or not
+at all, acceptance that would pass without its phase's work, an
 acceptance command, a phase's or the final one, that answers by chance, a
 phase that cannot pass its gate, or a plan that otherwise cannot be built as
 written;

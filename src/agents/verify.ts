@@ -123,9 +123,15 @@ one that gives way: it is met.
 \`excused\` holds the failed checks that say nothing of the delivery. One is the
 machine's (\`machine\`) only when something shows it: what the check printed, or
 what you saw as you looked. That you cannot explain a failure is no sign of it.
-One is \`obsolete\` only when it is an acceptance command of a phase or of the
-plan, never a check of the repository, and a decided decision changed the very
-thing it expects: name the decision. A command that finds a real fault is
+One is \`obsolete\` only when the delivery was meant to end it, in one of two
+ways. A decided decision changed the very thing that an acceptance command of a
+phase or of the plan expects: name the decision. Or a phase of the plan that is
+done, and is no fix phase, was to remove or replace what the check runs, and did:
+its goal or an entry it realizes says so, and the code shows it. Name that phase
+in \`decision\`, and say in the evidence where the plan says it. This alone may be
+said of a check of the repository too, and never where that phase itself, a
+later one or the plan's final acceptance still asks for the check. That a phase broke what a check tests is no
+such thing. A command that finds a real fault is
 neither, and in doubt a failed check is the delivery's. What an entry asks for you
 then judge by the code and by what you try, not by that check.
 

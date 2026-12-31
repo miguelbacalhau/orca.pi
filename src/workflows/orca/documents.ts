@@ -315,6 +315,11 @@ function renderPhase(phase: Phase): string {
       "None named.",
     )}`,
     `Acceptance:\n${list(phase.acceptance.map((c) => `\`${c.id}\`: \`${commandLine(c)}\``))}`,
+    ...(phase.retires?.length && !phase.dropped
+      ? [
+          `Retires, so that nothing in this objective runs it once the phase is done:\n${list(phase.retires.map((r) => `\`${r.check}\` (\`${commandLine({ id: r.check, command: r.ran[0], args: r.ran.slice(1), timeout: 0 })}\`): ${r.why}`))}`,
+        ]
+      : []),
   ].join("\n\n");
 }
 /**

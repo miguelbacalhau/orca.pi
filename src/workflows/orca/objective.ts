@@ -573,6 +573,29 @@ export const phaseSchema = Type.Object(
      * back, whatever becomes of the decision.
      */
     dropped: Type.Optional(decisionId),
+    /**
+     * The checks that its work makes obsolete, by id: commands of earlier
+     * phases and checks of the project, each with why. Only the planner writes
+     * any, and they hold once the phase is done (`retirements`). `ran` is the
+     * command that ends, since the id may be another check later: an entry that
+     * is copied from another plan holds for that command or for none.
+     */
+    retires: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            check: identifier,
+            why: text,
+            ran: Type.Array(Type.String(), {
+              minItems: 1,
+              description:
+                "The command that ends, as that id runs it now: of a phase its `command` and each of its `args`, of the project its whole `run` as one.",
+            }),
+          },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
     blockedOn: Type.Optional(decisionId),
     retryDecision: Type.Optional(decisionId),
     executor: Type.Optional(executorSchema),
@@ -627,18 +650,62 @@ export function droppedOrigin(
   return origins.includes(undefined) ? undefined : origins[0];
 }
 /**
+ * What the phases of `plan` made obsolete: those that are done and not
+ * dropped, and the one that is `running`, since it could not pass its own gate
+ * with a project's check that its work ends.
+ */
+const retirements = (
+  plan: { phases: readonly Phase[] } | undefined,
+  running?: string,
+) =>
+  keptPhases(plan)
+    .filter((p) => p.state === "done" || p.id === running)
+    .flatMap((p) => p.retires ?? []);
+/** A check that is asked for no more: its id, and what it ran. Under that id there may be another by now. */
+export interface EndedCheck {
+  check: string;
+  ran: string[];
+}
+/** What `command` runs, as an ended check has it. */
+export const ranOf = ({
+  command,
+  args,
+}: Pick<Command, "command" | "args">): string[] => [command, ...args];
+/** Whether `command` is one of the checks that `ended`. */
+export const isEnded = (
+  ended: readonly EndedCheck[],
+  command: Pick<Command, "id" | "command" | "args">,
+): boolean =>
+  ended.some(
+    ({ check, ran }) =>
+      check === command.id &&
+      JSON.stringify(ran) === JSON.stringify(ranOf(command)),
+  );
+/** Those of the project's `checks` that a plan retired, as its commands. */
+export const retiredOf = (
+  checks: readonly Command[],
+  plan: { phases: readonly Phase[] } | undefined,
+  running?: string,
+): string[] => {
+  const retired = retirements(plan, running);
+  return checks.filter((c) => isEnded(retired, c)).map((c) => c.id);
+};
+/**
  * The acceptance of `phase` that still counts: nothing of a dropped phase, nor
- * a fix phase's copy of it. Whatever takes acceptance as running, or as
- * evidence, goes by this.
+ * a fix phase's copy of it, and nothing that another phase retired. Whatever
+ * takes acceptance as running, or as evidence, goes by this.
  */
 export const countedAcceptance = (
   plan: Pick<PlanDraft, "phases" | "finalAcceptance">,
   phase: Phase,
   checks: readonly Command[],
-): Command[] =>
-  phase.dropped
-    ? []
-    : phase.acceptance.filter((c) => !droppedOrigin(plan, phase, c, checks));
+): Command[] => {
+  if (phase.dropped) return [];
+  const retired = retirements(plan);
+  return phase.acceptance.filter(
+    (c) => !isEnded(retired, c) && !droppedOrigin(plan, phase, c, checks),
+  );
+};
 /** The ids of the others. */
 const droppedIds = (plan: Pick<PlanDraft, "phases"> | undefined): string[] =>
   (plan?.phases ?? []).flatMap((p) => (p.dropped === undefined ? [] : [p.id]));
@@ -1493,6 +1560,10 @@ export const journalPayloads = {
     evidence: text,
     notRun: Type.Optional(notRunSchema),
     intermittent: Type.Optional(intermittentSchema),
+    /** The red checks that the inspector found out of date, and what they ran. */
+    obsolete: Type.Optional(
+      Type.Array(Type.Object({ check: identifier, ran: strings })),
+    ),
   }),
   "final-acceptance": Type.Object(
     {

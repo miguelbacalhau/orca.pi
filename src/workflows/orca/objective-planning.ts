@@ -9,9 +9,9 @@ import {
 import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
-import { projectCommands, readChecks } from "./checks.ts";
+import { projectChecks, projectCommands, readChecks } from "./checks.ts";
 import { type Finding, identifier } from "./contracts.ts";
-import { droppedBy, phaseCounts, renderPhases } from "./documents.ts";
+import { droppedBy, few, phaseCounts, renderPhases } from "./documents.ts";
 import {
   citedSpikes,
   type Decision,
@@ -445,12 +445,34 @@ export function presentedPlan(
   // nothing, answers none of it.
   const serious = revision.status === "none" ? [] : findings.filter(blocking);
   const revised = revision.status === "revised";
+  // The review is to judge what a plan ends, and never saw what came after it.
+  const ends = ({ plan }: Proposal) =>
+    plan.phases.flatMap((p) =>
+      (p.retires ?? []).map((r) => ({
+        check: r.check,
+        what: digest([p.id, r.check, r.ran]),
+      })),
+    );
+  const seen =
+    revision.status === "revised"
+      ? ends(loadProposal(repo, key, revision.from))
+      : ends(proposal);
+  // Another phase that ends it, or another command, is another thing to judge.
+  const unseen = ends(proposal)
+    .filter(({ what }) => !seen.some((one) => one.what === what))
+    .map(({ check }) => check);
   const many = `${serious.length} ${revised ? "" : "unresolved "}serious finding${serious.length === 1 ? "" : "s"}`;
   const found = serious.length
     ? ` · ! ${many}${revised ? ", revised but not checked again" : ""}`
     : "";
   const { total, dropped } = phaseCounts(proposal.plan.phases);
   const name = `Plan ${presented.proposal} · ${total} phase${total === 1 ? "" : "s"}${dropped}${found}`;
+  const unjudged = (most: number) =>
+    unseen.length
+      ? [
+          `! The plan ends ${few(unseen, most)} since its review, which did not judge that`,
+        ]
+      : [];
   return {
     title: `Plan for ${objective.title}${found}`,
     name,
@@ -459,9 +481,11 @@ export function presentedPlan(
         (f) =>
           `! ${f.id} (${f.severity}) ${plainText(wordsCapped(f.rationale, FOUND_CHARS))}`,
       ),
+      ...unjudged(3),
       approvalSummary(proposal),
     ].join("\n"),
-    details,
+    // Whoever reads the whole document sees no row, and it ends with the review.
+    details: [details, ...unjudged(unseen.length)].join("\n"),
     serious: serious.map((f) => findingLine(f).slice("- ".length)),
     revised,
   };
@@ -545,8 +569,11 @@ export async function planObjective(
         );
       });
     const residue = await planResidue(exec, repo, objective, previous);
+    // Read once: what the plan is made for, held to and shown is the same.
+    const checks = readChecks(repo.root);
+    const identity = planIdentity(repo, records, commit, checks);
     const context: PlanContext = {
-      checks: projectCommands(repo.root),
+      checks: projectCommands(checks),
       objective,
       decisions,
       previous,
@@ -557,7 +584,6 @@ export async function planObjective(
       records.proposal !== undefined
         ? loadProposal(repo, key, records.proposal)
         : undefined;
-    const identity = planIdentity(repo, records, commit);
     /** Whether the objective is another than the one `number` was made for. */
     const changed = (tip: string, number: number) => {
       const current = loadRecords(repo, key);
@@ -603,6 +629,7 @@ export async function planObjective(
               repo,
               key,
               context,
+              checks,
               declined,
               async (number) => changed(await tipNow(), number),
               feedback,
@@ -818,6 +845,7 @@ async function draftAndReview(
   repo: Repository,
   key: string,
   context: PlanContext,
+  checks: ReturnType<typeof readChecks>,
   declined: Proposal | undefined,
   /** Whether the objective is another than the one a proposal was made for. */
   changed: (number: number) => Promise<boolean>,
@@ -838,6 +866,8 @@ async function draftAndReview(
     // A ruling on a failed final acceptance is no direction for a plan.
     decisions: decisions.filter((d) => !settlesNothing(d)),
     installed: previous ? shown : null,
+    // What Orca runs by itself, which a phase may retire.
+    projectChecks: projectChecks(checks),
     // Pending phases planned for design points that read otherwise now.
     ...(previous && staleDesign(previous, objective.design).length
       ? {
@@ -1017,8 +1047,18 @@ const plainText = (text: string): string =>
  */
 export function approvalSummary({ plan }: Pick<Proposal, "plan">): string {
   return plan.phases
-    .map(({ id, title, state, dropped }) => {
-      return `${id} ${plainText(title)}${dropped ? ` · ${droppedBy({ dropped })}` : state === "done" ? " · done" : ""}`;
+    .map(({ id, title, state, dropped, retires = [] }) => {
+      const mark = dropped
+        ? ` · ${droppedBy({ dropped })}`
+        : state === "done"
+          ? " · done"
+          : retires.length
+            ? ` · ends the checks ${few(
+                retires.map((r) => r.check),
+                3,
+              )}`
+            : "";
+      return `${id} ${plainText(title)}${mark}`;
     })
     .join("\n");
 }

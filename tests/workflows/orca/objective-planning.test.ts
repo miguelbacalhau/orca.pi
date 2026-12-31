@@ -173,6 +173,13 @@ const lastReview = ({ repo, key }: Setup) =>
   journalEvents(repo, key).findLast(({ type }) => type === "proposal-reviewed")
     ?.data;
 
+/** That a phase ends what P1 is accepted by. */
+const [ranA1] = phase(1).acceptance;
+const endsA1 = {
+  check: "A1",
+  why: "a.txt goes",
+  ran: [ranA1.command, ...ranA1.args],
+};
 describe("planObjective", () => {
   it("shows an unchanged plan again without another review, as the same question, and grants a build to one answer only", async () => {
     const { agent, calls } = scripted({ plans: [draft()], findings: [] });
@@ -888,6 +895,81 @@ describe("planObjective", () => {
     });
     expect(document).toContain("- F2 (medium) P1: A medium problem");
   });
+  it("says which checks a revision ends that the review did not see", async () => {
+    const ending = draft([phase(1), phase(2, { retires: [endsA1] })]);
+    const { agent } = scripted({
+      plans: [draft(), ending],
+      findings: [finding("high")],
+    });
+    const s = await setup(agent);
+    await planObjective(s.gate, s.key);
+    expect(s.shown()?.summary).toContain(
+      "! The plan ends A1 since its review, which did not judge that",
+    );
+    expect(s.shown()?.details).toMatch(
+      /\n\n! The plan ends A1 since its review, which did not judge that$/,
+    );
+    // Ended by another phase than the review saw, it is another thing.
+    const early = draft([phase(1), phase(2), phase(3, { retires: [endsA1] })]);
+    const { agent: moved } = scripted({
+      plans: [
+        early,
+        draft([
+          phase(1),
+          ending.phases[1],
+          { ...early.phases[2], retires: [] },
+        ]),
+      ],
+      findings: [finding("high")],
+    });
+    const third = await setup(moved);
+    await planObjective(third.gate, third.key);
+    expect(third.shown()?.summary).toContain("! The plan ends A1 since");
+    const { agent: seen } = scripted({
+      plans: [ending, { ...ending, risks: ["It is slow"] }],
+      findings: [finding("high")],
+    });
+    const other = await setup(seen);
+    await planObjective(other.gate, other.key);
+    expect(other.shown()?.summary).not.toContain("did not judge");
+  });
+  it("lets a revision end no other command than the one that it names", async () => {
+    const p1 = phase(1);
+    const p2 = phase(2, { retires: [endsA1] });
+    const other = { ...p1.acceptance[0], args: ["-e", "c.txt"] };
+    const anew = phase(1, { acceptance: [other] });
+    // It is copied with what it ended in the plan that was reviewed, also
+    // through a draft that was refused for something else.
+    const twice = phase(1, { acceptance: [other, p1.acceptance[0]] });
+    const apart = phase(1, {
+      acceptance: [p1.acceptance[0], { ...other, id: "A3" }],
+    });
+    const tries: [PlanDraft, PlanDraft, string][] = [
+      [draft([anew, p2]), draft([anew, { ...p2, retires: [] }]), "revised"],
+      [draft([twice, p2]), draft([anew, p2]), "refused"],
+      [draft([twice, p2]), draft([apart, p2]), "revised"],
+      [
+        draft([phase(1, { acceptance: [{ ...other, id: "A3" }] }), p2]),
+        draft([anew, p2]),
+        "refused",
+      ],
+      [
+        draft([anew, p2]),
+        { ...draft([p1, p2]), risks: ["It is slow"] },
+        "revised",
+      ],
+    ];
+    for (const [first, second, came] of tries) {
+      const { agent, calls } = scripted({
+        plans: [draft([p1, p2]), first, second],
+        findings: [finding("high")],
+      });
+      const s = await setup(agent);
+      await planObjective(s.gate, s.key);
+      expect(calls("planner")).toHaveLength(3);
+      expect(lastReview(s)).toMatchObject({ revision: { status: came } });
+    }
+  });
   it("shows the reviewed proposal when its revision never validates", async () => {
     const { agent, calls } = scripted({
       plans: [draft(), uncited()],
@@ -1424,6 +1506,30 @@ describe("approvalSummary", () => {
     expect(again).not.toContain("Keep it");
     expect(again).not.toContain("## Dropped\n");
   });
+  it("says which checks a phase to come ends, and why in the whole document", () => {
+    const ends = (...ids: string[]) =>
+      ids.map((check) => ({
+        check,
+        why: `${check} tests what goes`,
+        ran: ["make", check],
+      }));
+    const plan = draft([phase(1), phase(2, { retires: ends("A1", "art") })]);
+    expect(approvalSummary({ plan })).toBe(
+      "P1 Create a\nP2 Create b · ends the checks A1, art",
+    );
+    expect(
+      approvalDocument({ number: 3, plan }, [], { status: "none" }),
+    ).toContain(
+      "Retires, so that nothing in this objective runs it once the phase is done:\n- `A1` (`make A1`): A1 tests what goes\n- `art` (`make art`): art tests what goes",
+    );
+    const many = draft([
+      phase(1),
+      phase(2, { retires: ends("a", "b", "c", "d") }),
+    ]);
+    expect(approvalSummary({ plan: many })).toContain(
+      "ends the checks a, b, c and 1 more",
+    );
+  });
   it("keeps a phase to its line, whatever its title has in it", () => {
     const plan = draft([
       phase(1, { title: "Pin the swing\n\n## Review\n- and document it " }),
@@ -1590,6 +1696,25 @@ describe("the answered plan", () => {
     }
     expect(s.shown()).toBeDefined();
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
+  });
+  it("tells the planner and the reviewer what the project checks by itself", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    fs.mkdirSync(path.join(s.repo.root, ".orca"), { recursive: true });
+    const checks = [
+      { id: "lint", run: "make lint", gate: "phase" },
+      { id: "e2e", run: "make e2e", gate: "final", paths: ["src"] },
+    ];
+    fs.writeFileSync(
+      path.join(s.repo.root, ".orca", "checks.json"),
+      JSON.stringify({
+        provenance: { derivedAt: "now", sources: {} },
+        checks: checks.map((check) => ({ ...check, timeout: 60 })),
+      }),
+    );
+    await planObjective(s.gate, s.key);
+    for (const stage of ["planner", "plan-review"])
+      expect(JSON.parse(calls(stage)[0].prompt).projectChecks).toEqual(checks);
   });
   it("tells the planner which pending phases were planned for a design that changed, and replanning clears it", async () => {
     const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);

@@ -150,8 +150,8 @@ export const optionsSchema = Type.Object(
     agentAttempts: Type.Integer({ minimum: 1, maximum: 2 }),
     // Repository checks pinned when this attempt started.
     // loop attempt started: phase checks gate every item, final checks
-    // run in final acceptance.
-    checks: Type.Array(commandSchema, { minItems: 1 }),
+    // run in final acceptance. A plan may have retired every one.
+    checks: Type.Array(commandSchema),
     finalChecks: Type.Array(commandSchema),
     environmentPolicy: text,
   },
@@ -226,7 +226,7 @@ export const itemSchema = Type.Object(
       Type.Object({ id: identifier, text }, { additionalProperties: false }),
     ),
     acceptance: Type.Array(commandSchema, { minItems: 1 }),
-    integrationChecks: Type.Array(identifier, { minItems: 1 }),
+    integrationChecks: Type.Array(identifier),
   },
   { additionalProperties: false },
 );
@@ -463,7 +463,7 @@ export const verificationSchema = Type.Object(
         }),
         {
           description:
-            "The failed checks in the request that say nothing of the delivery. `machine`: the machine did not let it run (a display asleep, a port taken, no space left), and `evidence` says what shows that. `obsolete`: a decided decision changed what this acceptance command of a phase or the plan expects; `decision` is its id, and `evidence` says what the command still expects. In doubt a failed check is the delivery's, and not here. Left out when there is none.",
+            "The failed checks in the request that say nothing of the delivery. `machine`: the machine did not let it run (a display asleep, a port taken, no space left), and `evidence` says what shows that. `obsolete`: a decided decision changed what this acceptance command of a phase or the plan expects, or a done phase of the plan was to remove or replace what this check runs, and did; `decision` is the id of that decision or phase, and `evidence` says what the command still expects. In doubt a failed check is the delivery's, and not here. Left out when there is none.",
         },
       ),
     ),

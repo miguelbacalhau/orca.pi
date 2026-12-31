@@ -106,8 +106,8 @@ session has ended, the next change made here takes it over: read the records aga
 - `obj_context`: refreshes the loaded objective (digest, state, records, research)
   and the configured models.
 - `obj_plan {objective, feedback?, build?, until?, endSpikes?}`: the planning gate. The planner writes the phases (with
-  dependencies, files, the requirements and decisions each realizes, and acceptance
-  commands) from the objective branch's tip, which it only reads; validation refusals go
+  dependencies, files, the requirements and decisions each realizes, acceptance
+  commands, and the earlier checks that its work ends) from the objective branch's tip, which it only reads; validation refusals go
   back to it once; the plan review's critical or high findings get one final
   revision; then the whole plan is posted in this chat, and waits for as long as the
   user takes (see When a plan waits). It returns as soon as it plans; when no plan comes

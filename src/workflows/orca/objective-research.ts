@@ -30,6 +30,7 @@ import {
 } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import type { Asked } from "../../session/spawn/api.ts";
+import { projectChecks, readChecks } from "./checks.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
 import {
   investigationSchema,
@@ -667,6 +668,10 @@ export async function investigateObjective(
       proposed !== undefined
         ? { proposed: proposed, ...loadProposal(repo, key, proposed).plan }
         : (plan ?? null),
+    // An audit judges what a phase ends of them; what runs is no question's.
+    ...(request.kind === "audit"
+      ? { projectChecks: projectChecks(readChecks(repo.root)) }
+      : {}),
   };
   begun?.();
   try {

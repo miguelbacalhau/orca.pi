@@ -458,6 +458,12 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
   };
 }
 
+/** Of the checks `ids` of the project that a plan retired: nothing but this makes its list again. */
+export const outdatedLine = (ids: readonly string[]): string | undefined =>
+  ids.length
+    ? `The project's list of checks still has ${listed(ids)}, which this plan retired for this objective alone. Once the work is on the main branch, /health setup makes the list again`
+    : undefined;
+
 /** The most that a build's last message lists of each kind that is open, and of what was decided. */
 const OPEN = 5;
 const LISTED = 10;
@@ -481,6 +487,8 @@ export function endMessage(
     reason: string;
     /** Where the report is. */
     report: string;
+    /** What it says of checks that the project still has (`outdatedLine`). */
+    outdated?: string;
   },
 ): string {
   const { end, ended, title, branch, tip, done, reason, report } = build;
@@ -516,6 +524,7 @@ export function endMessage(
     ...(notRun ? [clip(notRun)] : []),
     // Whole: the first line has the count, and this is where each is named.
     ...(intermittent ? [intermittent] : []),
+    ...(build.outdated ? [build.outdated] : []),
     ...lines,
     ...(told ? [`Decided for you in earlier builds: ${told}`] : []),
     ...(one

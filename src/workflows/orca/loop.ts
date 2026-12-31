@@ -93,11 +93,13 @@ import {
   degrade,
   droppedOrigin,
   type Ended,
+  type EndedCheck,
   type Executor,
   type FinalFindings,
   type InstalledPlan,
   intentDigest,
   intermittentLine,
+  isEnded,
   isPhaseRuling,
   isVerifyRuling,
   keptPhases,
@@ -107,7 +109,9 @@ import {
   type Phase,
   type ReportPhase,
   type Run,
+  ranOf,
   recordPhase,
+  retiredOf,
   runOf,
   type SpikeReference,
   settlesNothing,
@@ -167,6 +171,7 @@ import {
   endMessage,
   endOf,
   leftLine,
+  outdatedLine,
   passedOver,
   phaseOf,
 } from "./outcome.ts";
@@ -2837,6 +2842,13 @@ export function lookedAgain(
     ],
   };
 }
+/** The checks that each failed final acceptance of the objective found to be out of date. */
+const obsoleteChecks = (repo: Repository, key: string): EndedCheck[][] =>
+  journalEvents(repo, key).flatMap((e) =>
+    e.type === "final-assessment"
+      ? [(e.data as { obsolete?: EndedCheck[] }).obsolete ?? []]
+      : [],
+  );
 /** What else Orca knows of what an inspection may excuse. */
 interface Excusing {
   /** The decided decisions, and those of them that the build made by itself. */
@@ -2844,6 +2856,41 @@ interface Excusing {
   own?: readonly string[];
   /** The ids of the repository's own checks. */
   project?: readonly string[];
+  /** Whether a phase may have made the check obsolete that ran under these ids (`mayOutdate`). */
+  outdates?: (phase: string, ids: readonly string[]) => boolean;
+}
+/**
+ * Whether phase `by` may have made a check obsolete that ran as `asked`: one
+ * that the user ordered, done and not dropped, and nothing that it,
+ * a later phase or the plan's end asks for. A fix phase's copy asks for nothing by itself.
+ */
+export function mayOutdate(
+  plan: Pick<InstalledPlan, "phases" | "finalAcceptance">,
+  by: string,
+  asked: readonly Command[],
+  /** The repository's. */
+  checks: readonly Command[] = [],
+): boolean {
+  const at = plan.phases.findIndex((p) => p.id === by);
+  const phase = plan.phases[at];
+  if (!phase || phase.source === "verify" || phase.state !== "done")
+    return false;
+  if (phase.dropped) return false;
+  const later = plan.phases.slice(at).flatMap((p) =>
+    countedAcceptance(plan, p, checks).filter(
+      (c) =>
+        p.source !== "verify" ||
+        !isEnded(
+          asked.map((a) => ({ check: copyId(p.id, a.id), ran: ranOf(a) })),
+          c,
+        ),
+    ),
+  );
+  // By what runs: the same line may be another's under an id of its own.
+  const lines = asked.map(commandIdentity);
+  return ![...plan.finalAcceptance, ...later].some((c) =>
+    lines.includes(commandIdentity(c)),
+  );
 }
 export function verifyFailure(
   results: readonly CheckResult[],
@@ -2859,7 +2906,7 @@ export function verifyFailure(
     constraints: readonly { id: string; text?: string }[];
   },
   uncompared?: string,
-  { decided = [], own = [], project = [] }: Excusing = {},
+  { decided = [], own = [], project = [], outdates }: Excusing = {},
 ): VerifyFailure {
   const failing = results.filter((c) => !c.ok && !accepted.has(c.id));
   const runOfId = (id: string) => results.find((c) => c.id === id)?.ranAs ?? id;
@@ -2882,8 +2929,9 @@ export function verifyFailure(
         ids.includes(e.check) &&
         (e.cause === "machine" ||
           (e.decision !== undefined &&
-            decided.includes(e.decision) &&
-            !ids.some((i) => project.includes(i)))),
+            ((decided.includes(e.decision) &&
+              !ids.some((i) => project.includes(i))) ||
+              outdates?.(e.decision, ids)))),
     );
     if (!said) return [];
     const why = said.evidence.trim().replace(/\.$/, "");
@@ -3228,7 +3276,9 @@ function beyondRepair({
       ? ["nothing in the code changes what this machine does not let run"]
       : []),
     ...(excused.some((e) => e.cause === "obsolete")
-      ? ["only a changed plan replaces a command that a decision outdated"]
+      ? [
+          "only a changed plan replaces a command that a decision or a later phase outdated",
+        ]
       : []),
   ];
   if (!why.length) return "only a changed spec resolves what is open";
@@ -4049,7 +4099,7 @@ interface FinalRun {
  * The step of the inspection. Another name than an older Orca's, whose
  * inspector was asked in another way: a step replays only with its input.
  */
-const INSPECTION = "final/verdict";
+const INSPECTION = "final/judgement";
 /**
  * The loop's final acceptance once the last phase is done, on the objective
  * worktree's committed tip: `finalCommands`, those that were red once more,
@@ -4226,11 +4276,17 @@ function finalWorkflow(run: FinalRun) {
           | { ids: string[] }
           | undefined
       )?.ids;
+      // Nor one that an earlier acceptance found to be out of date.
+      const obsolete = obsoleteChecks(repo, key).flat();
       // None in a second look: what is red there was run twice before.
       if (!again && !before && first.some((c) => !c.ok)) {
         again = [];
         for (const check of first)
-          if (!check.ok && !(accepted.has(check.id) && (await asAtBase(check))))
+          if (
+            !check.ok &&
+            !commands.some((c) => c.id === check.id && isEnded(obsolete, c)) &&
+            !(accepted.has(check.id) && (await asAtBase(check)))
+          )
             again.push(check.id);
         event(directory, "final-again", { ids: again });
       }
@@ -4452,7 +4508,7 @@ function finalWorkflow(run: FinalRun) {
         );
       }
       await runtime.assertCandidate(cwd, candidate);
-      if (!results.length)
+      if (!results.length && !notRun.length)
         throw new Error("Final acceptance returned no evidence");
       return {
         waived: [...accepted.keys()],
@@ -5170,32 +5226,39 @@ export class LoopExecutor {
     const preflight: NonNullable<LoopDeps["preflight"]> = (ctx, manifest) =>
       unlessStopped(check(ctx, manifest));
     /**
+     * The project's checks but for those that the plan retired by now, or that
+     * `phase`, about to run, retires. A fix phase is not held either to what the
+     * acceptance that it repairs found to be out of date.
+     */
+    const inForce = (phase?: string) => {
+      const plan = loadPlan(repo, key);
+      const retired = retiredOf(checks.map(toCommand), plan, phase);
+      const fixes = plan?.phases.some(
+        (p) => p.id === phase && p.source === "verify",
+      );
+      const obsolete = fixes ? (obsoleteChecks(repo, key).at(-1) ?? []) : [];
+      return checks.filter(
+        (c) => !retired.includes(c.id) && !isEnded(obsolete, toCommand(c)),
+      );
+    };
+    /**
      * The options a fresh attempt freezes: the settings as they are now,
      * resolved and checked for `rows`. Every new attempt calls this, so a
      * change to `/orca config` reaches the next phase, a retry, a fix phase
      * and the next final acceptance, and never an attempt already started.
      */
-    const freshOptions = async (rows: readonly Stage[]) => {
+    const freshOptions = async (rows: readonly Stage[], phase?: string) => {
       const fresh = loopOptions(
         ctx,
         repo,
         objective.slug,
         objective.branch,
-        checks,
+        inForce(phase),
         rows,
       );
       await preflight(ctx, { options: fresh });
       return fresh;
     };
-    // The checks an attempt would freeze now, which hold no row.
-    const runOptions = loopOptions(
-      ctx,
-      repo,
-      objective.slug,
-      objective.branch,
-      checks,
-      [],
-    );
     goesOn();
     let lock: Ownership;
     try {
@@ -5213,13 +5276,17 @@ export class LoopExecutor {
     }
     let adHoc: Phase | undefined;
     /** What a build rests on, and its approval was given for (`planObjective`), as of `at`. */
-    const approvalIdentity = (at: ObjectiveRecords, tip: string) =>
+    const approvalIdentity = (
+      at: ObjectiveRecords,
+      tip: string,
+      project = readChecks(repo.root),
+    ) =>
       digest({
         tip,
         plan: at.plan,
         objective: at.objective,
         decisions: at.decisions,
-        checks: readChecks(repo.root),
+        checks: project,
       });
     const headNow = async () =>
       (await pi.exec("git", ["rev-parse", "HEAD"], { cwd })).stdout.trim();
@@ -5255,7 +5322,8 @@ export class LoopExecutor {
         throw new Error(
           "Checks changed while starting. Review the current checks and retry.",
         );
-      const identity = approvalIdentity(records, tip);
+      // Of the checks that were compared, not of what the file has by now.
+      const identity = approvalIdentity(records, tip, currentChecks);
       if (options.approval) {
         const history = journalEvents(repo, key);
         if (
@@ -5289,17 +5357,27 @@ export class LoopExecutor {
         // Read whole: an attempt of another version or shape is refused by
         // name, never compared.
         const prior = readAttempt(directory, endedManifestSchema);
+        const asked = inForce(retry.id);
+        // The checks an attempt would freeze now, which hold no row.
+        const runOptions = loopOptions(
+          ctx,
+          repo,
+          objective.slug,
+          objective.branch,
+          asked,
+          [],
+        );
         const expected = objectiveSpec(
           records.objective,
           [],
           records.plan,
-          checks,
+          asked,
         );
         const directions = objectiveSpec(
           records.objective,
           records.decisions,
           records.plan,
-          checks,
+          asked,
         ).direction;
         const { direction, items, ...scope } = old.spec as Spec;
         const { direction: instructions, items: left, ...current } = expected;
@@ -5310,7 +5388,7 @@ export class LoopExecutor {
         if (
           digest(items.filter((i) => !built.has(i.id))) !== digest(left) ||
           digest(old.item) !==
-            digest(phaseItem(retry, checks, records.objective.design)) ||
+            digest(phaseItem(retry, asked, records.objective.design)) ||
           digest(scope) !== digest(current) ||
           digest(direction.slice(0, instructions.length)) !==
             digest(instructions) ||
@@ -5342,7 +5420,7 @@ export class LoopExecutor {
               repo,
               key,
               tip,
-              finalContract(records, checks, readChecks(repo.root)),
+              finalContract(records, inForce(), readChecks(repo.root)),
               records.report,
             )
           : undefined;
@@ -5442,12 +5520,13 @@ export class LoopExecutor {
      */
     const optionsInTime = async (
       rows: readonly Stage[],
+      phase?: string,
     ): Promise<RunOptions | undefined> => {
       const since = new Date().toISOString();
       let doubtful = 0;
       for (let waits = 0; ; waits++)
         try {
-          const fresh = await freshOptions(rows);
+          const fresh = await freshOptions(rows, phase);
           return stops() ? undefined : fresh;
         } catch (error) {
           if (stops()) return undefined;
@@ -5586,7 +5665,11 @@ export class LoopExecutor {
             approvalIdentity(latest, tip) !== options.approval
           )
             return { stop: APPROVAL_CHANGED };
-          const contract = finalContract(latest, checks, readChecks(repo.root));
+          const contract = finalContract(
+            latest,
+            inForce(),
+            readChecks(repo.root),
+          );
           const directory = finalAttempt(
             repo,
             key,
@@ -5727,6 +5810,7 @@ export class LoopExecutor {
           )
             journal(repo, key, "check-output", { commit: tip, ...output });
         }
+        const ran = finalCommands(manifest.options, plan, notRun);
         const failure = verifyFailure(
           results,
           assessment,
@@ -5742,6 +5826,13 @@ export class LoopExecutor {
               d.state === "decided" && !settlesNothing(d) ? [d.id] : [],
             ),
             project: frozen.map((c) => c.id),
+            outdates: (phase, ids) =>
+              mayOutdate(
+                plan,
+                phase,
+                ran.filter((c) => ids.includes(c.id)),
+                frozen,
+              ),
           },
         );
         const why = failureLine(failure);
@@ -5797,6 +5888,14 @@ export class LoopExecutor {
           directory,
           notRun,
           intermittent,
+          ran
+            .filter((c) =>
+              failure.excused.some(
+                (e) =>
+                  e.cause === "obsolete" && [e.id, ...e.also].includes(c.id),
+              ),
+            )
+            .map((c) => ({ check: c.id, ran: ranOf(c) })),
         );
         const disputed = disputedItems(failure, plan, frozen);
         const phaseFor = (open: readonly string[]) =>
@@ -5935,6 +6034,7 @@ export class LoopExecutor {
       let ending: Ended = { says: "Stopped by an error", level: "error" };
       /** Whether the chat took the build's last notice. */
       let noticed = false;
+      let outdated: string | undefined;
       try {
         for (;;) {
           ({ records, state } = await readAtTip(
@@ -6002,7 +6102,7 @@ export class LoopExecutor {
           let fresh: RunOptions | undefined;
           if (!saved) {
             try {
-              fresh = await optionsInTime(PHASE_ROWS);
+              fresh = await optionsInTime(PHASE_ROWS, phase.id);
             } catch (error) {
               reason = `${phase.id} did not start: ${errorMessage(error)}`;
               level = "error";
@@ -6113,7 +6213,7 @@ export class LoopExecutor {
                   ),
                   fresh as RunOptions,
                   head,
-                  phaseContract(records, now, checks),
+                  phaseContract(records, now, inForce(now.id)),
                 );
                 if (now.state === "pending")
                   updatePhase(repo, key, phase.id, {
@@ -6269,6 +6369,13 @@ export class LoopExecutor {
             }
             if (read?.wanted)
               reason = `${reason}. ${WANTED}: /obj start does that`;
+            const project = readChecks(repo.root);
+            outdated =
+              project.state === "valid"
+                ? outdatedLine(
+                    retiredOf(project.file.checks.map(toCommand), read?.plan),
+                  )
+                : undefined;
             const end: BuildEnd = {
               cause:
                 stopping === "now"
@@ -6305,6 +6412,7 @@ export class LoopExecutor {
                       done,
                       reason,
                       report: path.join(objectiveDir(repo, key), "report.md"),
+                      outdated,
                     });
                 // Its row says how it ended and what is wrong, and the rest
                 // once it is opened. How much was decided is in the rows of
@@ -6349,6 +6457,8 @@ export class LoopExecutor {
           status(undefined);
         }
       }
+      // The model is told of the project's list too: in the chat only the opened row has it.
+      if (outdated) reason = `${reason}. ${outdated}`;
       const outcome = { reason, done, level, ended: ending, noticed };
       try {
         this.deps.onEnd?.(ctx, repo, key, outcome);

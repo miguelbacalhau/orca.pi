@@ -44,6 +44,246 @@ const open = decision({
   why: undefined,
 });
 
+describe("a phase that retires checks", () => {
+  const make = (id: string, target: string) => ({
+    id,
+    command: "make",
+    args: [target],
+    timeout: 1000,
+  });
+  /** A check as the project has it, which is the very same command. */
+  const project = (id: string, target: string) => ({
+    ...make(id, target),
+    command: "bash",
+    args: ["-c", `make ${target}`],
+  });
+  const p1 = phase(1, { acceptance: [make("A1", "art")] });
+  const ending = (check: string) => ({
+    check,
+    why: "The art goes",
+    ran: ["make", "art"],
+  });
+  const said = (
+    retires: string[],
+    over: Partial<PlanContext> & { plan?: Partial<PlanDraft> } = {},
+    more: Partial<Phase> = {},
+  ) => {
+    const { plan, ...rest } = over;
+    const ends = retires.map(ending);
+    return refusals(
+      { ...draft([p1, phase(2, { retires: ends, ...more })]), ...plan },
+      context(rest),
+    ).map((r) => `${r.rule}: ${r.message}`);
+  };
+
+  it("names those of earlier phases and of the project", () => {
+    expect(said(["A1"])).toEqual([]);
+    const checks = [project("art", "art")];
+    expect(said(["A1", "art"], { checks })).toEqual([]);
+    // It is noted as the command has it, however the planner wrote its line.
+    const retires = ["A1", "art"].map((check) => ({
+      ...ending(check),
+      ...(check === "art" ? { ran: ["make art"] } : {}),
+    }));
+    const verdict = validatePlan(
+      draft([p1, phase(2, { retires })]),
+      context({ checks }),
+    );
+    expect(
+      verdict.ok && verdict.plan.phases[1].retires?.map((r) => r.ran),
+    ).toEqual([
+      ["make", "art"],
+      ["bash", "-c", "make art"],
+    ]);
+    expect(said(["A1", "A1"])).toEqual([
+      "duplicate: P2 lists retired check A1 twice",
+    ]);
+  });
+  it("names none that nobody has, that is its own or a later phase's", () => {
+    const why = "which no phase before it and no check of the project has";
+    expect(said(["gone"])).toEqual([`retired-check: P2 retires gone, ${why}`]);
+    expect(said(["A2"])).toEqual([`retired-check: P2 retires A2, ${why}`]);
+    const early = [ending("A2")];
+    expect(
+      refusals(draft([phase(1, { retires: early }), phase(2)])).map(
+        (r) => r.message,
+      ),
+    ).toEqual([`P1 retires A2, ${why}`]);
+  });
+  it("names every id of a command, and nothing that is asked for as it ends", () => {
+    expect(said(["A1"], { checks: [project("art", "art")] })).toEqual([
+      "retired-check: P2 retires A1, and art runs the very same command: name every id of it",
+    ]);
+    expect(
+      said(["A1"], { plan: { finalAcceptance: [make("all", "art")] } }),
+    ).toEqual([
+      "retired-check: P2 retires A1, and all of the final acceptance still runs it",
+    ]);
+    expect(said(["A1"], {}, { acceptance: [make("A2", "art")] })).toEqual([
+      "retired-check: P2 retires A1, and A2 of the same phase still runs it",
+    ]);
+  });
+  it("leaves a dropped phase's command out of it, and has a copy named wherever it stands", () => {
+    const retires = [ending("A1")];
+    const gone = phase(3, {
+      state: "done",
+      commit: SHA,
+      acceptance: [make("types", "art")],
+    });
+    const before = [p1, phase(2), gone].map((p) => ({
+      ...p,
+      state: "done" as const,
+      commit: SHA,
+    }));
+    const of = (now: Phase[], had: Phase[]) =>
+      refusals(
+        draft(now),
+        context({
+          previous: installed(had),
+          decisions: [decision({ id: "D1" })],
+        }),
+      ).map((r) => r.message);
+    const dropped = [...before.slice(0, 2), { ...before[2], dropped: "D1" }];
+    expect(of([...dropped, phase(4, { retires })], dropped)).toEqual([]);
+    const copy = (more: Partial<Phase>) =>
+      phase(3, {
+        source: "verify",
+        acceptance: [make("P3-A1", "art")],
+        ...more,
+      });
+    const [a, b] = before;
+    const done = copy({ state: "done", commit: SHA });
+    expect(of([a, b, phase(4, { retires }), done], [a, b, done])).toEqual([
+      "P4 retires A1, and P3-A1 runs the very same command: name every id of it",
+    ]);
+    expect(
+      of([a, b, phase(4, { retires }), copy({})], [a, b, copy({})]),
+    ).toEqual(["P3 asks for P3-A1, which P4 ended: leave it out"]);
+  });
+  it("names no command that an earlier phase ended already, whatever has its id by now", () => {
+    const ended = (id: string) => [
+      { check: id, why: "The art goes", ran: ["make", "art"] },
+    ];
+    const built = [
+      phase(1, { acceptance: [make("types", "art")] }),
+      phase(2, { retires: ended("types") }),
+      phase(3, { acceptance: [make("restored", "art")] }),
+    ].map((p) => ({ ...p, state: "done" as const, commit: SHA }));
+    const retires = [ending("restored")];
+    expect(
+      refusals(
+        draft([...built, phase(4, { retires })]),
+        context({
+          previous: installed(built),
+          checks: [project("types", "types")],
+        }),
+      ),
+    ).toEqual([]);
+  });
+  it("ends the command that it names and no other that has the id, wherever it was copied from", () => {
+    const ending = (...ran: string[]) =>
+      phase(2, { retires: [{ check: "types", why: "The art goes", ran }] });
+    const p1 = phase(1);
+    const of = (two: Phase, ...targets: string[]) =>
+      refusals(
+        draft([p1, two]),
+        context({ checks: targets.map((target) => project("types", target)) }),
+      ).map((r) => r.message);
+    const art = ending("bash", "-c", "make art");
+    // By its line too, whatever is in it, and what is noted holds when it is
+    // looked at again to be installed.
+    const line = 'x=1 && test "$x" = 1';
+    const checks = [{ ...project("types", ""), args: ["-c", line] }];
+    const noted = validatePlan(draft([p1, ending(line)]), context({ checks }));
+    expect(noted.ok && noted.plan.phases[1].retires?.[0].ran).toEqual([
+      "bash",
+      "-c",
+      line,
+    ]);
+    expect(noted.ok && refusals(noted.plan, context({ checks }))).toEqual([]);
+    expect(of(art, "art")).toEqual([]);
+    expect(of(art, "types")).toEqual([
+      'P2 retires types, which runs ["bash","-c","make types"] and not ["bash","-c","make art"], the `ran` of that entry: name it only where what it runs now is what ends, and leave it out otherwise',
+    ]);
+    // The very same command, and no other that only reads alike.
+    const runs = (command: string, args: string[], ...ran: string[]) =>
+      refusals(
+        draft([
+          phase(1, { acceptance: [{ ...make("types", ""), command, args }] }),
+          ending(...ran),
+        ]),
+      ).length;
+    expect(runs("./check", [], "./check")).toBe(0);
+    expect(runs("cc", ["-c", "a.c"], "cc", "-c", "a.c")).toBe(0);
+    expect(runs("./check a", [], "./check a")).toBe(0);
+    expect(runs("./check", ["a"], "./check a")).toBe(1);
+    expect(runs("bash", ["-c", "./check a"], "./check a")).toBe(1);
+    expect(runs("cc", ["-c", "a.c"], "c++", "-c", "a.c")).toBe(1);
+    expect(runs("./check", [], "node", "-c", "./check")).toBe(1);
+    expect(runs("./check", ["a b"], "./check", "a", "b")).toBe(1);
+    // Where two have the id, it is the one that it names, in either order.
+    for (const both of [
+      ["art", "types"],
+      ["types", "art"],
+    ]) {
+      expect(of(art, ...both)).toEqual([]);
+      expect(of(ending("make", "docs"), ...both)).toHaveLength(1);
+    }
+  });
+  it("has work that brings a command back ask for it under another id", () => {
+    const retires = [ending("A1")];
+    const back = (id: string) =>
+      refusals(
+        draft([
+          p1,
+          phase(2, { retires }),
+          phase(3, { acceptance: [make(id, "art")] }),
+        ]),
+      ).map((r) => r.message);
+    expect(back("A3")).toEqual([]);
+    expect(back("A1")).toContain(
+      "P3 asks for A1, which P2 ended: leave it out, or give it another id where that is there again",
+    );
+  });
+  it("is brought back by no later plan's end", () => {
+    const ended = phase(2, {
+      state: "done",
+      commit: SHA,
+      retires: [{ check: "A1", why: "The art goes", ran: ["make", "art"] }],
+    });
+    // Also where the phases are in another order by then.
+    const built = { ...p1, state: "done" as const, commit: SHA };
+    const plan = draft([ended, built]);
+    const previous = installed([built, ended]);
+    expect(
+      refusals(
+        { ...plan, finalAcceptance: [make("all", "art")] },
+        context({ previous }),
+      ).map((r) => r.message),
+    ).toEqual(["P2 retires A1, and all of the final acceptance still runs it"]);
+  });
+  it("holds as it was planned, whatever checks the project has by now", () => {
+    const ended = phase(2, {
+      state: "done",
+      commit: SHA,
+      retires: [
+        { check: "art", why: "The art goes", ran: ["bash", "-c", "make art"] },
+      ],
+    });
+    const plan = draft([p1, ended]);
+    expect(
+      refusals(plan, context({ previous: installed([p1, ended]) })),
+    ).toEqual([]);
+    // Another check under that id is asked for as any.
+    const checks = [project("art", "drawings")];
+    const over = { finalAcceptance: [make("final", "drawings")] };
+    const previous = installed([p1, ended]);
+    expect(
+      refusals({ ...plan, ...over }, context({ previous, checks })),
+    ).toEqual([]);
+  });
+});
+
 describe("a ruling on a failed final acceptance", () => {
   const source = "final acceptance after P2";
   const ruled = decision({

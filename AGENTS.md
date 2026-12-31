@@ -168,6 +168,16 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   that one's work stays, and a refusal would leave no way to plan on it. `intentDigest` has the dropped ids, so a plan that
   drops one makes the final acceptance pending. Nothing reads the decision again once the plan is
   installed: reopened or changed, it brings no phase back, and the work comes back as a new phase.
+- A phase of a plan may retire checks (`retires`): ids of earlier phases' commands and of the repository's
+  checks, each with why. Only the planner writes any and the plan's row says it: a phase that a build adds by
+  itself (an ad hoc or a fix phase) comes without. It holds once the phase is done, for the id and what it
+  ran together (`isEnded`), since a plan or `checks.json` may have another check under the id by then. So
+  the planner names the command too (`ran`): `validatePlan` refuses an entry whose id runs another, wherever
+  it was copied from, and has every id of the very same command named. `countedAcceptance` leaves out the plan's commands, and the
+  loop's `inForce` the repository's, once, as an attempt's options and contract are made: a phase
+  that retires one of the gate runs without it already, and there may be none left. A fix phase also runs
+  without what the acceptance that it repairs found obsolete. Hand no attempt the list as the file has it.
+  A build never writes that file: its end says that the list is out of date (`outdatedLine`).
 - No legacy shapes. Bump `VERSION` in `contracts.ts` for an incompatible record (and
   `GENERATION` in `loop.ts` for an attempt): one of another version is refused by name and
   never migrated or read leniently. Remove a dead field or name; do not keep a shim. An event
@@ -805,9 +815,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   nobody judged is in `unjudged`, never among the gaps: it fails the acceptance, and no fix phase
   is for it. One may still cite it as what the repaired phase was built to, which asks for no
   repair. A red check that says nothing of the delivery is in `excused` (the machine's, or an
-  acceptance command that a decision made obsolete): open, and in no fix phase (`beyondCommits`).
+  acceptance command that a decision, or any check that a done phase of the plan, made obsolete): open, and
+  in no fix phase (`beyondCommits`).
   `verifyFailure` takes the verifier's word for it only where what Orca knows allows it: never
-  "obsolete" of a run that a repository's check shares, nor by a decision that is not decided.
+  "obsolete" by a decision of a run that a repository's check shares, nor by one that is not decided, and
+  by a phase only as `mayOutdate` says. A later acceptance does not run such a red check a second time
+  (`obsolete` of `final-assessment`).
   `noted` holds nothing back and is only told (`notes` in the report): a fault that is
   `messageOnly`, with the linter that is red for it alone, and a conflict whose ids are all the
   build's own decisions (`own` in the contract). `final` in the report is of the last acceptance that failed or passed, at its
@@ -895,7 +908,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   phase said (`builderReports`: the `summary` of every turn completed under `plans/` of the
   last of the phase's attempts that has any, the phases by when their last turn ended), read once
   per attempt and journaled (`builder-reports`), so a resume
-  hands it the same. Its step is `INSPECTION`, `final/verdict`, and no name that an older Orca's
+  hands it the same. Its step is `INSPECTION`, `final/judgement`, and no name that an older Orca's
   had: an attempt with one of those goes on, and is left behind only once that verifier had
   answered (`finalAttempt`), with whatever was decided on what it found. Change what the step is handed,
   or `verificationSchema`, only with a new step name or a generation. The step completes only
@@ -904,7 +917,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   left otherwise (`InspectorChanged`) is put back once per attempt (`restoreChecked`): all of
   it goes to a ref first (`saveWork`), `inspection-restored` says so, and only then are files
   moved (`moveWork`) and the chat and the report told (`tellRestored`, again as an attempt goes on
-  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/verdict/again`, with
+  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/judgement/again`, with
   its own attempts. `step` in that event says whose inspector it was, so a resume replays the
   other step under the name it had. Never when the branch or its tip moved, or what is there is more than plain
   work in files since the inspection began (`plainWork` before anything is saved, `keptWhole`
@@ -914,7 +927,7 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   and could not read it again, is no verdict, whatever its `met` says, and what else it says of that
   entry does not count (`withoutUnread`): only the answer's own field says so, never its prose nor
   the harness's word that it compacted. What `coverage` lacks (`leftOut`) is asked for once, in
-  a step of its own (`final/verdict/rest`, by the same way, `inspected`, and so under every rule
+  a step of its own (`final/judgement/rest`, by the same way, `inspected`, and so under every rule
   here), with the same request and the ids in `judge`. `withRest` takes from that answer only what
   is about those. Ask no third time. After a fix phase that changed nothing (`already-satisfied`)
   the next attempt on that tip is a second look (`secondLook`, `again` in its contract): it takes
