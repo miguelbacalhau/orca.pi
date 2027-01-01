@@ -26,6 +26,18 @@ describe("the spec stands alone", () => {
       expect(flat(agent.systemPrompt), agent.name).toContain(specAlone);
   });
 
+  it("has the implementer leave an acceptance command that is refused to Orca", () => {
+    const prompt = flat(implementAgent.systemPrompt);
+    for (const said of [
+      "The controller runs the phase's acceptance commands itself",
+      "alone and as it is shown, never copied into a longer command",
+      "Leave one that was refused to the controller.",
+      "no reason to stop, to ask or to return a blocker",
+      "Leave it one that uses `ORCA_OUTPUT_DIR` as well",
+    ])
+      expect(prompt).toContain(said);
+  });
+
   it("lets only the implementer write a result to an issue", () => {
     const allowed = "You may still write a result to an issue";
     expect(flat(implementAgent.systemPrompt)).toContain(allowed);

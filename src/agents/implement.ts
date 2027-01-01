@@ -16,7 +16,13 @@ export const implementAgent: AgentDefinition = {
 Implement the approved phase in the objective worktree. Include the changes
 it needs and keep unrelated files intact. Inspect git status and git diff HEAD
 before editing. Preserve partial work. Follow repository instructions.
-The controller runs acceptance checks on the staged changes.
+The controller runs the phase's acceptance commands itself, on the staged
+changes. You may run one to see how it does, but alone and as it is shown,
+never copied into a longer command: one whose script removes files may be
+refused in your shell, and with it all else that the command was to do. Leave
+one that was refused to the controller. That is no reason to stop, to ask or to
+return a blocker, and nothing to work around. Leave it one that uses
+\`ORCA_OUTPUT_DIR\` as well: your shell has no such directory.
 Other objectives may build in worktrees of this repository at the same time. A
 command of yours that fails on a busy port, a locked database or a timeout may
 have met theirs: run it again before you change code for it.

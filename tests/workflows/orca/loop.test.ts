@@ -1920,9 +1920,7 @@ describe("what a final acceptance found", () => {
     );
     expect(goal).toContain(`R1 unmet: ${why}`);
     expect(goal).not.toContain("yyy");
-    expect(
-      goal.endsWith("What the checks wrote is left out here: run them."),
-    ).toBe(true);
+    expect(goal.endsWith("What the checks wrote is left out here.")).toBe(true);
   });
   it("counts the fix phases since the user started the build, and what those it built were for", () => {
     const start = { type: "executor-started", data: {} };

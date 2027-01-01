@@ -3655,7 +3655,7 @@ export function fixPhase(
       ? found
       : room > 0
         ? `${found} ${clip(output, room)}`
-        : `${found} What the checks wrote is left out here: run them.`,
+        : `${found} What the checks wrote is left out here.`,
     acceptance: sharedRuns(chosen).map(({ command }) => ({
       ...command,
       id: copyId(id, command.id),
