@@ -3,7 +3,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
-import type { Exec } from "../../core/execution/api.ts";
+import {
+  acquireOwnership,
+  type Exec,
+  OwnershipUnavailable,
+} from "../../core/execution/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
   type SetupStatus,
@@ -13,7 +17,7 @@ import {
 } from "../../core/provision/api.ts";
 import { checksFile } from "./checks.ts";
 import { repoCheckSchema } from "./contracts.ts";
-import { storageOf, writeJson } from "./store.ts";
+import { type Repository, storageOf, writeJson } from "./store.ts";
 
 /**
  * What Orca itself put in the place of `.orca/setup` and `.orca/checks.json`:
@@ -86,6 +90,24 @@ export const installedFile = (root: string, which: InstalledFile): string =>
 const recordFile = (root: string, which: InstalledFile): string =>
   path.join(storageOf(root), "doctor", `installed-${which}.json`);
 
+/**
+ * Owns the setup of `repo`, as whatever works it out or writes one of the two
+ * files does. Throws with `refusal` while another does.
+ */
+export function ownSetup(
+  repo: Repository,
+  refusal: string,
+): ReturnType<typeof acquireOwnership> {
+  const directory = path.join(repo.storage, "doctor");
+  fs.mkdirSync(directory, { recursive: true });
+  try {
+    return acquireOwnership(path.join(directory, "owner"));
+  } catch (error) {
+    if (!(error instanceof OwnershipUnavailable)) throw error;
+    throw new Error(refusal);
+  }
+}
+
 /** The record of `which`; undefined when there is none that this Orca reads. Never throws. */
 export function readInstalled(
   root: string,
@@ -107,14 +129,14 @@ export function readInstalled(
  * `placing` right before that, with nothing between the two but the last look
  * at what is replaced: the record from before goes then, so that whatever
  * cuts this off leaves a file of which nothing is known, and none that reads
- * as edited by hand. Where nothing was put in place it throws, and the record
+ * as edited by hand. Without one from `record` it stays so. Where nothing was put in place it throws, and the record
  * is as it was. Once `put` has called `placed` the file is installed, whatever
  * fails after that, and also when no record can be written.
  */
 export async function recordInstalled(
   root: string,
   which: InstalledFile,
-  record: (text: string) => Installed,
+  record: (text: string) => Installed | undefined,
   put: (
     placing: (text: string) => void,
     placed: () => void,
@@ -148,7 +170,8 @@ export async function recordInstalled(
       throw error;
     }
   }
-  if (placed !== undefined) write(record(placed));
+  const after = placed === undefined ? undefined : record(placed);
+  if (after) write(after);
 }
 
 /** `setupStatus` of `root`, which knows by the record whether the script was edited since it was tested. */

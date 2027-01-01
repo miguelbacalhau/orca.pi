@@ -9454,7 +9454,7 @@ describe("LoopExecutor", () => {
     );
     expect(lastWords(s)[0]).toMatch(/^Finished · /);
     expect(lastWords(s).join("\n")).toContain(
-      "Once the work is on the main branch, /health setup makes the list again",
+      "Once the work is on the main branch, /obj archive takes them off the list",
     );
     // Until then each ran: the phase that ends one is the first without it.
     const checks = loadReport(s.repo, s.key).phases.map((p) =>

@@ -56,6 +56,7 @@ import { canonicalModel, stages } from "./contracts.ts";
 import type { DoctorRequest } from "./doctor.ts";
 import type { DOCTOR_MARKS } from "./doctor-fix.ts";
 import { movedSays } from "./documents.ts";
+import { refreshHealth } from "./health.ts";
 import {
   type ActiveLoop,
   type BuildRequest,
@@ -81,6 +82,8 @@ import {
   namedArchive,
   reattachWorktree,
   restoreArchived,
+  retiredSays,
+  unfoundSays,
 } from "./objective-archive.ts";
 import { newObjective } from "./objective-checkout.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
@@ -563,7 +566,23 @@ export function createObjCommand(
     await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
     const says = archivedSays(inspection, archived);
     objNotice(pi, says, "success");
-    return says;
+    const { checks, unfound } = archived;
+    const more: string[] = [];
+    if (checks) {
+      void refreshHealth();
+      more.push(retiredSays(objective, checks));
+      objNotice(pi, more[0], "kept" in checks ? "warning" : "info", undefined, {
+        closed: retiredSays(objective, checks, 3).split("\n", 1)[0],
+      });
+    }
+    if (unfound) {
+      const stay = unfoundSays(objective, unfound);
+      more.push(stay);
+      objNotice(pi, stay, "info", undefined, {
+        closed: unfoundSays(objective, unfound, 3),
+      });
+    }
+    return [says, ...more].join("\n");
   };
 
   /** `/obj archive` on the loaded objective or the one named. */

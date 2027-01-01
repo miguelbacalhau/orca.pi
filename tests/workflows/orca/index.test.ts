@@ -68,6 +68,7 @@ import {
 } from "../../../src/workflows/orca/objective-view.ts";
 import * as planValidation from "../../../src/workflows/orca/plan-validation.ts";
 import { refusals } from "../../../src/workflows/orca/refusals.ts";
+import * as retiredChecks from "../../../src/workflows/orca/retired-checks.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
   clearSelection,
@@ -5434,6 +5435,48 @@ describe("Orca objectives", () => {
         "error",
       );
     } finally {
+      await h.stop();
+    }
+  });
+  it("says in a row of its own which checks went from the repository's list with an archive, or did not", async () => {
+    const h = await harness(discussion);
+    const retire = vi.spyOn(retiredChecks, "retireChecks");
+    const listed = vi
+      .spyOn(retiredChecks, "stillListed")
+      .mockReturnValue({ ids: [] });
+    try {
+      await h.begin("--base main Park this");
+      const ids = ["lint", "types", "units", "docs"];
+      retire.mockResolvedValueOnce({ ids, copy: "/kept/checks.json" });
+      await h.obj("archive");
+      const took = (named: string) =>
+        `Took ${named} off the repository's list of checks: the plan of Park this ended them, and its work is in the trunk`;
+      expect(h.appendEntry).toHaveBeenLastCalledWith("obj:notice", {
+        level: "info",
+        text: `${took("lint, types, units, docs")}\nThe list from before is kept in /kept/checks.json`,
+        closed: took("lint, types, units and 1 more"),
+      });
+      await h.begin("--base main Park that");
+      retire.mockResolvedValueOnce({ ids: ["lint"], kept: "it is a link" });
+      await h.obj("archive");
+      const text =
+        "The plan of Park that ended lint, but the repository's list of checks was left as it is: it is a link. /health setup makes the list again";
+      expect(h.appendEntry).toHaveBeenLastCalledWith("obj:notice", {
+        ...{ level: "warning", text, closed: text },
+      });
+      await h.begin("--base main Park all");
+      listed.mockReturnValueOnce({ ids });
+      await h.obj("archive");
+      const stay = (named: string) =>
+        `${named} stay on the repository's list of checks: the plan of Park all ended them, but that work was not found in the trunk. If it landed, as by a squash, /health setup makes the list again`;
+      expect(h.appendEntry).toHaveBeenLastCalledWith("obj:notice", {
+        level: "info",
+        text: stay("lint, types, units, docs"),
+        closed: stay("lint, types, units and 1 more"),
+      });
+    } finally {
+      retire.mockRestore();
+      listed.mockRestore();
       await h.stop();
     }
   });

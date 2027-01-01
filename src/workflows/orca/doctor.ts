@@ -12,7 +12,6 @@ import {
   acquireOwnership,
   type Exec,
   ExecutionScope,
-  OwnershipUnavailable,
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
@@ -122,6 +121,7 @@ import {
   installedFile,
   installedSetup,
   keepReplaced,
+  ownSetup,
   pruneReplaced,
   recordInstalled,
   setupRecord,
@@ -129,7 +129,7 @@ import {
 } from "./installed.ts";
 import type { Objective } from "./objective.ts";
 import { asQuestion } from "./objective-questions.ts";
-import { refusal, refusals } from "./refusals.ts";
+import { refusal, refusals, SETUP_HELD } from "./refusals.ts";
 import type { StageRunner } from "./stage-runner.ts";
 import { atomicText, type Repository, repository } from "./store.ts";
 
@@ -1603,17 +1603,10 @@ export async function answerDoctor(
     throw new Error(
       "Nothing installed: this proposal has no checks, only a setup script.",
     );
-  const directory = path.join(repo.storage, "doctor");
-  fs.mkdirSync(directory, { recursive: true });
-  let owner: ReturnType<typeof acquireOwnership>;
-  try {
-    owner = acquireOwnership(path.join(directory, "owner"));
-  } catch (error) {
-    if (!(error instanceof OwnershipUnavailable)) throw error;
-    throw new Error(
-      "Nothing installed: the setup of this repository is being worked out right now. Reply again once it is over.",
-    );
-  }
+  const owner = ownSetup(
+    repo,
+    `Nothing installed: ${SETUP_HELD}. Reply again once it is over.`,
+  );
   const wrote: InstalledFile[] = [];
   /** What is replaced, where it is kept. */
   const copies = new Map<InstalledFile, string>();

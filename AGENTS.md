@@ -177,7 +177,10 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   loop's `inForce` the repository's, once, as an attempt's options and contract are made: a phase
   that retires one of the gate runs without it already, and there may be none left. A fix phase also runs
   without what the acceptance that it repairs found obsolete. Hand no attempt the list as the file has it.
-  A build never writes that file: its end says that the list is out of date (`outdatedLine`).
+  A build never writes that file: its end says that the list is out of date (`outdatedLine`), and an
+  archive takes them off it (`retireChecks`), whatever its outcome, each where the commit of the phase that
+  ended it is in the trunk (`inTrunk`: by its id or, since a rebase gives another, by author, author date and
+  subject). Never ask that of the branch: one put back on the trunk has the trunk's tip and none of the work.
 - No legacy shapes. Bump `VERSION` in `contracts.ts` for an incompatible record (and
   `GENERATION` in `loop.ts` for an attempt): one of another version is refused by name and
   never migrated or read leniently. Remove a dead field or name; do not keep a shim. An event
@@ -1145,6 +1148,12 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   so a crash between the two leaves an unknown one. An install copies all that it replaces with
   another text before the first file is replaced (`keepReplaced`), and replaces nothing when that
   fails.
+- `retireChecks` (`retired-checks.ts`) is the one writer of `.orca/checks.json` beside the doctor. It only takes
+  entries off, as `isEnded` says, and under the doctor's rules: the owner lock (`ownSetup`), the copy
+  (`keepReplaced`), the last look and `recordInstalled`. It leaves the provenance as it is, so that drift
+  still shows, and takes the same ids out of the whole record, so that the removal is no edit of the
+  user's and theirs still are. With the setup held it asks once more whether the trunk is where the work was
+  found (`assertEnded`): a list made since may be of another. It never throws: an archive is done by then.
 - What a proposal would undo of the user's edits is worked out by `undoneBy` (`doctor-edits.ts`,
   pure), from the files and never from what the agent says of it, and is the first thing in the
   document (`undoneSays`). It refuses nothing. The agent has the edits as `handEdits`.

@@ -1,7 +1,21 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Exec } from "../../../src/core/execution/api.ts";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import {
+  checksFile,
+  checksOf,
+  checksStatus,
+  installChecks,
+  readChecks,
+} from "../../../src/workflows/orca/checks.ts";
+import { readHandEdits } from "../../../src/workflows/orca/doctor-edits.ts";
+import * as installedFiles from "../../../src/workflows/orca/installed.ts";
+import {
+  ownSetup,
+  recordInstalled,
+} from "../../../src/workflows/orca/installed.ts";
 import {
   archivedObjectives,
   archivedSays,
@@ -10,6 +24,8 @@ import {
   namedArchive,
   reattachWorktree,
   restoreArchived,
+  retiredSays,
+  unfoundSays,
 } from "../../../src/workflows/orca/objective-archive.ts";
 import {
   createObjectiveWorktree,
@@ -20,6 +36,7 @@ import {
   installPlan,
   journalEvents,
   loadObjective,
+  loadPlan,
   loadRecords,
   objectiveDir,
   planningLock,
@@ -27,6 +44,7 @@ import {
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
+import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
 import { draft, phase } from "./objective-fixture.ts";
@@ -46,10 +64,13 @@ async function setup(idea = "Ship it") {
   return { ...f, objective, key: objective.key };
 }
 /** A one-phase plan, its phase built (done) on the objective branch. */
-function built(f: Awaited<ReturnType<typeof setup>>): string {
+function built(
+  f: Awaited<ReturnType<typeof setup>>,
+  over: Parameters<typeof phase>[1] = {},
+): string {
   updateObjective(f.repo, f.key, { requirements: [{ id: "R1", text: "a" }] });
   saveProposal(f.repo, f.key, {
-    ...draft([phase(1)]),
+    ...draft([phase(1, over)]),
     constraints: [],
     direction: [],
   });
@@ -549,6 +570,344 @@ describe("archiving an objective", () => {
     expect(git(f.bare.main, "show", "refs/orca/archive/ship-it:late.txt")).toBe(
       "late",
     );
+  });
+
+  describe("whose plan ended checks of the repository", () => {
+    const check = (id: string, run = `make ${id}`) => ({
+      ...{ id, run, timeout: 60, gate: "phase" as const },
+    });
+    const ids = (f: { repo: Repository }) =>
+      checksOf(readChecks(f.repo.root)).map(({ id }) => id);
+    /** P1 ended `old` and `gone`, and the branch is in the trunk unless `merged` is false. */
+    const landed = async (
+      installed = [check("lint"), check("old"), check("gone")],
+      merged = true,
+      /** A second phase ends `gone`, by a commit of its own. */
+      apart = false,
+    ) => {
+      const f = await setup();
+      const sources = ["Makefile"];
+      await recordInstalled(
+        f.repo.root,
+        "checks",
+        (text) => ({ stamped: text, proposed: text }),
+        (before, placed) =>
+          installChecks(exec, f.repo.root, installed, {
+            ...{ sources, before, placed },
+          }),
+      );
+      const ends = (id: string) => ({
+        ...{ check: id, why: "It goes", ran: ["bash", "-c", `make ${id}`] },
+      });
+      built(f, { retires: [ends("old"), ...(apart ? [] : [ends("gone")])] });
+      if (apart) {
+        const commit = commitFile(f.objective.worktree, "b.txt", "b\n");
+        const file = path.join(objectiveDir(f.repo, f.key), "plan.json");
+        const plan = JSON.parse(fs.readFileSync(file, "utf8"));
+        const retires = [ends("gone")];
+        plan.phases.push({ ...plan.phases[0], id: "P2", commit, retires });
+        plan.sequence = 2;
+        plan.designDigests.P2 = {};
+        fs.writeFileSync(file, JSON.stringify(plan));
+      }
+      if (merged) git(f.bare.main, "merge", "--ff-only", "feature/ship-it");
+      return f;
+    };
+    const archive = async (f: Awaited<ReturnType<typeof setup>>) =>
+      archiveObjectiveWorktree(
+        exec,
+        f.repo,
+        await inspectArchive(exec, f.repo, f.key, f.bare.main),
+      );
+    const edits = (f: { repo: Repository }) =>
+      readHandEdits(f.repo.root, null, readChecks(f.repo.root)).checks;
+    const none = { added: [], removed: [], changed: [] };
+
+    it("takes them off its list, which reads as no edit by hand and is as old as it was", async () => {
+      const f = await landed();
+      const file = checksFile(f.repo.root);
+      const before = fs.readFileSync(file, "utf8");
+      const { checks } = await archive(f);
+      if (!checks || "kept" in checks) throw new Error("Nothing went");
+      expect(checks.ids).toEqual(["old", "gone"]);
+      expect(fs.readFileSync(checks.copy, "utf8")).toBe(before);
+      expect(retiredSays(f.objective, checks)).toBe(
+        `Took old, gone off the repository's list of checks: the plan of Ship it ended them, and its work is in the trunk\nThe list from before is kept in ${checks.copy}`,
+      );
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
+        ...JSON.parse(before),
+        checks: [check("lint")],
+      });
+      expect(edits(f)).toEqual(none);
+      expect(await checksStatus(exec, f.repo.root, "main")).toMatchObject({
+        ...{ state: "current", edited: false },
+      });
+      // What they were made from is still noticed when it moves.
+      commitFile(f.bare.main, "Makefile", "lint:\n");
+      expect(await checksStatus(exec, f.repo.root, "main")).toMatchObject({
+        ...{ state: "drifted", changed: ["Makefile"], edited: false },
+      });
+      // Nothing puts them back, and there is nothing more to take.
+      await restoreArchived(exec, f.repo, f.key);
+      expect(ids(f)).toEqual(["lint"]);
+      const again = await archive(f);
+      expect(again).not.toHaveProperty("checks");
+      expect(again).not.toHaveProperty("unfound");
+    });
+    it("goes by what is in the trunk, not by whether it landed", async () => {
+      const f = await landed();
+      fs.writeFileSync(path.join(f.objective.worktree, "late.txt"), "late\n");
+      const { archive: kept } = await archive(f);
+      expect(kept.outcome).toBe("set-aside");
+      expect(ids(f)).toEqual(["lint"]);
+
+      const other = await landed(undefined, false);
+      const none = await archive(other);
+      expect(none).not.toHaveProperty("checks");
+      expect(none.unfound).toEqual(["old", "gone"]);
+      expect(ids(other)).toEqual(["lint", "old", "gone"]);
+    });
+    it("leaves alone what runs something else by now, and every edit of the user's", async () => {
+      const f = await landed();
+      const file = checksFile(f.repo.root);
+      const list = JSON.parse(fs.readFileSync(file, "utf8"));
+      const [lint, old, gone] = list.checks;
+      const mine = check("mine");
+      const theirs = [lint, { ...old, run: "make other" }, gone, mine];
+      fs.writeFileSync(file, JSON.stringify({ ...list, checks: theirs }));
+      const { checks } = await archive(f);
+      expect(checks?.ids).toEqual(["gone"]);
+      expect(ids(f)).toEqual(["lint", "old", "mine"]);
+      expect(edits(f)).toEqual({
+        ...none,
+        added: [mine],
+        changed: [{ from: old, to: { ...old, run: "make other" } }],
+      });
+      expect(await checksStatus(exec, f.repo.root, "main")).toMatchObject({
+        edited: true,
+      });
+    });
+    it("still knows nothing of a list that Orca has no record of", async () => {
+      const f = await landed();
+      const record = path.join(f.repo.storage, "doctor/installed-checks.json");
+      // One that does not read is none, and goes: it would say later that the
+      // user took them off.
+      fs.chmodSync(record, 0);
+      expect((await archive(f)).checks?.ids).toEqual(["old", "gone"]);
+      expect(ids(f)).toEqual(["lint"]);
+      expect(edits(f)).toBe("unknown");
+      expect(fs.existsSync(record)).toBe(false);
+    });
+    it("takes the same ones out of the edits that an install carried", async () => {
+      const f = await landed();
+      const record = path.join(f.repo.storage, "doctor/installed-checks.json");
+      const was = JSON.parse(fs.readFileSync(record, "utf8"));
+      const change = (id: string) => ({
+        ...{ from: check(id, "make before"), to: check(id) },
+      });
+      const carried = (...of: string[]) => ({
+        added: of.map((id) => check(id)),
+        removed: of.map((id) => check(id)),
+        changed: of.map(change),
+      });
+      const checks = carried("lint", "old");
+      fs.writeFileSync(record, JSON.stringify({ ...was, checks }));
+      await archive(f);
+      const { checks: left, stamped } = JSON.parse(
+        fs.readFileSync(record, "utf8"),
+      );
+      expect(left).toEqual(carried("lint"));
+      expect(stamped).toBe(fs.readFileSync(checksFile(f.repo.root), "utf8"));
+    });
+    it("takes them off once the work is in the trunk under other ids, as a rebase leaves it, or its branch is gone", async () => {
+      const f = await landed(undefined, false);
+      commitFile(f.bare.main, "main.txt", "moved\n");
+      git(f.objective.worktree, "rebase", "-q", "main");
+      git(f.bare.main, "merge", "--ff-only", "feature/ship-it");
+      const { commit } = loadPlan(f.repo, f.key)?.phases[0] ?? {};
+      expect(() =>
+        git(f.bare.main, "merge-base", "--is-ancestor", `${commit}`, "main"),
+      ).toThrow();
+      expect((await archive(f)).checks?.ids).toEqual(["old", "gone"]);
+      expect(ids(f)).toEqual(["lint"]);
+
+      const other = await landed();
+      git(other.bare.main, "worktree", "remove", other.objective.worktree);
+      git(other.bare.main, "branch", "-D", "feature/ship-it");
+      const done = await archive(other);
+      expect(done.archive).not.toHaveProperty("tip");
+      expect(done.checks?.ids).toEqual(["old", "gone"]);
+    });
+    it("leaves those whose work it does not find in the trunk, and names them", async () => {
+      const left = async (
+        make: (f: Awaited<ReturnType<typeof landed>>) => void,
+      ) => {
+        const f = await landed(undefined, false);
+        make(f);
+        const result = await archive(f);
+        expect(result).not.toHaveProperty("checks");
+        expect(result.unfound).toEqual(["old", "gone"]);
+        expect(ids(f)).toEqual(["lint", "old", "gone"]);
+        return result.archive.outcome;
+      };
+      // A branch put back on the trunk has the trunk's tip, and none of the work.
+      for (const how of ["--soft", "--hard"])
+        await left((f) =>
+          git(f.objective.worktree, "reset", "-q", how, "main"),
+        );
+      await left((f) => {
+        git(f.bare.main, "merge", "-q", "--squash", "feature/ship-it");
+        git(f.bare.main, "commit", "-qm", "feat: all of it");
+      });
+      // Its commit is nowhere any more.
+      await left((f) => {
+        const file = path.join(objectiveDir(f.repo, f.key), "plan.json");
+        const plan = JSON.parse(fs.readFileSync(file, "utf8"));
+        plan.phases[0].commit = "1".repeat(40);
+        fs.writeFileSync(file, JSON.stringify(plan));
+        git(f.bare.main, "merge", "-q", "--ff-only", "feature/ship-it");
+      });
+      expect(unfoundSays({ title: "Ship it" }, ["old", "gone"])).toBe(
+        "old, gone stay on the repository's list of checks: the plan of Ship it ended them, but that work was not found in the trunk. If it landed, as by a squash, /health setup makes the list again",
+      );
+    });
+    it("judges what each phase ended by that phase's own commit", async () => {
+      const f = await landed(undefined, false, true);
+      const { commit } = loadPlan(f.repo, f.key)?.phases[0] ?? {};
+      git(f.bare.main, "merge", "-q", "--ff-only", `${commit}`);
+      const result = await archive(f);
+      expect(result.checks?.ids).toEqual(["old"]);
+      expect(result.unfound).toEqual(["gone"]);
+      expect(ids(f)).toEqual(["lint", "gone"]);
+    });
+    it("takes none off a list that may be of another trunk than the one it looked at", async () => {
+      const during = async (then: (f: { repo: Repository }) => void) => {
+        const f = await landed(undefined, true, true);
+        const tip = git(f.bare.main, "rev-parse", "HEAD").trim();
+        const inspection = await inspectArchive(
+          ...([exec, f.repo, f.key, f.bare.main] as const),
+        );
+        let asked = 0;
+        const moving: Exec = {
+          exec: async (command, args, options) => {
+            const result = await exec.exec(command, args, options);
+            if (args[0] === "merge-base" && args[2] === tip && ++asked === 1) {
+              git(f.bare.main, "reset", "-q", "--hard", "HEAD~2");
+              then(f);
+            }
+            return result;
+          },
+        };
+        const { checks, unfound } = await archiveObjectiveWorktree(
+          ...([moving, f.repo, inspection] as const),
+        );
+        // Both phases by the one commit, whatever became of it.
+        expect(asked).toBe(2);
+        expect(checks).toEqual({
+          ids: ["old", "gone"],
+          kept: "the trunk moved while the work was looked for in it",
+        });
+        expect(unfound).toBeUndefined();
+        return ids(f);
+      };
+      expect(await during(() => {})).toEqual(["lint", "old", "gone"]);
+      // A setup that put in the list of the trunk as it is now.
+      const now = await during(({ repo }) => {
+        const file = checksFile(repo.root);
+        const list = JSON.parse(fs.readFileSync(file, "utf8"));
+        const checks = [check("new"), ...list.checks];
+        fs.writeFileSync(file, JSON.stringify({ ...list, checks }));
+      });
+      expect(now).toEqual(["new", "lint", "old", "gone"]);
+    });
+    it("claims of no check that it is on a list that does not read", async () => {
+      const f = await landed(undefined, false);
+      fs.writeFileSync(checksFile(f.repo.root), "{");
+      const { checks, unfound } = await archive(f);
+      expect(unfound).toBeUndefined();
+      if (!checks) throw new Error("Nothing is said");
+      expect(retiredSays(f.objective, checks)).toMatch(
+        /^The plan of Ship it ended old, gone, but the repository's list of checks was left as it is: \.orca\/checks\.json does not read: .+\. \/health setup makes the list again$/,
+      );
+    });
+    it("asks whether the work is in the trunk right before, and takes none off when git does not say", async () => {
+      // The trunk moves back, or git fails, while the worktree's registration goes.
+      const during = async (then: (main: string) => void, fails?: string) => {
+        const f = await landed();
+        const inspection = await inspectArchive(
+          ...([exec, f.repo, f.key, f.bare.main] as const),
+        );
+        let pruned = false;
+        const moving: Exec = {
+          exec: async (command, args, options) => {
+            if (pruned && fails && args.includes(fails))
+              return { ...(await exec.exec("git", ["version"])), code: 128 };
+            if (args.includes("prune")) {
+              then(f.bare.main);
+              pruned = true;
+            }
+            return exec.exec(command, args, options);
+          },
+        };
+        const result = await archiveObjectiveWorktree(
+          ...([moving, f.repo, inspection] as const),
+        );
+        expect(ids(f)).toEqual(["lint", "old", "gone"]);
+        expect(result).not.toHaveProperty("checks");
+        expect(result.unfound).toEqual(["old", "gone"]);
+      };
+      await during((main) => git(main, "reset", "--hard", "HEAD~1"));
+      for (const fails of ["merge-base", "rev-parse"])
+        await during(() => {}, fails);
+    });
+    it("says that they went, and that the lock did not, when only that failed", async () => {
+      const f = await landed();
+      const own = vi.spyOn(installedFiles, "ownSetup");
+      own.mockReturnValueOnce({
+        release: () => {
+          throw new Error("no space");
+        },
+      } as unknown as ReturnType<typeof ownSetup>);
+      const { checks } = await archive(f);
+      own.mockRestore();
+      expect(ids(f)).toEqual(["lint"]);
+      expect(checks).toMatchObject({ ids: ["old", "gone"], held: "no space" });
+      expect(checks && retiredSays(f.objective, checks)).toMatch(
+        /^Took old, gone off .*\n.*\nThe setup may be refused until Pi is restarted, since its lock could not be let go of: no space$/,
+      );
+    });
+    it("says that it could not look into a list that does not read", async () => {
+      const f = await landed();
+      fs.writeFileSync(checksFile(f.repo.root), "{");
+      const { checks } = await archive(f);
+      expect(checks).toMatchObject({
+        ids: ["old", "gone"],
+        kept: expect.stringContaining(".orca/checks.json does not read"),
+      });
+      expect(fs.readFileSync(checksFile(f.repo.root), "utf8")).toBe("{");
+    });
+    it("archives all the same when the list cannot be written, and says what is still in it", async () => {
+      const f = await landed();
+      const owner = ownSetup(f.repo, "held");
+      cleanups.push(() => owner.release());
+      const { checks } = await archive(f);
+      expect(loadObjective(f.repo, f.key).archive?.outcome).toBe("landed");
+      expect(ids(f)).toEqual(["lint", "old", "gone"]);
+      expect(checks && retiredSays(f.objective, checks)).toBe(
+        "The plan of Ship it ended old, gone, but the repository's list of checks was left as it is: the setup of this repository is being worked out or written already. /health setup makes the list again",
+      );
+      expect(edits(f)).toEqual(none);
+
+      // A link is nobody's to replace.
+      const other = await landed();
+      const file = checksFile(other.repo.root);
+      fs.renameSync(file, `${file}.real`);
+      fs.symlinkSync(`${file}.real`, file);
+      expect((await archive(other)).checks).toMatchObject({
+        kept: ".orca/checks.json is a link, or no plain text",
+      });
+      expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    });
   });
 
   it("keeps a second set-aside objective of the same slug under its key", async () => {

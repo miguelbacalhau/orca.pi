@@ -1023,8 +1023,8 @@ answers with what stands in the way.
     `P5 Remove the exporter · ends the checks export-test`, and says why when you open it. Once the
     phase is done, nothing in the objective runs that check any more: no later phase, no final
     acceptance and no fix phase. It may be a check of your repository too. That one is left out for
-    this objective alone, and the build's end says that `.orca/checks.json` still has it: run
-    `/health setup` once the work is on the main branch. Only a plan ends a check, and its review judges
+    this objective alone, and the build's end says that `.orca/checks.json` still has it:
+    `/obj archive` takes it off once the work is on the main branch. Only a plan ends a check, and its review judges
     whether it is right: never because the check fails. Where the one revision after that review ends
     another, the plan says that nobody judged that.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
@@ -1053,6 +1053,16 @@ answers with what stands in the way.
     `feature/<slug>` is in the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
     at `refs/orca/archive/<slug>`, then the worktree and branch go.
+  - The repository's checks that the plan's finished phases ended are taken off `.orca/checks.json`,
+    each where the commit of the phase that ended it is in the trunk, rebased or not, and whether the
+    objective counts as landed or not. Nothing
+    runs for it, and a line says which went and where the list from before is kept (under
+    `.orca/pi/doctor/replaced/`). Where that commit is not found there, as after a squash, the check
+    stays, and a line says so. They go by their id and by what they run:
+    a check that runs something else by now stays, and so does every edit of yours to what stays. Other objectives
+    have the new list from their next build on. If the list cannot be read or written, or the trunk
+    moves while the work is looked for in it, the objective is archived all the same, the list stays
+    as it is, and the line says why. `--undo` puts none of them back.
   - It refuses while another session owns the objective, while a build or planning pass holds it,
     while another session runs one of its spikes, while a spike waits for your judgement (it
     names the `/obj spike stop S<n>` that ends it unjudged), and from inside the objective

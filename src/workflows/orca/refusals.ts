@@ -11,6 +11,10 @@ export interface Refusal {
   user: string;
 }
 
+/** Why the setup's lock is not to be had: a pass works it out, or an install or an archive writes one of its files. */
+export const SETUP_HELD =
+  "the setup of this repository is being worked out or written already";
+
 export const refusals = {
   /** A build that nobody asked for. */
   notAsked: {

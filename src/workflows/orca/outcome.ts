@@ -459,10 +459,10 @@ export function endOf(records: EndRecords, end: BuildEnd): Ended {
   };
 }
 
-/** Of the checks `ids` of the project that a plan retired: nothing but this makes its list again. */
+/** Of the checks `ids` of the project that a plan retired: an archive takes them off the list (`retireChecks`). */
 export const outdatedLine = (ids: readonly string[]): string | undefined =>
   ids.length
-    ? `The project's list of checks still has ${listed(ids)}, which this plan retired for this objective alone. Once the work is on the main branch, /health setup makes the list again`
+    ? `The project's list of checks still has ${listed(ids)}, which this plan retired for this objective alone. Once the work is on the main branch, /obj archive takes ${ids.length === 1 ? "it" : "them"} off the list`
     : undefined;
 
 /** The most that a build's last message lists of each kind that is open, and of what was decided. */

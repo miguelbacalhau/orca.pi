@@ -7,9 +7,17 @@ import {
   ownedExec,
 } from "../../core/execution/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
+import { resolveTrunk } from "../../core/provision/api.ts";
 import { integrationGit, unpushedSubmodules } from "../../core/worktree/api.ts";
-import type { Archive, Objective } from "./objective.ts";
-import { spikeWaits } from "./objective.ts";
+import { few } from "./documents.ts";
+import {
+  type Archive,
+  type EndedCheck,
+  type InstalledPlan,
+  keptPhases,
+  type Objective,
+  spikeWaits,
+} from "./objective.ts";
 import { executorRefusal } from "./objective-owner.ts";
 import { mergedIntoTrunk } from "./objective-session.ts";
 import { spikesOwed, sweepSpikes } from "./objective-spike.ts";
@@ -28,6 +36,11 @@ import {
   unreadableObjective,
   withRecords,
 } from "./objective-store.ts";
+import {
+  type RetiredChecks,
+  retireChecks,
+  stillListed,
+} from "./retired-checks.ts";
 import { lockPresent, type Repository } from "./store.ts";
 
 /**
@@ -381,9 +394,115 @@ export function archivedSays(
   ].join("\n");
 }
 
+/**
+ * What became of the repository's checks that the objective's plan ended: a
+ * line, and in the next one where the list from before is.
+ */
+export function retiredSays(
+  { title }: Pick<Objective, "title">,
+  retired: RetiredChecks,
+  /** How many ids it names. */
+  most?: number,
+): string {
+  const { ids } = retired;
+  const them = ids.length === 1 ? "it" : "them";
+  const named = few(ids, most ?? ids.length);
+  return "kept" in retired
+    ? `The plan of ${title} ended ${named}, but the repository's list of checks was left as it is: ${retired.kept}. /health setup makes the list again`
+    : `Took ${named} off the repository's list of checks: the plan of ${title} ended ${them}, and its work is in the trunk\nThe list from before is kept in ${retired.copy}${retired.held ? `\nThe setup may be refused until Pi is restarted, since its lock could not be let go of: ${retired.held}` : ""}`;
+}
+
+/** What is said of the checks `ids` that stay, since the work that ended them was not found in the trunk. */
+export const unfoundSays = (
+  { title }: Pick<Objective, "title">,
+  ids: readonly string[],
+  /** How many ids it names. */
+  most = ids.length,
+): string =>
+  `${few([...ids], most)} ${ids.length === 1 ? "stays" : "stay"} on the repository's list of checks: the plan of ${title} ended ${ids.length === 1 ? "it" : "them"}, but that work was not found in the trunk. If it landed, as by a squash, /health setup makes the list again`;
+
+/**
+ * Whether `commit` is in the trunk: itself, or as a rebase leaves it, which
+ * keeps its author, author date and subject. Where git does not say, it is not.
+ */
+async function inTrunk(
+  git: (...args: string[]) => Promise<string>,
+  trunk: string,
+  commit: string,
+): Promise<boolean> {
+  const log = (...args: string[]) =>
+    git(
+      "log",
+      "--no-show-signature",
+      "--format=%an%x00%ae%x00%at%x00%s",
+      ...args,
+    );
+  try {
+    const base = await git("merge-base", commit, trunk);
+    if (base === commit) return true;
+    const own = await log("-1", commit);
+    return (await log(`${base}..${trunk}`)).split("\n").includes(own);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Takes off the repository's list what the finished phases of `plan` ended,
+ * each where its own commit is in the trunk. That is asked now, whatever the
+ * inspection saw and whatever became of the branch. What stays for it is `unfound`.
+ */
+async function retireLanded(
+  exec: Exec,
+  repo: Repository,
+  plan: InstalledPlan | undefined,
+): Promise<Pick<Archived, "checks" | "unfound">> {
+  const ends = keptPhases(plan).filter(
+    (p) => p.state === "done" && p.retires?.length,
+  );
+  const git = async (...args: string[]) => {
+    const { code, stdout } = await exec.exec("git", args, { cwd: repo.root });
+    if (code !== 0) throw new Error(`git ${args[0]} failed`);
+    return stdout.trimEnd();
+  };
+  const tip = async () => {
+    const name = await resolveTrunk(exec, repo.root);
+    return name && git("rev-parse", "--verify", `${name}^{commit}`);
+  };
+  // One commit for all of them, and none goes once the trunk is at another.
+  const trunk = ends.length && (await tip().catch(() => undefined));
+  const landed: EndedCheck[] = [];
+  const others: EndedCheck[] = [];
+  for (const { commit, retires = [] } of ends) {
+    const found = trunk && commit && (await inTrunk(git, trunk, commit));
+    (found ? landed : others).push(...retires);
+  }
+  const checks = await retireChecks(repo, landed, async () => {
+    if ((await tip()) !== trunk)
+      throw new Error("the trunk moved while the work was looked for in it");
+  });
+  const still = stillListed(repo, others);
+  // Which of them it has is not known then, and that is said once, of all.
+  if ("unread" in still && others.length && !(checks && "copy" in checks)) {
+    const ids = [...landed, ...others].map(({ check }) => check);
+    return { checks: { ids: [...new Set(ids)], kept: still.unread } };
+  }
+  const unfound = ("ids" in still ? still.ids : []).filter(
+    (id) => !checks?.ids.includes(id),
+  );
+  return {
+    ...(checks ? { checks } : {}),
+    ...(unfound.length ? { unfound } : {}),
+  };
+}
+
 /** What the archive did, for the notice. */
 export interface Archived {
   archive: Archive;
+  /** The repository's checks that its plan ended by work that is in the trunk. */
+  checks?: RetiredChecks;
+  /** Those that stay on the list, since the work that ended them was not found there. */
+  unfound?: string[];
   /** The `wip:` commit, when the tree was dirty. */
   wip?: string;
 }
@@ -541,8 +660,17 @@ async function remove(
       ...(tip ? { tip } : {}),
       ...(ref ? { ref } : {}),
     };
-    archiveObjective(repo, objective.key, archive);
-    return { archive, ...(wip ? { wip } : {}) };
+    const plan = withRecords(repo, objective.key, () => {
+      const plan = loadPlan(repo, objective.key);
+      archiveObjective(repo, objective.key, archive);
+      return plan;
+    });
+    return {
+      archive,
+      ...(wip ? { wip } : {}),
+      // Archived already: whatever comes of this is only told.
+      ...(await retireLanded(exec, repo, plan)),
+    };
   } finally {
     archiving?.release();
   }
