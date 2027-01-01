@@ -8,7 +8,7 @@ import {
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
 import { executorLock, objectiveDir, planningLock } from "./objective-store.ts";
-import type { Repository } from "./store.ts";
+import { type Repository, recovering } from "./store.ts";
 
 /**
  * Who may write an objective: the one Pi session that owns it. Ownership is
@@ -76,13 +76,6 @@ function ownerName(lock: string, holder: Holder): string {
     .filter(Boolean)
     .join(" ");
   return `pid ${holder.owner.pid}${session && `, ${session}`}`;
-}
-
-/** Why `what`, whose lock is `directory`, waits for a dead owner's lock to go stale; undefined when it does not. */
-function recovering(directory: string, what: string): string | undefined {
-  const holder = holderOf(directory);
-  if (holder?.recoversIn === undefined) return undefined;
-  return `The previous session (pid ${holder.owner.pid}) ended while it held ${what}, which is being recovered: try again in about ${Math.ceil(holder.recoversIn / 1000)} s`;
 }
 
 /** Why the executor lock refuses: `running`, unless its owner is dead and it is about to be free. */

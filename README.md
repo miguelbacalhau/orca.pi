@@ -1979,6 +1979,9 @@ stays while something works in it, a shell of yours too.
 Setup must leave tracked files unchanged and the worktree clean. Run `/health setup`
 when setup or checks drift from their sources; the [health list](#health) says when they do.
 
+One at a time works the setup of a repository out, whichever Pi it runs in: while it does, another is
+refused and says so.
+
 `/health setup` begins with the script that is there. When it is out of date, or was written by
 hand so that nobody can tell, Orca first runs it in a throwaway worktree at the trunk tip, with the
 command it was tested with last, or else with the installed checks that gate a phase. Final checks

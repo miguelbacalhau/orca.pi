@@ -136,6 +136,11 @@ export const refusals = {
       "Nothing installed, and nothing decided: the run was stopped before the reply was used. The question about the setup still waits.",
     user: "Nothing was installed: you stopped the run before anything was written. The question about the setup still waits: reply again.",
   },
+  /** A setup pass while another one runs, or while what one proposed is written. */
+  setupRuns: {
+    model: `Nothing new was started: ${SETUP_HELD}. Do not try again now. Say that in a line; what comes of it is said in the chat where it began, and that need not be a proposal.`,
+    user: `Nothing new was started: ${SETUP_HELD}. What comes of it is said in the chat where it began.`,
+  },
   /** A fix or a mark of a health item that nobody asked for. */
   healthNotAsked: {
     model:

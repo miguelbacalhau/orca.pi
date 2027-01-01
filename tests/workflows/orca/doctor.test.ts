@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -73,9 +74,10 @@ import {
 } from "../../../src/workflows/orca/health-store.ts";
 import {
   installedSetup,
+  ownSetup,
   replacedDirectory,
 } from "../../../src/workflows/orca/installed.ts";
-import { refusals } from "../../../src/workflows/orca/refusals.ts";
+import { refusals, shownError } from "../../../src/workflows/orca/refusals.ts";
 import type {
   AgentRequest,
   StageRunner,
@@ -508,6 +510,73 @@ describe("/health status", () => {
     await vi.waitFor(() =>
       expect(readDoctorQuestion(f.repo)?.id).not.toBe(proposal?.id),
     );
+  });
+
+  it("says that the setup is being worked out already, and begins nothing beside it", async () => {
+    const f = await setup();
+    const { agent, requests } = doctorAgent(answer());
+    const held = path.join(f.repo.storage, "doctor", "owner");
+    const began: boolean[] = [];
+    f.notify.mockImplementation((text: string) => {
+      if (text.startsWith("Orca works out")) began.push(fs.existsSync(held));
+    });
+    const deps = { pi: f.pi, agent, home: f.home };
+    const { model, user } = refusals.setupRuns;
+    const first = ownSetup(f.repo, "held");
+    await expect(
+      runDoctor(f.ctx, deps, { verb: "fix", id: "setup" }),
+    ).rejects.toThrow(user);
+    // A tool's row says the same, and the model hears what to do.
+    await expect(
+      runDoctor(...([f.ctx, { ...deps, heard: () => {} }] as const), {
+        verb: "fix",
+        id: "setup",
+      }),
+    ).rejects.toThrow(model);
+    expect(shownError(model)).toBe(user);
+    expect(began).toEqual([]);
+    expect(requests).toHaveLength(0);
+    first.release();
+    // It is said to begin once it has the setup, and not before.
+    await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
+    expect(began).toEqual([true]);
+
+    // A reply that would have it run again is not used up by a refusal.
+    const question = readDoctorQuestion(f.repo);
+    const second = ownSetup(f.repo, "held");
+    await expect(reply(f, deps, "again", "with make")).rejects.toThrow(model);
+    expect(readDoctorQuestion(f.repo)).toEqual(question);
+    expect(requests).toHaveLength(1);
+    second.release();
+    expect(await reply(f, deps, "again", "with make")).toMatchObject({
+      summary: "Orca works the setup out again with what you wrote",
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await vi.waitFor(() => expect(fs.existsSync(held)).toBe(false));
+
+    // One whose Pi died is free again in a moment, and nobody works it out.
+    const dead = ownSetup(f.repo, "held");
+    const record = path.join(held, "owner.json");
+    const owner = JSON.parse(fs.readFileSync(record, "utf8"));
+    const gone = spawnSync("true").pid;
+    fs.writeFileSync(record, JSON.stringify({ ...owner, pid: gone }));
+    await expect(
+      runDoctor(f.ctx, deps, { verb: "fix", id: "setup" }),
+    ).rejects.toThrow(
+      /^The previous session \(pid \d+\) ended while it held the setup of this repository, which is being recovered: try again in about \d+ s$/,
+    );
+    // Nor does one that does not say whose it is claim that.
+    fs.writeFileSync(record, "{");
+    await expect(
+      runDoctor(f.ctx, deps, { verb: "fix", id: "setup" }),
+    ).rejects.toThrow(/its owner record cannot be read/);
+    fs.writeFileSync(record, JSON.stringify(owner));
+    dead.release();
+    // One that an older Orca left is not waited for: it says what to do.
+    fs.mkdirSync(held);
+    await expect(
+      runDoctor(f.ctx, deps, { verb: "fix", id: "setup" }),
+    ).rejects.toThrow(/was left by an older Orca build: remove it/);
   });
 
   it("takes a record for no question once its content is not what its id was given for", async () => {
@@ -1087,7 +1156,7 @@ describe("/health status", () => {
     await runDoctor(f.ctx, deps, { verb: "fix", id: "setup" });
     expect(requests).toHaveLength(1);
     expect(f.notices()[0]).toMatch(
-      /^The saved reports could not be read: .*\nThe setup script and the checks are worked out all the same\.$/,
+      /^The saved reports could not be read: .*\nThe setup script and the checks do not need them\.$/,
     );
     // So does init, by what the repository alone says it lacks.
     await runDoctor(f.ctx, deps, { verb: "init" });

@@ -17,7 +17,7 @@ import {
 } from "../../core/provision/api.ts";
 import { checksFile } from "./checks.ts";
 import { repoCheckSchema } from "./contracts.ts";
-import { type Repository, storageOf, writeJson } from "./store.ts";
+import { type Repository, recovering, storageOf, writeJson } from "./store.ts";
 
 /**
  * What Orca itself put in the place of `.orca/setup` and `.orca/checks.json`:
@@ -92,7 +92,9 @@ const recordFile = (root: string, which: InstalledFile): string =>
 
 /**
  * Owns the setup of `repo`, as whatever works it out or writes one of the two
- * files does. Throws with `refusal` while another does.
+ * files does. Throws with `refusal` while another does. Where that one is dead
+ * it says when to try again, and a lock that an older Orca left, or that does
+ * not say whose it is, speaks for itself: waiting does not help there.
  */
 export function ownSetup(
   repo: Repository,
@@ -100,11 +102,15 @@ export function ownSetup(
 ): ReturnType<typeof acquireOwnership> {
   const directory = path.join(repo.storage, "doctor");
   fs.mkdirSync(directory, { recursive: true });
+  const lock = path.join(directory, "owner");
   try {
-    return acquireOwnership(path.join(directory, "owner"));
+    return acquireOwnership(lock);
   } catch (error) {
-    if (!(error instanceof OwnershipUnavailable)) throw error;
-    throw new Error(refusal);
+    if (!(error instanceof OwnershipUnavailable) || !error.probe.owner)
+      throw error;
+    throw new Error(
+      recovering(lock, "the setup of this repository") ?? refusal,
+    );
   }
 }
 

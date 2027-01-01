@@ -9,7 +9,6 @@ import { type Static, Type } from "typebox";
 import { inspectionTools } from "../../agents/instructions.ts";
 import { ask, askedNow, withdraw } from "../../core/answers/api.ts";
 import {
-  acquireOwnership,
   type Exec,
   ExecutionScope,
   scopedExec,
@@ -376,6 +375,10 @@ export interface DeriveOptions {
   signal?: AbortSignal;
   /** Wall-clock cap per verification run; the envelope's default otherwise. */
   timeoutMs?: number;
+  /** What it refuses with while another one holds the setup. */
+  refusal: string;
+  /** Hears that the pass began: until then another one may hold the setup. */
+  begun?(): void;
   /** Hears that the installed script was proven and is kept, after that is written. */
   kept?(facts: KeptFacts): void;
   /** Throws once the session that asked has ended: the pass then begins and writes nothing. */
@@ -514,9 +517,7 @@ export async function deriveSetup(
   options: DeriveOptions,
 ): Promise<Diagnosis | undefined> {
   options.live?.();
-  const directory = path.join(repo.storage, "doctor");
-  fs.mkdirSync(directory, { recursive: true });
-  const owner = acquireOwnership(path.join(directory, "owner"));
+  const owner = ownSetup(repo, options.refusal);
   const scope = new ExecutionScope(options.signal);
   options.scopes?.add(scope);
   /** For right before a write: a pass that was stopped, or whose session ended, makes none. */
@@ -525,6 +526,7 @@ export async function deriveSetup(
     scope.assertOpen();
   };
   try {
+    options.begun?.();
     const exec: Exec = { exec: scopedExec(scope) };
     const trunk = await resolveTrunk(options.exec, repo.root);
     // Once: a branch that moves under the pass changes nothing of it.
@@ -1164,6 +1166,8 @@ type PassInput = Pick<DoctorQuestion, "problem" | "item"> & {
   answer?: string;
   /** What that pass asked or proposed, which the reply speaks of. */
   answers?: Answered;
+  /** Hears that the pass began. */
+  begun?: () => void;
 };
 
 /** The commit `rev` names in `root`. */
@@ -1356,13 +1360,18 @@ async function deepPass(
   // Whoever asked read for a while: a session that ended begins nothing.
   deps.live?.();
   const waited = readDoctorQuestion(repo)?.id;
-  tell(
-    ctx,
-    deps,
-    "Orca works out the setup script and the checks. This takes a few minutes…",
-    "info",
-  );
   const diagnosis = await deriveSetup(ctx, repo, {
+    // A tool heard it or passed the answer on, and its row has the user's words.
+    refusal: refusals.setupRuns[deps.heard || input.answer ? "model" : "user"],
+    begun: () => {
+      input.begun?.();
+      tell(
+        ctx,
+        deps,
+        "Orca works out the setup script and the checks. This takes a few minutes…",
+        "info",
+      );
+    },
     agent: deps.agent,
     exec: deps.pi,
     ...(input.answer ? { answer: input.answer } : {}),
@@ -1559,9 +1568,13 @@ export async function answerDoctor(
     return { summary: "Declined", told: true };
   }
   if (reply === "again") {
-    settle();
-    // Beside the conversation: it posts what comes of it, and holds no turn.
-    void deepPass(ctx, deps, repo, {
+    let begun = false;
+    const pass = deepPass(ctx, deps, repo, {
+      // Used up only now: where another pass runs, the reply was for nothing.
+      begun: () => {
+        settle();
+        begun = true;
+      },
       answer: saw.words,
       answers:
         question.kind === "open"
@@ -1572,7 +1585,11 @@ export async function answerDoctor(
             },
       ...(question.problem ? { problem: question.problem } : {}),
       ...(question.item ? { item: question.item } : {}),
-    }).catch((error) => {
+    });
+    // It begins, or is refused, before it waits for anything.
+    if (!begun) await pass;
+    // Beside the conversation: it posts what comes of it, and holds no turn.
+    void pass.catch((error) => {
       try {
         // A session that ended has no chat to say it in.
         deps.live?.();
@@ -1853,7 +1870,7 @@ export async function runDoctor(
     deps.live?.();
     say(deps, {
       level: "warning",
-      text: `The saved reports could not be read: ${errorMessage(error)}\nThe setup script and the checks are worked out all the same.`,
+      text: `The saved reports could not be read: ${errorMessage(error)}\nThe setup script and the checks do not need them.`,
     });
     if (request.verb === "init") {
       // What the setup lacks is asked of the repository alone.

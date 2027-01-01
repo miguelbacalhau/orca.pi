@@ -1138,7 +1138,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   rename (`before`), with the temporary file written, every copy made and nothing awaited after.
   Checks go in only beside the script they were proven with, which is looked at then as well. A
   pass asks `live` before it begins and, after anything it awaited, before it writes a record, a
-  file or a row. It takes away only the question that waited as it began.
+  file or a row. It takes away only the question that waited as it began. It owns the setup (`ownSetup`) before
+  anything says that it began (`begun`), a reply it uses up included, and is refused in plain words where
+  another one runs.
 - `installed.ts` alone says what Orca put into `.orca/setup` and `.orca/checks.json`, in a record
   for each under `.orca/pi/doctor/`: `stamped`, the text that was tested and written last, and
   `proposed`, the one Orca proposed last, which a new stamp over a user's edit never moves. Beside

@@ -6,6 +6,7 @@ import {
   durableAppend,
   durableDirectory,
   type Exec,
+  holderOf,
   probeOwnership,
   syncDirectory,
 } from "../../core/execution/api.ts";
@@ -534,6 +535,16 @@ export function lockPresent(directory: string): boolean {
 export function lockHeld(directory: string): boolean {
   return lockHolder(directory) !== undefined;
 }
+/** Why `what`, whose lock is `directory`, waits for a dead owner's lock to go stale; undefined when it does not. */
+export function recovering(
+  directory: string,
+  what: string,
+): string | undefined {
+  const holder = holderOf(directory);
+  if (holder?.recoversIn === undefined) return undefined;
+  return `The previous session (pid ${holder.owner.pid}) ended while it held ${what}, which is being recovered: try again in about ${Math.ceil(holder.recoversIn / 1000)} s`;
+}
+
 /** Who holds the lock at `directory` in the sense of `lockHeld`, and never throws either. */
 export function lockHolder(
   directory: string,
