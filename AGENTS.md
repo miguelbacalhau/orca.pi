@@ -723,11 +723,14 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   message was sent before it: no timing tells that, and `obj_start` knows (`unseen`). The context a
   session begins with is made as its first run begins (`startsWith`), not queued as it starts.
 - A planning pass ends, and lets go of its lock, once its plan is posted: `plan-presented` in the
-  journal binds that to the proposal's digest and to the tip, checks, requirements, decisions and
+  journal binds that to the proposal's digest and to the tip, requirements, decisions and
   installed plan it was made for, and `waitingPlan` reads what waits from there alone. The approval
   (`installApproved`) checks all of it again under the records lock, then installs the plan and
-  grants its one build. One that waits and still holds is shown again without a pass. A review is
-  reused only for the very proposal it read, and never after feedback. A revision answers each finding
+  grants its one build. The repository's checks are beside that (`checks` of the event), not in the
+  identity: where others are there now, only `validatePlan` says whether the plan still holds
+  (`holding`), and the user is told which changed. An event without `checks` is from before, and has
+  them in its identity. One that waits and still holds is shown again without a pass. A review is
+  reused only for the very proposal it read with the very same checks, and never after feedback. A revision answers each finding
   (`answers`, taken off before the plan is validated, kept in `proposal-reviewed`). Those are the
   planner's word: say what the plan was changed for, never that a finding is solved. Loading or reporting never grants
   execution.

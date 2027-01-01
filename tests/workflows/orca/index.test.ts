@@ -4919,6 +4919,54 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
+  it.each([
+    ["still fits them", "true"],
+    ["does not fit them any more", "false"],
+  ])(
+    "says in a line which checks changed since the plan was made that is approved, which %s",
+    async (what, run) => {
+      const h = await waiting();
+      const start = vi
+        .spyOn(LoopExecutor.prototype, "start")
+        .mockResolvedValueOnce({ phases: ["P1", "P2"] } as never);
+      const ids = ["lint", "types", "units", "docs"];
+      const file = checksFile(h.repo.root);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          provenance: { derivedAt: "now", sources: {} },
+          checks: ids.map((id) => ({
+            ...{ id, run: "true", timeout: 60, gate: "phase" },
+          })),
+        }),
+      );
+      const refused = { ok: false, refusals: [] } as never;
+      const validated = vi.spyOn(planValidation, "validatePlan");
+      if (run === "false") validated.mockReturnValueOnce(refused);
+      try {
+        if (run === "false") {
+          await expect(h.go(h.key)).rejects.toThrow(
+            /^Nothing was installed or built: that plan does not fit the repository's checks any more, which changed since it was made \(lint, types, units and 1 more are new\)\. A new one is needed/,
+          );
+          expect(start).not.toHaveBeenCalled();
+        } else await h.go(h.key);
+        const row = `The repository's checks changed since plan 1 was made, which ${what}: lint, types, units`;
+        expect(h.appendEntry).toHaveBeenCalledWith("obj:notice", {
+          level: run === "true" ? "info" : "warning",
+          text: `${row}, docs are new`,
+          closed: `${row} and 1 more are new`,
+        });
+        expect(JSON.stringify(h.sendMessage.mock.calls)).toContain(
+          `[Orca] ${row}, docs are new`,
+        );
+      } finally {
+        validated.mockRestore();
+        start.mockRestore();
+        await h.stop();
+      }
+    },
+  );
   it("records an approval before the plan is refused or cannot be written, and says which", async () => {
     const h = await waiting();
     const install = vi.spyOn(planValidation, "validatePlan");

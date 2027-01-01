@@ -974,9 +974,15 @@ answers with what stands in the way.
     nothing. When you order the build of a plan that may never have been on your screen, it is
     built, and the answer says which plan that is and that you may not have seen it. Your own
     words are recorded as the approval. When the
-    objective, its decisions, its branch, the installed plan or the checks changed since the plan
+    objective, its decisions, its branch or the installed plan changed since the plan
     was made, your approval installs nothing: `/obj start` makes a new plan, as the model does for
-    your word, and that one waits for you again. When
+    your word, and that one waits for you again. When your repository's checks changed, a plan that
+    still fits them is built, with the checks as they are now, and a line in the chat says which
+    changed. One that does not, since it ends a check that runs something else by now, is as out of date as
+    the others, and the answer names the checks. Where a plan that
+    still fits them has none left that runs after each phase, no build could begin, and it goes on
+    waiting. A new date alone, as a setup that is tested again
+    gets, changes nothing. When
     Orca was cut off between your approval and the installation, the plan waits again, and never
     goes on by itself.
   - **Your approval in advance.** You need not wait for the plan. Say "plan it and build it", or

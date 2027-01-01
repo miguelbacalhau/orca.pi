@@ -390,18 +390,18 @@ export function checksReadiness(status: ChecksStatus): string {
   }
 }
 
+/** The checks there are: none where the file does not read. */
+export const checksOf = (current: ChecksRead): readonly RepoCheck[] =>
+  current.state === "valid" ? current.file.checks : [];
 /** The project's checks as a planner reads them: what runs, and when. */
-export function projectChecks(current: ReturnType<typeof readChecks>) {
-  if (current.state !== "valid") return [];
-  return current.file.checks.map(({ id, run, gate, paths }) => ({
+export function projectChecks(current: ChecksRead) {
+  return checksOf(current).map(({ id, run, gate, paths }) => ({
     id,
     run,
     gate,
     ...(paths ? { paths } : {}),
   }));
 }
-export function projectCommands(
-  current: ReturnType<typeof readChecks>,
-): Command[] {
-  return current.state === "valid" ? current.file.checks.map(toCommand) : [];
+export function projectCommands(current: ChecksRead): Command[] {
+  return checksOf(current).map(toCommand);
 }

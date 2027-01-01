@@ -7,7 +7,13 @@ import {
   acquireOwnership,
   type ExecutionScope,
 } from "../../../src/core/execution/api.ts";
-import { checksFile, readChecks } from "../../../src/workflows/orca/checks.ts";
+import {
+  type ChecksRead,
+  checksFile,
+  projectCommands,
+  type RepoCheck,
+  readChecks,
+} from "../../../src/workflows/orca/checks.ts";
 import {
   type Finding,
   VERSION,
@@ -17,10 +23,15 @@ import type {
   Phase,
   PlanDraft,
 } from "../../../src/workflows/orca/objective.ts";
-import { staleDesign } from "../../../src/workflows/orca/objective.ts";
+import {
+  retiredOf,
+  staleDesign,
+} from "../../../src/workflows/orca/objective.ts";
 import {
   approvalDocument,
   approvalSummary,
+  checksSince,
+  editsSay,
   installApproved,
   type PlanningGate,
   planFirst,
@@ -61,6 +72,7 @@ import {
   updatePhase,
   withdrawAhead,
 } from "../../../src/workflows/orca/objective-store.ts";
+import * as planValidation from "../../../src/workflows/orca/plan-validation.ts";
 import { objectivePresents } from "../../../src/workflows/orca/presents.ts";
 import type {
   AgentRequest,
@@ -284,21 +296,6 @@ describe("planObjective", () => {
         }),
     ],
     [
-      "a check",
-      (s: Setup) => {
-        fs.mkdirSync(path.dirname(checksFile(s.repo.root)), {
-          recursive: true,
-        });
-        fs.writeFileSync(
-          checksFile(s.repo.root),
-          JSON.stringify({
-            provenance: { derivedAt: "now", sources: {} },
-            checks: [{ id: "lint", run: "true", timeout: 60, gate: "phase" }],
-          }),
-        );
-      },
-    ],
-    [
       "the tip",
       (s: Setup) =>
         git(
@@ -340,6 +337,249 @@ describe("planObjective", () => {
       expect(waitingPlan(s.repo, s.key)).toBeUndefined();
     },
   );
+  describe("once the repository's checks changed", () => {
+    const check = (id: string, run = "make old") => ({
+      ...{ id, run, timeout: 60, gate: "phase" as const },
+    });
+    const put = (s: Setup, checks: object[], derivedAt = "then") =>
+      fs.writeFileSync(
+        checksFile(s.repo.root),
+        JSON.stringify({ provenance: { derivedAt, sources: {} }, checks }),
+      );
+    /** A plan that ends `old`, waiting since there were `old` and `lint`, and `more`. */
+    const waiting = async (...more: object[]) => {
+      const retires = [{ check: "old", why: "It goes", ran: ["make old"] }];
+      const plan = draft([phase(1, { retires }), phase(2)]);
+      const { agent, calls } = scripted({ plans: [plan], findings: [] });
+      const s = await setup(agent);
+      put(s, [check("old"), check("lint", "lint"), ...more]);
+      await planObjective(s.gate, s.key);
+      const begun = vi.fn();
+      const again = () => planObjective({ ...s.gate, begun }, s.key);
+      return { s, calls, begun, again };
+    };
+    /** Rewrites the event of the plan that waits. */
+    const rewrite = (s: Setup, change: (data: object) => object) => {
+      const file = path.join(objectiveDir(s.repo, s.key), "journal.jsonl");
+      const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+      const changed = lines.map((line) => {
+        const event = JSON.parse(line);
+        if (event.type === "plan-presented") event.data = change(event.data);
+        return JSON.stringify(event);
+      });
+      fs.writeFileSync(file, `${changed.join("\n")}\n`);
+    };
+
+    it("takes a new date for no change", async () => {
+      const { s, begun, again } = await waiting();
+      put(s, [check("old"), check("lint", "lint")], "now");
+      expect(await again()).toEqual({ status: "presented", proposal: 1 });
+      expect(begun).not.toHaveBeenCalled();
+      const built = await approvePlan(s.gate, s.key);
+      expect(built.status).toBe("installed");
+      expect(built).not.toHaveProperty("changed");
+    });
+    it("tells of another order only where the plan runs any in another for it", async () => {
+      const [old, lint] = [check("old"), check("lint", "lint")];
+      const types = check("types", "types");
+      const last = (one: object) => ({ ...one, gate: "final" });
+      const say = async (more: object[], ...checks: object[]) => {
+        const { s } = await waiting(...more);
+        put(s, checks);
+        const built = await approvePlan(s.gate, s.key);
+        if (built.status !== "installed") throw new Error("Nothing installed");
+        return built.changed && editsSay(built.changed);
+      };
+      const order = "they run in another order";
+      expect(await say([types], old, types, lint)).toBe(order);
+      const [e2e, demo] = [
+        last(check("e2e", "e2e")),
+        last(check("demo", "demo")),
+      ];
+      expect(await say([e2e, demo], old, lint, demo, e2e)).toBe(order);
+      // Its first phase ends `old`, so none of them runs it.
+      expect(await say([], lint, old)).toBeUndefined();
+      // One that runs at the end runs after the others wherever it is listed.
+      expect(await say([e2e], e2e, old, lint)).toBeUndefined();
+    });
+    it("goes by the phase that is built next, and by what a shared run leaves", () => {
+      const since = (made: object[], now: object[], over: object[]) =>
+        checksSince(
+          made as RepoCheck[],
+          {
+            state: "valid",
+            file: { provenance: {}, checks: now },
+          } as unknown as ChecksRead,
+          { ...draft(over as Phase[]) },
+        );
+      const [make, use] = [check("make", "make it"), check("use", "use it")];
+      const retires = [
+        { check: "make", why: "It goes", ran: ["bash", "-c", "make it"] },
+      ];
+      const [blocked, free] = [
+        phase(1, { state: "blocked", retires }),
+        phase(2),
+      ];
+      const order = { reordered: true };
+      // P1 waits for a decision, and P2 runs both.
+      expect(since([make, use], [use, make], [blocked, free])).toMatchObject(
+        order,
+      );
+      expect(
+        since(
+          [make, use],
+          [use, make],
+          [phase(1, { state: "blocked" }), phase(2, { retires })],
+        ),
+      ).toBeUndefined();
+      // The one that runs at the end too is not run again there.
+      const at = (id: string, run: string) => ({
+        ...check(id, run),
+        gate: "final",
+      });
+      const [style, types] = [at("style", "make lint"), at("types", "types")];
+      const lint = check("lint", "make lint");
+      expect(
+        since([lint, style, types], [lint, types, style], [free]),
+      ).toBeUndefined();
+      expect(since([style, types], [types, style], [free])).toMatchObject(
+        order,
+      );
+      // Under which id the shared run goes may hide that it moved, or look so.
+      const [gen, prep] = [at("gen", "make gen"), at("prep", "make gen")];
+      expect(
+        since([gen, types, prep], [types, prep, gen], [free]),
+      ).toMatchObject(order);
+      expect(
+        since([gen, prep, types], [prep, gen, types], [free]),
+      ).toBeUndefined();
+    });
+    it("builds a plan that still fits them, and says which changed", async () => {
+      const { s, begun, again } = await waiting();
+      put(s, [check("new", "new"), check("old")]);
+      expect(await again()).toEqual({ status: "presented", proposal: 1 });
+      expect(begun).not.toHaveBeenCalled();
+      const built = await approvePlan(s.gate, s.key);
+      if (built.status !== "installed" || !built.changed)
+        throw new Error("Missing what changed");
+      expect(editsSay(built.changed)).toBe("lint is gone, new is new");
+      // The build is approved with the ones there are.
+      const { objective, decisions, plan } = loadRecords(s.repo, s.key);
+      const tip = git(s.repo.root, "rev-parse", objective.branch);
+      const checks = readChecks(s.repo.root);
+      expect(built.approval).toBe(
+        digest({ tip, plan, objective, decisions, checks }),
+      );
+    });
+    it("retires a plan that does not fit them any more, and makes another", async () => {
+      const { s, calls, again } = await waiting();
+      put(s, [check("old", "false"), check("lint", "lint")]);
+      const answer = await approvePlan(s.gate, s.key);
+      if (answer.status !== "outdated" || !answer.changed)
+        throw new Error("Missing what changed");
+      expect(editsSay(answer.changed)).toBe("old changed");
+      expect(loadPlan(s.repo, s.key)).toBeUndefined();
+      expect(waitingPlan(s.repo, s.key)).toBeUndefined();
+      // Its review was of the checks it was made with: it is not shown by that.
+      expect((await again()).status).toBe("invalid");
+      expect(calls("planner").length).toBeGreaterThan(1);
+    });
+    it("ends the check that is there, also when it is only written otherwise by now", async () => {
+      const { s } = await waiting();
+      const lint = check("lint", "lint");
+      put(s, [check("old", "make  old"), lint]);
+      const there = readChecks(s.repo.root);
+      // Written once more right after it was read: that is the next build's.
+      const read = vi.mocked(readChecks);
+      const actual = read.getMockImplementation() as typeof readChecks;
+      read.mockReturnValueOnce(there);
+      read.mockImplementation(() => ({ state: "absent" }));
+      cleanups.push(() => read.mockImplementation(actual));
+      const built = await approvePlan(s.gate, s.key);
+      if (built.status !== "installed") throw new Error("Missing installation");
+      const done = built.plan.phases.map((p) => ({
+        ...p,
+        state: "done" as const,
+      }));
+      expect(retiredOf(projectCommands(there), { phases: done })).toEqual([
+        "old",
+      ]);
+    });
+    it("puts nothing on them that is not theirs", async () => {
+      const { s } = await waiting();
+      put(s, [check("old", "false"), check("lint", "lint")]);
+      // Refused whatever the checks are.
+      const refused = { ok: false, refusals: [] } as never;
+      const validate = vi.spyOn(planValidation, "validatePlan");
+      validate.mockReturnValueOnce(refused).mockReturnValueOnce(refused);
+      cleanups.push(() => validate.mockRestore());
+      expect(await approvePlan(s.gate, s.key)).toEqual({ status: "outdated" });
+    });
+    it("keeps a plan waiting, and records nothing, while no build could begin with them", async () => {
+      const { s } = await waiting();
+      const before = journalEvents(s.repo, s.key).length;
+      const final = { ...check("old"), gate: "final" };
+      for (const spoil of [
+        () => fs.writeFileSync(checksFile(s.repo.root), "{"),
+        () => fs.rmSync(checksFile(s.repo.root)),
+        () => put(s, [final]),
+      ]) {
+        spoil();
+        await expect(approvePlan(s.gate, s.key)).rejects.toThrow(
+          "plan 1 still waits: no check that runs after each phase can be read",
+        );
+      }
+      expect(journalEvents(s.repo, s.key)).toHaveLength(before);
+      put(s, [check("old"), check("lint", "lint")]);
+      expect((await approvePlan(s.gate, s.key)).status).toBe("installed");
+    });
+    it("uses up no approval with a list that is there and empty", async () => {
+      const { agent } = scripted({ plans: [draft()], findings: [] });
+      const s = await setup(agent);
+      await planObjective(s.gate, s.key);
+      put(s, []);
+      await expect(approvePlan(s.gate, s.key)).rejects.toThrow(
+        "plan 1 still waits",
+      );
+      expect(waitingPlan(s.repo, s.key)?.interrupted).toBe(false);
+    });
+    it("shows no plan that stopped fitting them while it was made, and one that fits", async () => {
+      for (const [list, status] of [
+        [[check("old")], "presented"],
+        [[check("lint")], "outdated"],
+      ] as const) {
+        const { s } = await waiting();
+        wantChanged(s.repo, s.key, "Again");
+        const answer = s.gate.agent;
+        const agent: StageRunner = async (request) => {
+          if (request.stage === "plan-review") put(s, [...list]);
+          return answer(request);
+        };
+        expect(await planObjective({ ...s.gate, agent }, s.key)).toEqual({
+          ...{ status, proposal: 2 },
+        });
+      }
+    });
+    it("still has a plan from before the update answered while nothing changed", async () => {
+      for (const [derivedAt, status] of [
+        ["then", "installed"],
+        ["now", "outdated"],
+      ]) {
+        const { s } = await waiting();
+        const { objective, decisions, plan } = loadRecords(s.repo, s.key);
+        rewrite(s, ({ checks: _, ...data }: { checks?: unknown }) => ({
+          ...data,
+          identity: digest({
+            commit: git(s.repo.root, "rev-parse", objective.branch),
+            ...{ objective, decisions, previous: plan },
+            checks: readChecks(s.repo.root),
+          }),
+        }));
+        put(s, [check("old"), check("lint", "lint")], derivedAt);
+        expect((await approvePlan(s.gate, s.key)).status).toBe(status);
+      }
+    });
+  });
   it("plans anew with feedback, and never shows the same plan by its old review", async () => {
     const { agent, calls } = scripted({ plans: [draft()], findings: [] });
     const s = await setup(agent);
@@ -1403,8 +1643,7 @@ describe("spikes in planning", () => {
     const s = await setup(agent);
     await planObjective(s.gate, s.key);
     expect(JSON.parse(calls("planner")[0].prompt)).not.toHaveProperty("spikes");
-    // What it was made for is told as before spikes were handed on: a plan
-    // that waited then still does.
+    // Nor is anything of them in what it was made for.
     const records = loadRecords(s.repo, s.key);
     expect(
       journalEvents(s.repo, s.key).findLast(
@@ -1420,8 +1659,8 @@ describe("spikes in planning", () => {
         objective: records.objective,
         decisions: records.decisions,
         previous: records.plan,
-        checks: readChecks(s.repo.root),
       }),
+      checks: [],
     });
     // A spike nothing cites is no part of what the plan was made for.
     startSpike(s.repo, s.key, {

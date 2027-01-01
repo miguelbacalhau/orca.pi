@@ -10,20 +10,42 @@ import {
 import { wordsCapped } from "../../core/layout/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
-import { projectChecks, projectCommands, readChecks } from "./checks.ts";
+import {
+  type CheckEdits,
+  type ChecksRead,
+  checkEdits,
+  checksOf,
+  projectChecks,
+  projectCommands,
+  type RepoCheck,
+  readChecks,
+  sameOrder,
+  toCommand,
+} from "./checks.ts";
 import { type Finding, identifier } from "./contracts.ts";
-import { droppedBy, few, phaseCounts, renderPhases } from "./documents.ts";
+import {
+  commandIdentity,
+  droppedBy,
+  few,
+  phaseCounts,
+  renderPhases,
+} from "./documents.ts";
+import { nextPhase } from "./loop.ts";
 import {
   citedSpikes,
   type Decision,
   type DesignPoint,
+  type EndedCheck,
   type InstalledPlan,
+  isEnded,
   type JournalPayload,
+  keptPhases,
   nextPhaseId,
   type Objective,
   type PlanDraft,
   type Proposal,
   planDraftSchema,
+  retirements,
   SPIKES_NOTE,
   type Spike,
   type SpikeReference,
@@ -269,9 +291,12 @@ const REVISE =
 const REVIEW =
   "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged, but for a done one that a decision of the user's drops now (`dropped`). One that has `dropped` in `installed` already is history, whatever its decision says now. `spikes`, when given, is reference data as its `note` says: a spike sets no requirement and no design, and a plan is held to the spec for those, but what a spike found about how to measure is evidence that acceptance goes by. A plan that would pass off what a spike only faked as the real thing, where the spec asks for the real thing, is a finding. Report findings; none when the plan holds.";
 
-/** What a proposal is made for: when any of it is another, the proposal is out of date. */
+/**
+ * What a proposal is made for: when any of it is another, the proposal is out
+ * of date. The repository's checks are in it only where they are given: a plan
+ * may still hold with others (`holding`), and a review is of the very ones.
+ */
 const planIdentity = (
-  repo: Repository,
   {
     objective,
     decisions,
@@ -280,7 +305,7 @@ const planIdentity = (
   }: Pick<ObjectiveRecords, "objective" | "decisions" | "plan"> &
     Partial<Pick<ObjectiveRecords, "spikes">>,
   commit: string,
-  checks = readChecks(repo.root),
+  checks?: ChecksRead,
 ): string => {
   // What the planner read of them: a plan made on other findings, or on
   // another judgement, is out of date. None cited leaves the digest as it
@@ -303,19 +328,100 @@ const planIdentity = (
  */
 const madeFor = (
   identity: string,
-  repo: Repository,
-  records: Parameters<typeof planIdentity>[1],
+  records: Parameters<typeof planIdentity>[0],
   commit: string,
-  checks?: ReturnType<typeof readChecks>,
+  checks?: ChecksRead,
 ): boolean =>
-  identity === planIdentity(repo, records, commit, checks) ||
+  identity === planIdentity(records, commit, checks) ||
   identity ===
     planIdentity(
-      repo,
       { ...records, spikes: records.spikes?.filter((s) => s.forPlan) },
       commit,
       checks,
     );
+/**
+ * What of the repository's checks is another since a plan was made with `made`;
+ * undefined when nothing is. The file's date and its provenance are no change,
+ * and their order is one only where `plan` runs any in another order for it, by
+ * what it has ended until then. No later phase runs more than the next, and the
+ * final acceptance runs the very same command once.
+ */
+export function checksSince(
+  made: readonly RepoCheck[],
+  now: ChecksRead,
+  plan: PlanDraft,
+): CheckEdits | undefined {
+  const is = checksOf(now);
+  const { added, removed, changed } = checkEdits(made, is);
+  const moved = (ended: readonly EndedCheck[], final: boolean) => {
+    const run = (checks: readonly RepoCheck[]) => {
+      const known = new Set<string>();
+      return (
+        (["phase", ...(final ? ["final"] : [])] as const)
+          .flatMap((gate) => checks.filter((c) => c.gate === gate))
+          .filter((c) => {
+            const command = toCommand(c);
+            const same = commandIdentity(command);
+            if (isEnded(ended, command) || (final && known.has(same)))
+              return false;
+            known.add(same);
+            return true;
+          })
+          // Which id a shared run goes by says nothing of when it runs.
+          .map((c) => (final ? { ...c, id: commandIdentity(toCommand(c)) } : c))
+      );
+    };
+    return !sameOrder(run(made), run(is));
+  };
+  const reordered =
+    moved(retirements(plan, nextPhase(plan)?.id), false) ||
+    moved(
+      keptPhases(plan).flatMap((p) => p.retires ?? []),
+      true,
+    );
+  return added.length + removed.length + changed.length || reordered
+    ? { added, removed, changed, ...(reordered ? { reordered } : {}) }
+    : undefined;
+}
+/** What `edits` come to in words, with at most `most` ids of a kind: `lint, types are gone, e2e is new`. */
+export function editsSay(
+  { added, removed, changed, reordered }: CheckEdits,
+  most = Number.POSITIVE_INFINITY,
+): string {
+  const say = (checks: readonly { id: string }[], one: string, more: string) =>
+    checks.length
+      ? [
+          `${few(
+            checks.map(({ id }) => id),
+            most,
+          )} ${checks.length === 1 ? one : more}`,
+        ]
+      : [];
+  return [
+    ...say(removed, "is gone", "are gone"),
+    ...say(added, "is new", "are new"),
+    ...say(
+      changed.map(({ to }) => to),
+      "changed",
+      "changed",
+    ),
+    ...(reordered ? ["they run in another order"] : []),
+  ].join(", ");
+}
+/** Whether the rules of a plan still take `plan`, with these `checks`. */
+const stillFits = (
+  plan: PlanDraft,
+  { objective, decisions, plan: previous }: ObjectiveRecords,
+  residue: ReadonlySet<string>,
+  checks: readonly RepoCheck[],
+): boolean =>
+  validatePlan(plan, {
+    checks: checks.map(toCommand),
+    objective,
+    decisions,
+    previous,
+    residue,
+  }).ok;
 /**
  * The spikes a plan is made with: those the design and the decisions it plans
  * from cite, and those the user had ended so that it could be made.
@@ -415,18 +521,34 @@ function shownProposal(
   const proposal = loadProposal(repo, key, number);
   return digest(proposal) === shown ? proposal : undefined;
 }
-/** The same, if what it was made for is what the records, the branch at `tip` and the checks still say. */
-const holding = (
+/**
+ * The same, if what it was made for is what the records and the branch at `tip`
+ * still say, and if it still fits the checks: with a file that does not read
+ * nobody can say, and it is not out of date for that. `changed` is what of them
+ * is another since: without a proposal, what it does not fit any more.
+ */
+function holding(
   repo: Repository,
   key: string,
   presented: JournalPayload<"plan-presented">,
   records: ObjectiveRecords,
   tip: string,
-  checks: ReturnType<typeof readChecks>,
-): Proposal | undefined =>
-  madeFor(presented.identity, repo, records, tip, checks)
+  residue: ReadonlySet<string>,
+  checks: ChecksRead,
+): { proposal?: Proposal; changed?: CheckEdits } {
+  const { identity, checks: made } = presented;
+  const proposal = madeFor(identity, records, tip, made ? undefined : checks)
     ? shownProposal(repo, key, presented)
     : undefined;
+  const changed = proposal && made && checksSince(made, checks, proposal.plan);
+  if (!changed) return { proposal };
+  const fits = (them: readonly RepoCheck[]) =>
+    stillFits(proposal.plan, records, residue, them);
+  if (checks.state !== "valid" || fits(checks.file.checks))
+    return { proposal, changed };
+  // What the worktree has since may be against it too, with any checks.
+  return fits(made) ? { changed } : {};
+}
 
 /**
  * The plan that waits as the chat shows it, from the records; undefined when
@@ -653,6 +775,9 @@ export async function planObjective(
   // the user may answer it all the while.
   const waits = waitingPlan(repo, key);
   if (waits) {
+    const { objective, plan } = readableRecords(repo, key);
+    const residue = await planResidue(exec, repo, objective, plan);
+    // Last, so that nothing is waited for once it is known.
     const tip = await integrationGit(exec, repo.commonDir)
       .resolve(`refs/heads/${asked.branch}`)
       .catch(() => "");
@@ -660,7 +785,8 @@ export async function planObjective(
     const { proposal } = waits;
     if (waitingPlan(repo, key)?.question !== waits.question)
       return { status: "answered", proposal };
-    if (holding(repo, key, waits, ready(), tip, readChecks(repo.root)))
+    const checks = readChecks(repo.root);
+    if (holding(repo, key, waits, ready(), tip, residue, checks).proposal)
       return { status: "presented", proposal };
   }
   let owner: ReturnType<typeof acquireOwnership>;
@@ -685,7 +811,9 @@ export async function planObjective(
     const residue = await planResidue(exec, repo, objective, previous);
     // Read once: what the plan is made for, held to and shown is the same.
     const checks = readChecks(repo.root);
-    const identity = planIdentity(repo, records, commit, checks);
+    const identity = planIdentity(records, commit);
+    /** What its review is of, which another list of checks may judge otherwise. */
+    const judged = planIdentity(records, commit, checks);
     const context: PlanContext = {
       checks: projectCommands(checks),
       objective,
@@ -701,9 +829,14 @@ export async function planObjective(
     /** Whether the objective is another than the one `number` was made for. */
     const changed = (tip: string, number: number) => {
       const current = loadRecords(repo, key);
+      const now = readChecks(repo.root);
+      const plan = () => loadProposal(repo, key, number).plan;
       return (
-        identity !== planIdentity(repo, current, tip) ||
+        identity !== planIdentity(current, tip) ||
         current.proposal !== number ||
+        (now.state === "valid" &&
+          checksSince(checksOf(checks), now, plan()) !== undefined &&
+          !stillFits(plan(), current, residue, now.file.checks)) ||
         // A spike the user has yet to judge began meanwhile: what they
         // make of it belongs in the plan.
         current.spikes.some((one) => spikeOwed(one) || spikeUnsettled(one))
@@ -723,7 +856,7 @@ export async function planObjective(
         : undefined;
     const reuse =
       declined &&
-      prior?.identity === identity &&
+      prior?.identity === judged &&
       // What was reviewed, and not what somebody made of it since.
       prior.digest === digest(declined);
     const drafted: Drafted = reuse
@@ -775,7 +908,7 @@ export async function planObjective(
     if (!reuse)
       journal(repo, key, "proposal-reviewed", {
         number: proposal.number,
-        identity,
+        identity: judged,
         digest: digest(proposal),
         findings,
         revision,
@@ -795,6 +928,7 @@ export async function planObjective(
         proposal: proposal.number,
         digest: digest(proposal),
         identity,
+        checks: [...checksOf(checks)],
       });
       ended("presented");
       return { status: "presented", proposal: proposal.number };
@@ -836,9 +970,14 @@ export type InstalledApproval =
       approval?: string;
       /** What failed once it was installed: then no build is approved. */
       problem?: string;
+      /** What of the repository's checks is another since the plan was made. */
+      changed?: CheckEdits;
     }
-  /** What the plan was made for changed since: nothing was installed. */
-  | { status: "outdated" };
+  /**
+   * What the plan was made for changed since: nothing was installed. `changed`
+   * when it was the checks alone, which the plan does not fit any more.
+   */
+  | { status: "outdated"; changed?: CheckEdits };
 
 /** An approval that was refused before anything was recorded: the plan waits as it did. */
 export class StillWaits extends Error {}
@@ -901,10 +1040,22 @@ export async function installApproved(
     const checks = readChecks(repo.root);
     const records = readableRecords(repo, key);
     const { objective, decisions } = records;
-    const proposal = holding(repo, key, waits, records, tip, checks);
+    const { proposal, changed } = holding(
+      ...[repo, key, waits, records, tip, residue, checks],
+    );
+    const since = changed ? { changed } : {};
     // One that still holds and that no build could begin stays as it is. One
     // that is out of date is retired first, whatever it could not build.
     const refused = proposal && refusal(proposal, decisions);
+    // Without any file, as when the plan was made, the build itself says so.
+    if (
+      proposal &&
+      (changed || checks.state !== "absent") &&
+      !checksOf(checks).some(({ gate }) => gate === "phase")
+    )
+      throw new StillWaits(
+        `Nothing was approved, plan ${number} still waits: no check that runs after each phase can be read any more, and a build needs one. /health setup works the checks out again`,
+      );
     if (refused)
       throw new StillWaits(
         `Nothing was approved, plan ${number} still waits: ${refused.message}`,
@@ -925,17 +1076,19 @@ export async function installApproved(
     });
     if (!proposal) {
       journal(repo, key, "plan-outdated", { question });
-      return { status: "outdated" };
+      return { status: "outdated", ...since };
     }
     try {
-      const plan = installPlan(repo, key, number, { proposal, residue });
+      const plan = installPlan(repo, key, number, {
+        ...{ proposal, residue, checks },
+      });
       const approval = digest({ tip, plan, objective, decisions, checks });
       journal(repo, key, "build-approved", {
         proposal: number,
         identity: approval,
         tip,
       });
-      return { status: "installed", plan, approval };
+      return { status: "installed", plan, approval, ...since };
     } catch (error) {
       const why = errorMessage(error);
       // Shown again it would be refused again, so the next pass makes another.
@@ -944,7 +1097,7 @@ export async function installApproved(
         journal(repo, key, "proposal-feedback", { number, feedback: why });
       const plan = loadPlan(repo, key);
       if (plan?.proposal !== number) throw error;
-      return { status: "installed", plan, problem: why };
+      return { status: "installed", plan, problem: why, ...since };
     }
   });
 }

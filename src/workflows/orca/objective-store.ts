@@ -8,7 +8,7 @@ import {
   withLock,
 } from "../../core/execution/api.ts";
 import { scratchName } from "../../core/worktree/api.ts";
-import { projectCommands, readChecks } from "./checks.ts";
+import { type ChecksRead, projectCommands, readChecks } from "./checks.ts";
 import { VERSION, validate } from "./contracts.ts";
 import {
   renderDecisions,
@@ -1038,6 +1038,8 @@ export function installPlan(
   options: {
     proposal?: Proposal;
     residue?: ReadonlySet<string>;
+    /** The repository's, as whoever asks has read them. */
+    checks?: ChecksRead;
     now?: Date;
   } = {},
 ): InstalledPlan {
@@ -1055,7 +1057,7 @@ export function installPlan(
       );
     const objective = loadObjective(repo, key);
     const verdict = validatePlan(proposal.plan, {
-      checks: projectCommands(readChecks(repo.root)),
+      checks: projectCommands(options.checks ?? readChecks(repo.root)),
       objective,
       decisions: loadDecisions(repo, key),
       previous,
@@ -1065,9 +1067,12 @@ export function installPlan(
       throw new PlanRefused(
         `Proposal ${n} no longer keeps the rules of a plan:\n${sayRefusals(verdict.refusals)}`,
       );
+    // As the rules have it now: it may end a check that is written otherwise
+    // since, and runs the same.
+    const { phases } = verdict.plan;
     const sequence = Math.max(
       previous?.sequence ?? 0,
-      ...proposal.plan.phases.map((p) => idNumber(p.id)),
+      ...phases.map((p) => idNumber(p.id)),
     );
     const plan = validate(
       installedPlanSchema,
@@ -1079,13 +1084,13 @@ export function installPlan(
         // A done phase keeps what it was built against; every other phase was
         // just planned against the design as it reads now.
         designDigests: Object.fromEntries(
-          proposal.plan.phases.map((p) => [
+          phases.map((p) => [
             p.id,
             (p.state === "done" ? previous?.designDigests[p.id] : undefined) ??
               citedDigests(p, objective.design),
           ]),
         ),
-        ...proposal.plan,
+        ...verdict.plan,
       } satisfies InstalledPlan,
       "plan",
     );

@@ -155,6 +155,7 @@ import {
 import { type PassEnded, PlanningRunner } from "./objective-passes.ts";
 import {
   cutOffAhead,
+  editsSay,
   installApproved,
   NoPlan,
   type PlanningOutcome,
@@ -299,10 +300,19 @@ class NotBuilt extends Error {
 
 /** The plan that was approved is out of date: nothing came of that, and only a new one goes on. */
 class Outdated extends Error {
-  constructor() {
+  /** In a clause. */
+  readonly why: string;
+  /** `checks` is what of the repository's checks is another, where the plan does not fit those alone. */
+  constructor(checks?: string) {
     super(
-      "Nothing was installed or built: the objective, its decisions, a spike they rest on, its branch, the installed plan or the repository's checks changed since that plan was made. A new one is needed, once no spike waits to be judged",
+      checks === undefined
+        ? "Nothing was installed or built: the objective, its decisions, a spike they rest on, its branch, the installed plan or the repository's checks changed since that plan was made. A new one is needed, once no spike waits to be judged"
+        : `Nothing was installed or built: that plan does not fit the repository's checks any more, which changed since it was made (${checks}). A new one is needed`,
     );
+    this.why =
+      checks === undefined
+        ? "what the plan was made for changed since"
+        : `the plan does not fit the repository's checks any more (${checks})`;
   }
 }
 
@@ -1225,7 +1235,18 @@ export default function orcaExtension(
           if (error instanceof StillWaits) throw error;
           throw new Error(`The plan was not installed: ${errorMessage(error)}`);
         });
-        if (outcome.status === "outdated") throw new Outdated();
+        const { changed } = outcome;
+        if (changed && !ended) {
+          const fits = outcome.status === "installed";
+          const say = (most?: number) =>
+            `The repository's checks changed since plan ${waits.proposal} was made, which ${fits ? "still fits them" : "does not fit them any more"}: ${editsSay(changed, most)}`;
+          objNotice(pi, say(), fits ? "info" : "warning", undefined, {
+            closed: say(3),
+          });
+          note(say());
+        }
+        if (outcome.status === "outdated")
+          throw new Outdated(changed && editsSay(changed, 3));
         const { plan, approval, problem } = outcome;
         const { title } = loadObjective(repo, key);
         // Until a build of it has started, the plan is only installed, and
@@ -1849,7 +1870,7 @@ export default function orcaExtension(
           if (!(error instanceof Outdated) || (until !== undefined && !ahead))
             throw error;
           outdated = true;
-          because = "what the plan was made for changed since";
+          because = error.why;
         }
       else if (until !== undefined && waits !== undefined)
         throw new Error(

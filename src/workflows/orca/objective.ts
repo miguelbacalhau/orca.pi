@@ -8,6 +8,7 @@ import {
   identifier,
   investigationSchema,
   recordedReviewSchema,
+  repoCheckSchema,
   unique,
   VERSION,
   validate,
@@ -671,10 +672,10 @@ export function droppedOrigin(
  * dropped, and the one that is `running`, since it could not pass its own gate
  * with a project's check that its work ends.
  */
-const retirements = (
+export const retirements = (
   plan: { phases: readonly Phase[] } | undefined,
   running?: string,
-) =>
+): EndedCheck[] =>
   keptPhases(plan)
     .filter((p) => p.state === "done" || p.id === running)
     .flatMap((p) => p.retires ?? []);
@@ -1439,10 +1440,18 @@ export const journalPayloads = {
   ),
   /**
    * A proposal waits in the chat for the user's approval, as `question`: this
-   * one (`digest`), for the objective as it was then (`identity`).
+   * one (`digest`), for the objective as it was then (`identity`), made with
+   * the repository's `checks`. Without those it is from before they left the
+   * identity, which has them then.
    */
   "plan-presented": Type.Object(
-    { question: text, proposal: count, digest: text, identity: text },
+    {
+      question: text,
+      proposal: count,
+      digest: text,
+      identity: text,
+      checks: Type.Optional(Type.Array(repoCheckSchema)),
+    },
     { additionalProperties: false },
   ),
   /**
