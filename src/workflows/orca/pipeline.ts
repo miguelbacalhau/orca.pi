@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type Static, type TSchema, Type } from "typebox";
+import { rereadRequest } from "../../agents/code-review.ts";
 import { type Exec, ManualRecovery } from "../../core/execution/api.ts";
 import type { StepContext } from "../../core/workflow/api.ts";
 import { commitIndex } from "../../core/worktree/api.ts";
@@ -36,6 +37,7 @@ import {
   phaseReviewPrompt,
   type RepairContext,
   type ReviewContext,
+  reviewBrief,
   type SettledFinding,
   type SpikeFakes,
   type StageAnswer,
@@ -46,7 +48,7 @@ import {
   type PhaseSession,
   type Runtime,
 } from "./runtime.ts";
-import { event, events } from "./store.ts";
+import { atomicText, event, events } from "./store.ts";
 
 /**
  * Why a loop phase's commit did not stand, with HEAD back at the parent and
@@ -1140,6 +1142,9 @@ export async function reviewAndCommit<T extends TSchema>(
     const reviewStep = hasDeleted(diff)
       ? `${key}/deleted-by-name/review/round-${round}`
       : `${key}/review/round-${round}`;
+    const file = path.join(
+      ...[directory, "request", `${key}-review-round-${round}.md`],
+    );
     const ask = () =>
       runtime.stage(
         "code-review",
@@ -1160,9 +1165,8 @@ export async function reviewAndCommit<T extends TSchema>(
           ...(faked.length ? { faked: [...faked] } : {}),
         } satisfies ReviewContext,
         reviewSchema,
-        (context) =>
-          phaseReviewPrompt(
-            context,
+        (context) => {
+          const rest = [
             settled,
             [...waived.values()],
             answersNow(),
@@ -1172,7 +1176,12 @@ export async function reviewAndCommit<T extends TSchema>(
               sameTree:
                 unchanged && !prior.unreviewed && prior.message !== message,
             },
-          ),
+          ] as const;
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          atomicText(file, `${reviewBrief(context, ...rest)}\n`);
+          return phaseReviewPrompt(context, ...rest, file);
+        },
+        rereadRequest(file),
       );
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.

@@ -903,13 +903,18 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   the file that has its first run. It is in no `final-green`, which goes by the first run: the
   same inputs gave both, so they do not decide it. Nor is any other check with the line of one
   that was red there, whatever it read, since `unchangedChecks` goes by the line and not by the id.
+- A review's request is also a file of the attempt (`request/<phase>-review-round-<n>.md`), all but the
+  diff, for a reviewer whose context was summarized on the way. Prompt and file are made by one function
+  (`reviewRequest`), from the same arguments: add a section there. Its path is in the reviewer's system prompt
+  (`rereadRequest`, by the request's `instructions`), since a summary takes the prompt, and in no step's
+  input. What else runs on that agent, as a baseline's comparison, has no such file and is told of none.
 - The code reviewer has a shell to settle a doubt, never to run the suite again, and judges the
   tree it was given: its step completes only when that is as it was checked (`untouched`). What
   it left otherwise is taken out as after an inspection (below), by `ReviewPolicy.restore`, once
   per attempt, and the round is asked again as `<phase>/review/round-<n>/again`.
   It judges the commit message too, by the rules that the repository states and no others
-  (`commitRules`, which the implementer looks up as well). The message is in its prompt alone and
-  never in `ReviewContext`, the input of the journaled step; a fix turn is shown it the same way
+  (`commitRules`, which the implementer looks up as well). The message is in its prompt and that
+  file alone, and never in `ReviewContext`, the input of the journaled step; a fix turn is shown it the same way
   (`RepairRulings.message`). A round takes over the review before it only with the same tree and
   the same message (`reusable`), so a message put right without a change of a file is reviewed.
   `stuck` goes by the tree alone: it is about red checks.

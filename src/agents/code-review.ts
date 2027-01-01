@@ -9,6 +9,20 @@ import {
   specAlone,
 } from "./instructions.ts";
 
+/**
+ * What the reviewer of a change is told beside its definition, where `file`
+ * has the request but for its diff. It names the file here, since a summary of
+ * the session may lose what the request says of it.
+ */
+export const rereadRequest = (file: string): string =>
+  `
+A long review may have its context summarized on the way. Where that happened
+to you, read \`${file}\`
+again before you answer: it has all of the request but the diff, with the
+yardstick, the settled findings and the IDs already used. Never answer from the
+summary alone.
+`.trim();
+
 export const codeReviewAgent: AgentDefinition = {
   name: "orca-code-review",
   description: "Orca code review",

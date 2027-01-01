@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, onTestFinished, vi } from "vitest";
+import { rereadRequest } from "../../../src/agents/code-review.ts";
 import {
   acquireOwnership,
   ManualRecovery,
@@ -5369,6 +5370,37 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).phases[0].unresolved).toEqual([
       expect.objectContaining({ id: "F2", fixLocation: "another-item" }),
     ]);
+  });
+
+  it("keeps each review's request in a file of the attempt, but for the diff", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round < 1 ? [high()] : []),
+      repair: () => "repaired\n",
+    });
+    const s = await setup(agent);
+    await run(s, { until: "P1" });
+    const reviews = calls("code-review", "P1");
+    expect(reviews).toHaveLength(2);
+    for (const [round, { prompt, instructions }] of reviews.entries()) {
+      const file = /is also in `([^`]+)`/.exec(prompt)?.[1] ?? "";
+      expect(path.basename(file)).toBe(`P1-review-round-${round}.md`);
+      expect(path.basename(path.dirname(file))).toBe("request");
+      // Where a summary of the session does not take it.
+      expect(instructions).toBe(rereadRequest(file));
+      expect(instructions).toContain(
+        `may have its context summarized on the way. Where that happened\nto you, read \`${file}\`\nagain before you answer`,
+      );
+      const kept = fs.readFileSync(file, "utf8");
+      expect(prompt).toContain("```diff");
+      expect(kept).not.toContain("```diff");
+      expect(kept).toContain(
+        prompt.slice(
+          prompt.indexOf("## Commit message"),
+          prompt.indexOf("\n\nAll of this request but the diff"),
+        ),
+      );
+      expect(kept.includes("## Previous findings")).toBe(round === 1);
+    }
   });
 
   it("declines a disputed finding with a reason, which settles it", async () => {

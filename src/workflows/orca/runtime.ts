@@ -643,6 +643,8 @@ export class Runtime {
     context: C,
     schema: T,
     compose: (context: C) => string,
+    /** What the agent is told beside its definition (`AgentRequest`). No part of the step's identity. */
+    instructions?: string,
   ): Promise<Static<T>> {
     const row = frozenRow(this.manifest, stage);
     return this.agentStep(
@@ -661,6 +663,7 @@ export class Runtime {
           prompt: [compose(context), provisioning]
             .filter((part) => part !== undefined)
             .join("\n\n"),
+          ...(instructions ? { instructions } : {}),
           context,
           options: {
             prompt: "",

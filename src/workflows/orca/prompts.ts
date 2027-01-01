@@ -509,6 +509,53 @@ export interface ReviewedMessage {
   sameTree?: boolean;
 }
 
+/** What a review request is made from, beside its context. */
+type Reviewed = [
+  settled?: readonly SettledFinding[],
+  accepted?: readonly AcceptedCheck[],
+  answered?: readonly StageAnswer[],
+  used?: readonly string[],
+  message?: ReviewedMessage,
+];
+
+/**
+ * All of a review request but the diff, for a file: a reviewer whose context
+ * was summarized on the way has the rest only there. It says how to see the
+ * diff again.
+ */
+export const reviewBrief = (
+  context: ReviewContext,
+  ...rest: Reviewed
+): string =>
+  reviewRequest(
+    context,
+    `The diff is not in this file. \`git diff --cached --irreversible-delete ${context.parent}\` shows it, and with \`-- <file>\` at its end that of one file.`,
+    ...rest,
+  );
+
+/**
+ * The review request, whole. `file` has all of it but the diff (`reviewBrief`).
+ */
+export function phaseReviewPrompt(
+  context: ReviewContext,
+  settled?: Reviewed[0],
+  accepted?: Reviewed[1],
+  answered?: Reviewed[2],
+  used?: Reviewed[3],
+  message?: ReviewedMessage,
+  file?: string,
+): string {
+  const diff = context.diff.trim()
+    ? fenced(context.diff, "diff")
+    : "The diff is empty.";
+  return [
+    reviewRequest(context, diff, settled, accepted, answered, used, message),
+    ...(file
+      ? [`All of this request but the diff is also in \`${file}\`.`]
+      : []),
+  ].join("\n\n");
+}
+
 /**
  * The review request: the subject, the message it is committed with, the
  * yardstick, the controller's check results as evidence, the previous findings, and the repair's declines: a
@@ -523,8 +570,10 @@ export interface ReviewedMessage {
  * constraints, direction and the smaller-scope rule included, and the item
  * is judged against its own share of it.
  */
-export function phaseReviewPrompt(
+function reviewRequest(
   context: ReviewContext,
+  /** The diff, or where it is. */
+  diff: string,
   settled: readonly SettledFinding[] = [],
   accepted: readonly AcceptedCheck[] = [],
   answered: readonly StageAnswer[] = [],
@@ -546,7 +595,7 @@ export function phaseReviewPrompt(
     [
       "## Subject",
       `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item)} Read surrounding code as you need; judge this diff and its tests.`,
-      context.diff.trim() ? fenced(context.diff, "diff") : "The diff is empty.",
+      diff,
       ...(hasDeleted(context.diff)
         ? [
             `A file the change deletes is named in the diff without its content. Where a judgement rests on what it held, read it in the parent commit: \`git show ${context.parent}:<file>\`.`,

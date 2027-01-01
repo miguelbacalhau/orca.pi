@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { codeReviewAgent } from "../../../src/agents/code-review.ts";
 
 const spawnAgent = vi.fn();
 vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
@@ -55,6 +56,20 @@ describe("stageRunner", () => {
     expect(spawnAgent.mock.calls[0][2].model).toBe("azure/gpt-5");
     // The child inherits the session's log root.
     expect(spawnAgent.mock.calls[0][0].logRoot).toBe(logRoot());
+  });
+
+  it("tells one agent more than its definition does, and no other of that stage", async () => {
+    const request = {
+      ...{ stage: "code-review" as const, prompt: "go" },
+      ...{ schema: Type.Object({}), options: { prompt: "" } },
+    };
+    await stageRunner(ctx)({ ...request, instructions: "Read it again." });
+    await stageRunner(ctx)(request);
+    const told = spawnAgent.mock.calls.map((call) => call[1].systemPrompt);
+    expect(told).toEqual([
+      `${codeReviewAgent.systemPrompt}\n\nRead it again.`,
+      codeReviewAgent.systemPrompt,
+    ]);
   });
 
   it.each(["certain", "doubtful", undefined])(

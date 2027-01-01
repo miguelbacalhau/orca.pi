@@ -48,6 +48,8 @@ const agents: Record<AgentKind, AgentDefinition> = {
 export interface AgentRequest<T extends TSchema = TSchema> {
   stage: AgentKind;
   prompt: string;
+  /** What this agent alone is told beside its definition, where no summary of its session takes it. */
+  instructions?: string;
   /** The structured context `prompt` was composed from. Only the prompt reaches the agent. */
   context?: unknown;
   schema: T;
@@ -138,7 +140,13 @@ function pinned(options: Pick<SpawnOptions, "model" | "harness">) {
 }
 export function stageRunner(ctx: ExtensionContext): StageRunner {
   const run: StageRunner = async (request) => {
-    const handle = spawnAgent(spawnOptions(ctx), agents[request.stage], {
+    const agent = agents[request.stage];
+    const told = request.instructions;
+    const systemPrompt = told
+      ? `${agent.systemPrompt}\n\n${told}`
+      : agent.systemPrompt;
+    const definition = { ...agent, systemPrompt };
+    const handle = spawnAgent(spawnOptions(ctx), definition, {
       ...request.options,
       ...pinned(request.options),
       prompt: request.prompt,
