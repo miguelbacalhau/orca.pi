@@ -815,11 +815,15 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   conflict disputes (`disputedItems`: a check by what it runs, under any id). Its choice is a `decision-made` of the
   attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the
   user has it say something else. What the verifier calls a mere difference counts only for an entry
-  that is met and in no conflict (`minorDifferences`); a red check never is one. What only a rewrite
-  of the branch's commits puts right is in `history`, with the commits. An entry is broken by that
-  alone, and so no gap and in no fix phase, only where its verdict says so (`onlyHistory`) and
-  `history` names it; one that also falls short otherwise is a gap as any other. A fix phase for
-  something else does not cite it either (`beyondCommits`). A fault's `checks` are the red
+  that is met and in no conflict (`minorDifferences`); a red check never is one. Of each entry that is
+  not met and each blocker the inspector answers one question, whether one more commit could put it
+  right (`remedy`): in doubt it could. Where none can (a fault of the commits that are there, past
+  conduct, a demand that nothing can meet) the gap is `beyond`: it fails the acceptance, is the
+  user's to decide, and no fix phase is for it or cites it (`beyondCommits`). Add no exception for a
+  new kind of such a thing. The answer does not count while a red check, neither excused nor in dispute
+  nor red for the commits alone, is to prove the entry (`provedRed`). `message` is the one answer
+  that holds nothing back, and only where `history` has such a fault with `messageOnly`. What only a
+  rewrite of the branch's commits puts right is in `history` too, with the commits. A fault's `checks` are the red
   checks that fail for it alone: they stay red and in the report, and are in no fix phase. Only the
   first inspection names any (`withRest`). An entry that
   nobody judged is in `unjudged`, never among the gaps: it fails the acceptance, and no fix phase
@@ -918,16 +922,17 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   phase said (`builderReports`: the `summary` of every turn completed under `plans/` of the
   last of the phase's attempts that has any, the phases by when their last turn ended), read once
   per attempt and journaled (`builder-reports`), so a resume
-  hands it the same. Its step is `INSPECTION`, `final/judgement`, and no name that an older Orca's
+  hands it the same. Its step is `INSPECTION`, `final/appraisal`, and no name that an older Orca's
   had: an attempt with one of those goes on, and is left behind only once that verifier had
-  answered (`finalAttempt`), with whatever was decided on what it found. Change what the step is handed,
+  answered (`finalAttempt`), with whatever was decided on what it found, nor does a second look take
+  over from one (`inspectedHere`). Change what the step is handed,
   or `verificationSchema`, only with a new step name or a generation. The step completes only
   when the inspector left the worktree on the branch and as it was checked (`untouched` in
   `Runtime.agentStep`), so no answer of one that changed it is ever replayed. A worktree it
   left otherwise (`InspectorChanged`) is put back once per attempt (`restoreChecked`): all of
   it goes to a ref first (`saveWork`), `inspection-restored` says so, and only then are files
   moved (`moveWork`) and the chat and the report told (`tellRestored`, again as an attempt goes on
-  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/judgement/again`, with
+  that was cut off before): whose the changes were is unknown, so say that they may be the user's. The inspection after it is a step of its own, `final/appraisal/again`, with
   its own attempts. `step` in that event says whose inspector it was, so a resume replays the
   other step under the name it had. Never when the branch or its tip moved, or what is there is more than plain
   work in files since the inspection began (`plainWork` before anything is saved, `keptWhole`
@@ -937,14 +942,14 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   and could not read it again, is no verdict, whatever its `met` says, and what else it says of that
   entry does not count (`withoutUnread`): only the answer's own field says so, never its prose nor
   the harness's word that it compacted. What `coverage` lacks (`leftOut`) is asked for once, in
-  a step of its own (`final/judgement/rest`, by the same way, `inspected`, and so under every rule
+  a step of its own (`final/appraisal/rest`, by the same way, `inspected`, and so under every rule
   here), with the same request and the ids in `judge`. `withRest` takes from that answer only what
   is about those. Ask no third time. After a fix phase that changed nothing (`already-satisfied`)
   the next attempt on that tip is a second look (`secondLook`, `again` in its contract): it takes
   over what the one before it left in `judged.json`, runs only what was red there, once, but for
   what the commits alone fail, and
-  asks the inspector for the entries that were open and, by an id each, for what else was
-  (`open`), and nobody when the runs settled all. An excuse by the machine is not taken over,
+  asks the inspector for the entries that were open, but for a gap that is `beyond`, and, by an id
+  each, for what else was (`open`), and nobody when the runs settled all. An excuse by the machine is not taken over,
   since the command ran again. `lookedAgain` takes from the answer only what is about those, and what it says
   nothing of stays open. In every doubt whether nothing else changed all of it runs. `by` in the assessment says what was
   found by trying (`Gap.tried`, said in the report's open items).

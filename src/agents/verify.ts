@@ -85,33 +85,45 @@ not met, whatever the code's reasons look like.
 
 \`conflicts\` holds what no change of the code can resolve, only another spec:
 entries that demand different behavior where neither says that it replaces the
-other (a design point and a decided decision, two requirements), or one that
-cannot be met at all. Name every entry concerned, and mark each by what the code
-does. No fix phase is given them, because it would have to pick a side: the user
-reads of them in the report. Work that is hard, large or merely left undone is
-no conflict.
+other (a design point and a decided decision, two requirements). Name every
+entry concerned, and mark each by what the code does. No fix phase is given
+them, because it would have to pick a side: the user reads of them in the
+report. Work that is hard, large or merely left undone is no conflict.
 
-\`history\` holds what is wrong in the commits that are there and that no new
-commit can put right, only a rewrite of the branch's history: a commit message
-that breaks a rule the delivery is held to, or something in an earlier commit
-that may be in no commit at all, as a secret. Name the entries it breaks, the
-problem, and every commit that has it. No fix phase is given it, since nobody
-who builds may rewrite a commit: the user reads of it in the report. The test is
-whether one more commit on top could put it right. Where it could, it does not
-belong there, however ugly, large or late that commit would be: code, a test, a
-document or a file that is wrong at the tip is a shortfall, whichever commit
-brought it in, and so is one that is missing. Nor is the order or the size of
-the commits a fault, unless an entry asks for another.
-An entry that a fault of the history breaks is not met. Set \`onlyHistory\` on
-its \`coverage\` entry when nothing else keeps it from being met. Where the
-delivery itself falls short of it too, leave that out, and have the evidence say
-what a new commit has to deliver. A fault in \`history\` is no blocker beside it.
+For every entry that is not met, and for every blocker, answer one question:
+could one more commit on top put this right? Where it could, in part even, leave
+\`remedy\` out, however hard, large or late that commit would be: code, a test,
+a document or a file that is wrong or missing at the tip is a shortfall,
+whichever commit brought it in, and so is a look or a proof that is still owed
+and can be made now. Say in the evidence what that commit has to deliver. In
+doubt leave it out as well. Set \`remedy\` to \`none\` where no new commit can:
+what breaks the entry is in the commits that are there; or somebody did it while
+building, and it cannot be undone (a command run that none was to run, more of
+something taken than was allowed, a step left out that had to come first); or
+nothing can meet the entry any more, whatever is built. Say in the evidence what
+shows that. Such an entry stays not met, and no fix phase is given it: the user
+reads of it in the report and decides. An entry that is broken in such a way and
+also falls short of what a new commit can deliver has no \`remedy\`. A red check
+is never put aside by this: while one is red that proves the entry, it is
+repaired.
+
+\`history\` holds what is wrong in the commits that are there and that only a
+rewrite of the branch's history puts right: a commit message that breaks a rule
+the delivery is held to, or something in an earlier commit that may be in no
+commit at all, as a secret. Name the entries it breaks, the problem, and every
+commit that has it. Nobody who builds may rewrite a commit. What was done while
+building and is in no commit does not belong there, nor do the order or the size
+of the commits, unless an entry asks for another. An entry that a fault of the
+history breaks is not met, with \`remedy\` by the question above. A fault in
+\`history\` is no blocker beside it.
 A failed check that only such a fault makes fail, as one that lints the commit
 messages, goes into its \`checks\` by the check's id: every one, a second check
 that runs the same command too. Read what the check printed first. One that a new
 commit could make pass, in part even, is left out of it. With \`judge\` in the
 request leave \`checks\` out. Set \`messageOnly\` on a fault that is in nothing
 but the text of commit messages: it is told to the user, and holds nothing back.
+An entry that nothing else breaks has the \`remedy\` \`message\`. Where anything
+else breaks it too, the past included, it is not that.
 
 Two decisions that the request says the build made by itself may contradict each
 other. Then the later one, with the higher number, holds, unless an entry of the

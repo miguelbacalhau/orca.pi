@@ -12,6 +12,7 @@ import {
   reviewSchema,
   unsettledReview,
   validate,
+  verificationSchema,
 } from "../../../src/workflows/orca/contracts.ts";
 
 describe("feature execution contracts", () => {
@@ -203,5 +204,19 @@ describe("canonicalModel", () => {
     expect(canonicalModel("azure-openai-responses")).toBe(
       "azure-openai-responses",
     );
+  });
+  it("takes no conflict of an entry with itself: one that cannot be met has a remedy", () => {
+    const assessment = (ids: string[]) => ({
+      coverage: [],
+      differences: [],
+      conflicts: [{ ids, why: "x" }],
+      history: [],
+      blockers: [],
+    });
+    const taken = (ids: string[]) =>
+      validate(verificationSchema, assessment(ids), "verdict").conflicts;
+    expect(taken(["R1", "D1"])).toHaveLength(1);
+    for (const ids of [["R1"], ["R1", "R1"]])
+      expect(() => taken(ids)).toThrow("schema mismatch");
   });
 });

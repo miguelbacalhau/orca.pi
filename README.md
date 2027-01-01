@@ -1512,7 +1512,7 @@ verifier inspects the result against the objective, its design points and decisi
   Orca ends what its commands left in the background, and compares the worktree afterwards.
   When the verifier changed it, Orca puts the checked version back and inspects once more: what
   a verifier said of a worktree it had changed is never taken, and the assessment that counts
-  is then `final-judgement-again.json` (`final-judgement-rest-again.json` for the entries that
+  is then `final-appraisal-again.json` (`final-appraisal-rest-again.json` for the entries that
   were asked for once more). What is taken out, your own
   edits of that moment included, is kept on a ref under `refs/orca/<key>/`. A line in the chat and
   the objective's report name the files and say that they may be yours, how to see them and how to
@@ -1532,18 +1532,18 @@ verifier inspects the result against the objective, its design points and decisi
   more, of a verifier that begins anew with the same request and judges those entries alone. What
   the first one judged stands.
 - The stored assessment says of each verdict whether it came from reading or from running the
-  product (`by` in `loop/final/<attempt>/verification/final-judgement.json`, and in
-  `final-judgement-rest.json` for what was asked for once more), and the report
+  product (`by` in `loop/final/<attempt>/verification/final-appraisal.json`, and in
+  `final-appraisal-rest.json` for what was asked for once more), and the report
   marks what is open and was found by running it.
 
 When it fails:
 
-- For a red check, and for a requirement, design point or constraint that is not met, the build adds a
-  fix phase, runs it and verifies again. It adds two at most, and none for what one of its fix phases was for
+- For a red check, and for a requirement, design point or constraint that is not met and that a new
+  commit could still put right, the build adds a fix phase, runs it and verifies again. It adds two at most, and none for what one of its fix phases was for
   already and did not resolve. When you start a build again it may add two more.
 - Then it finishes, and the deliverable is unverified. The report lists all that is open, and the last
   message, `/obj status` and the `o` view say it too, each by what it is: wrong in the product, a red
-  check, what could not be checked and why, what contradicts itself, and what is wrong in the commits.
+  check, what could not be checked and why, what contradicts itself, and what no new commit can put right.
   What holds nothing back is a note.
 - What a phase was committed with, by a decision to commit it anyway, is handed to each final
   inspection, which says of it whether it is gone. Once all of it is, and the acceptance passes, the
@@ -1555,10 +1555,12 @@ When it fails:
   same, also when a commit linter is red for that alone. So are two decisions that the build made by
   itself and that contradict each other: the later one holds, unless your own words say what the
   earlier one does.
-- Anything else that is wrong in the commits themselves, such as a secret in an earlier one, leaves the
-  deliverable unverified, and gets no fix phase: no new commit changes one that is there, and Orca
-  rewrites none. The report says what is wrong and in which commits. Whether to rewrite the
-  branch's history is yours to decide.
+- What no new commit can put right leaves the deliverable unverified, and gets no fix phase: something in
+  an earlier commit, such as a secret, something that was done while building and is past, such as a
+  command that no phase was to run, and a demand that nothing can meet any more. The report says what
+  it is, and in which commits where it is in one. What comes of it is yours to decide: Orca rewrites
+  no commit. While a red check proves the same entry, a fix phase is added all the same, and in doubt
+  too.
 - A red check that says nothing of the delivery gets no fix phase either: one that the machine did not
   let run, when something shows that, an acceptance command of a phase or the plan that a later
   decision made obsolete, and any check, your repository's too, that tests what a finished phase of the
@@ -1566,7 +1568,7 @@ When it fails:
   In doubt a red check counts against the delivery.
 - When a fix phase finds nothing to change, the checks do not run again: the verifier looks once more at
   what was open, with what the phase reported, and a red command runs once more. What it says nothing
-  of stays open.
+  of stays open, and so does, unasked, an entry that no new commit could put right.
 - An entry that both inspections gave no verdict on is reported as not judged. The deliverable is then
   unverified, and no fix phase is added for it, since there is nothing in it to repair. `/obj start`
   verifies again.

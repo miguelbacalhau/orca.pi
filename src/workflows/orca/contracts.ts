@@ -387,10 +387,10 @@ export const verificationSchema = Type.Object(
               "Only for a requirement, design point or constraint whose text you do not have any more, whole and word for word, and could not read again in the request's `brief.md`: true. `evidence` then says what you tried. It is no verdict, whatever `met` says, and another inspector is asked for the entry.",
           }),
         ),
-        onlyHistory: Type.Optional(
-          Type.Boolean({
+        remedy: Type.Optional(
+          Type.Union([Type.Literal("none"), Type.Literal("message")], {
             description:
-              "Only for an entry that is not met: true when `history` names it and nothing else keeps it from being met. Left out when the delivery itself falls short there too, which `evidence` then says.",
+              "Only for an entry that is not met: could one more commit on top put it right? Left out when it could, in part even, and in doubt. `none` when no new commit can: what breaks it is in the commits that are there, or was done while building and is past, or nothing can meet the entry any more. `message` when nothing breaks it but the text of commit messages, which `history` then has with `messageOnly`.",
           }),
         ),
       }),
@@ -412,12 +412,12 @@ export const verificationSchema = Type.Object(
     ),
     conflicts: Type.Array(
       Type.Object({
-        ids: Type.Array(identifier, { minItems: 1 }),
+        ids: Type.Array(identifier, { minItems: 2, uniqueItems: true }),
         why: text,
       }),
       {
         description:
-          "What no change of the code resolves, only another spec: entries (R*, G*, C*, D*) that contradict each other, or one that cannot be met. `ids` names them all.",
+          "What no change of the code resolves, only another spec: entries (R*, G*, C*, D*) that contradict each other. `ids` names them all. An entry that cannot be met by itself is none: that is its `remedy`.",
       },
     ),
     history: Type.Array(
@@ -444,7 +444,17 @@ export const verificationSchema = Type.Object(
       },
     ),
     blockers: Type.Array(
-      Type.Object({ briefId: identifier, problem: text, by: foundBy }),
+      Type.Object({
+        briefId: identifier,
+        problem: text,
+        by: foundBy,
+        remedy: Type.Optional(
+          Type.Literal("none", {
+            description:
+              "`none` when no new commit can put this right, as for an entry in `coverage`. Left out when one could, and in doubt.",
+          }),
+        ),
+      }),
       {
         description:
           "What else stands in the way of the delivery, a violated decision for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them). Never what an entry's own verdict in `coverage` says.",

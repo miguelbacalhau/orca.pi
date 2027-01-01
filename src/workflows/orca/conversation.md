@@ -141,11 +141,12 @@ session has ended, the next change made here takes it over: read the records aga
   with `obj_start`. A changed contract requires replanning. Preserve partial work. After
   two execution errors an explicit resume grants two further attempts to the exhausted
   step. Never resume on your own initiative. Final acceptance checks the committed tip
-  against all phases, decisions and requirements. For a red check or a gap the build adds
-  a fix phase and goes on, twice at most; then it finishes unverified, with what is open in
-  the report. Each is recorded as a decision with the reason. What is wrong in commits that
-  are already made it only reports: rewriting the branch's history is the user's to decide,
-  never yours to do unasked. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
+  against all phases, decisions and requirements. For a red check or a gap that
+  one more commit could put right the build adds a fix phase and goes on, twice at most; then
+  it finishes unverified, with what is open in the report. Each is recorded as a decision with
+  the reason. What no new commit can put right (a fault of the commits that are already made,
+  something done in the past, a demand that nothing can meet) it only reports: that is the
+  user's to decide, and rewriting the branch's history is never yours to do unasked. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
   `acceptance` commands (`id`, `command`, `args`, `timeout` in ms), and `design`: the
   ids of the design points it realizes, which bind it, or `[]` when it realizes none. It
   starts without an approval, builds that one phase and stops: the phases planned before

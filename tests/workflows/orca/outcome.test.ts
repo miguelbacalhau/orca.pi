@@ -336,7 +336,7 @@ describe("how a build ended", () => {
   it.each<[string, EndRecords, BuildEnd["cause"], string?]>([
     ["Finished", records([done(1)], passed), "completed", "P1"],
     [
-      "Finished, not verified: 1 defect, 1 red check, 2 things not checked, 1 contradiction, 1 fault in the commits and 1 finding left open, 1 note",
+      "Finished, not verified: 1 defect, 1 red check, 2 things not checked, 1 contradiction, 1 thing that no new commit can put right and 1 finding left open, 1 note",
       records([done(1)], failed, judged),
       "unverified",
       "P1",
@@ -550,7 +550,7 @@ describe("a build's last message", () => {
       "  G1 was not judged",
       "Contradicts itself:",
       "  R1, C1: both cannot be",
-      "Wrong in the commits:",
+      "No new commit can put right:",
       "  C2: the message has no footer",
       "Left open when a phase was committed:",
       "  P1, a.txt:1: It loses a line (still there: it does)",

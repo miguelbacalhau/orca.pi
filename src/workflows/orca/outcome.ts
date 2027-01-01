@@ -244,8 +244,8 @@ const KINDS: Record<OpenKind, [title: string, count: (n: number) => string]> = {
   ],
   conflict: ["Contradicts itself", (n) => counted(n, "contradiction")],
   history: [
-    "Wrong in the commits",
-    (n) => counted(n, "fault in the commits", "faults in the commits"),
+    "No new commit can put right",
+    (n) => `${counted(n, "thing")} that no new commit can put right`,
   ],
 };
 const LEFT = "Left open when a phase was committed";

@@ -2704,6 +2704,8 @@ export interface Gap {
   why?: string;
   /** The verifier found it by running the product, not by reading. */
   tried?: boolean;
+  /** No new commit can put it right: open, and in no fix phase. */
+  beyond?: true;
 }
 /** What a failed final acceptance found. Empty lists: it passed. */
 export interface VerifyFailure {
@@ -2848,22 +2850,48 @@ export function withRest(
 }
 /**
  * What `assessment` left open that is no entry's own verdict, each under an id
- * by which the next inspection says whether it is gone.
+ * by which the next inspection says whether it is gone: but for what no new
+ * commit can put right, which stays as it is, where `gaps` has its entry as
+ * beyond repair, or not at all since a commit message alone is at fault.
  */
-function openFindings(
+export function openFindings(
   assessment: Assessment,
   entries: readonly string[],
+  gaps: readonly Pick<Gap, "id" | "beyond">[] = [],
 ): OpenFinding[] {
+  const stays = ({ briefId, remedy }: { briefId: string; remedy?: string }) => {
+    const open = gaps.filter((g) => g.id === briefId);
+    return remedy !== undefined && (!open.length || open.some((g) => g.beyond));
+  };
   return [
-    ...assessment.blockers.map((b) => ({ about: b.briefId, what: b.problem })),
+    ...assessment.blockers
+      .filter((b) => !stays(b))
+      .map((b) => ({ about: b.briefId, what: b.problem })),
     ...assessment.coverage
-      .filter((c) => !c.met && !entries.includes(c.briefId))
+      .filter((c) => !c.met && !entries.includes(c.briefId) && !stays(c))
       .map((c) => ({ about: c.briefId, what: c.evidence })),
     ...assessment.differences
       .filter((d) => !entries.includes(d.briefId))
       .map((d) => ({ about: d.briefId, what: d.difference })),
   ].map((finding, n) => ({ id: `O${n + 1}`, ...finding }));
 }
+/**
+ * Those of `entries` that a second look judges anew: what is open about them,
+ * but for one whose own verdict no new commit can change. Another finding on
+ * that one is asked about by itself (`openFindings`).
+ */
+export const judgedAgain = (
+  { gaps, unjudged }: Pick<VerifyFailure, "gaps" | "unjudged">,
+  entries: readonly string[],
+): string[] =>
+  entries.filter((id) => {
+    const open = gaps.filter((g) => g.id === id);
+    return (
+      unjudged.some((e) => e.id === id) ||
+      (open.some((g) => !g.beyond) &&
+        !open.some((g) => g.beyond && g.why !== undefined))
+    );
+  });
 /** Whether `assessment` says that open finding `id` is gone, and nowhere that it is not. */
 const saidGone = (assessment: Assessment, id: string): boolean => {
   const said = (assessment.open ?? []).filter((o) => o.id === id);
@@ -2951,6 +2979,47 @@ interface Excusing {
   project?: readonly string[];
   /** Whether a phase may have made the check obsolete that ran under these ids (`mayOutdate`). */
   outdates?: (phase: string, ids: readonly string[]) => boolean;
+  /** Whether one of these red checks is to prove the entry (`provedRed`). */
+  proves?: (
+    entry: string,
+    red: readonly string[],
+    conflicts: VerifyFailure["conflicts"],
+  ) => boolean;
+}
+/**
+ * The commands that are to prove `entry`: those of the phases that realize it,
+ * and of the plan's end for a requirement of which they have none left, as in
+ * `objectiveSpec`.
+ */
+function proofOf(
+  plan: Pick<InstalledPlan, "phases" | "finalAcceptance">,
+  entry: string,
+  checks: readonly Command[],
+): Command[] {
+  const own = keptPhases(plan)
+    .filter((p) => realizes(p, new Set([entry])))
+    .flatMap((p) => countedAcceptance(plan, p, checks));
+  return own.length || !entry.startsWith("R") ? own : plan.finalAcceptance;
+}
+/**
+ * Whether one of `red` is to prove `entry`, and no conflict disputes it: then
+ * something about it can still be repaired, whatever the verifier says.
+ */
+export function provedRed(
+  plan: Pick<InstalledPlan, "phases" | "finalAcceptance">,
+  entry: string,
+  red: readonly Command[],
+  conflicts: VerifyFailure["conflicts"],
+  /** The repository's. */
+  checks: readonly Command[] = [],
+): boolean {
+  const disputed = disputedItems({ conflicts }, plan, checks);
+  const lines = red
+    .filter((c) => !disputed.has(checkItem(c.id)))
+    .map(commandIdentity);
+  return proofOf(plan, entry, checks).some((c) =>
+    lines.includes(commandIdentity(c)),
+  );
 }
 /**
  * Whether phase `by` may have made a check obsolete that ran as `asked`: one
@@ -2999,7 +3068,7 @@ export function verifyFailure(
     constraints: readonly { id: string; text?: string }[];
   },
   uncompared?: string,
-  { decided = [], own = [], project = [], outdates }: Excusing = {},
+  { decided = [], own = [], project = [], outdates, proves }: Excusing = {},
 ): VerifyFailure {
   const failing = results.filter((c) => !c.ok && !accepted.has(c.id));
   const runOfId = (id: string) => results.find((c) => c.id === id)?.ranAs ?? id;
@@ -3050,17 +3119,23 @@ export function verifyFailure(
   const ranAs: Record<string, string> = Object.fromEntries(shared);
   const asking = (e: { text?: string }) =>
     e.text ? { asks: clip(e.text.replace(/\s+/g, " "), 80) } : {};
-  // Broken by nothing but the commits that are there: that is in `history`,
-  // and no gap, since nothing that is built now can close it. Only where the
-  // verifier says so and names the fault.
-  const faulted = new Set(assessment.history.flatMap((h) => h.ids));
+  // What is red for the commits alone is no more to be repaired than they are.
+  const lost = redOf(assessment.history.flatMap((h) => h.checks ?? []));
+  const repairing = regressions.filter((id) => !lost.includes(id));
+  const settled = (c: Conflict) => c.ids.every((id) => own.includes(id));
+  const conflicts = assessment.conflicts.filter((c) => !settled(c));
+  const proven = (id: string) => proves?.(id, repairing, conflicts) ?? false;
+  // By a message alone, which is told with the message and holds nothing back.
+  const messaged = new Set(
+    assessment.history.flatMap((h) => (h.messageOnly ? h.ids : [])),
+  );
   // Met by every judgment of it: two that disagree is not met.
   const unmet = (id: string, text: string): Gap[] => {
     const short = assessment.coverage.filter(
       (c) =>
         c.briefId === id &&
         !c.met &&
-        !(c.onlyHistory && faulted.has(c.briefId)),
+        !(c.remedy === "message" && messaged.has(id) && !proven(id)),
     );
     if (!short.length) return [];
     return [
@@ -3069,6 +3144,9 @@ export function verifyFailure(
         text,
         why: short.map((c) => c.evidence).join("; "),
         ...(short.some((c) => c.by === "trying") ? { tried: true } : {}),
+        ...(short.every((c) => c.remedy) && !proven(id)
+          ? { beyond: true }
+          : {}),
       },
     ];
   };
@@ -3100,9 +3178,6 @@ export function verifyFailure(
     }),
   );
   const messages = (n: number) => assessment.history[n].messageOnly === true;
-  // One that cannot be met at all contradicts no other, and is open.
-  const settled = (c: Conflict) =>
-    new Set(c.ids).size > 1 && c.ids.every((id) => own.includes(id));
   return {
     regressions,
     ...(shared.length ? { ranAs } : {}),
@@ -3120,6 +3195,7 @@ export function verifyFailure(
         id: b.briefId,
         text: `${b.briefId}: ${b.problem}`,
         ...(b.by === "trying" ? { tried: true } : {}),
+        ...(b.remedy && !proven(b.briefId) ? { beyond: true as const } : {}),
       })),
       // One that names no entry of the spec excuses nothing.
       ...assessment.differences
@@ -3129,7 +3205,7 @@ export function verifyFailure(
           text: `${d.briefId}: ${d.difference}`,
         })),
     ],
-    conflicts: assessment.conflicts.filter((c) => !settled(c)),
+    conflicts,
     history: faults.filter((_, n) => !messages(n)),
     unjudged: named.filter((e) => missing.has(e.id)),
     excused,
@@ -3190,6 +3266,11 @@ const excusedLine = (check: VerifyFailure["excused"][number]): string =>
   check.cause === "machine"
     ? `check ${runOf(check)} could not run on this machine: ${check.why}`
     : `check ${runOf(check)} is out of date since ${check.why}`;
+/** The fault of the commits that an entry beyond repair is told with, when it has one. */
+const faultOf = ({ history }: VerifyFailure, g: Gap) =>
+  g.beyond && g.why !== undefined
+    ? history.find((h) => h.ids.includes(g.id))
+    : undefined;
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
   const { regressions, ranAs, uncompared, gaps, conflicts, history, unjudged } =
@@ -3199,7 +3280,7 @@ export function failureLine(failure: VerifyFailure): string {
     ...byRun(regressions, ranAs).map((run) => `check ${runOf(run)}`),
     ...(uncompared ? [uncompared] : []),
     ...excused.map(excusedLine),
-    ...gaps.map(gapLine),
+    ...gaps.filter((g) => !faultOf(failure, g)).map(gapLine),
     ...conflicts.map(conflictLine),
     ...history.map(historyLine),
     ...(unjudged.length ? [unjudgedLine(unjudged)] : []),
@@ -3217,8 +3298,9 @@ const openItems = (failure: VerifyFailure): Array<[OpenKind, string]> => {
     g.why === undefined
       ? undefined
       : failure.conflicts.find((c) => c.ids.includes(g.id));
+  const alone = failure.gaps.filter((g) => !disputedBy(g));
   return [
-    ...all("defect", failure.gaps.filter((g) => !disputedBy(g)).map(gapSays)),
+    ...all("defect", alone.filter((g) => !g.beyond).map(gapSays)),
     ...all(
       "check",
       byRun(failure.regressions, failure.ranAs).map(({ id, also }) =>
@@ -3246,8 +3328,20 @@ const openItems = (failure: VerifyFailure): Array<[OpenKind, string]> => {
       "history",
       failure.history.map(
         (h) =>
-          `${h.entries}: ${h.problem}. No new commit puts this right, since it is in what is already committed (${h.commits.join(", ")}): it takes a rewrite of the branch's history, which is yours to decide${h.checks.length ? `. Red for this alone: ${h.checks.join(", ")}` : ""}`,
+          `${h.entries}: ${h.problem}. No new commit puts this right, since it is in what is already committed (${h.commits.join(", ")}): it takes a rewrite of the branch's history, which is yours to decide${h.checks.length ? `. Red for this alone: ${h.checks.join(", ")}` : ""}${alone
+            .filter((g) => faultOf(failure, g) === h)
+            .map((g) => `. ${gapSays(g)}`)
+            .join("")}`,
       ),
+    ),
+    ...all(
+      "history",
+      alone
+        .filter((g) => g.beyond && !faultOf(failure, g))
+        .map(
+          (g) =>
+            `${gapSays(g).replace(/\.$/, "")}. No new commit puts this right: what comes of it is yours to decide`,
+        ),
     ),
   ];
 };
@@ -3299,12 +3393,12 @@ export function fixesSoFar(
 }
 /**
  * What the conflicts of a failure put in dispute, as `finalChoice` names what
- * is open: the entries they name, and every check of a phase that realizes one,
+ * is open: the entries they name, and every check that is to prove one,
  * which nobody could make pass without perhaps picking a side, by every id that
  * asks for the very same command.
  */
 export function disputedItems(
-  { conflicts }: VerifyFailure,
+  { conflicts }: Pick<VerifyFailure, "conflicts">,
   plan: Pick<InstalledPlan, "phases" | "finalAcceptance">,
   checks: readonly Command[],
 ): ReadonlySet<string> {
@@ -3312,9 +3406,8 @@ export function disputedItems(
   const kept = keptPhases(plan);
   const counted = (p: Phase) => countedAcceptance(plan, p, checks);
   const torn = new Set(
-    kept
-      .filter((p) => realizes(p, entries))
-      .flatMap(counted)
+    [...entries]
+      .flatMap((entry) => proofOf(plan, entry, checks))
       .map(commandIdentity),
   );
   const all = [...checks, ...plan.finalAcceptance, ...kept.flatMap(counted)];
@@ -3326,9 +3419,10 @@ export function disputedItems(
   ]);
 }
 /**
- * What no new commit repairs, as `finalChoice` names what is open: entries that
- * nothing breaks but the commits that are there, the checks that are red for
- * that alone, and those that say nothing of the delivery.
+ * What no new commit repairs, as `finalChoice` names what is open: what the
+ * verifier found to be so and nothing else is open about, the entries that the
+ * commits break, the checks that are red for that alone, and those that say
+ * nothing of the delivery.
  */
 export function beyondCommits({
   gaps,
@@ -3336,12 +3430,13 @@ export function beyondCommits({
   excused,
   noted,
 }: VerifyFailure): ReadonlySet<string> {
-  const short = new Set(gaps.map((g) => g.id));
+  const faults = [...history, ...noted.history];
+  const short = new Set(gaps.flatMap((g) => (g.beyond ? [] : [g.id])));
   return new Set([
-    ...[...history, ...noted.history]
-      .flatMap((h) => h.ids)
-      .filter((id) => !short.has(id)),
-    ...[...history, ...noted.history].flatMap((h) => h.checks.map(checkItem)),
+    ...[...gaps.map((g) => g.id), ...faults.flatMap((h) => h.ids)].filter(
+      (id) => !short.has(id),
+    ),
+    ...faults.flatMap((h) => h.checks.map(checkItem)),
     ...excused.flatMap((e) => [e.id, ...e.also].map(checkItem)),
   ]);
 }
@@ -3350,17 +3445,16 @@ const realizes = (phase: Phase, entries: ReadonlySet<string>) =>
     entries.has(e),
   );
 /** Why no fix phase can do anything about a failure of which nothing is repairable. */
-function beyondRepair({
-  conflicts,
-  history,
-  unjudged,
-  excused,
-}: VerifyFailure): string {
+function beyondRepair(failure: VerifyFailure): string {
+  const { gaps, conflicts, history, unjudged, excused } = failure;
   const why = [
     ...(history.length
       ? [
           "only a rewrite of the branch's history puts right what is wrong in its commits",
         ]
+      : []),
+    ...(gaps.some((g) => g.beyond && !faultOf(failure, g))
+      ? ["no new commit can undo what is past or meet what cannot be met"]
       : []),
     ...(unjudged.length
       ? ["no fix phase can judge what the verifier left out"]
@@ -3394,8 +3488,9 @@ export type FinalChoice = { reason: string } & (
  * Finished it is when all that is open:
  * - only another spec resolves: a fix phase would have to pick a side, so
  *   nothing in dispute (`disputedItems`) goes into one, and the rest does;
- * - only a rewrite of the branch's commits puts right: no phase may do that,
- *   so what is wrong with nothing else goes into none (`beyondCommits`);
+ * - no new commit can put right: what is in the commits that are there, past, or
+ *   cannot be met. So what is wrong with nothing else goes into none
+ *   (`beyondCommits`);
  * - says nothing of the delivery (`excused`): a machine that did not let a check
  *   run, and a command that a later decision made obsolete;
  * - nobody judged: there is nothing in it to repair, only to look at again;
@@ -3465,8 +3560,8 @@ function lastDone(
  * the phases behind all of it did, bound by the design points they cite that
  * the spec still has: one that nobody judged binds there as one that is met
  * does, and asks for no repair. Of what is `disputed` it cites and proves nothing, and
- * it is told to leave that alone. Nor does it cite or prove what only the commits that
- * are there break (`committed`), which nobody could repair or make pass in it.
+ * it is told to leave that alone. Nor does it cite or prove what no new commit
+ * puts right (`committed`), which nobody could repair or make pass in it.
  */
 export function fixPhase(
   plan: InstalledPlan,
@@ -4192,7 +4287,14 @@ interface FinalRun {
  * The step of the inspection. Another name than an older Orca's, whose
  * inspector was asked in another way: a step replays only with its input.
  */
-const INSPECTION = "final/judgement";
+const INSPECTION = "final/appraisal";
+/** Whether the inspector of an attempt that led to a fix phase answered as one does here. */
+const inspectedHere = (directory: string) =>
+  events(directory).some(
+    (e) =>
+      e.type === "stage-completed" &&
+      (e.data as { key: string }).key.startsWith(INSPECTION),
+  );
 /**
  * The loop's final acceptance once the last phase is done, on the objective
  * worktree's committed tip: `finalCommands`, those that were red once more,
@@ -4683,6 +4785,11 @@ function finalAttempt(
       (e.type === "stage-completed" &&
         !(e.data as { key: string }).key.startsWith(INSPECTION)),
   ) ||
+    // Nor does a second look take over what such a one answered.
+    ((frozen as Partial<Contract>).again !== undefined &&
+      !inspectedHere(
+        path.join(root, (frozen as Partial<Contract>).again as string),
+      )) ||
     identity(frozen as Partial<Contract>) !== identity(contract) ||
     // One of the build's decisions is the user's by now, or phases were
     // committed with something else. An older Orca's says neither, and goes on.
@@ -4714,6 +4821,7 @@ function secondLook(
   const name = `${prefix}${Number(n) - 1}`;
   const before = path.join(path.dirname(directory), name);
   if (!fs.existsSync(path.join(before, "judged.json"))) return undefined;
+  if (!inspectedHere(before)) return undefined;
   const was = attemptContract(before);
   if (
     was.intent !== contract.intent ||
@@ -5926,6 +6034,14 @@ export class LoopExecutor {
                 ran.filter((c) => ids.includes(c.id)),
                 frozen,
               ),
+            proves: (entry, red, conflicts) =>
+              provedRed(
+                plan,
+                entry,
+                ran.filter((c) => red.includes(c.id)),
+                conflicts,
+                frozen,
+              ),
           },
         );
         const why = failureLine(failure);
@@ -6001,7 +6117,9 @@ export class LoopExecutor {
                   failure.regressions.includes(c.id) &&
                   open.includes(checkItem(c.id)),
               ),
-              gaps: failure.gaps.filter((g) => open.includes(g.id)),
+              gaps: failure.gaps.filter(
+                (g) => !g.beyond && open.includes(g.id),
+              ),
             },
             // Without the checks that did not run, but with what a phase asked
             // for and was left out with one: that still proves its work.
@@ -6063,10 +6181,11 @@ export class LoopExecutor {
             result: result.value,
             commands: commandsOf(manifest.options, plan),
             red: seenRed(repo, key, loadReport(repo, key)).map((r) => r.key),
-            judge: named.filter((id) =>
-              [...failure.gaps, ...failure.unjudged].some((g) => g.id === id),
-            ),
-            open: [...(still ?? []), ...openFindings(assessment, named)],
+            judge: judgedAgain(failure, named),
+            open: [
+              ...(still ?? []),
+              ...openFindings(assessment, named, failure.gaps),
+            ],
           } satisfies Judged);
           const added = addAdHocPhase(
             repo,

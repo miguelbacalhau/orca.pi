@@ -1041,8 +1041,9 @@ export type FollowUp = Static<typeof followUpSchema>;
  */
 /**
  * Of what kind a thing is that a final acceptance left open: wrong in the
- * product, a red check, what nobody could check, a contradiction, or a fault in
- * the commits that are there.
+ * product, a red check, what nobody could check, a contradiction, or what no new
+ * commit can put right (`history`): a fault in the commits that are there, past
+ * conduct, or a demand that nothing can meet.
  */
 const openKindSchema = Type.Union([
   Type.Literal("defect"),
