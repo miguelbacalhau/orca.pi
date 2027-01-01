@@ -1261,8 +1261,12 @@ export async function reviewAndCommit<T extends TSchema>(
         };
       } else stop = failedCheckStop(key, round, failing, handedBefore);
     }
+    // What is left open, which the gate goes by and the next repair is handed:
+    // an amendment sent back to repair is fixed locally, and declined findings
+    // are in neither.
+    let left = judged;
     const gate = () => {
-      const blocked = reviewBlocks(judged) || failing.length > 0;
+      const blocked = reviewBlocks(left) || failing.length > 0;
       return {
         blocked,
         // Not without a round left to check what it changed.
@@ -1270,7 +1274,7 @@ export async function reviewAndCommit<T extends TSchema>(
           !blocked &&
           !polished &&
           round + 1 < STALL_CAP &&
-          reviewOpen(judged).length > 0,
+          reviewOpen(left).length > 0,
       };
     };
     let { blocked, polish } = gate();
@@ -1293,25 +1297,61 @@ export async function reviewAndCommit<T extends TSchema>(
         error: `No reviewable change on ${key}: ${why}`,
       };
     }
-    // What the next repair is handed: an amendment sent back to repair
-    // is fixed locally, and declined findings are not its.
-    let repairable = judged;
-    let skipRepair = false;
     const ruling = stop
       ? await rule({ ...stop, ...(stuck ? { stuck } : {}) }, failing)
       : undefined;
-    // Accepted checks stop gating at once: the round commits its reviewed
-    // tree when nothing else blocks it.
-    if (ruling?.kind === "accept") {
-      failing = failing.filter(
-        (c) => !ruling.accepted.some((a) => a.check === c.id),
+    // What is accepted or declined stops gating at once: the round commits its
+    // reviewed tree when nothing else is open.
+    if (stop && ruling) {
+      if (ruling.kind === "accept")
+        failing = failing.filter(
+          (c) => !ruling.accepted.some((a) => a.check === c.id),
+        );
+      const declined = new Set(
+        ruledDeclines(beforeRepair(round + 1)).map((d) => d.finding),
       );
-      ({ blocked, polish } = gate());
+      const escalatedIds = new Set(
+        stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
+      );
+      left = {
+        findings: judged.findings
+          .filter((f) => !declined.has(f.id))
+          .map((f) =>
+            escalatedIds.has(f.id)
+              ? { ...f, fixLocation: "local-code" as const }
+              : f,
+          ),
+      };
+      // One more repair is made, whatever is left.
+      if (ruling.kind !== "continue") ({ blocked, polish } = gate());
+      if (ruling.kind === "decline" && reviewOpen(left).length) {
+        // What a decline leaves open is repaired as what blocked beside it
+        // would be: a review follows, and it is not the minor pass.
+        blocked = true;
+        polish = false;
+      }
+      // An Orca from before had such a tree reviewed once more. Where that
+      // round began its checks stand, whatever they came to.
+      if (
+        ruling.kind === "decline" &&
+        !blocked &&
+        !refusals.some((r) => r.site === `round-${round}`) &&
+        events(directory).some(
+          (e) =>
+            e.type === "candidate" &&
+            (e.data as { id: string }).id ===
+              `${key}/checks/round-${round + 1}`,
+        )
+      ) {
+        previous = review;
+        declines = mergeDeclines(
+          declines,
+          ruledDeclines(beforeReview(round + 1)),
+        );
+        continue;
+      }
     }
-    if (
-      ruling?.kind === "commit" ||
-      ((!stop || ruling?.kind === "accept") && !blocked && !polish)
-    ) {
+    if (ruling?.kind === "commit" || (!blocked && !polish)) {
       const text = message;
       const outcome = await commit(`round-${round}`, () => ({
         tree: snapshot.tree,
@@ -1328,43 +1368,12 @@ export async function reviewAndCommit<T extends TSchema>(
       );
       continue;
     }
-    if (stop && ruling) {
-      const declined = new Set(
-        ruledDeclines(beforeRepair(round + 1)).map((d) => d.finding),
-      );
-      const escalatedIds = new Set(
-        stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
-      );
-      repairable = {
-        findings: judged.findings
-          .filter((f) => !declined.has(f.id))
-          .map((f) =>
-            escalatedIds.has(f.id)
-              ? { ...f, fixLocation: "local-code" as const }
-              : f,
-          ),
-      };
-      // A decline that leaves nothing to repair goes straight to the next
-      // review, which weighs it over the same tree.
-      skipRepair =
-        ruling.kind === "decline" &&
-        failing.length === 0 &&
-        !repairable.findings.some(blockingFinding) &&
-        reviewOpen(repairable).length === 0;
-    }
     polished ||= polish;
     // The minor pass, or the repair of an unreviewed round's checks: no
     // review follows it.
     unreviewed = polish || skipped;
     const last = unreviewed;
     previous = review;
-    if (skipRepair) {
-      declines = mergeDeclines(
-        declines,
-        ruledDeclines(beforeReview(round + 1)),
-      );
-      continue;
-    }
     // What the round's fix turns are handed: the turn that follows a
     // rejected dispute gets all of it again.
     const handed: RepairContext = {
@@ -1372,7 +1381,7 @@ export async function reviewAndCommit<T extends TSchema>(
       item,
       plan,
       parent,
-      review: repairable,
+      review: left,
       commands: commands.map(agentCheck),
       checks,
     };
@@ -1394,7 +1403,7 @@ export async function reviewAndCommit<T extends TSchema>(
       ruledOrders(beforeRepair(round + 1)).map((d) => d.finding),
     );
     const disputes = repair.declines.flatMap((decline) => {
-      const finding = repairable.findings.find((f) => f.id === decline.finding);
+      const finding = left.findings.find((f) => f.id === decline.finding);
       return finding &&
         blockingFinding(finding) &&
         finding.id !== emptyChange.id &&

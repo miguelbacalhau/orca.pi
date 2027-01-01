@@ -1483,7 +1483,8 @@ what was checked and reviewed, nothing is decided: put it back, and resume.
 An attempt has at most five review rounds. After the last one the phase is committed, unverified when
 something that blocks is open, or set aside: also when a hook refuses or rewrites that commit. A round whose tree is the one just reviewed runs the
 checks again, but no second review unless there is something new to weigh, as another commit message
-is. When a check fails again
+is. Where a finding of a review is declined and nothing else is open, the tree that was reviewed is
+committed at once. What a repair refused to fix, and the decision agreed, goes to the next review. When a check fails again
 after a repair, that is decided, and after a repair that changed no file, with the same checks still
 red, no further one is offered. A decision that was made holds over a crash or a stop, and one that
 was not is asked anew as the build resumes.

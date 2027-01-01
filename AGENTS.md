@@ -691,6 +691,9 @@ the loaded objective and are named `obj_*`, health's `health_*`. Where things li
   (`core/worktree/saved-work.ts`). The `set-aside` event says that all of it is in git; only then are
   files moved, and only paths that are as one of the two trees has them. What is only staged has a ref
   too, since the index is replaced. Keep that order: a resume goes on from it at any point. Nothing removes or replaces such a ref.
+- A round of reviews commits by one gate (`gate` in `pipeline.ts`), over what is left open once its ruling is
+  made: what was declined or accepted holds nothing back any more, and the tree that was just reviewed is
+  committed without another review of it. What a decline leaves open below that is repaired and reviewed.
 - Whatever is ruled after the last review has to end the phase: `rulingOptions` offers nothing else.
   A phase's report is written before its state (`LoopExecutor.end`).
 - Whatever of ours runs the repository's checks does it in the objective's turn, `Runtime.inTurn`
